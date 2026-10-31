@@ -1,6 +1,10 @@
 # UIAccess 上屏进程（band presenter）设计
 
-> 状态：设计稿（分支 `spike/uiaccess-band`，实现另开分支）。
+> 状态：**暂缓，不实现**。结论：继续使用 HostRender。
+> 原因：新方案仍是跨进程渲染（服务出帧、另一进程贴图），右键菜单等服务窗口两种方案都要另外迁；
+> HostRender 已支持候选窗悬停/点击/滚轮/翻页；新方案要求签名 + 装在受保护目录，便携版仍须保留
+> HostRender 兜底。收益主要是稳定性（不依赖宿主内 `CreateWindowInBand`、免 band 切换/竞态处理），
+> 在这些问题成为主要痛点前不值得多维护一个签名进程。以下为设计存档，需要时可直接接着做。
 > 依据：`docs/design/uiaccess-band-spike.md` §6.1/§6.2 的实测结论。
 > 目标：在开始菜单 / 任务栏搜索里，用「签名 + UIAccess」的独立小进程代为上屏候选窗，
 > 取代宿主进程内 DLL 的 `CreateWindowInBand`（HostRender）作为**首选路径**；HostRender 保留作兜底。

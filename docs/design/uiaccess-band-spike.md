@@ -1,6 +1,6 @@
 # UIAccess + Band 方案 spike 验证方案
 
-> 状态：方案待执行（分支 `spike/uiaccess-band`，不进 main，结论出来后再决定是否立项）。
+> 状态：**已完成，结论见 §6.1/§6.2；后续立项暂缓**（决定继续使用 HostRender，见 `uiaccess-band-presenter.md` 顶部）。探针代码留在分支 `spike/uiaccess-band` 的 `tools/uia-spike/`。
 > 本文只回答「这条路对我们走不走得通」，不是正式设计。
 
 ## 1. 背景
