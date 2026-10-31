@@ -416,9 +416,43 @@ fn main() {
                 .stderr(Stdio::null())
                 .spawn()
         };
+        let child_args = format!("--tag {child_tag} --secs 120 --pos center");
         match try_spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| try_spawn(base)) {
-            Ok(c) => log(&format!("spawned child pid={} exe={child}", c.id())),
-            Err(e) => log(&format!("FAIL spawn child err={e} exe={child}")),
+            Ok(c) => log(&format!(
+                "spawn via CreateProcess ok pid={} exe={child}",
+                c.id()
+            )),
+            Err(e) => {
+                // 740 = ERROR_ELEVATION_REQUIRED：uiAccess=true 的 exe 不能直接 CreateProcess，
+                // 要经 ShellExecute（AppInfo 服务代为授予 UIAccess）。
+                log(&format!(
+                    "spawn via CreateProcess FAIL os_error={:?} err={e}",
+                    e.raw_os_error()
+                ));
+                use windows::Win32::UI::Shell::{
+                    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+                    ShellExecuteExW,
+                };
+                let file: Vec<u16> = child.encode_utf16().chain([0]).collect();
+                let params: Vec<u16> = child_args.encode_utf16().chain([0]).collect();
+                let mut sei = SHELLEXECUTEINFOW {
+                    cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                    fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+                    lpFile: PCWSTR(file.as_ptr()),
+                    lpParameters: PCWSTR(params.as_ptr()),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                match unsafe { ShellExecuteExW(&mut sei) } {
+                    Ok(()) => {
+                        let pid = unsafe { GetProcessId(sei.hProcess) };
+                        log(&format!(
+                            "spawn via ShellExecuteEx ok pid={pid} exe={child}"
+                        ));
+                    }
+                    Err(e2) => log(&format!("spawn via ShellExecuteEx FAIL err={e2}")),
+                }
+            }
         }
         let hold: u64 = arg(&args, "--hold")
             .and_then(|s| s.parse().ok())
