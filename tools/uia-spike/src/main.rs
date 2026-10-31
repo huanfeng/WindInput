@@ -1,7 +1,7 @@
 // UIAccess + Band spike 探针。判据与测试矩阵见 docs/design/uiaccess-band-spike.md。
 //
 // 用法：uia_probe.exe [--pos x,y|center] [--secs N] [--tag 名字]
-// 日志：%TEMP%\uia_probe.log（追加，每行一条，首行 `start` 即自报）。
+// 日志：%TEMP%\uia_probe_<tag>.log（每个 tag 一个文件，追加，每行一条，首行 `start` 即自报）。
 #![windows_subsystem = "windows"]
 
 use std::cell::RefCell;
@@ -43,9 +43,12 @@ thread_local! {
     static ST: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+static LOG_TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn log(line: &str) {
     let dir = std::env::var("TEMP").unwrap_or_else(|_| ".".into());
-    let path = format!("{dir}\\uia_probe.log");
+    let tag = LOG_TAG.get().map(String::as_str).unwrap_or("untagged");
+    let path = format!("{dir}\\uia_probe_{tag}.log");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -361,6 +364,7 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let tag = arg(&args, "--tag").unwrap_or_else(|| "probe".into());
+    let _ = LOG_TAG.set(tag.clone());
     let secs: i32 = arg(&args, "--secs")
         .and_then(|s| s.parse().ok())
         .unwrap_or(60);
