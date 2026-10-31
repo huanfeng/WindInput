@@ -119,6 +119,33 @@ T1 通过（UIAccess=1 且 band=2 且盖得住）？
 
 T2 / T0 的结果不影响主线判定，只决定正式设计里的降级策略。
 
+## 6.1 实测结论
+
+| ID | 结果 |
+|---|---|
+| T1 开始菜单（B，签名+Program Files，中完整性 cmd 启动） | `uiaccess=1`、`il=0x3000`、`band=2`，色块盖在开始菜单（前台窗口 band=6）之上；悬停、点击、滚轮都收到；点击期间前台窗口始终是开始菜单的 CoreWindow，没有被抢焦点，菜单未收起；左键拖动正常 |
+| T2 非受信任目录（C） | 进程**正常启动**但 `uiaccess=0`、`band=1`，被开始菜单盖住：静默降级，不是启动失败 |
+| T3b 服务式拉起（D 为中完整性 spawner，拉起 B） | 直接 `CreateProcess` 返回 740（需要提升）；改走 `ShellExecuteEx` 成功，子进程 `uiaccess=1`、`il=0x3000`、`band=2`，父进程为 spawner；开始菜单内滚轮、点击正常 |
+| T5 任务栏搜索 | `band=2` 盖在 band 13 之上，悬停/点击/滚轮正常，前台不变 |
+| T6 基线（D） | `band=1`，被遮挡 |
+| T0 未签名 + uiAccess=true | 未测（预期起不来，正式设计里靠「未签名构建 manifest 不带 uiAccess」规避） |
+| T7 DPI/全屏/UAC | 未测 |
+
+## 6.2 判定
+
+主线全过：UIAccess + 签名 + Program Files 可行，且鼠标事件不关菜单、不抢焦点，收益成立。
+
+对正式设计的约束：
+
+1. UIAccess 令牌是 High 完整性，会被 UIPI 拦住中完整性进程发来的窗口消息，所以只拆一个
+   小渲染进程，不让整个服务带 UIAccess。
+2. 服务拉起渲染进程必须走 `ShellExecuteEx`，不能沿用 `Command::spawn` / `CreateProcess`。
+3. 便携版 / 非受信任目录会静默降级成 band 1，必须保留 HostRender 兜底，并在运行时用
+   令牌 UIAccess 与窗口 band 自检来决定走哪条。
+4. 未签名的 d1 构建 manifest 不能写 `uiAccess="true"`，按是否签名二选一。
+5. 仍未验证：在真实服务（含 `guard_process_context`）里经 `ShellExecuteEx` 拉起、与服务之间的
+   通信（中完整性服务 → High 渲染进程）、DPI/全屏/UAC。
+
 ## 7. 不做什么
 
 - 不改主线 `wind-ui` / `wind-coordinator`，不动 HostRender 现有代码。
