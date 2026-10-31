@@ -395,6 +395,39 @@ fn main() {
         std::process::id()
     ));
 
+    // --spawn <exe>：不建窗，按服务 spawn_detached_self 同样的标志（DETACHED_PROCESS |
+    // CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB，失败回退不带 breakaway）拉起另一个
+    // 探针，然后停留 --hold 秒（默认 20）再退出，让子进程的 parent= 字段能解析出父进程名。
+    // 用 uiAccess=false 的 D 变体（中完整性，与服务同级）当「服务」，验证渲染进程由服务拉起可行。
+    if let Some(child) = arg(&args, "--spawn") {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let child_tag = arg(&args, "--child-tag").unwrap_or_else(|| "spawned".into());
+        let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        let try_spawn = |flags: u32| {
+            std::process::Command::new(&child)
+                .args(["--tag", &child_tag, "--secs", "120", "--pos", "center"])
+                .creation_flags(flags)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        match try_spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| try_spawn(base)) {
+            Ok(c) => log(&format!("spawned child pid={} exe={child}", c.id())),
+            Err(e) => log(&format!("FAIL spawn child err={e} exe={child}")),
+        }
+        let hold: u64 = arg(&args, "--hold")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(20);
+        std::thread::sleep(std::time::Duration::from_secs(hold));
+        log("exit spawner");
+        return;
+    }
+
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default();
         let class = w!("WindInputUiaProbe");
