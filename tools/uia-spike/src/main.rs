@@ -1,6 +1,6 @@
 // UIAccess + Band spike 探针。判据与测试矩阵见 docs/design/uiaccess-band-spike.md。
 //
-// 用法：uia_probe.exe [--pos x,y|center] [--secs N] [--tag 名字]
+// 用法：uia_probe.exe [--pos x,y|center]（窗口可用鼠标左键拖动，适配不同分辨率） [--secs N] [--tag 名字]
 // 日志：%TEMP%\uia_probe_<tag>.log（每个 tag 一个文件，追加，每行一条，首行 `start` 即自报）。
 #![windows_subsystem = "windows"]
 
@@ -36,6 +36,9 @@ struct State {
     clicks: u32,
     wheels: u32,
     tracking: bool,
+    // 拖动：按下时的 (光标, 窗口左上角)；移动超过阈值后才算拖动，避免吞掉单击。
+    press: Option<((i32, i32), (i32, i32))>,
+    dragging: bool,
     last_fg: (isize, u32), // (hwnd, band)
 }
 
@@ -286,6 +289,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
         WM_MOUSEMOVE => {
+            if (wp.0 & 1) != 0 {
+                let mut cur = POINT::default();
+                let _ = GetCursorPos(&mut cur);
+                let moved = ST.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let s = s.as_mut().unwrap();
+                    let (c0, w0) = s.press?;
+                    let (dx, dy) = (cur.x - c0.0, cur.y - c0.1);
+                    if !s.dragging && dx.abs() + dy.abs() < 6 {
+                        return None;
+                    }
+                    let first = !s.dragging;
+                    s.dragging = true;
+                    Some((w0.0 + dx, w0.1 + dy, first))
+                });
+                if let Some((nx, ny, first)) = moved {
+                    if first {
+                        log("drag-start");
+                    }
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        nx,
+                        ny,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    return LRESULT(0);
+                }
+            }
             let first = ST.with(|s| {
                 let mut s = s.borrow_mut();
                 let s = s.as_mut().unwrap();
@@ -319,8 +353,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ST.with(|s| s.borrow_mut().as_mut().unwrap().clicks += 1);
             let (cls, pid) = class_and_pid(GetForegroundWindow());
             log(&format!("click fg-at-click class={cls} pid={pid}"));
+            let mut cur = POINT::default();
+            let _ = GetCursorPos(&mut cur);
+            let mut rc = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rc);
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                let s = s.as_mut().unwrap();
+                s.press = Some(((cur.x, cur.y), (rc.left, rc.top)));
+                s.dragging = false;
+            });
+            SetCapture(hwnd);
             set_color(0x108040);
             redraw(hwnd);
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let was_drag = ST.with(|s| {
+                let mut s = s.borrow_mut();
+                let s = s.as_mut().unwrap();
+                s.press = None;
+                std::mem::replace(&mut s.dragging, false)
+            });
+            let _ = ReleaseCapture();
+            if was_drag {
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut rc);
+                log(&format!("drag-end pos={},{}", rc.left, rc.top));
+            }
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {
@@ -511,6 +571,8 @@ fn main() {
                 clicks: 0,
                 wheels: 0,
                 tracking: false,
+                press: None,
+                dragging: false,
                 last_fg: (0, 0),
             })
         });
