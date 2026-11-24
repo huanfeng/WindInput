@@ -31,7 +31,7 @@ fn mobile_pinyin_single_letter_is_capped_only_there() {
 }
 
 #[test]
-fn cut_position_only_for_mobile_pinyin_with_cursor_inside() {
+fn cut_position_only_for_enabled_pinyin_with_cursor_inside() {
     assert_eq!(
         crate::handle_candidate::cut_position(true, "fangxiang", 4, true),
         Some(4)
@@ -49,7 +49,7 @@ fn cut_position_only_for_mobile_pinyin_with_cursor_inside() {
     assert_eq!(
         crate::handle_candidate::cut_position(false, "fangxiang", 4, true),
         None,
-        "电脑端不改既有行为"
+        "开关关闭不改既有行为"
     );
     assert_eq!(
         crate::handle_candidate::cut_position(true, "fangxiang", 4, false),

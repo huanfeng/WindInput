@@ -503,8 +503,8 @@ pub(crate) struct State {
     /// `input_buffer_cased` 的清空点是同一批；新增清空点漏复位，大写档会串到下一个词。
     pub(crate) english_case_variant: crate::english_candidates::CaseVariant,
     /// 编码区光标：`input_buffer` 内的字节偏移，定义域 `[0, input_buffer.len()]`。
-    /// 进不了已转换前缀（`committed_text`）。光标不参与引擎查询：`update_candidates` 恒查
-    /// 整串，移动光标不重算候选。读写走 `preedit_cursor::BufEdit`。
+    /// 进不了已转换前缀（`committed_text`）。光标默认不参与引擎查询；`input.caret_scoped_candidates`
+    /// 打开时，普通拼音（含双拼）按中间光标截断查询。读写走 `preedit_cursor::BufEdit`。
     pub(crate) input_cursor_pos: usize,
     /// 手机端展开页「首单元读法」的当前选择（见 [`crate::leading_reading`]）：只对记录它时的那份
     /// 缓冲有效——缓冲一变（打字、退格、选词吃掉前缀）就自动失效，不用在十几处清缓冲的地方逐个复位。
@@ -5440,6 +5440,9 @@ impl Coordinator {
     /// 编码区光标移动后的返回：刷新候选窗，并带上组合区新插入符位置（与默认 ←/→ 臂同形）。
     /// 只回 `Consumed` 的话宿主里的插入符不会跟着动。
     pub(crate) fn caret_moved_action(&self, state: &mut State) -> KeyAction {
+        if self.rt().config.input.caret_scoped_candidates && self.engine_mgr.is_pinyin() {
+            self.update_candidates(state);
+        }
         let text = state.preedit.clone();
         let caret_pos = self.composition_caret(state);
         self.notify_ui_update(state);
@@ -5607,7 +5610,8 @@ impl Coordinator {
             // 展开态的 ←→ 已在本函数最前被 `grid_key_action` 截走。无会话放行：空闲方向键是宿主的。
             //
             // `caret_right` 在末尾改为上屏高亮候选（「→ 进选词」）；无候选时纯吞键，把 → 交给宿主
-            // 会让宿主光标与组合区错位。移动成功只刷新组合区，无需重查候选。
+            // 会让宿主光标与组合区错位。移动成功默认只刷新组合区；`input.caret_scoped_candidates`
+            // 打开时重查光标前缀。
             wind_config::SessionAction::CaretLeft | wind_config::SessionAction::CaretRight(_) => {
                 if state.active.is_some() || !Self::has_input_session(state) {
                     return None;
