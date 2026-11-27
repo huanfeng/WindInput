@@ -91,6 +91,7 @@ impl Node {
             watch,
             class,
             portable: false,
+            device_hint: Default::default(),
             on_demand,
         };
         let tx2 = tx.clone();

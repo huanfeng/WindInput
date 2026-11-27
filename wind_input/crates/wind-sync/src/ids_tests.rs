@@ -28,6 +28,19 @@ fn default_id() {
 }
 
 #[test]
+fn default_id_falls_back_to_later_names() {
+    assert_eq!(
+        default_device_id_from(&["我的手机", "Pixel 8"], false),
+        "pixel-8"
+    );
+    assert_eq!(
+        default_device_id_from(&["Mi 14", "Pixel 8"], false),
+        "mi-14"
+    );
+    assert_eq!(default_device_id_from(&["", "小米"], false).len(), 4);
+}
+
+#[test]
 fn validity() {
     assert!(valid_id("a"));
     assert!(valid_id("home-pc"));

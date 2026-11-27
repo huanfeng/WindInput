@@ -62,6 +62,7 @@ fn runner_at(
         watch: false,
         class: DeviceClass::Desktop,
         portable: false,
+        device_hint: DeviceHint::default(),
         on_demand: false,
     };
     (Runner::new(cfg, tx), rx)
@@ -112,7 +113,12 @@ fn echo_entries_from_earlier_rounds_are_dropped_after_the_next_scan() {
 }
 
 fn info_at(t: u64) -> DeviceInfo {
-    local_info(&SyncSettings::default(), &SyncState::new("pc"), t)
+    local_info(
+        &SyncSettings::default(),
+        &DeviceHint::default(),
+        &SyncState::new("pc"),
+        t,
+    )
 }
 
 /// 设备信息：没写过必写；同一 UTC 日不重写；跨日才刷新；改名随时写。
@@ -147,14 +153,76 @@ fn device_info_carries_group() {
     st.group = "home".into();
     st.group_name = "家".into();
     st.group_name_at = 7;
-    let i = local_info(&SyncSettings::default(), &st, 1);
+    let i = local_info(&SyncSettings::default(), &DeviceHint::default(), &st, 1);
     assert_eq!(
         (i.group.as_str(), i.group_name.as_str(), i.group_name_at),
         ("home", "家", 7)
     );
     // 组号为空时按单机组（= 设备号）
-    let i = local_info(&SyncSettings::default(), &SyncState::new("pc"), 1);
+    let i = local_info(
+        &SyncSettings::default(),
+        &DeviceHint::default(),
+        &SyncState::new("pc"),
+        1,
+    );
     assert_eq!(i.group, "pc");
+}
+
+fn runner_hinted(dir: &std::path::Path, name: &str, hint: DeviceHint) -> Runner {
+    let state_dir = dir.join("state");
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let cfg = Config {
+        userdata_dir: dir.join("user"),
+        secrets: Box::new(FileSecretStore::new(
+            state_dir.join(crate::secrets::FILE_NAME),
+        )),
+        state_dir,
+        settings: SyncSettings {
+            device_name: name.into(),
+            ..Default::default()
+        },
+        link: Arc::new(FakeCore::default()),
+        factory: Box::new(MemFactory(MemBackend::new())),
+        timing: Timing::default(),
+        watch: false,
+        class: DeviceClass::Mobile,
+        portable: false,
+        device_hint: hint,
+        on_demand: true,
+    };
+    Runner::new(cfg, tx)
+}
+
+/// 新设备的号：设置里的名字优先，其次宿主给的设备名、型号；都派生不出才随机。已有状态的设备不改号。
+#[test]
+fn default_id_and_name_come_from_host_hint() {
+    let hint = |name: &str, model: &str| DeviceHint {
+        name: name.into(),
+        model: model.into(),
+    };
+    let cases = [
+        (
+            "",
+            hint("Pixel 8 Pro", "Google Pixel 8 Pro"),
+            "pixel-8-pro",
+            "Pixel 8 Pro",
+        ),
+        ("", hint("我的手机", "Xiaomi 14"), "xiaomi-14", "我的手机"),
+        ("", hint("", "Xiaomi 14"), "xiaomi-14", "Xiaomi 14"),
+        ("work", hint("我的手机", "Xiaomi 14"), "work", "work"),
+    ];
+    for (name, h, id, shown) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let r = runner_hinted(d.path(), name, h);
+        assert_eq!(r.state.device, id);
+        assert_eq!(display_name(&r.settings, &r.cfg.device_hint), shown);
+    }
+    let d = tempfile::tempdir().unwrap();
+    let r = runner_hinted(d.path(), "", hint("小米", "小米"));
+    assert_eq!(r.state.device.len(), 4, "派生不出时随机");
+    r.save_state();
+    let again = runner_hinted(d.path(), "", hint("Pixel", "Pixel"));
+    assert_eq!(again.state.device, r.state.device, "已有状态不改号");
 }
 
 /// 已有同步库的远端与它的同步密钥。
@@ -200,7 +268,12 @@ fn confirm_identity_picks_a_free_suffix_when_id_is_taken() {
             &mem,
             &dek.devinfo_key(),
             id,
-            &local_info(&SyncSettings::default(), &SyncState::new(id), 1),
+            &local_info(
+                &SyncSettings::default(),
+                &DeviceHint::default(),
+                &SyncState::new(id),
+                1,
+            ),
         )
         .unwrap();
     }
@@ -462,7 +535,7 @@ fn reset_remote_issues_a_new_key_and_confirms_identity() {
 fn put_info(mem: &MemBackend, dek: &Dek, id: &str, group: &str, platform: &str) {
     let mut st = SyncState::new(id);
     st.group = group.into();
-    let mut info = local_info(&SyncSettings::default(), &st, 1);
+    let mut info = local_info(&SyncSettings::default(), &DeviceHint::default(), &st, 1);
     info.platform = platform.into();
     put_device_info(mem, &dek.devinfo_key(), id, &info).unwrap();
 }

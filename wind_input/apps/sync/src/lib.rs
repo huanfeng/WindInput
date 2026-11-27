@@ -22,7 +22,7 @@ mod watch;
 pub use backends::{BackendFactory, NetFactory};
 pub use link::{CoreLink, PipeLink, REQUEST_TIMEOUT};
 pub use local::FsLocal;
-pub use runner::{Config, Input, Runner, Timing};
+pub use runner::{Config, DeviceHint, Input, Runner, Timing};
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
@@ -103,6 +103,7 @@ pub fn run_process() -> i32 {
         watch: true,
         class: wind_sync::DeviceClass::Desktop,
         portable,
+        device_hint: Default::default(),
         on_demand: false,
     };
     Runner::new(cfg, tx).run(rx);

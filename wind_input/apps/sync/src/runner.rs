@@ -127,6 +127,15 @@ impl Default for Timing {
     }
 }
 
+/// 宿主给的本机名称：手机上 `gethostname` 没有意义，由宿主在生成设备号之前传入。
+#[derive(Debug, Clone, Default)]
+pub struct DeviceHint {
+    /// 用户起的设备名（安卓 `Settings.Global.DEVICE_NAME`），作默认显示名。
+    pub name: String,
+    /// 型号（厂商 + 型号）：设备名为空或派生不出设备号时用它。
+    pub model: String,
+}
+
 pub struct Config {
     pub userdata_dir: std::path::PathBuf,
     pub state_dir: std::path::PathBuf,
@@ -141,6 +150,8 @@ pub struct Config {
     pub class: DeviceClass,
     /// 绿色版：默认设备号加 `-portable`。
     pub portable: bool,
+    /// 宿主给的本机名称；桌面为空，取主机名。
+    pub device_hint: DeviceHint,
     /// 只在被要求时（`sync_now`，含 `auto` / 确认大批量删除）才跑一轮，不按间隔与设置变更自行调度。
     /// 进程内运行的手机端由宿主决定何时同步。
     pub on_demand: bool,
@@ -280,14 +291,19 @@ fn platform() -> &'static str {
     }
 }
 
-/// 本机显示名：设置里填了用它，否则取主机名。
-fn display_name(settings: &SyncSettings) -> String {
-    let name = settings.device_name.trim();
-    if name.is_empty() {
-        crate::hostname::host_name()
-    } else {
-        name.to_string()
-    }
+/// 本机显示名：设置里填了用它，否则依次取宿主给的设备名、型号、主机名。
+fn display_name(settings: &SyncSettings, hint: &DeviceHint) -> String {
+    [&settings.device_name, &hint.name, &hint.model]
+        .into_iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .map_or_else(crate::hostname::host_name, str::to_string)
+}
+
+/// 新设备的默认号：由显示名派生，派生不出（全中文）再试型号，都不行才随机。
+fn default_device_id(cfg: &Config) -> String {
+    let name = display_name(&cfg.settings, &cfg.device_hint);
+    ids::default_device_id_from(&[&name, &cfg.device_hint.model], cfg.portable)
 }
 
 /// 本机所在组号；状态里为空按单机组（= 设备号）。
@@ -300,9 +316,14 @@ fn group_of(state: &SyncState) -> &str {
 }
 
 /// 本机要写进名册的信息。
-fn local_info(settings: &SyncSettings, state: &SyncState, now: u64) -> DeviceInfo {
+fn local_info(
+    settings: &SyncSettings,
+    hint: &DeviceHint,
+    state: &SyncState,
+    now: u64,
+) -> DeviceInfo {
     DeviceInfo {
-        name: display_name(settings),
+        name: display_name(settings, hint),
         platform: platform().into(),
         app_version: env!("WIND_APP_VERSION").into(),
         caps: vec!["files".into()],
@@ -418,7 +439,7 @@ impl Runner {
                 log!("{e}");
             }
         }
-        let default_id = ids::default_device_id(&display_name(&cfg.settings), cfg.portable);
+        let default_id = default_device_id(&cfg);
         let state = statefile::load(&cfg.state_dir, &default_id);
         let learn_last_ok = learn_library(&cfg.settings, &secrets)
             .map_or(0, |lib| learn_round::load_last_ok(&cfg.state_dir, &lib));
@@ -846,7 +867,7 @@ impl Runner {
             learn_library(&self.settings, &self.secrets).filter(|lib| self.usage_due(lib, now));
         self.usage_busy = usage_lib.is_some();
         let echo_before = lock(&self.echo).clone();
-        let want = local_info(&self.settings, &self.state, now);
+        let want = local_info(&self.settings, &self.cfg.device_hint, &self.state, now);
         let info_stale_now = info_stale(self.info_written.as_ref(), &want, true);
         let mut state = self.state.clone();
         let failures_before = state.retry.failures;
@@ -1121,7 +1142,12 @@ impl Runner {
         {
             return;
         }
-        let want = local_info(&self.settings, &self.state, now_unix());
+        let want = local_info(
+            &self.settings,
+            &self.cfg.device_hint,
+            &self.state,
+            now_unix(),
+        );
         if !info_stale(self.info_written.as_ref(), &want, daily) {
             return;
         }

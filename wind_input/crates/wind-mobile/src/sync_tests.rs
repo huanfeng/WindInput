@@ -55,6 +55,14 @@ fn cleanup(user: &Path) {
 }
 
 fn mobile(tag: &str, remote: &MemBackend) -> (Arc<MobileSync>, Arc<MobileCore>, PathBuf) {
+    mobile_with(tag, remote, DeviceHint::default())
+}
+
+fn mobile_with(
+    tag: &str,
+    remote: &MemBackend,
+    device: DeviceHint,
+) -> (Arc<MobileSync>, Arc<MobileCore>, PathBuf) {
     let (core, user) = core(tag);
     let state = local_dir(&user);
     let _ = std::fs::remove_dir_all(&state);
@@ -62,6 +70,7 @@ fn mobile(tag: &str, remote: &MemBackend) -> (Arc<MobileSync>, Arc<MobileCore>, 
         &user,
         &state,
         core.clone(),
+        device,
         Box::new(MemFactory(remote.clone())),
     );
     (sync, core, user)
@@ -171,6 +180,41 @@ fn desktop_dict_reaches_mobile_core_and_config_stays_apart() {
     );
     sync.shutdown();
     cleanup(&user);
+}
+
+/// 设备号由宿主给的名称派生：设备名是全中文时改用型号；同型号两台同库，第二台撞号改用 `<号>-2`。
+#[test]
+fn same_model_phones_get_readable_ids() {
+    let remote = MemBackend::new();
+    let hint = || DeviceHint {
+        name: "我的手机".into(),
+        model: "Google Pixel 8".into(),
+    };
+    let (a, _ca, ua) = mobile_with("ida", &remote, hint());
+    assert_eq!(phase(&a)["device"], "google-pixel-8");
+    join(&a, None);
+    let v = wait("a 已加入", &a, |v| v["joined"] == true);
+    assert_eq!(v["device"], "google-pixel-8");
+    let key: Value = serde_json::from_str(&a.command("export_key", "").unwrap()).unwrap();
+
+    let (b, _cb, ub) = mobile_with("idb", &remote, hint());
+    join(&b, key["key"].as_str());
+    b.command("confirm_identity", "{}").unwrap();
+    let v = wait("b 确认身份", &b, |v| v["needs_identity"] == false);
+    assert_eq!(v["device"], "google-pixel-8-2");
+
+    let list: Value = serde_json::from_str(&a.command("list_devices", "").unwrap()).unwrap();
+    let names: Vec<&str> = list["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["name"].as_str())
+        .collect();
+    assert_eq!(names, ["我的手机", "我的手机"], "显示名取宿主给的设备名");
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
 }
 
 #[test]

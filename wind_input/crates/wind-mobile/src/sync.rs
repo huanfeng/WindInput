@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use wind_coordinator::external_files;
 use wind_sync::DeviceClass;
+pub use wind_sync_host::DeviceHint;
 use wind_sync_host::secrets;
 use wind_sync_host::{BackendFactory, Config, CoreLink, Input, NetFactory, Runner, Timing};
 use wind_sync_ipc::{FromSync, Op, Status, SyncSettings, ToSync};
@@ -177,8 +178,15 @@ impl MobileSync {
     /// - `state_dir`：本地状态目录；同步文件（状态、机密、学习数据基线）放在其下 `sync/`。
     ///   **不得位于 `user_dir` 之内**：同步按桌面布局推算要跳过的本机目录，推不出 `state_dir`，
     ///   放进用户目录会把私有状态与机密当用户文件同步出去。
-    pub fn new(user_dir: &Path, state_dir: &Path, core: Arc<MobileCore>) -> Arc<MobileSync> {
-        Self::with_parts(user_dir, state_dir, core, Box::new(NetFactory))
+    /// - `device`：宿主取的设备名与型号。设置里没填设备名时作显示名，并用于派生新设备的设备号
+    ///   （已有同步状态的设备不改号）。
+    pub fn new(
+        user_dir: &Path,
+        state_dir: &Path,
+        core: Arc<MobileCore>,
+        device: DeviceHint,
+    ) -> Arc<MobileSync> {
+        Self::with_parts(user_dir, state_dir, core, device, Box::new(NetFactory))
     }
 
     /// 可替换存储后端（测试用内存后端）。目录要求同 [`Self::new`]：`state_dir` 不得位于 `user_dir` 之内。
@@ -186,6 +194,7 @@ impl MobileSync {
         user_dir: &Path,
         state_dir: &Path,
         core: Arc<MobileCore>,
+        device: DeviceHint,
         factory: Box<dyn BackendFactory>,
     ) -> Arc<MobileSync> {
         let sync_dir = state_dir.join("sync");
@@ -211,6 +220,7 @@ impl MobileSync {
             watch: false,
             class: DeviceClass::Mobile,
             portable: false,
+            device_hint: device,
             on_demand: true,
         };
         let mut runner = Runner::new(cfg, tx.clone());
