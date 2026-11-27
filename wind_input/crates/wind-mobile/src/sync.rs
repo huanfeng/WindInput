@@ -32,6 +32,11 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
 /// 导入超时：Runner 可能仍在导入，稍后会把结果写进设置与状态。
 pub use wind_sync_ipc::LINK_IMPORT_UNKNOWN as IMPORT_UNKNOWN;
+/// 配置文本相关的错误原文（整串比对用），绑定层只能经本 crate 拿核心，在此再导出。
+pub use wind_sync_ipc::{
+    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
+    LINK_IMPORT_BUSY,
+};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
