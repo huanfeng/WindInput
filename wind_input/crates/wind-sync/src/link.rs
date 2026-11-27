@@ -1,7 +1,9 @@
 //! 同步配置链接（设计 `docs/design/sync-config-link.md` §1）：存储设置 + 存储密码 + 同步密钥打成一条链接。
 //!
-//! - 明文：`windinput-sync#<base64url(JSON)>`
-//! - 加口令：`windinput-sync#e1.<base64url(salt‖nonce‖密文)>`，Argon2id 派生密钥，XChaCha20-Poly1305 加密同一份 JSON。
+//! - 明文：`windinput-sync#<base64url(校验‖JSON)>`
+//! - 加口令：`windinput-sync#e1.<base64url(校验‖salt‖nonce‖密文)>`，Argon2id 派生密钥，XChaCha20-Poly1305 加密同一份 JSON。
+//!
+//! 校验是其后字节的 SHA-256 前 4 字节：截断、改坏先报链接不完整，校验通过而解不开才是口令不对。
 //!
 //! 刻意不做成可点击的 URI（`windinput://` 另有用途）：导入只能由用户主动粘贴。
 
@@ -13,6 +15,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use wind_sync_ipc::Backend;
 
 use crate::crypto::{Dek, random_bytes};
@@ -24,6 +27,7 @@ const ENC_TAG: &str = "e1.";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
+const CHECK_LEN: usize = 4;
 /// Argon2id 参数：19 MiB、2 轮、单线程（OWASP 推荐的下限，手机上约百毫秒级）。
 const KDF_MEM_KIB: u32 = 19 * 1024;
 const KDF_TIME: u32 = 2;
@@ -92,7 +96,7 @@ fn derive(passphrase: &str, salt: &[u8]) -> [u8; 32] {
 pub fn encode(p: &LinkPayload, passphrase: Option<&str>) -> String {
     let json = serde_json::to_vec(p).expect("链接内容可序列化");
     let Some(pass) = passphrase_of(passphrase) else {
-        return format!("{PREFIX}{}", B64.encode(json));
+        return format!("{PREFIX}{}", armor(&json));
     };
     let salt = random_bytes::<SALT_LEN>();
     let nonce = random_bytes::<NONCE_LEN>();
@@ -110,7 +114,28 @@ pub fn encode(p: &LinkPayload, passphrase: Option<&str>) -> String {
     raw.extend_from_slice(&salt);
     raw.extend_from_slice(&nonce);
     raw.extend_from_slice(&ct);
-    format!("{PREFIX}{ENC_TAG}{}", B64.encode(raw))
+    format!("{PREFIX}{ENC_TAG}{}", armor(&raw))
+}
+
+fn check(bytes: &[u8]) -> [u8; CHECK_LEN] {
+    let h = Sha256::digest(bytes);
+    [h[0], h[1], h[2], h[3]]
+}
+
+/// base64url(校验‖bytes)。
+fn armor(bytes: &[u8]) -> String {
+    let mut out = check(bytes).to_vec();
+    out.extend_from_slice(bytes);
+    B64.encode(out)
+}
+
+/// [`armor`] 的逆：解不开或校验不符即链接不完整。
+fn unarmor(s: &str) -> Result<Vec<u8>, LinkError> {
+    let raw = B64.decode(s).map_err(|_| LinkError::Broken)?;
+    if raw.len() < CHECK_LEN || raw[..CHECK_LEN] != check(&raw[CHECK_LEN..]) {
+        return Err(LinkError::Broken);
+    }
+    Ok(raw[CHECK_LEN..].to_vec())
 }
 
 /// 去掉空白（含全角空格）与零宽字符：聊天软件常在长串里插这些。
@@ -143,7 +168,7 @@ fn payload_of(link: &str) -> Result<String, LinkError> {
 pub fn decode(link: &str, passphrase: Option<&str>) -> Result<LinkPayload, LinkError> {
     let body = payload_of(link)?;
     let json = match body.split_once('.') {
-        None => B64.decode(&body).map_err(|_| LinkError::Broken)?,
+        None => unarmor(&body)?,
         Some((tag, data)) if format!("{tag}.") == ENC_TAG => {
             let pass = passphrase_of(passphrase).ok_or(LinkError::NeedPassphrase)?;
             decrypt(pass, data)?
@@ -162,14 +187,14 @@ pub fn decode(link: &str, passphrase: Option<&str>) -> Result<LinkPayload, LinkE
 }
 
 fn decrypt(pass: &str, data: &str) -> Result<Vec<u8>, LinkError> {
-    let raw = B64.decode(data).map_err(|_| LinkError::Broken)?;
+    let raw = unarmor(data)?;
     if raw.len() < SALT_LEN + NONCE_LEN + TAG_LEN {
         return Err(LinkError::Broken);
     }
     let (salt, rest) = raw.split_at(SALT_LEN);
     let (nonce, ct) = rest.split_at(NONCE_LEN);
     let key = derive(pass, salt);
-    // 截断的密文同样解不开，与口令不对分不出来
+    // 校验已排除截断与改坏
     XChaCha20Poly1305::new((&key).into())
         .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: AAD })
         .map_err(|_| LinkError::BadPassphrase)

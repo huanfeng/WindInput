@@ -18,7 +18,7 @@ fn sample() -> LinkPayload {
 }
 
 fn plain_link(json: &Value) -> String {
-    format!("{PREFIX}{}", B64.encode(serde_json::to_vec(json).unwrap()))
+    format!("{PREFIX}{}", armor(&serde_json::to_vec(json).unwrap()))
 }
 
 #[test]
@@ -73,11 +73,32 @@ fn truncated_links_are_rejected() {
         Err(LinkError::Broken),
         "短于盐 + nonce + 校验"
     );
-    for cut in [1, 4] {
+    // 截断、改坏一个字符都先被校验拦下，报不完整而不是口令不对
+    for cut in 1..12 {
         let r = decode(&enc[..enc.len() - cut], Some("p"));
-        assert!(
-            matches!(r, Err(LinkError::Broken | LinkError::BadPassphrase)),
-            "截断的密文解不开: {r:?}"
+        assert_eq!(r, Err(LinkError::Broken), "截掉 {cut} 个字符");
+    }
+    for at in [
+        PREFIX.len() + ENC_TAG.len() + 2,
+        enc.len() / 2,
+        enc.len() - 3,
+    ] {
+        let mut b = enc.clone().into_bytes();
+        b[at] = if b[at] == b'A' { b'B' } else { b'A' };
+        let bad = String::from_utf8(b).unwrap();
+        assert_eq!(
+            decode(&bad, Some("p")),
+            Err(LinkError::Broken),
+            "改坏第 {at} 个字符"
+        );
+        let mut b = plain.clone().into_bytes();
+        let at = at.min(plain.len() - 2);
+        b[at] = if b[at] == b'A' { b'B' } else { b'A' };
+        let bad = String::from_utf8(b).unwrap();
+        assert_eq!(
+            decode(&bad, None),
+            Err(LinkError::Broken),
+            "明文改坏第 {at} 个字符"
         );
     }
     // 不认可点击的 windinput:// 形式
@@ -160,7 +181,7 @@ fn json_shape() {
         ..sample()
     };
     let link = encode(&p, None);
-    let j: Value = serde_json::from_slice(&B64.decode(&link[PREFIX.len()..]).unwrap()).unwrap();
+    let j: Value = serde_json::from_slice(&unarmor(&link[PREFIX.len()..]).unwrap()).unwrap();
     assert_eq!(
         j,
         serde_json::json!({
