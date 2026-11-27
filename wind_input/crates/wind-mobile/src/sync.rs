@@ -178,8 +178,8 @@ impl MobileSync {
     /// - `state_dir`：本地状态目录；同步文件（状态、机密、学习数据基线）放在其下 `sync/`。
     ///   **不得位于 `user_dir` 之内**：同步按桌面布局推算要跳过的本机目录，推不出 `state_dir`，
     ///   放进用户目录会把私有状态与机密当用户文件同步出去。
-    /// - `device`：宿主取的设备名与型号。设置里没填设备名时作显示名，并用于派生新设备的设备号
-    ///   （已有同步状态的设备不改号）。
+    /// - `device`：宿主取的设备名与型号。设置里没填设备名时设备名作显示名；新设备的设备号优先由型号
+    ///   派生（已有同步状态的设备不改号）。
     pub fn new(
         user_dir: &Path,
         state_dir: &Path,
@@ -292,7 +292,7 @@ impl MobileSync {
 
     /// 同桌面 `sync.command`：`op` 为 `sync_now` / `test_connection` / `create_key` / `import_key` /
     /// `export_key` / `reset_remote` / `set_secret` / `confirm_mass_delete` / `list_devices` /
-    /// `remove_device` / `export_link` / `import_link` 与设备组、身份类命令，`args_json` 为参数对象
+    /// `remove_device` / `export_link` / `import_link` / `inspect_link` 与设备组、身份类命令，`args_json` 为参数对象
     /// （空串当无参数）。阻塞到有回执（最多 60 秒），宿主应在后台线程调用。回执 JSON 可能含同步密钥
     /// （`create_key` / `export_key` / `reset_remote` / `export_link`），不要记日志。
     pub fn command(&self, op: &str, args_json: &str) -> Result<String, String> {

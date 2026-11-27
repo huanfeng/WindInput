@@ -206,7 +206,8 @@ fn fresh_runner(
     (Runner::new(cfg, tx), rx)
 }
 
-/// 新设备的号：设置里的名字优先，其次宿主给的设备名、型号；都派生不出才随机。已有状态的设备不改号。
+/// 新设备的号：型号优先，派生不出再用显示名（设置里的名字、宿主给的设备名）；都不行才随机。
+/// 显示名：设置里的名字、设备名、型号依次取。已有状态的设备不改号。
 #[test]
 fn default_id_and_name_come_from_host_hint() {
     let hint = |name: &str, model: &str| DeviceHint {
@@ -217,12 +218,24 @@ fn default_id_and_name_come_from_host_hint() {
         (
             "",
             hint("Pixel 8 Pro", "Google Pixel 8 Pro"),
-            "pixel-8-pro",
+            "google-pixel-8",
             "Pixel 8 Pro",
         ),
         ("", hint("我的手机", "Xiaomi 14"), "xiaomi-14", "我的手机"),
         ("", hint("", "Xiaomi 14"), "xiaomi-14", "Xiaomi 14"),
-        ("work", hint("我的手机", "Xiaomi 14"), "work", "work"),
+        (
+            "work",
+            hint("Tom's phone", "Xiaomi 14"),
+            "xiaomi-14",
+            "work",
+        ),
+        (
+            "",
+            hint("Tom's phone", "小米"),
+            "tom-s-phone",
+            "Tom's phone",
+        ),
+        ("work", DeviceHint::default(), "work", "work"),
     ];
     for (name, h, id, shown) in cases {
         let d = tempfile::tempdir().unwrap();
@@ -1901,7 +1914,7 @@ fn exporter(dir: &std::path::Path, mem: &MemBackend) -> (Runner, String) {
     let (mut a, _rx) = runner_with(dir, Box::new(MemFactory(mem.clone())), None, "pc");
     a.command(Op::CreateKey, &Value::Null).unwrap();
     let link = a
-        .command(Op::ExportLink, &json!({"passphrase": "芝麻"}))
+        .command(Op::ExportLink, &json!({"passphrase": "芝麻开门芝麻开门"}))
         .unwrap()["link"]
         .as_str()
         .unwrap()
@@ -1932,7 +1945,10 @@ fn import_link_equals_manual_setup() {
         .unwrap_err();
     assert_eq!(e, "这段配置文本设了口令，请输入口令");
     let rep = b
-        .command(Op::ImportLink, &json!({"link": link, "passphrase": "芝麻"}))
+        .command(
+            Op::ImportLink,
+            &json!({"link": link, "passphrase": "芝麻开门芝麻开门"}),
+        )
         .unwrap();
     let want = SyncSettings {
         enabled: true,
@@ -1991,11 +2007,14 @@ fn failed_import_leaves_no_partial_config() {
             old
         );
     };
-    let ok = json!({"link": link, "passphrase": "芝麻"});
+    let ok = json!({"link": link, "passphrase": "芝麻开门芝麻开门"});
 
     let cut = &link[..wind_sync::link::PREFIX.len() + 30];
     for (args, msg) in [
-        (json!({"link": cut, "passphrase": "芝麻"}), "配置文本不完整"),
+        (
+            json!({"link": cut, "passphrase": "芝麻开门芝麻开门"}),
+            "配置文本不完整",
+        ),
         (json!({"link": "windinput-sync#@@"}), "配置文本不完整"),
         (json!({"link": link, "passphrase": "错"}), "口令不对"),
         (json!({}), "缺少参数 link"),
@@ -2118,4 +2137,125 @@ fn exported_link_carries_storage_secret_and_key() {
     assert!(p.skip_cert_verify);
     assert_eq!(p.secret.as_deref(), Some("pw"));
     assert_eq!(p.key, r.dek().unwrap().to_key_string());
+}
+
+/// 导入前的预览：只解析不连接，不回密码与密钥；加口令的要口令。
+#[test]
+fn inspect_link_previews_storage_without_secrets() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut a, link) = exporter(&d.path().join("a"), &mem);
+    mem.fail_all(Some(BackendError::Auth("不该连接".into())));
+    let e = a
+        .command(Op::InspectLink, &json!({"link": link}))
+        .unwrap_err();
+    assert_eq!(e, "这段配置文本设了口令，请输入口令");
+    let e = a
+        .command(
+            Op::InspectLink,
+            &json!({"link": link, "passphrase": "芝麻开门芝麻关门"}),
+        )
+        .unwrap_err();
+    assert_eq!(e, "口令不对");
+    let v = a
+        .command(
+            Op::InspectLink,
+            &json!({"link": link, "passphrase": "芝麻开门芝麻开门"}),
+        )
+        .unwrap();
+    assert_eq!(
+        v,
+        json!({
+            "encrypted": true,
+            "backend": {"type": "webdav", "url": TEST_URL, "user": "u"},
+            "skip_cert_verify": false,
+        })
+    );
+    mem.fail_all(None);
+    let plain = a.command(Op::ExportLink, &Value::Null).unwrap();
+    assert_eq!(plain["encrypted"], false);
+    let v = a
+        .command(Op::InspectLink, &json!({"link": plain["link"]}))
+        .unwrap();
+    assert_eq!(v["encrypted"], false);
+    assert!(!v.to_string().contains("pw"), "{v}");
+}
+
+/// 口令：非空时至少 8 个字符；全空白视为不加；不是字符串报错而不是静默导出明文。
+#[test]
+fn export_link_passphrase_rules() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_with(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        None,
+        "pc",
+    );
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    let e = r
+        .command(Op::ExportLink, &json!({"passphrase": "1234567"}))
+        .unwrap_err();
+    assert_eq!(e, "口令至少 8 个字符");
+    let v = r
+        .command(Op::ExportLink, &json!({"passphrase": "   "}))
+        .unwrap();
+    assert_eq!(v["encrypted"], false);
+    assert!(!wind_sync::link::is_encrypted(v["link"].as_str().unwrap()).unwrap());
+    let v = r
+        .command(Op::ExportLink, &json!({"passphrase": "一二三四五六七八"}))
+        .unwrap();
+    assert_eq!(v["encrypted"], true);
+    for op in [Op::ExportLink, Op::ImportLink, Op::InspectLink] {
+        let e = r
+            .command(op, &json!({"link": v["link"], "passphrase": 12345678}))
+            .unwrap_err();
+        assert_eq!(e, "参数 passphrase 须为字符串", "{op:?}");
+    }
+}
+
+/// 配置文本里的存储设置过不了本机校验（公网明文 http、地址里带账号）：拒绝，不连接。
+#[test]
+fn import_link_rejects_invalid_storage() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let key = remote::init_remote(&mem).unwrap().to_key_string();
+    let mut b = fresh(d.path(), &mem);
+    for (url, msg) in [
+        ("http://dav.example.com/x", "明文 http"),
+        ("https://me:pw@dav.example.com/x", "user:pass@"),
+    ] {
+        let p = wind_sync::link::LinkPayload {
+            v: wind_sync::link::VERSION,
+            backend: test_target(url),
+            skip_cert_verify: false,
+            secret: Some("pw".into()),
+            key: key.clone(),
+        };
+        let link = wind_sync::link::encode(&p, None);
+        let e = b
+            .command(Op::ImportLink, &json!({"link": link}))
+            .unwrap_err();
+        assert!(e.contains(msg), "{e}");
+        assert!(!b.cfg.settings_file.exists());
+    }
+}
+
+/// 同步进行中导入被拒；重复导入同一段配置文本身份不变。
+#[test]
+fn import_link_busy_and_reimport() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (_a, link) = exporter(&d.path().join("a"), &mem);
+    let mut b = fresh(&d.path().join("b"), &mem);
+    let args = json!({"link": link, "passphrase": "芝麻开门芝麻开门"});
+    b.syncing = true;
+    assert_eq!(b.command(Op::ImportLink, &args).unwrap_err(), BUSY_MSG);
+    b.syncing = false;
+    b.command(Op::ImportLink, &args).unwrap();
+    b.command(Op::ConfirmIdentity, &Value::Null).unwrap();
+    let before = b.status();
+    b.command(Op::ImportLink, &args).unwrap();
+    let after = b.status();
+    assert!(!after.needs_identity);
+    assert_eq!((after.device, after.group), (before.device, before.group));
 }

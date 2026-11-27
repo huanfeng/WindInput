@@ -222,6 +222,10 @@ impl Runner {
         if !self.joined() {
             return Err("同步密钥还没在当前存储上核对通过，请先测试连接或同步一次".into());
         }
+        let pass = passphrase_arg(args)?;
+        if pass.is_some_and(|p| p.chars().count() < link::MIN_PASSPHRASE_CHARS) {
+            return Err(format!("口令至少 {} 个字符", link::MIN_PASSPHRASE_CHARS));
+        }
         let p = LinkPayload {
             v: link::VERSION,
             backend,
@@ -229,14 +233,26 @@ impl Runner {
             secret: Some(secret),
             key: dek.to_key_string(),
         };
-        Ok(json!({ "link": link::encode(&p, str_arg(args, "passphrase")) }))
+        Ok(json!({ "link": link::encode(&p, pass), "encrypted": pass.is_some() }))
+    }
+
+    /// 只解析、不连接：导入前给用户确认存储位置。不回密码与密钥。
+    pub(super) fn cmd_inspect_link(&self, args: &Value) -> Result<Value, String> {
+        let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
+        let encrypted = link::is_encrypted(raw).map_err(|e| e.to_string())?;
+        let p = link::decode(raw, passphrase_arg(args)?).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "encrypted": encrypted,
+            "backend": p.backend,
+            "skip_cert_verify": p.skip_cert_verify,
+        }))
     }
 
     /// 导入配置链接：先连上链接里的存储并核对密钥，全部通过才写设置与机密；之后待确认身份。
     /// 已配置同步的设备导入等同于换存储 + 换密钥。
     pub(super) fn cmd_import_link(&mut self, args: &Value) -> Result<Value, String> {
         let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
-        let p = link::decode(raw, str_arg(args, "passphrase")).map_err(|e| e.to_string())?;
+        let p = link::decode(raw, passphrase_arg(args)?).map_err(|e| e.to_string())?;
         let mut settings = self.settings.clone();
         settings.enabled = true;
         settings.backend = Some(p.backend.clone());
@@ -255,6 +271,9 @@ impl Runner {
     }
 
     /// 写设置文件与机密；机密存不下则恢复设置文件，本机保持导入前的样子。
+    ///
+    /// 两步之间进程崩溃会留下新设置 + 旧机密：启动时旧密码因存储指纹不符被丢弃、密钥未在新库核对，
+    /// 相当于未加入，不泄露凭据，重导一次即可。`finish_adopt` 里记「已核对」失败只打日志，重启后重新核对。
     fn commit_import(
         &mut self,
         settings: SyncSettings,
@@ -506,6 +525,15 @@ impl Runner {
             .map_err(|e| format!("无法启动统计线程: {e}"))?;
         self.usage_busy = true;
         Ok(json!({ "queued": true }))
+    }
+}
+
+/// 口令参数：缺省或 null 为不加口令，全空白同样视为不加；不是字符串报错（免得界面以为加了口令）。
+fn passphrase_arg(args: &Value) -> Result<Option<&str>, String> {
+    match args.get("passphrase") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(link::passphrase_of(Some(s))),
+        Some(_) => Err("参数 passphrase 须为字符串".into()),
     }
 }
 

@@ -371,7 +371,9 @@ fn config_link_sets_up_a_fresh_device() {
     a.setup();
     a.put("config.toml", "a = 1\n");
     assert_eq!(a.sync().phase, "idle");
-    let link = a.cmd(Op::ExportLink, json!({"passphrase": "pw"})).unwrap()["link"]
+    let link = a
+        .cmd(Op::ExportLink, json!({"passphrase": "password"}))
+        .unwrap()["link"]
         .as_str()
         .unwrap()
         .to_string();
@@ -379,7 +381,10 @@ fn config_link_sets_up_a_fresh_device() {
     let mut b = Node::with(&remote, false, SyncSettings::default());
     assert_eq!(b.status().phase, "not_configured");
     let rep = b
-        .cmd(Op::ImportLink, json!({"link": link, "passphrase": "pw"}))
+        .cmd(
+            Op::ImportLink,
+            json!({"link": link, "passphrase": "password"}),
+        )
         .unwrap();
     let s: SyncSettings = serde_json::from_value(rep["settings"].clone()).unwrap();
     assert_eq!(s, https);

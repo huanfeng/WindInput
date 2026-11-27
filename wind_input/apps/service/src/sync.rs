@@ -816,7 +816,7 @@ impl SyncHost {
     /// 配置链接命令：未启用时临时拉起同步进程，结束后按设置收回。导入成功后采用同步进程
     /// 写好的设置（文件已由它写入，这里再存一次无妨），同步进程随之按启用继续运行。
     fn command(&self, op: Op, args: Value) -> Result<Value, String> {
-        if !matches!(op, Op::ImportLink | Op::ExportLink) {
+        if !matches!(op, Op::ImportLink | Op::ExportLink | Op::InspectLink) {
             return self.forward(op, args);
         }
         self.set_hold(true);

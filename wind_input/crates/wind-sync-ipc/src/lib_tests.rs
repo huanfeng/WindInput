@@ -249,6 +249,7 @@ fn group_ops_wire_names() {
         ("purge_device", Op::PurgeDevice),
         ("export_link", Op::ExportLink),
         ("import_link", Op::ImportLink),
+        ("inspect_link", Op::InspectLink),
     ] {
         assert_eq!(Op::parse(name), Some(op), "{name}");
         assert_eq!(serde_json::to_value(op).unwrap(), json!(name));

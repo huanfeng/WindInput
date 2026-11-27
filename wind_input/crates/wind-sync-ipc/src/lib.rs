@@ -280,11 +280,15 @@ pub enum Op {
     PurgeDevice,
     /// 立即重算远端空间占用（后台进行，结果见 [`Status::usage`]）。
     RefreshUsage,
-    /// 导出配置链接：`{passphrase?}`，回 `{link}`。须已配置存储、存有密码且同步密钥已在当前存储核对通过。
+    /// 导出配置文本：`{passphrase?}`（非空时至少 8 个字符），回 `{link, encrypted}`。须已配置存储、
+    /// 存有密码且同步密钥已在当前存储核对通过。
     ExportLink,
     /// 导入配置链接：`{link, passphrase?}`，回 `{ok, settings}`。连上存储并核对密钥后才改本机
     /// （设置文件由同步进程写好，宿主据 `settings` 更新自己的副本）；之后待确认身份，同粘贴密钥。
     ImportLink,
+    /// 只解析配置文本、不连接：`{link, passphrase?}`，回 `{encrypted, backend, skip_cert_verify}`
+    /// （`backend` 与 [`SyncSettings::backend`] 同构，不含密码与密钥），导入前给用户确认。
+    InspectLink,
 }
 
 impl Op {

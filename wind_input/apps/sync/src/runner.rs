@@ -132,7 +132,7 @@ impl Default for Timing {
 pub struct DeviceHint {
     /// 用户起的设备名（安卓 `Settings.Global.DEVICE_NAME`），作默认显示名。
     pub name: String,
-    /// 型号（厂商 + 型号）：设备名为空或派生不出设备号时用它。
+    /// 型号（厂商 + 型号）：设备号优先由它派生；设备名为空时也作显示名。
     pub model: String,
 }
 
@@ -302,10 +302,11 @@ fn display_name(settings: &SyncSettings, hint: &DeviceHint) -> String {
         .map_or_else(crate::hostname::host_name, str::to_string)
 }
 
-/// 新设备的默认号：由显示名派生，派生不出（全中文）再试型号，都不行才随机。
+/// 新设备的默认号：型号优先（设备号明文出现在远端路径里，设备名常带真名），派生不出再试显示名，
+/// 都不行才随机。桌面没有型号，即由显示名（主机名）派生。
 fn default_device_id(cfg: &Config) -> String {
     let name = display_name(&cfg.settings, &cfg.device_hint);
-    ids::default_device_id_from(&[&name, &cfg.device_hint.model], cfg.portable)
+    ids::default_device_id_from(&[&cfg.device_hint.model, &name], cfg.portable)
 }
 
 /// 本机所在组号；状态里为空按单机组（= 设备号）。
@@ -1250,6 +1251,7 @@ impl Runner {
             Op::RefreshUsage => self.cmd_refresh_usage(),
             Op::ExportLink => self.cmd_export_link(args),
             Op::ImportLink => self.cmd_import_link(args),
+            Op::InspectLink => self.cmd_inspect_link(args),
         }
     }
 }
