@@ -1,7 +1,8 @@
 # 九宫格（T9）拼音：引擎侧设计
 
-> 范围：`wind-engine/src/pinyin/t9.rs`（全拼与双拼九宫格解码）。协调器状态、手机门面在后续阶段，
-> 落地时补进本文。产品侧规划（交互、键盘、分期）在安卓仓的 `docs/t9-pinyin-plan.md`。
+> 范围：`wind-engine/src/pinyin/t9.rs`（全拼与双拼九宫格解码），以及协调器闸门（§7）与左栏逐段选拼音。
+> 手机门面入口是 `PressKey::Keypad`、`set_keypad` / `keypad_supported_of`；电脑端从不打开九宫格。
+> 第一期已合入 main（2026-11-27）。产品侧规划（交互、键盘、分期、余下的调优）在安卓仓的 `docs/t9-pinyin-plan.md`。
 
 ## 1. 入口与边界
 
