@@ -71,13 +71,13 @@ impl std::fmt::Debug for LinkPayload {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {
-    #[error("配置文本不完整或已损坏，请重新复制完整内容")]
+    #[error("{}", wind_sync_ipc::LINK_ERR_BROKEN)]
     Broken,
-    #[error("这段配置文本设了口令，请输入口令")]
+    #[error("{}", wind_sync_ipc::LINK_ERR_NEED_PASSPHRASE)]
     NeedPassphrase,
-    #[error("口令不对")]
+    #[error("{}", wind_sync_ipc::LINK_ERR_BAD_PASSPHRASE)]
     BadPassphrase,
-    #[error("配置文本来自更新版本的清风输入法，请先升级本机")]
+    #[error("{}", wind_sync_ipc::LINK_ERR_TOO_NEW)]
     TooNew,
 }
 

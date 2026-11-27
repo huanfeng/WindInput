@@ -33,6 +33,13 @@ pub enum Backend {
     },
 }
 
+/// 配置文本解析错误的原文。命令错误只有字符串通道：`import_link` 等失败时界面按这几个常量**整串比对**
+/// 区分（`inspect_link` 另回 `error_code`）。
+pub const LINK_ERR_BROKEN: &str = "配置文本不完整或已损坏，请重新复制完整内容";
+pub const LINK_ERR_NEED_PASSPHRASE: &str = "这段配置文本设了口令，请输入口令";
+pub const LINK_ERR_BAD_PASSPHRASE: &str = "口令不对";
+pub const LINK_ERR_TOO_NEW: &str = "配置文本来自更新版本的清风输入法，请先升级本机";
+
 /// 同步设置文件名，位于同步状态目录下。
 pub const SETTINGS_FILE: &str = "settings.toml";
 pub const DEFAULT_INTERVAL_MIN: u32 = 15;

@@ -1943,7 +1943,18 @@ fn import_link_equals_manual_setup() {
     let e = b
         .command(Op::ImportLink, &json!({"link": link}))
         .unwrap_err();
-    assert_eq!(e, "这段配置文本设了口令，请输入口令");
+    assert_eq!(
+        e,
+        wind_sync_ipc::LINK_ERR_NEED_PASSPHRASE,
+        "命令错误整串等于常量"
+    );
+    let e = b
+        .command(
+            Op::ImportLink,
+            &json!({"link": link, "passphrase": "芝麻开门芝麻关门"}),
+        )
+        .unwrap_err();
+    assert_eq!(e, wind_sync_ipc::LINK_ERR_BAD_PASSPHRASE);
     let rep = b
         .command(
             Op::ImportLink,
