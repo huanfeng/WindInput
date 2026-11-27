@@ -1,0 +1,125 @@
+use super::*;
+use crate::store::{StateLoc, Store, derived_state_dir};
+use std::path::{Path, PathBuf};
+
+fn tmp(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("wind_relocate_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn open(user: &Path, state_dir: PathBuf, dir_id: &str) -> Store {
+    Store::open_with_state(
+        user.join("userdata.redb"),
+        StateLoc {
+            state_dir,
+            dir_id: dir_id.into(),
+            text_dir: user.join(crate::DATA_DIR_NAME),
+            legacy_done: true,
+        },
+    )
+    .unwrap()
+}
+
+fn device_id(state_dir: &Path) -> [u8; 16] {
+    wind_userdata::device::load_existing(state_dir).expect("应有设备标识")
+}
+
+/// 用户目录里按旧版移动端的派生布局建一份状态，返回 (用户目录, 旧状态目录, 设备 id)。
+fn legacy(root: &Path) -> (PathBuf, PathBuf, [u8; 16]) {
+    let user = root.join("user");
+    let old = derived_state_dir(&user.join("userdata.redb"));
+    drop(open(&user, old.clone(), DERIVED_DIR_ID));
+    std::fs::create_dir_all(old.join("pinyin")).unwrap();
+    std::fs::write(old.join("pinyin/freq.meta"), "x").unwrap();
+    let id = device_id(&old);
+    (user, old, id)
+}
+
+#[test]
+fn moves_whole_dir_and_keeps_device() {
+    let root = tmp("move");
+    let (user, old, id) = legacy(&root);
+    let new = root.join("local/state/runtime/d1");
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    assert!(!old.exists(), "旧目录应删除");
+    assert!(!root.join("local/state/runtime/d1.migrating").exists());
+    assert_eq!(
+        std::fs::read_to_string(new.join("pinyin/freq.meta")).unwrap(),
+        "x"
+    );
+    drop(open(&user, new.clone(), "d1"));
+    assert_eq!(device_id(&new), id, "设备标识不变");
+    let text = std::fs::read_to_string(new.join("device.toml")).unwrap();
+    assert!(text.contains("\"d1\""), "{text}");
+    let jnl = new
+        .join("journal")
+        .join(format!("{}.wjl", wind_userdata::device::hex(&id)));
+    assert!(jnl.is_file() && !jnl.with_extension("wjl.sealed").exists());
+}
+
+#[test]
+fn existing_target_is_not_overwritten() {
+    let root = tmp("occupied");
+    let (_, old, _) = legacy(&root);
+    let new = root.join("local/state/runtime/d1");
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("device.toml"), "keep").unwrap();
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    assert_eq!(
+        std::fs::read_to_string(new.join("device.toml")).unwrap(),
+        "keep"
+    );
+    assert!(old.join("device.toml").is_file(), "旧目录保留");
+}
+
+#[test]
+fn empty_target_dir_is_replaced() {
+    let root = tmp("empty");
+    let (_, old, id) = legacy(&root);
+    let new = root.join("local/state/runtime/d1");
+    std::fs::create_dir_all(&new).unwrap();
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    assert_eq!(device_id(&new), id);
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_failure_keeps_old_and_falls_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("fail");
+    let (user, old, id) = legacy(&root);
+    let parent = root.join("local/state/runtime");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let new = parent.join("d1");
+    let ok = relocate_derived_state(&old, &new, "d1");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!ok, "失败应回退旧位置");
+    assert!(!new.exists() && !parent.join("d1.migrating").exists());
+    assert_eq!(device_id(&old), id);
+    // 回退按派生布局打开：设备标识照旧
+    drop(open(&user, old.clone(), DERIVED_DIR_ID));
+    assert_eq!(device_id(&old), id);
+}
+
+#[test]
+fn busy_old_dir_is_left_alone() {
+    let root = tmp("busy");
+    let (user, old, _) = legacy(&root);
+    let _holder = open(&user, old.clone(), DERIVED_DIR_ID);
+    let new = root.join("local/state/runtime/d1");
+    assert!(!relocate_derived_state(&old, &new, "d1"));
+    assert!(!new.exists());
+}
+
+#[test]
+fn fresh_install_uses_new_location() {
+    let root = tmp("fresh");
+    let user = root.join("user");
+    let old = derived_state_dir(&user.join("userdata.redb"));
+    let new = root.join("local/state/runtime/d1");
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    assert!(!old.exists());
+}

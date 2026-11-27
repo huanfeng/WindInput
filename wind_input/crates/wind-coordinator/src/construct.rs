@@ -68,11 +68,34 @@ pub(crate) fn runtime_state_loc(
     }
 }
 
+/// 移动端的运行时状态位置：同 [`runtime_state_loc`]；旧版留在用户目录 redb 旁的派生目录先迁过来，
+/// 迁不成就本次仍按派生布局用旧目录（dir_id 也取派生值，设备标识才不变）。
+pub(crate) fn mobile_state_loc(
+    state_base: &Path,
+    dir_id: &str,
+    user_dir: &Path,
+    legacy_done: bool,
+) -> wind_store::store::StateLoc {
+    let loc = runtime_state_loc(state_base, dir_id, user_dir, legacy_done);
+    let old = wind_store::store::derived_state_dir(&user_dir.join("userdata.redb"));
+    if wind_store::state_relocate::relocate_derived_state(&old, &loc.state_dir, dir_id) {
+        loc
+    } else {
+        wind_store::store::StateLoc {
+            state_dir: old,
+            dir_id: wind_store::state_relocate::DERIVED_DIR_ID.into(),
+            ..loc
+        }
+    }
+}
+
 /// 运行时引擎的状态目录取哪里。
 #[derive(Clone, Copy)]
 pub(crate) enum StateChoice {
     /// 生产：`Config::state_dir()`（`local_dir()/state`）+ meta 的 dir_id。
     Production,
+    /// 移动端宿主：同 [`Self::Production`]，打开前先把旧版留在用户目录里的派生目录迁过来。
+    Mobile,
     /// 测试 / 无头：redb 旁的派生目录（不碰本机状态目录与它的锁）。
     Derived,
 }
@@ -388,17 +411,40 @@ impl Coordinator {
         )
     }
 
-    /// 中立输出通道的构造器（移动端宿主用）：只发 [`crate::SessionEvent`]，不发桌面 `UiCommand`。
+    /// 中立输出通道的构造器：只发 [`crate::SessionEvent`]，不发桌面 `UiCommand`。
     ///
     /// 与 [`Self::new_headless_with_profile`] 同样开 redb store、同样无 UI 线程；区别是
     /// 协调器带着 `session_tx`，于是 `notify_ui_update` 等出口改发中立事件，并跳过首显闸门、
     /// 注释渲染与候选窗布局。内部仍有一条 `UiSender` 给其余约 250 处桌面发送点，接收端当场
     /// 丢弃，那些发送在这里静默失败。
+    ///
+    /// 运行时状态放 redb 旁的派生目录（测试 / 无头）；移动端宿主用 [`Self::new_mobile_session`]。
     pub fn new_session(
         config: Config,
         data_dir: Option<&Path>,
         user_dir: Option<&Path>,
         profile: crate::input_profile::InputProfile,
+    ) -> (Arc<Self>, std::sync::mpsc::Receiver<crate::SessionEvent>) {
+        Self::session_with_state(config, data_dir, user_dir, profile, StateChoice::Derived)
+    }
+
+    /// 移动端宿主的 [`Self::new_session`]：运行时状态与桌面一样放本机状态目录
+    /// （宿主须先把本机目录钉好，`Config::state_dir()` 才指向 App 私有目录）。
+    pub fn new_mobile_session(
+        config: Config,
+        data_dir: Option<&Path>,
+        user_dir: Option<&Path>,
+        profile: crate::input_profile::InputProfile,
+    ) -> (Arc<Self>, std::sync::mpsc::Receiver<crate::SessionEvent>) {
+        Self::session_with_state(config, data_dir, user_dir, profile, StateChoice::Mobile)
+    }
+
+    fn session_with_state(
+        config: Config,
+        data_dir: Option<&Path>,
+        user_dir: Option<&Path>,
+        profile: crate::input_profile::InputProfile,
+        choice: StateChoice,
     ) -> (Arc<Self>, std::sync::mpsc::Receiver<crate::SessionEvent>) {
         let (ui_tx, ui_rx) = std::sync::mpsc::channel();
         let ui_tx = crate::UiSender::without_wake(ui_tx);
@@ -409,8 +455,7 @@ impl Coordinator {
             write_timeout_ms: 30_000,
         }));
         let user_dir = user_dir.map(|d| d.to_path_buf());
-        let (store, storage_readonly) =
-            Self::open_user_store_checked(user_dir.as_deref(), StateChoice::Derived);
+        let (store, storage_readonly) = Self::open_user_store_checked(user_dir.as_deref(), choice);
         (
             Self::build_with_session(
                 config,
@@ -496,6 +541,26 @@ impl Coordinator {
         }
     }
 
+    /// 取不到本机状态目录时：运行时数据放 redb 旁的派生目录。
+    fn open_derived_fallback(
+        p: &Path,
+        dir: &Path,
+        dir_id: &str,
+        legacy_done: bool,
+    ) -> anyhow::Result<Store> {
+        // 文本仍在真实用户目录里：它是真源，不能跟着派生目录走
+        warn!("取不到本机状态目录，运行时数据放在 redb 旁的派生目录");
+        Store::open_with_state(
+            p,
+            wind_store::store::StateLoc {
+                state_dir: wind_store::store::derived_state_dir(p),
+                dir_id: dir_id.into(),
+                text_dir: dir.join(wind_store::DATA_DIR_NAME),
+                legacy_done,
+            },
+        )
+    }
+
     /// 打开用户目录下的 redb（缺目录时创建）。失败只 warn：store 不可用时协调器
     /// 退化为「不落盘」而非拒绝启动。
     pub(crate) fn open_user_store(
@@ -512,23 +577,24 @@ impl Coordinator {
                     &p,
                     runtime_state_loc(&state_base, dir_id, dir, legacy_done),
                 ),
-                None => {
-                    // 文本仍在真实用户目录里：它是真源，不能跟着派生目录走
-                    warn!("取不到本机状态目录，运行时数据放在 redb 旁的派生目录");
-                    Store::open_with_state(
-                        &p,
-                        wind_store::store::StateLoc {
-                            state_dir: wind_store::store::derived_state_dir(&p),
-                            dir_id: dir_id.into(),
-                            text_dir: dir.join(wind_store::DATA_DIR_NAME),
-                            legacy_done,
-                        },
-                    )
-                }
+                None => Self::open_derived_fallback(&p, dir, dir_id, legacy_done),
+            },
+            StateChoice::Mobile => match Config::state_dir() {
+                Some(state_base) => Store::open_with_state(
+                    &p,
+                    mobile_state_loc(&state_base, dir_id, dir, legacy_done),
+                ),
+                // 旧版移动端就在派生目录里：沿用它记的 dir_id，设备标识不变
+                None => Self::open_derived_fallback(
+                    &p,
+                    dir,
+                    wind_store::state_relocate::DERIVED_DIR_ID,
+                    legacy_done,
+                ),
             },
             StateChoice::Derived => {
                 // 运行时状态放 redb 旁的派生目录（新库时清空，测试反复用同一路径不串数据）；用户词
-                // 文本是真源，同生产一样在 `<用户目录>/user/`，从不跟着清（移动端也走这条）。
+                // 文本是真源，同生产一样在 `<用户目录>/user/`，从不跟着清。
                 // 用户目录已记为迁完时本就没有 redb（全新目录不建），不在不代表是新库。
                 let state_dir = wind_store::store::derived_state_dir(&p);
                 if !p.exists() && !legacy_done {
@@ -538,7 +604,7 @@ impl Coordinator {
                     &p,
                     wind_store::store::StateLoc {
                         state_dir,
-                        dir_id: "derived".into(),
+                        dir_id: wind_store::state_relocate::DERIVED_DIR_ID.into(),
                         text_dir: dir.join(wind_store::DATA_DIR_NAME),
                         legacy_done,
                     },

@@ -71,3 +71,28 @@ fn second_lock_holder_gets_none() {
     drop(a);
     assert!(try_lock(&d).unwrap().is_some());
 }
+
+/// 改记 dir_id 之后按新 dir_id 打开：设备 id 不变；记的不是 `from` 时不动。
+#[test]
+fn rebind_dir_id_keeps_device() {
+    let d = std::env::temp_dir().join(format!("wind_rebind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let j = d.join("journal");
+    let DeviceOutcome::Renewed { new: first, .. } = load_or_renew(&d, "derived", &j).unwrap()
+    else {
+        panic!("首次应生成")
+    };
+    rebind_dir_id(&d, "other", "dir-A").unwrap();
+    assert!(matches!(
+        load_or_renew(&d, "derived", &j).unwrap(),
+        DeviceOutcome::Same(_)
+    ));
+    rebind_dir_id(&d, "derived", "dir-A").unwrap();
+    assert!(
+        matches!(load_or_renew(&d, "dir-A", &j).unwrap(), DeviceOutcome::Same(ref x) if x.device_id == first.device_id)
+    );
+    let empty = d.join("none");
+    rebind_dir_id(&empty, "derived", "dir-A").unwrap();
+    assert!(!empty.join("device.toml").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

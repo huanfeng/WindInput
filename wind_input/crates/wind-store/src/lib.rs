@@ -26,6 +26,7 @@ pub mod phrases;
 pub mod quick_format;
 pub mod shadow;
 pub mod stat_collector;
+pub mod state_relocate;
 pub mod stats;
 pub mod stats_report;
 pub mod store;
