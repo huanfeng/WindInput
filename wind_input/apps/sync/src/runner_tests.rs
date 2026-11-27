@@ -1995,7 +1995,7 @@ fn failed_import_leaves_no_partial_config() {
     let cut = &link[..wind_sync::link::PREFIX.len() + 30];
     for (args, msg) in [
         (json!({"link": cut, "passphrase": "芝麻"}), "链接不完整"),
-        (json!({"link": "windinput://sync#@@"}), "链接不完整"),
+        (json!({"link": "windinput-sync#@@"}), "链接不完整"),
         (json!({"link": link, "passphrase": "错"}), "口令不对"),
         (json!({}), "缺少参数 link"),
     ] {

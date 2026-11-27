@@ -80,8 +80,12 @@ fn truncated_links_are_rejected() {
             "截断的密文解不开: {r:?}"
         );
     }
+    // 不认可点击的 windinput:// 形式
     assert_eq!(
-        decode("https://example.com/#abc", None),
+        decode(
+            &format!("windinput://sync#{}", &plain[PREFIX.len()..]),
+            None
+        ),
         Err(LinkError::Broken)
     );
     assert_eq!(decode("", None), Err(LinkError::Broken));
@@ -125,7 +129,7 @@ fn lenient_parsing() {
     let link = encode(&p, None);
     let body = &link[PREFIX.len()..];
     let (a, b) = body.split_at(body.len() / 2);
-    let messy = format!("  我的同步配置：\n WindInput://SYNC#{a} \u{200b}\r\n　{b}==。 \n");
+    let messy = format!("  我的同步配置：\n WindInput-SYNC#{a} \u{200b}\r\n　{b}==。 \n");
     assert_eq!(decode(&messy, None).unwrap(), p);
 
     let enc = encode(&p, Some("pw"));

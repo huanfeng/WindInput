@@ -20,9 +20,9 @@
 
 ### 1.2 格式
 
-- 明文：`windinput://sync#<base64url(JSON)>`。
-- 加口令：`windinput://sync#e1.<base64url(salt‖nonce‖密文)>`。口令经 Argon2id 派生 32 字节密钥，XChaCha20-Poly1305 加密同一份 JSON。导入时见 `e1.` 前缀就要口令。
-- 负载放在 `#` 之后：误点开也不会随请求发出去。
+- 明文：`windinput-sync#<base64url(JSON)>`。
+- 加口令：`windinput-sync#e1.<base64url(salt‖nonce‖密文)>`。口令经 Argon2id 派生 32 字节密钥，XChaCha20-Poly1305 加密同一份 JSON。导入时见 `e1.` 前缀就要口令。
+- 刻意不做成可点击链接（`windinput://` 是已有的可点击链接功能），导入只能主动粘贴到导入框。
 - 解析宽松：去首尾空白与换行，容忍聊天软件插入的空格；解析失败给出「链接不完整」「口令不对」「版本过新」三类提示。
 
 ### 1.3 导出与导入

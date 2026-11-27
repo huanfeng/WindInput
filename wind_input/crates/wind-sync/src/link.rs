@@ -1,9 +1,9 @@
 //! 同步配置链接（设计 `docs/design/sync-config-link.md` §1）：存储设置 + 存储密码 + 同步密钥打成一条链接。
 //!
-//! - 明文：`windinput://sync#<base64url(JSON)>`
-//! - 加口令：`windinput://sync#e1.<base64url(salt‖nonce‖密文)>`，Argon2id 派生密钥，XChaCha20-Poly1305 加密同一份 JSON。
+//! - 明文：`windinput-sync#<base64url(JSON)>`
+//! - 加口令：`windinput-sync#e1.<base64url(salt‖nonce‖密文)>`，Argon2id 派生密钥，XChaCha20-Poly1305 加密同一份 JSON。
 //!
-//! 负载在 `#` 之后，误点开也不会随请求发出去。
+//! 刻意不做成可点击的 URI（`windinput://` 另有用途）：导入只能由用户主动粘贴。
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
@@ -17,7 +17,7 @@ use wind_sync_ipc::Backend;
 
 use crate::crypto::{Dek, random_bytes};
 
-pub const PREFIX: &str = "windinput://sync#";
+pub const PREFIX: &str = "windinput-sync#";
 /// 当前格式版本。
 pub const VERSION: u64 = 1;
 const ENC_TAG: &str = "e1.";
