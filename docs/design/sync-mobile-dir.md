@@ -68,7 +68,7 @@ mobile/{keyboard.toml,skin_prefs.toml,keymap*.toml,skins/,layouts/,icons/}   ←
   状态目录即 `localRoot/state/runtime/<dir_id>/`，与 PC 同一条路径。
 - 迁移在核心里做（`wind_store::state_relocate`），打开 store 前：`<userRoot>/userdata.redb.state/` 存在而目标为空时，
   持旧目录的锁整体复制到暂存目录、把 `device.toml` 的 dir_id 从 `derived` 改记成 meta 的 dir_id（否则打开时换新设备 id），
-  改名到位后删旧目录；目标已有内容不覆盖；任何一步失败保留旧目录并记日志，本次仍按派生布局用旧位置。
+  逐个落盘、改名到位后持锁删旧目录；目标已有内容不覆盖（旧目录设备 id 与之相同或只剩锁文件时视为迁移残留，删掉）；任何一步失败保留旧目录并记日志，本次仍按派生布局用旧位置。
 - 迁完后 `userdata.redb.state/` 的同步排除项保留，兜住没升级的旧版本。
 
 ## 6. 分期
