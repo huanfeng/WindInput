@@ -2775,6 +2775,8 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
         if (_flipPending)
         {
             const BOOL returned = wind::focusflip::IsReturnToPending(true, _pLastActiveDocMgr, pDocMgrFocus);
+            if (returned && !_recoverLeftover.empty())
+                _recoverAfterFlip = TRUE; // 往返后 Chromium 的 TSF 文本缓存可能陈旧，见 _DropRecoverLeftover
             WIND_LOG_DEBUG_FMT(L"FlipDefer: %ls", returned ? L"焦点回到原文档，当作抖动" : L"去了别的文档，撤销推迟");
             _CancelFlipDefer();
             if (returned)
@@ -7579,6 +7581,7 @@ void CTextService::_ArmRecover(ITfContext* pContext, ITfRange* pRange, const std
 
 void CTextService::_ClearRecoverRecord()
 {
+    _recoverAfterFlip = FALSE;
     _recoverLeftover.clear();
     if (_recoverContext != nullptr)
     {
@@ -7690,6 +7693,14 @@ void CTextService::_DropRecoverLeftover(TfEditCookie ec, ITfContext* pContext)
 {
     if (_recoverLeftover.empty() || pContext == nullptr)
         return;
+    // 焦点往返过：Chromium 的 TSF 文本缓存与页面可能不同步（页面已自行去掉残留而缓存还认为在），
+    // 此时核对能通过，但 SetText 会被译成「删页面光标前一个字」，误删已上屏的字。宁可留一个残留。
+    if (_recoverAfterFlip)
+    {
+        WIND_LOG_INFO_FMT(L"Recover: 焦点往返后文本缓存不可信，放弃删除残留（len=%zu）\n", _recoverLeftover.length());
+        _ClearRecoverRecord();
+        return;
+    }
     ITfRange* pRange = nullptr;
     const BOOL found = _LeftoverBeforeCaret(ec, pContext, &pRange);
     const LONG len = (LONG)_recoverLeftover.length();
