@@ -18,6 +18,9 @@ hkdf = { workspace = true }
 getrandom = { workspace = true }
 base64 = { workspace = true }
 data-encoding = { workspace = true }
+argon2 = { workspace = true }
+# 配置链接里的存储设置与 SyncSettings.backend 同构
+wind-sync-ipc = { path = "../wind-sync-ipc" }
 miniz_oxide = "0.8"
 wind-utils = { path = "../wind-utils" }
 # 真实后端（feature `net`，默认关闭，同步进程启用）
