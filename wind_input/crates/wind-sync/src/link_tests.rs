@@ -160,6 +160,17 @@ fn lenient_parsing() {
         .flat_map(|(i, c)| (i % 30 == 29).then_some(' ').into_iter().chain([c]))
         .collect();
     assert_eq!(decode(&spaced, Some("pw")).unwrap(), p);
+
+    // 末尾粘上英文句号、句号加引号
+    assert_eq!(decode(&format!("{link}."), None).unwrap(), p);
+    assert_eq!(decode(&format!("“{enc}.”"), Some("pw")).unwrap(), p);
+}
+
+#[test]
+fn encrypted_flag_without_decrypting() {
+    assert!(!is_encrypted(&encode(&sample(), None)).unwrap());
+    assert!(is_encrypted(&encode(&sample(), Some("12345678"))).unwrap());
+    assert_eq!(is_encrypted("nope"), Err(LinkError::Broken));
 }
 
 #[test]

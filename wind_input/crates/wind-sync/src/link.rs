@@ -28,11 +28,14 @@ const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 const CHECK_LEN: usize = 4;
-/// Argon2id 参数：19 MiB、2 轮、单线程（OWASP 推荐的下限，手机上约百毫秒级）。
-const KDF_MEM_KIB: u32 = 19 * 1024;
-const KDF_TIME: u32 = 2;
+/// Argon2id 参数：64 MiB、3 轮、单线程（手机上一次几百毫秒）。刻意是常量、不写进文本头：
+/// 构造的文本不能放大解析方的计算量。要升级就换 `e2.`。
+const KDF_MEM_KIB: u32 = 64 * 1024;
+const KDF_TIME: u32 = 3;
 const KDF_LANES: u32 = 1;
 const AAD: &[u8] = b"windinput-sync-link-e1";
+/// 导出时口令的最短字符数（短数字口令几乎挡不住穷举）。
+pub const MIN_PASSPHRASE_CHARS: usize = 8;
 
 /// 不补 `=`（解码前已去掉）。
 const B64: GeneralPurpose = GeneralPurpose::new(
@@ -68,18 +71,18 @@ impl std::fmt::Debug for LinkPayload {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {
-    #[error("链接不完整或已损坏，请重新复制完整的链接")]
+    #[error("配置文本不完整或已损坏，请重新复制完整内容")]
     Broken,
-    #[error("这条链接设了口令，请输入口令")]
+    #[error("这段配置文本设了口令，请输入口令")]
     NeedPassphrase,
     #[error("口令不对")]
     BadPassphrase,
-    #[error("链接来自更新版本的清风输入法，请先升级本机")]
+    #[error("配置文本来自更新版本的清风输入法，请先升级本机")]
     TooNew,
 }
 
-/// 空口令视同不设。
-fn passphrase_of(p: Option<&str>) -> Option<&str> {
+/// 空口令（含全空白）视同不设。
+pub fn passphrase_of(p: Option<&str>) -> Option<&str> {
     p.map(str::trim).filter(|p| !p.is_empty())
 }
 
@@ -147,7 +150,8 @@ fn compact(s: &str) -> String {
         .collect()
 }
 
-/// 取 `#` 之后的负载；前缀大小写不敏感，前面可以有别的文字，末尾粘上的标点去掉。
+/// 取 `#` 之后的负载；前缀大小写不敏感，前面可以有别的文字，末尾粘上的标点（含英文句号：
+/// base64url 不含 `.`，`e1.` 的点也不会在末尾）去掉。
 fn payload_of(link: &str) -> Result<String, LinkError> {
     let s = compact(link);
     let at = s
@@ -156,12 +160,17 @@ fn payload_of(link: &str) -> Result<String, LinkError> {
         .ok_or(LinkError::Broken)?;
     let body = &s[at + PREFIX.len()..];
     let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '=');
-    let body = body.trim_end_matches(|c| !ok(c));
+    let body = body.trim_end_matches(|c| !ok(c) || c == '.');
     if body.is_empty() || !body.chars().all(ok) {
         return Err(LinkError::Broken);
     }
     // `=` 只可能是补齐，个数不对也不计较
     Ok(body.replace('=', ""))
+}
+
+/// 是否加了口令（只看格式，不解密）。
+pub fn is_encrypted(link: &str) -> Result<bool, LinkError> {
+    Ok(payload_of(link)?.starts_with(ENC_TAG))
 }
 
 /// 解析链接。加口令的链接缺口令报 [`LinkError::NeedPassphrase`]；明文链接忽略口令。
