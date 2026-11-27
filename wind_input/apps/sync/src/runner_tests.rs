@@ -2139,24 +2139,35 @@ fn exported_link_carries_storage_secret_and_key() {
     assert_eq!(p.key, r.dek().unwrap().to_key_string());
 }
 
-/// 导入前的预览：只解析不连接，不回密码与密钥；加口令的要口令。
+/// 导入前的预览：只解析不连接，不回密码与密钥；解析失败回稳定错误码（缺口令 / 口令不对可区分）。
 #[test]
 fn inspect_link_previews_storage_without_secrets() {
     let d = tempfile::tempdir().unwrap();
     let mem = MemBackend::new();
     let (mut a, link) = exporter(&d.path().join("a"), &mem);
     mem.fail_all(Some(BackendError::Auth("不该连接".into())));
-    let e = a
-        .command(Op::InspectLink, &json!({"link": link}))
-        .unwrap_err();
-    assert_eq!(e, "这段配置文本设了口令，请输入口令");
-    let e = a
+    let v = a.command(Op::InspectLink, &json!({"link": link})).unwrap();
+    assert_eq!(
+        v,
+        json!({
+            "encrypted": true,
+            "error_code": "need_passphrase",
+            "error": "这段配置文本设了口令，请输入口令",
+        })
+    );
+    let v = a
         .command(
             Op::InspectLink,
             &json!({"link": link, "passphrase": "芝麻开门芝麻关门"}),
         )
-        .unwrap_err();
-    assert_eq!(e, "口令不对");
+        .unwrap();
+    assert_eq!(v["error_code"], "bad_passphrase");
+    assert_eq!(v["error"], "口令不对");
+    let v = a
+        .command(Op::InspectLink, &json!({"link": "windinput-sync#@@"}))
+        .unwrap();
+    assert_eq!(v["error_code"], "broken");
+    assert!(v.get("encrypted").is_none());
     let v = a
         .command(
             Op::InspectLink,
@@ -2179,6 +2190,8 @@ fn inspect_link_previews_storage_without_secrets() {
         .unwrap();
     assert_eq!(v["encrypted"], false);
     assert!(!v.to_string().contains("pw"), "{v}");
+    let e = a.command(Op::InspectLink, &json!({})).unwrap_err();
+    assert_eq!(e, "缺少参数 link");
 }
 
 /// 口令：非空时至少 8 个字符；全空白视为不加；不是字符串报错而不是静默导出明文。

@@ -288,6 +288,8 @@ pub enum Op {
     ImportLink,
     /// 只解析配置文本、不连接：`{link, passphrase?}`，回 `{encrypted, backend, skip_cert_verify}`
     /// （`backend` 与 [`SyncSettings::backend`] 同构，不含密码与密钥），导入前给用户确认。
+    /// 解析失败也是正常回执：`{error_code, error, encrypted?}`，码为 `broken` / `need_passphrase` /
+    /// `bad_passphrase` / `too_new`。
     InspectLink,
 }
 

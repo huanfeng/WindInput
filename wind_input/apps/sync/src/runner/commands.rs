@@ -237,15 +237,30 @@ impl Runner {
     }
 
     /// 只解析、不连接：导入前给用户确认存储位置。不回密码与密钥。
+    /// 解析失败不走错误通道，回 `{error_code, error}`（`encrypted` 能判断时也带上），界面据码决定
+    /// 是否显示口令框；参数错误才报错。
     pub(super) fn cmd_inspect_link(&self, args: &Value) -> Result<Value, String> {
         let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
-        let encrypted = link::is_encrypted(raw).map_err(|e| e.to_string())?;
-        let p = link::decode(raw, passphrase_arg(args)?).map_err(|e| e.to_string())?;
-        Ok(json!({
-            "encrypted": encrypted,
-            "backend": p.backend,
-            "skip_cert_verify": p.skip_cert_verify,
-        }))
+        let pass = passphrase_arg(args)?;
+        let fail = |e: link::LinkError, encrypted: Option<bool>| {
+            let mut v = json!({ "error_code": e.code(), "error": e.to_string() });
+            if let Some(b) = encrypted {
+                v["encrypted"] = b.into();
+            }
+            v
+        };
+        let encrypted = match link::is_encrypted(raw) {
+            Ok(b) => b,
+            Err(e) => return Ok(fail(e, None)),
+        };
+        match link::decode(raw, pass) {
+            Ok(p) => Ok(json!({
+                "encrypted": encrypted,
+                "backend": p.backend,
+                "skip_cert_verify": p.skip_cert_verify,
+            })),
+            Err(e) => Ok(fail(e, Some(encrypted))),
+        }
     }
 
     /// 导入配置链接：先连上链接里的存储并核对密钥，全部通过才写设置与机密；之后待确认身份。
@@ -266,7 +281,7 @@ impl Runner {
         }
         let dek = remote::join_with_key(&*b, &p.key).map_err(|e| sync_error(&e))?;
         self.commit_import(settings, password, &dek)?;
-        log!("已从配置链接导入同步配置");
+        log!("已从配置文本导入同步配置");
         Ok(json!({ "ok": true, "settings": self.settings }))
     }
 

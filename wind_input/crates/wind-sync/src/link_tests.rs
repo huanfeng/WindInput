@@ -174,6 +174,21 @@ fn encrypted_flag_without_decrypting() {
 }
 
 #[test]
+fn error_codes_are_stable_and_distinct() {
+    let all = [
+        LinkError::Broken,
+        LinkError::NeedPassphrase,
+        LinkError::BadPassphrase,
+        LinkError::TooNew,
+    ];
+    let codes: std::collections::BTreeSet<_> = all.iter().map(|e| e.code()).collect();
+    assert_eq!(codes.len(), all.len());
+    for e in all {
+        assert!(!e.to_string().contains("链接"), "{e}");
+    }
+}
+
+#[test]
 fn debug_hides_secrets() {
     let p = sample();
     let s = format!("{p:?}");

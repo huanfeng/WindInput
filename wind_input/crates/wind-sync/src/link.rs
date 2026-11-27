@@ -81,6 +81,18 @@ pub enum LinkError {
     TooNew,
 }
 
+impl LinkError {
+    /// 给界面分支用的稳定错误码（文案可能调整，码不变）。
+    pub fn code(self) -> &'static str {
+        match self {
+            LinkError::Broken => "broken",
+            LinkError::NeedPassphrase => "need_passphrase",
+            LinkError::BadPassphrase => "bad_passphrase",
+            LinkError::TooNew => "too_new",
+        }
+    }
+}
+
 /// 空口令（含全空白）视同不设。
 pub fn passphrase_of(p: Option<&str>) -> Option<&str> {
     p.map(str::trim).filter(|p| !p.is_empty())
