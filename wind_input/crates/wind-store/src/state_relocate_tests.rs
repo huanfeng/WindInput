@@ -84,24 +84,65 @@ fn empty_target_dir_is_replaced() {
     assert_eq!(device_id(&new), id);
 }
 
-#[cfg(unix)]
 #[test]
 fn copy_failure_keeps_old_and_falls_back() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tmp("fail");
     let (user, old, id) = legacy(&root);
-    let parent = root.join("local/state/runtime");
-    std::fs::create_dir_all(&parent).unwrap();
-    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let new = parent.join("d1");
-    let ok = relocate_derived_state(&old, &new, "d1");
-    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(!ok, "失败应回退旧位置");
-    assert!(!new.exists() && !parent.join("d1.migrating").exists());
+    // 目标的上级是个普通文件：建不了暂存目录，与运行身份（root 也一样）无关
+    std::fs::create_dir_all(root.join("local")).unwrap();
+    std::fs::write(root.join("local/state"), "not a dir").unwrap();
+    let new = root.join("local/state/runtime/d1");
+    assert!(
+        !relocate_derived_state(&old, &new, "d1"),
+        "失败应回退旧位置"
+    );
+    assert!(!new.exists() && !root.join("local/state/runtime/d1.migrating").exists());
     assert_eq!(device_id(&old), id);
     // 回退按派生布局打开：设备标识照旧
     drop(open(&user, old.clone(), DERIVED_DIR_ID));
     assert_eq!(device_id(&old), id);
+}
+
+/// 上次复制到一半被杀：留下半截暂存，下次整个丢掉重来。
+#[test]
+fn stale_staging_is_discarded() {
+    let root = tmp("stale");
+    let (_, old, id) = legacy(&root);
+    let new = root.join("local/state/runtime/d1");
+    let staging = root.join("local/state/runtime/d1.migrating");
+    std::fs::create_dir_all(staging.join("journal")).unwrap();
+    std::fs::write(staging.join("device.toml"), "garbage").unwrap();
+    std::fs::write(staging.join("journal/half.wjl"), "WJ").unwrap();
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    assert!(!staging.exists() && !old.exists());
+    assert_eq!(device_id(&new), id);
+    assert!(!new.join("journal/half.wjl").exists());
+}
+
+/// 改名到位后、删旧目录前被杀：新旧同时在且设备 id 相同，下次启动用新的并清掉旧的。
+#[test]
+fn leftover_after_rename_is_cleaned() {
+    let root = tmp("leftover");
+    let (_, old, id) = legacy(&root);
+    let new = root.join("local/state/runtime/d1");
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    copy_dir(&new, &old).unwrap();
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    assert!(!old.exists(), "同一设备的残留应清掉");
+    assert_eq!(device_id(&new), id);
+}
+
+/// 旧目录只剩锁文件（别的实例迁完后被重建出的空壳）：清掉。
+#[test]
+fn lock_only_leftover_is_cleaned() {
+    let root = tmp("lockonly");
+    let (_, old, _) = legacy(&root);
+    let new = root.join("local/state/runtime/d1");
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("lock"), "").unwrap();
+    assert!(relocate_derived_state(&old, &new, "d1"));
+    assert!(!old.exists());
 }
 
 #[test]
