@@ -16,7 +16,8 @@
 use std::path::{Path, PathBuf};
 
 use wind_config::Config;
-use wind_engine::EngineManager;
+use wind_engine::pinyin::t9::KeypadMap;
+use wind_engine::{ConvertOptions, EngineManager};
 
 const TOP_N: usize = 10;
 
@@ -361,6 +362,8 @@ fn grammar_sentence_report() {
 /// ```
 ///
 /// 只设文件时只量基线（`weight = 0`，不需要模型）；设了 `WIND_GRAM_MODEL` 就并排量接模型的。
+/// 加 `WIND_SENTENCE_EVAL_T9=1` 量全拼九宫格（拼音换成数字串）。评测语料不能与模型挑条目的语料
+/// 重叠（wanxiang-mini 用了 Tatoeba），否则模型收益被放大，见 `docs/design/t9-pinyin.md` §4.1。
 /// 位次按界面序（见 [`ui_candidates`]）。按类别出：首选整句命中、宽松命中（他/她/它不分——光看
 /// 拼音本就分不出）、前三含整句、首选的字准确率（1 − 编辑距离 / 期望字数）、单次转换的平均与 p99 耗时。
 /// `DUMP` 写出任一边首选不对的条目，供逐条看错在哪。
@@ -480,11 +483,46 @@ fn loosen(s: &str) -> String {
 /// 覆盖整串的混合整句（`tayizhizaixx` 下「他一直在学习」引擎序第 10、界面第 1）。
 fn ui_candidates(mgr: &EngineManager, input: &str) -> Vec<wind_candidate::Candidate> {
     const UI_LIMIT: usize = 300;
-    let mut c = mgr.convert_with("pinyin", input, UI_LIMIT).candidates;
-    c.sort_by(|a, b| wind_candidate::candidate_display_order(a, b, false, false, input));
+    let (keys, opts) = if t9_mode() {
+        let opts = ConvertOptions {
+            keypad: Some(std::sync::Arc::new(KeypadMap::t9())),
+            ..Default::default()
+        };
+        (to_t9_digits(input), opts)
+    } else {
+        (input.to_string(), ConvertOptions::default())
+    };
+    let mut c = mgr
+        .convert_with_opts("pinyin", &keys, UI_LIMIT, opts)
+        .candidates;
+    c.sort_by(|a, b| wind_candidate::candidate_display_order(a, b, false, false, &keys));
     let mut seen = std::collections::HashSet::new();
     c.retain(|x| seen.insert(x.text.clone()));
     c
+}
+
+/// `WIND_SENTENCE_EVAL_T9=1`：评测文件里的拼音按电话键盘换成数字串，以九宫格解码（同手机上的
+/// 全拼九宫格），与 26 键对照同一批句子。
+fn t9_mode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WIND_SENTENCE_EVAL_T9").is_ok_and(|v| v == "1"))
+}
+
+/// 拼音字母 → 九宫格数字（`nihao` → `64426`）
+fn to_t9_digits(input: &str) -> String {
+    input
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'c' => '2',
+            b'd'..=b'f' => '3',
+            b'g'..=b'i' => '4',
+            b'j'..=b'l' => '5',
+            b'm'..=b'o' => '6',
+            b'p'..=b's' => '7',
+            b't'..=b'v' => '8',
+            _ => '9',
+        })
+        .collect()
 }
 
 /// 按字的编辑距离（插入、删除、替换各算 1）。
