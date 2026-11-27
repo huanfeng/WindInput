@@ -127,6 +127,7 @@ struct IdentitySnapshot {
     has_secret: bool,
     joined: bool,
     device: String,
+    device_name: String,
     group: String,
     group_name: String,
 }
@@ -137,6 +138,7 @@ impl IdentitySnapshot {
             has_secret: s.has_secret,
             joined: s.joined,
             device: s.device.clone(),
+            device_name: s.device_name.clone(),
             group: s.group.clone(),
             group_name: s.group_name.clone(),
         }
@@ -148,6 +150,7 @@ impl IdentitySnapshot {
             has_secret: self.has_secret,
             joined: self.joined,
             device: self.device.clone(),
+            device_name: self.device_name.clone(),
             group: self.group.clone(),
             group_name: self.group_name.clone(),
             ..Default::default()

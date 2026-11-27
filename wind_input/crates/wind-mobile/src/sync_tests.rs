@@ -192,6 +192,7 @@ fn same_model_phones_get_readable_ids() {
     };
     let (a, _ca, ua) = mobile_with("ida", &remote, hint());
     assert_eq!(phase(&a)["device"], "google-pixel-8");
+    assert_eq!(phase(&a)["device_name"], "我的手机", "状态带本机显示名");
     join(&a, None);
     let v = wait("a 已加入", &a, |v| v["joined"] == true);
     assert_eq!(v["device"], "google-pixel-8");

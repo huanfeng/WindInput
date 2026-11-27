@@ -365,6 +365,8 @@ pub struct Status {
     pub joined: bool,
     /// 本机设备号。
     pub device: String,
+    /// 本机在名册里的显示名：设置里的设备名，为空时同步进程取的默认名（主机名 / 宿主给的设备名）。
+    pub device_name: String,
     /// 本机所在设备组号。
     pub group: String,
     pub group_name: String,
@@ -412,6 +414,7 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
         "has_secret": st.has_secret,
         "joined": st.joined,
         "device": st.device,
+        "device_name": st.device_name,
         "group": st.group,
         "group_name": st.group_name,
         "needs_identity": st.needs_identity,

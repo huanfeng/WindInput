@@ -229,6 +229,7 @@ fn default_id_and_name_come_from_host_hint() {
         let r = runner_hinted(d.path(), name, h);
         assert_eq!(r.state.device, id);
         assert_eq!(display_name(&r.settings, &r.cfg.device_hint), shown);
+        assert_eq!(r.status().device_name, shown);
     }
     let d = tempfile::tempdir().unwrap();
     let r = runner_hinted(d.path(), "", hint("小米", "小米"));

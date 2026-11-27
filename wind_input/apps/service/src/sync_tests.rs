@@ -1197,6 +1197,7 @@ fn identity_status() -> Status {
         has_secret: true,
         joined: true,
         device: "pc".into(),
+        device_name: "家里电脑".into(),
         group: "home".into(),
         group_name: "家".into(),
         ..Default::default()
@@ -1220,6 +1221,7 @@ fn identity_snapshot_survives_restart_while_disabled() {
         (json!(true), json!("pc"), json!("home"))
     );
     assert_eq!(v["has_secret"], true);
+    assert_eq!(v["device_name"], "家里电脑");
 
     // 接上进程后，第一份真实状态到来前不清空
     let mut stub = attach_stub(&host);

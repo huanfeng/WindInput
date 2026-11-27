@@ -610,6 +610,7 @@ impl Runner {
             has_secret: self.ready(),
             joined: self.joined(),
             device: self.state.device.clone(),
+            device_name: display_name(&self.settings, &self.cfg.device_hint),
             group: group_of(&self.state).to_string(),
             group_name: self.state.group_name.clone(),
             needs_identity: self.needs_identity(),
