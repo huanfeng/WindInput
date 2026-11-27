@@ -35,6 +35,12 @@ pub use notices::{SyncNotice, notice_text};
 const TICK: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// 设置端等导入配置文本的上限：连接、核对密钥加一次口令派生，慢网络下可能很久。
+const IMPORT_WAIT: Duration = Duration::from_secs(180);
+/// 后台等导入真正结束的上限（同步进程退出时会立刻结束等待）。
+const IMPORT_BACKGROUND_WAIT: Duration = Duration::from_secs(15 * 60);
+/// 设置端等超时：同步进程可能仍在导入，结束后会改写设置与状态。
+const IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
 /// 已启用但同步进程尚未连上时，命令最多等这么久再报「未运行」。
 const LINK_WAIT: Duration = Duration::from_secs(5);
 /// 等链路时的轮询间隔。
@@ -246,6 +252,8 @@ pub struct SyncHost {
     command_timeout: Duration,
     /// 测试注入的等链路时长；生产用 `LINK_WAIT`。
     link_wait: OnceLock<Duration>,
+    /// 测试注入的等导入时长；生产用 `IMPORT_WAIT`。
+    import_wait: OnceLock<Duration>,
     /// 经同步进程成功 `data.beginEdit`、尚未 `data.endEdit` 的 (进程代次, 路径)。
     /// 同步进程退出（含被强杀）时据此代为结束，否则 core 会一直暂停该文件的写回。
     held_edits: Mutex<BTreeSet<(u64, String)>>,
@@ -323,6 +331,7 @@ impl SyncHost {
             clock: OnceLock::new(),
             command_timeout,
             link_wait: OnceLock::new(),
+            import_wait: OnceLock::new(),
             held_edits: Mutex::new(BTreeSet::new()),
             held_suspends: Mutex::new(BTreeSet::new()),
         });
@@ -813,28 +822,58 @@ impl SyncHost {
         }
     }
 
-    /// 配置链接命令：未启用时临时拉起同步进程，结束后按设置收回。导入成功后采用同步进程
-    /// 写好的设置（文件已由它写入，这里再存一次无妨），同步进程随之按启用继续运行。
+    /// 配置文本命令：未启用时临时拉起同步进程，结束后按设置收回。
     fn command(&self, op: Op, args: Value) -> Result<Value, String> {
-        if !matches!(op, Op::ImportLink | Op::ExportLink | Op::InspectLink) {
-            return self.forward(op, args);
-        }
-        self.set_hold(true);
-        let r = self.forward(op, args);
-        if op == Op::ImportLink
-            && let Ok(v) = &r
-        {
-            match serde_json::from_value::<SyncSettings>(v["settings"].clone()) {
-                Ok(s) => {
-                    if let Err(e) = self.set_settings(s) {
-                        warn!("采用导入的同步设置失败: {e}");
-                    }
-                }
-                Err(e) => warn!("导入回执里的同步设置无法解析: {e}"),
+        match op {
+            Op::ImportLink => self.import_link(args),
+            Op::ExportLink | Op::InspectLink => {
+                self.set_hold(true);
+                let r = self.forward(op, args, self.command_timeout);
+                self.set_hold(false);
+                r
             }
+            _ => self.forward(op, args, self.command_timeout),
         }
-        self.set_hold(false);
-        r
+    }
+
+    /// 导入在后台线程里等到同步进程真正结束，再以磁盘上的设置文件为准（成败都重读：超时后同步进程
+    /// 仍可能写好设置），之后才收回临时拉起。设置端最多等 [`IMPORT_WAIT`]，超时回「结果未知」。
+    fn import_link(&self, args: Value) -> Result<Value, String> {
+        let me = self.me.upgrade().ok_or("core 正在退出")?;
+        self.set_hold(true);
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("sync-import".into())
+            .spawn(move || {
+                let r = me.forward(Op::ImportLink, args, IMPORT_BACKGROUND_WAIT);
+                let r = match (r, me.adopt_settings_file()) {
+                    (r, Ok(())) => r,
+                    (Ok(_), Err(e)) => Err(format!("配置已导入，但更新同步设置失败：{e}")),
+                    (Err(e), Err(a)) => {
+                        warn!("导入失败后重读同步设置也失败: {a}");
+                        Err(e)
+                    }
+                };
+                me.set_hold(false);
+                let _ = tx.send(r);
+            });
+        if let Err(e) = spawned {
+            self.set_hold(false);
+            return Err(format!("无法启动导入线程: {e}"));
+        }
+        let wait = self.import_wait.get().copied().unwrap_or(IMPORT_WAIT);
+        rx.recv_timeout(wait)
+            .unwrap_or_else(|_| Err(IMPORT_UNKNOWN.into()))
+    }
+
+    /// 设置文件与内存副本不同就采用文件（存盘、下发、按启用拉起或停止）。
+    fn adopt_settings_file(&self) -> Result<(), String> {
+        let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
+        let s = wind_sync_ipc::load_settings_file(&paths.settings_file)?;
+        if s == lock(&self.inner).settings {
+            return Ok(());
+        }
+        self.set_settings(s)
     }
 
     fn set_hold(&self, on: bool) {
@@ -848,7 +887,7 @@ impl SyncHost {
     }
 
     /// 转发命令并同步等回执。不记 `args`（可能含同步密钥）。
-    fn forward(&self, op: Op, args: Value) -> Result<Value, String> {
+    fn forward(&self, op: Op, args: Value, timeout: Duration) -> Result<Value, String> {
         if !self.wait_for_link() {
             return Err("同步进程未运行".into());
         }
@@ -867,7 +906,7 @@ impl SyncHost {
             lock(&self.pending).remove(&id);
             return Err("同步进程未运行".into());
         }
-        match rx.recv_timeout(self.command_timeout) {
+        match rx.recv_timeout(timeout) {
             Ok(r) => r,
             Err(_) => {
                 lock(&self.pending).remove(&id);

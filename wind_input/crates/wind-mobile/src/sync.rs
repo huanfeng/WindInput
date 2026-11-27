@@ -28,6 +28,10 @@ use crate::MobileCore;
 
 /// 命令等回执的上限：加入同步库含网络往返。
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// 导入配置文本等回执的上限：连接、核对密钥加一次口令派生，慢网络下可能很久。
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
+/// 导入超时：Runner 可能仍在导入，稍后会把结果写进设置与状态。
+pub const IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -39,11 +43,31 @@ fn now_unix() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Runner 与门面之间共享的状态：最新状态帧、等回执的命令。
+/// Runner 与门面之间共享的状态：最新状态帧、等回执的命令、同步设置的副本。
 #[derive(Default)]
 struct Shared {
     status: Mutex<Status>,
     pending: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
+    settings_file: PathBuf,
+    settings: Mutex<SyncSettings>,
+    /// 进行中的导入命令号：回执到达时（哪怕门面已等超时）重读设置文件。
+    imports: Mutex<std::collections::HashSet<u64>>,
+}
+
+impl Shared {
+    /// 导入命令结束：设置文件可能已由 Runner 改写，不论成败都以磁盘为准。
+    fn after_import(&self, r: Result<Value, String>) -> Result<Value, String> {
+        match wind_sync_ipc::load_settings_file(&self.settings_file) {
+            Ok(s) => {
+                *lock(&self.settings) = s;
+                r
+            }
+            Err(e) => {
+                tracing::warn!("导入后重读同步设置失败: {e}");
+                r.and(Err(format!("配置已导入，但读取同步设置失败：{e}")))
+            }
+        }
+    }
 }
 
 /// 进程内的 [`CoreLink`]：Runner 的状态 / 回执直接落到 [`Shared`]，重载请求直接调核心。
@@ -149,11 +173,15 @@ impl CoreLink for InProcLink {
         match msg {
             FromSync::Status(s) => *lock(&self.shared.status) = s,
             FromSync::CommandReply { id, result, error } => {
+                let mut r = match error {
+                    Some(e) => Err(e),
+                    None => Ok(result.unwrap_or_default()),
+                };
+                if lock(&self.shared.imports).remove(&id) {
+                    r = self.shared.after_import(r);
+                }
                 if let Some(tx) = lock(&self.shared.pending).remove(&id) {
-                    let _ = tx.send(match error {
-                        Some(e) => Err(e),
-                        None => Ok(result.unwrap_or_default()),
-                    });
+                    let _ = tx.send(r);
                 }
             }
             FromSync::Request { .. } => {}
@@ -163,9 +191,9 @@ impl CoreLink for InProcLink {
 
 /// 进程内数据同步。构造即起 Runner 线程（空闲时只阻塞等输入），[`Self::shutdown`] 或丢弃时收尾。
 pub struct MobileSync {
-    settings_file: PathBuf,
-    settings: Mutex<SyncSettings>,
     shared: Arc<Shared>,
+    /// 导入等回执的上限（毫秒）；测试可调短。
+    import_timeout_ms: AtomicU64,
     tx: Sender<Input>,
     handle: Mutex<Option<JoinHandle<()>>>,
     next_id: AtomicU64,
@@ -203,7 +231,13 @@ impl MobileSync {
             tracing::warn!("{e}，按默认值处理");
             SyncSettings::default()
         });
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            status: Mutex::default(),
+            pending: Mutex::default(),
+            settings_file: settings_file.clone(),
+            settings: Mutex::new(settings.clone()),
+            imports: Mutex::default(),
+        });
         let link = Arc::new(InProcLink {
             core,
             shared: shared.clone(),
@@ -212,9 +246,9 @@ impl MobileSync {
         let cfg = Config {
             userdata_dir: user_dir.to_path_buf(),
             secrets: secrets::default_store(&sync_dir),
-            settings_file: settings_file.clone(),
+            settings_file,
             state_dir: sync_dir,
-            settings: settings.clone(),
+            settings,
             link,
             factory,
             timing: Timing::default(),
@@ -232,9 +266,8 @@ impl MobileSync {
             .map_err(|e| tracing::error!("同步线程启动失败: {e}"))
             .ok();
         Arc::new(MobileSync {
-            settings_file,
-            settings: Mutex::new(settings),
             shared,
+            import_timeout_ms: AtomicU64::new(IMPORT_TIMEOUT.as_millis() as u64),
             tx,
             handle: Mutex::new(handle),
             next_id: AtomicU64::new(1),
@@ -245,7 +278,7 @@ impl MobileSync {
     /// `{settings, installed, has_secret}`（同桌面 `sync.getSettings`）。绝不含机密。
     pub fn get_settings(&self) -> String {
         json!({
-            "settings": &*lock(&self.settings),
+            "settings": &*lock(&self.shared.settings),
             "installed": true,
             "has_secret": lock(&self.shared.status).has_secret,
         })
@@ -260,8 +293,8 @@ impl MobileSync {
         let s: SyncSettings =
             serde_json::from_value(raw.clone()).map_err(|e| format!("同步设置格式不对: {e}"))?;
         s.validate()?;
-        wind_sync_ipc::save_settings_file(&self.settings_file, &s)?;
-        *lock(&self.settings) = s.clone();
+        wind_sync_ipc::save_settings_file(&self.shared.settings_file, &s)?;
+        *lock(&self.shared.settings) = s.clone();
         self.tx
             .send(Input::Core(ToSync::Settings(s)))
             .map_err(|_| CLOSED.to_string())?;
@@ -270,7 +303,7 @@ impl MobileSync {
 
     /// 同桌面 `sync.status`（[`wind_sync_ipc::status_view`]）。
     pub fn status(&self) -> String {
-        let enabled = lock(&self.settings).enabled;
+        let enabled = lock(&self.shared.settings).enabled;
         let st = lock(&self.shared.status).clone();
         let running = lock(&self.handle).is_some();
         let phase = if !enabled {
@@ -293,7 +326,8 @@ impl MobileSync {
     /// 同桌面 `sync.command`：`op` 为 `sync_now` / `test_connection` / `create_key` / `import_key` /
     /// `export_key` / `reset_remote` / `set_secret` / `confirm_mass_delete` / `list_devices` /
     /// `remove_device` / `export_link` / `import_link` / `inspect_link` 与设备组、身份类命令，`args_json` 为参数对象
-    /// （空串当无参数）。阻塞到有回执（最多 60 秒），宿主应在后台线程调用。回执 JSON 可能含同步密钥
+    /// （空串当无参数）。阻塞到有回执（最多 60 秒，`import_link` 180 秒，超时回 [`IMPORT_UNKNOWN`]
+    /// 而非失败），宿主应在后台线程调用。回执 JSON 可能含同步密钥
     /// （`create_key` / `export_key` / `reset_remote` / `export_link`），不要记日志。
     pub fn command(&self, op: &str, args_json: &str) -> Result<String, String> {
         let op = Op::parse(op).ok_or_else(|| format!("未知的同步命令: {op}"))?;
@@ -302,15 +336,7 @@ impl MobileSync {
         } else {
             serde_json::from_str(args_json).map_err(|e| format!("命令参数不是 JSON: {e}"))?
         };
-        let r = self.send_command(op, args)?;
-        // 导入配置链接：设置文件已由 Runner 写好，这里跟上内存里的副本
-        if op == Op::ImportLink {
-            match serde_json::from_value::<SyncSettings>(r["settings"].clone()) {
-                Ok(s) => *lock(&self.settings) = s,
-                Err(e) => tracing::warn!("导入回执里的同步设置无法解析: {e}"),
-            }
-        }
-        Ok(r.to_string())
+        Ok(self.send_command(op, args)?.to_string())
     }
 
     fn send_command(&self, op: Op, args: Value) -> Result<Value, String> {
@@ -318,19 +344,35 @@ impl MobileSync {
         let (tx, rx) = mpsc::channel();
         // 先登记再发送：回执可能比 send 返回得还早。
         lock(&self.shared.pending).insert(id, tx);
+        // 导入：回执到达时由链路重读设置文件（超时后迟到的回执也一样）
+        let import = op == Op::ImportLink;
+        if import {
+            lock(&self.shared.imports).insert(id);
+        }
         if self
             .tx
             .send(Input::Core(ToSync::Command { id, op, args }))
             .is_err()
         {
             lock(&self.shared.pending).remove(&id);
+            lock(&self.shared.imports).remove(&id);
             return Err(CLOSED.into());
         }
-        match rx.recv_timeout(COMMAND_TIMEOUT) {
+        let timeout = if import {
+            Duration::from_millis(self.import_timeout_ms.load(Ordering::Relaxed))
+        } else {
+            COMMAND_TIMEOUT
+        };
+        match rx.recv_timeout(timeout) {
             Ok(r) => r,
             Err(_) => {
                 lock(&self.shared.pending).remove(&id);
-                Err("等待同步回应超时".into())
+                Err(if import {
+                    IMPORT_UNKNOWN
+                } else {
+                    "等待同步回应超时"
+                }
+                .into())
             }
         }
     }
@@ -341,7 +383,7 @@ impl MobileSync {
     /// 学习数据最多每 30 分钟交换一次。
     pub fn sync_if_due(&self, min_interval_secs: u64) -> bool {
         {
-            let s = lock(&self.settings);
+            let s = lock(&self.shared.settings);
             if !(s.enabled && s.backend.is_some()) {
                 return false;
             }

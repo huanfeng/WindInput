@@ -1250,40 +1250,78 @@ fn corrupt_identity_snapshot_falls_back_to_default() {
     assert!(!lock(&host.inner).status.joined);
 }
 
-/// 配置链接命令在未启用时临时拉起同步进程：失败按设置收回；导入成功则采用回执里的设置，继续运行。
+/// 等 host 拉起同步进程并接上桩，读掉 Hello，返回桩与收到的命令号。
+fn expect_link_command(host: &Arc<SyncHost>, op: Op) -> (Stub, u64) {
+    wait_for(|| lock(&host.inner).sup.wanted());
+    let stub = attach_stub(host);
+    assert!(matches!(stub.next(), ToSync::Hello { settings, .. } if !settings.enabled));
+    let ToSync::Command { id, op: got, .. } = stub.next() else {
+        panic!("应收到命令");
+    };
+    assert_eq!(got, op);
+    (stub, id)
+}
+
+fn settings_path(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("state/sync/settings.toml")
+}
+
+/// 配置文本命令在未启用时临时拉起同步进程：失败按设置收回；导入成功后采用同步进程写好的设置文件，继续运行。
 #[test]
 fn link_commands_hold_the_process_while_disabled() {
     let dir = tempfile::tempdir().unwrap();
     let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
     assert!(!lock(&host.inner).sup.wanted());
 
-    let run = |op: &'static str, reply: Result<Value, String>| {
-        let h = host.clone();
-        let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": op })));
-        wait_for(|| lock(&host.inner).sup.wanted());
-        let mut stub = attach_stub(&host);
-        assert!(matches!(stub.next(), ToSync::Hello { settings, .. } if !settings.enabled));
-        let ToSync::Command { id, op: got, .. } = stub.next() else {
-            panic!("应收到命令");
-        };
-        assert_eq!(Some(got), Op::parse(op));
-        stub.send(FromSync::command_reply(id, reply));
-        (call.join().unwrap(), stub)
-    };
-
-    let (r, stub) = run("export_link", Err("尚未配置存储后端".into()));
-    assert!(r.is_err());
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": "export_link" })));
+    let (mut stub, id) = expect_link_command(&host, Op::ExportLink);
+    stub.send(FromSync::command_reply(id, Err("尚未配置存储后端".into())));
+    assert!(call.join().unwrap().is_err());
     assert!(matches!(stub.next(), ToSync::Shutdown));
     assert!(!lock(&host.inner).sup.wanted(), "失败后按设置收回");
 
-    let reply = json!({ "ok": true, "settings": webdav(true) });
-    let (r, stub) = run("import_link", Ok(reply));
-    assert!(r.is_ok());
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": "import_link" })));
+    let (mut stub, id) = expect_link_command(&host, Op::ImportLink);
+    // 同步进程先写好设置文件再回执
+    save_settings(&settings_path(&dir), &webdav(true)).unwrap();
+    stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    assert!(call.join().unwrap().is_ok());
     assert!(matches!(stub.next(), ToSync::Settings(s) if s == webdav(true)));
     assert!(lock(&host.inner).sup.wanted(), "导入后已启用，继续运行");
     assert_eq!(lock(&host.inner).settings, webdav(true));
-    assert_eq!(
-        load_settings(&dir.path().join("state/sync/settings.toml")),
-        webdav(true)
-    );
+}
+
+/// 导入等不到回执：回「结果未知」；同步进程迟些写好设置并回执后，core 仍采用设置文件。
+#[test]
+fn slow_import_reports_unknown_then_adopts_settings_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let _ = host.import_wait.set(Duration::from_millis(100));
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": "import_link" })));
+    let (mut stub, id) = expect_link_command(&host, Op::ImportLink);
+    let e = call.join().unwrap().unwrap_err();
+    assert_eq!(e.to_string(), IMPORT_UNKNOWN);
+    assert!(lock(&host.inner).sup.wanted(), "导入没结束，不收回");
+    save_settings(&settings_path(&dir), &webdav(true)).unwrap();
+    stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    wait_for(|| lock(&host.inner).settings == webdav(true));
+    assert!(lock(&host.inner).sup.wanted());
+}
+
+/// 导入成功但设置文件读不出：向设置端报错，不当作成功。
+#[test]
+fn import_reports_error_when_settings_cannot_be_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": "import_link" })));
+    let (mut stub, id) = expect_link_command(&host, Op::ImportLink);
+    std::fs::create_dir_all(settings_path(&dir).parent().unwrap()).unwrap();
+    std::fs::write(settings_path(&dir), "enabled = [").unwrap();
+    stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    let e = call.join().unwrap().unwrap_err().to_string();
+    assert!(e.starts_with("配置已导入，但更新同步设置失败"), "{e}");
 }

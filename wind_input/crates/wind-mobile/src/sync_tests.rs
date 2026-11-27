@@ -252,6 +252,66 @@ fn import_link_sets_up_a_fresh_phone() {
     }
 }
 
+/// 在 `open` 之前阻塞建后端的工厂：模拟慢网络。
+struct Gate(MemBackend, Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl BackendFactory for Gate {
+    fn build(&self, _: &SyncSettings, _: &str) -> Result<Box<dyn wind_sync::Backend>, String> {
+        let (m, cv) = &*self.1;
+        let mut open = m.lock().unwrap();
+        while !*open {
+            open = cv.wait(open).unwrap();
+        }
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+/// 导入等不到回执：回「结果未知」而非失败；Runner 迟些完成后门面的设置副本仍跟上磁盘。
+#[test]
+fn slow_import_reports_unknown_then_settings_catch_up() {
+    let remote = MemBackend::new();
+    let (a, _ca, ua) = mobile("slowa", &remote);
+    join(&a, None);
+    wait("a 已加入", &a, |v| v["joined"] == true);
+    let rep: Value = serde_json::from_str(&a.command("export_link", "").unwrap()).unwrap();
+
+    let (core, ub) = core("slowb");
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let b = MobileSync::with_parts(
+        &ub,
+        &local_dir(&ub),
+        core,
+        DeviceHint::default(),
+        Box::new(Gate(remote.clone(), gate.clone())),
+    );
+    b.import_timeout_ms.store(100, Ordering::Relaxed);
+    let e = b
+        .command("import_link", &json!({ "link": rep["link"] }).to_string())
+        .unwrap_err();
+    assert_eq!(e, IMPORT_UNKNOWN);
+    let got: Value = serde_json::from_str(&b.get_settings()).unwrap();
+    assert_eq!(got["settings"]["enabled"], false);
+    {
+        let (m, cv) = &*gate;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let t = Instant::now();
+    loop {
+        let got: Value = serde_json::from_str(&b.get_settings()).unwrap();
+        if got["settings"]["enabled"] == true {
+            break;
+        }
+        assert!(t.elapsed() < WAIT, "设置副本没有跟上: {got}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait("待确认身份", &b, |v| v["needs_identity"] == true);
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
+}
+
 #[test]
 fn mobile_config_is_not_applied_on_desktop() {
     let remote = MemBackend::new();
