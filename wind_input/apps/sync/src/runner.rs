@@ -23,7 +23,7 @@ use wind_sync::devices::{
 use wind_sync::identity::{self, Overwrite};
 use wind_sync::ids;
 use wind_sync::scope::{DeviceClass, Kind, Namespace, in_scope, kind, to_remote};
-use wind_sync::state::backoff_secs;
+use wind_sync::state::{IdSource, backoff_secs};
 use wind_sync::{
     Backend, LocalStore, SyncCtx, SyncError, SyncReport, SyncState, manifest, remote, sync_once,
 };
@@ -303,26 +303,54 @@ fn display_name(settings: &SyncSettings, hint: &DeviceHint) -> String {
         .map_or_else(crate::hostname::host_name, str::to_string)
 }
 
-/// 新设备的默认号：型号优先（设备号明文出现在远端路径里，设备名常带真名），派生不出再试显示名，
-/// 都不行才随机。桌面没有型号，即由显示名（主机名）派生。
-fn default_device_id(cfg: &Config) -> String {
-    let name = display_name(&cfg.settings, &cfg.device_hint);
-    ids::default_device_id_from(&[&cfg.device_hint.model, &name], cfg.portable)
+/// 常见的出厂主机名：同名机器很多，由它派生的号同号不代表是本机。
+const GENERIC_HOSTS: &[&str] = &[
+    "localhost",
+    "ubuntu",
+    "debian",
+    "fedora",
+    "archlinux",
+    "raspberrypi",
+    "macbook",
+    "macbook-pro",
+    "macbook-air",
+    "imac",
+    "mac-mini",
+    "mac-studio",
+    "android",
+];
+
+/// 新设备的默认号与其来源：型号优先（设备号明文出现在远端路径里，设备名常带真名），派生不出再依次试
+/// 同步设置里的名字、系统设备名、主机名，都不行才随机。桌面没有型号，即由设置名或主机名派生。
+fn default_device_id(cfg: &Config) -> (String, IdSource) {
+    let host = crate::hostname::real_host_name();
+    let candidates = [
+        (Some(cfg.device_hint.model.trim()), IdSource::Model),
+        (Some(cfg.settings.device_name.trim()), IdSource::Name),
+        (Some(cfg.device_hint.name.trim()), IdSource::DeviceName),
+        (host.as_deref(), IdSource::Host),
+    ];
+    for (name, source) in candidates {
+        if let Some(n) = name.filter(|n| ids::id_from_name(n).is_some()) {
+            let id = ids::default_device_id(n, cfg.portable);
+            let generic = source == IdSource::Host
+                && GENERIC_HOSTS.contains(&ids::id_from_name(n).unwrap_or_default().as_str());
+            return (id, if generic { IdSource::Random } else { source });
+        }
+    }
+    (ids::default_device_id("", cfg.portable), IdSource::Random)
 }
 
-/// 名册里已有与本机同号的设备时界面的建议默认项。本机号由用户起的名字或主机名派生时，同号多半是本机
-/// 重装，建议恢复；由型号派生（同型号设备必然同号）或随机得来时，同号是另一台设备，建议作为新设备，
-/// 恢复为它只能由用户主动选——否则会顶替对方的身份。
-fn same_id_default(cfg: &Config, settings: &SyncSettings, device: &str) -> &'static str {
-    let name = [&settings.device_name, &cfg.device_hint.name]
-        .into_iter()
-        .map(|s| s.trim())
-        .find(|s| !s.is_empty())
-        .map_or_else(crate::hostname::host_name, str::to_string);
-    let from_name = cfg.device_hint.model.is_empty()
-        && ids::id_from_name(&name).is_some()
-        && device == ids::default_device_id(&name, cfg.portable);
-    if from_name { "restore" } else { "new_device" }
+/// 名册里已有与本机同号的设备时界面的建议默认项，由号的来源决定：同步设置里起的名字或（非出厂）主机名
+/// 派生的，同号多半是本机重装，建议恢复；型号、系统设备名（常是出厂型号名）、随机码、出厂主机名或来源
+/// 未知的，同号是另一台设备，建议作为新设备，恢复为它只能由用户主动选——否则会顶替对方的身份。
+fn same_id_default(source: IdSource) -> &'static str {
+    match source {
+        IdSource::Name | IdSource::Host => "restore",
+        IdSource::Model | IdSource::DeviceName | IdSource::Random | IdSource::Unknown => {
+            "new_device"
+        }
+    }
 }
 
 /// 本机所在组号；状态里为空按单机组（= 设备号）。
@@ -458,8 +486,8 @@ impl Runner {
                 log!("{e}");
             }
         }
-        let default_id = default_device_id(&cfg);
-        let state = statefile::load(&cfg.state_dir, &default_id);
+        let (default_id, source) = default_device_id(&cfg);
+        let state = statefile::load(&cfg.state_dir, &default_id, source);
         let learn_last_ok = learn_library(&cfg.settings, &secrets)
             .map_or(0, |lib| learn_round::load_last_ok(&cfg.state_dir, &lib));
         let settings = cfg.settings.clone();
@@ -628,7 +656,7 @@ impl Runner {
             joined: self.joined(),
             device: self.state.device.clone(),
             device_name: display_name(&self.settings, &self.cfg.device_hint),
-            same_id_default: same_id_default(&self.cfg, &self.settings, &self.state.device).into(),
+            same_id_default: same_id_default(self.state.id_source).into(),
             group: group_of(&self.state).to_string(),
             group_name: self.state.group_name.clone(),
             needs_identity: self.needs_identity(),
@@ -986,7 +1014,7 @@ impl Runner {
                         {
                             retire_old_ids(&*backend, &dek, &mut state);
                         }
-                        // 本机 info 被其他设备「移除」后清单可能重新出现，info 却要等跨日才写回，
+                        // 本机 info 被其他设备「移除」后清单可能重新出现，info 却要等跨小时才写回，
                         // 期间别人看到的是「无法解密」：每轮 stat 一次，缺了就补写。
                         let missing = || {
                             matches!(

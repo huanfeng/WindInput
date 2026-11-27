@@ -218,37 +218,49 @@ fn default_id_and_name_come_from_host_hint() {
         name: name.into(),
         model: model.into(),
     };
+    use IdSource::*;
     let cases = [
         (
             "",
             hint("Pixel 8 Pro", "Google Pixel 8 Pro"),
             "google-pixel-8",
             "Pixel 8 Pro",
+            Model,
         ),
-        ("", hint("我的手机", "Xiaomi 14"), "xiaomi-14", "我的手机"),
-        ("", hint("", "Xiaomi 14"), "xiaomi-14", "Xiaomi 14"),
+        (
+            "",
+            hint("我的手机", "Xiaomi 14"),
+            "xiaomi-14",
+            "我的手机",
+            Model,
+        ),
+        ("", hint("", "Xiaomi 14"), "xiaomi-14", "Xiaomi 14", Model),
         (
             "work",
             hint("Tom's phone", "Xiaomi 14"),
             "xiaomi-14",
             "work",
+            Model,
         ),
         (
             "",
             hint("Tom's phone", "小米"),
             "tom-s-phone",
             "Tom's phone",
+            DeviceName,
         ),
-        ("work", DeviceHint::default(), "work", "work"),
+        ("work", hint("Tom's phone", "小米"), "work", "work", Name),
+        ("work", DeviceHint::default(), "work", "work", Name),
     ];
-    for (name, h, id, shown) in cases {
+    for (name, h, id, shown, source) in cases {
         let d = tempfile::tempdir().unwrap();
         let r = runner_hinted(d.path(), name, h);
         assert_eq!(r.state.device, id);
         assert_eq!(display_name(&r.settings, &r.cfg.device_hint), shown);
         assert_eq!(r.status().device_name, shown);
-        // 有型号（手机）时同号多半是同型号的另一台，不建议恢复
-        let want = if r.cfg.device_hint.model.is_empty() {
+        assert_eq!(r.state.id_source, source, "{id}");
+        // 只有同步设置里起的名字（或非出厂主机名）派生的号，同号才建议恢复
+        let want = if source == Name {
             "restore"
         } else {
             "new_device"
@@ -2330,4 +2342,134 @@ fn list_devices_self_last_seen_and_is_self() {
     .unwrap();
     let list = b.command(Op::ListDevices, &Value::Null).unwrap();
     assert_eq!(list["devices"][0]["is_self"], false, "未确认时同号是别人");
+}
+
+/// 建议默认项只看号的来源；来源在换库重建状态时沿用。
+#[test]
+fn same_id_default_follows_recorded_source() {
+    for (src, want) in [
+        (IdSource::Name, "restore"),
+        (IdSource::Host, "restore"),
+        (IdSource::Model, "new_device"),
+        (IdSource::DeviceName, "new_device"),
+        (IdSource::Random, "new_device"),
+        (IdSource::Unknown, "new_device"),
+    ] {
+        assert_eq!(same_id_default(src), want, "{src:?}");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let key = remote::init_remote(&mem).unwrap().to_key_string();
+    let (mut r, _rx) = fresh_runner(
+        d.path(),
+        "",
+        DeviceHint {
+            name: "我的手机".into(),
+            model: "Pixel 8".into(),
+        },
+        Box::new(MemFactory(mem)),
+    );
+    r.on_settings(SyncSettings {
+        device_name: "改了名".into(),
+        backend: Some(test_target(TEST_URL)),
+        ..r.settings.clone()
+    });
+    r.command(Op::SetSecret, &json!({"password": "pw"}))
+        .unwrap();
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert_eq!(r.state.id_source, IdSource::Model, "改名、换库都不改来源");
+    assert_eq!(r.status().same_id_default, "new_device");
+}
+
+/// inspect 也跑设置校验：过不了时回 invalid_settings，地址里的账号密码遮掉；更新的加密格式标为加密。
+#[test]
+fn inspect_link_validates_and_masks() {
+    let d = tempfile::tempdir().unwrap();
+    let r = fresh(d.path(), &MemBackend::new());
+    let key = Dek::generate().to_key_string();
+    let link_for = |url: &str| {
+        wind_sync::link::encode(
+            &wind_sync::link::LinkPayload {
+                v: wind_sync::link::VERSION,
+                backend: test_target(url),
+                skip_cert_verify: false,
+                secret: Some("pw".into()),
+                key: key.clone(),
+            },
+            None,
+        )
+    };
+    let v = r
+        .cmd_inspect_link(&json!({"link": link_for("http://dav.example.com/x")}))
+        .unwrap();
+    assert_eq!(v["error_code"], "invalid_settings");
+    assert!(v["error"].as_str().unwrap().contains("明文 http"), "{v}");
+    assert_eq!(v["backend"]["url"], "http://dav.example.com/x");
+    let v = r
+        .cmd_inspect_link(&json!({"link": link_for("https://me:secret@dav.example.com/x")}))
+        .unwrap();
+    assert_eq!(v["error_code"], "invalid_settings");
+    assert_eq!(v["backend"]["url"], "https://***@dav.example.com/x");
+    assert!(!v.to_string().contains("secret"), "{v}");
+
+    let newer = format!("{}e2.AAAA", wind_sync::link::PREFIX);
+    let v = r.cmd_inspect_link(&json!({"link": newer})).unwrap();
+    assert_eq!(
+        (v["encrypted"].as_bool(), v["error_code"].as_str()),
+        (Some(true), Some("too_new"))
+    );
+}
+
+/// 名册条目带 removable：与本机同号的条目（含未确认身份时别人的同号条目）不可移除，与 remove_device 一致。
+#[test]
+fn list_devices_marks_removable() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut a, rx) = runner_with(
+        &d.path().join("a"),
+        Box::new(MemFactory(mem.clone())),
+        None,
+        "pc",
+    );
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    round(&mut a, &rx);
+    let key = a.dek().unwrap().to_key_string();
+    let (mut c, rx) = runner_with(
+        &d.path().join("c"),
+        Box::new(MemFactory(mem.clone())),
+        None,
+        "other",
+    );
+    c.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    c.command(Op::ConfirmIdentity, &Value::Null).unwrap();
+    round(&mut c, &rx);
+
+    let (mut b, _rx) = runner_with(
+        &d.path().join("b"),
+        Box::new(MemFactory(mem.clone())),
+        None,
+        "pc",
+    );
+    b.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    let list = b.command(Op::ListDevices, &Value::Null).unwrap();
+    let flags: Vec<(String, bool, bool)> = list["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["id"].as_str().unwrap().to_string(),
+                d["is_self"].as_bool().unwrap(),
+                d["removable"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [("other".into(), false, true), ("pc".into(), false, false)]
+    );
+    assert!(
+        b.command(Op::RemoveDevice, &json!({"dev": "pc", "confirm": true}))
+            .is_err()
+    );
 }

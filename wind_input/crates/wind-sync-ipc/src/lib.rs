@@ -292,13 +292,14 @@ pub enum Op {
     /// 导出配置文本：`{passphrase?}`（非空时至少 8 个字符），回 `{link, encrypted}`。须已配置存储、
     /// 存有密码且同步密钥已在当前存储核对通过。
     ExportLink,
-    /// 导入配置链接：`{link, passphrase?}`，回 `{ok, settings}`。连上存储并核对密钥后才改本机
-    /// （设置文件由同步进程写好，宿主据 `settings` 更新自己的副本）；之后待确认身份，同粘贴密钥。
+    /// 导入配置文本：`{link, passphrase?}`，回 `{ok, settings}`。连上存储并核对密钥后才改本机
+    /// （设置文件由同步进程写好，宿主不论成败都重读设置文件）；之后待确认身份，同粘贴密钥。
     ImportLink,
     /// 只解析配置文本、不连接：`{link, passphrase?}`，回 `{encrypted, backend, skip_cert_verify}`
     /// （`backend` 与 [`SyncSettings::backend`] 同构，不含密码与密钥），导入前给用户确认。
     /// 解析失败也是正常回执：`{error_code, error, encrypted?}`，码为 `broken` / `need_passphrase` /
-    /// `bad_passphrase` / `too_new`。
+    /// `bad_passphrase` / `too_new`；能解析但过不了设置校验时为 `invalid_settings`（同时带 backend，
+    /// 地址里内嵌的账号密码遮成 `***@`）。
     InspectLink,
 }
 

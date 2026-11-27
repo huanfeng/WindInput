@@ -180,9 +180,16 @@ fn payload_of(link: &str) -> Result<String, LinkError> {
     Ok(body.replace('=', ""))
 }
 
-/// 是否加了口令（只看格式，不解密）。
+/// `e<数字>`：加口令格式的版本标签（`e1` 是当前版本，更大的是更新的版本）。
+fn is_enc_tag(tag: &str) -> bool {
+    tag.len() > 1 && tag.starts_with('e') && tag[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 是否加了口令（只看格式，不解密；版本过新的加密格式也算）。
 pub fn is_encrypted(link: &str) -> Result<bool, LinkError> {
-    Ok(payload_of(link)?.starts_with(ENC_TAG))
+    Ok(payload_of(link)?
+        .split_once('.')
+        .is_some_and(|(tag, _)| is_enc_tag(tag)))
 }
 
 /// 解析链接。加口令的链接缺口令报 [`LinkError::NeedPassphrase`]；明文链接忽略口令。
@@ -195,13 +202,7 @@ pub fn decode(link: &str, passphrase: Option<&str>) -> Result<LinkPayload, LinkE
             decrypt(pass, data)?
         }
         // 更新的加密格式（e2. …）
-        Some((tag, _))
-            if tag.len() > 1
-                && tag.starts_with('e')
-                && tag[1..].bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            return Err(LinkError::TooNew);
-        }
+        Some((tag, _)) if is_enc_tag(tag) => return Err(LinkError::TooNew),
         Some(_) => return Err(LinkError::Broken),
     };
     parse_json(&json)

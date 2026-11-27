@@ -171,6 +171,10 @@ fn encrypted_flag_without_decrypting() {
     assert!(!is_encrypted(&encode(&sample(), None)).unwrap());
     assert!(is_encrypted(&encode(&sample(), Some("12345678"))).unwrap());
     assert_eq!(is_encrypted("nope"), Err(LinkError::Broken));
+    assert!(
+        is_encrypted(&format!("{PREFIX}e2.AAAA")).unwrap(),
+        "更新的加密格式也算加密"
+    );
 }
 
 #[test]

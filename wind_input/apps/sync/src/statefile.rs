@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use wind_sync::SyncState;
+use wind_sync::state::IdSource;
 
 use crate::log::log;
 
@@ -12,8 +13,8 @@ pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE_NAME)
 }
 
-/// 缺失 → 以默认号新建（组号同号）；损坏 → 改名留档后新建。
-pub fn load(state_dir: &Path, default_id: &str) -> SyncState {
+/// 缺失 → 以默认号新建（组号同号，记下号的来源）；损坏 → 改名留档后新建。
+pub fn load(state_dir: &Path, default_id: &str, source: IdSource) -> SyncState {
     let p = path(state_dir);
     match std::fs::read(&p) {
         Ok(b) => match serde_json::from_slice::<SyncState>(&b) {
@@ -28,6 +29,7 @@ pub fn load(state_dir: &Path, default_id: &str) -> SyncState {
     }
     let mut s = SyncState::new(default_id);
     s.group = default_id.to_string();
+    s.id_source = source;
     s
 }
 
@@ -56,12 +58,12 @@ mod tests {
     #[test]
     fn roundtrip_and_corrupt_recovery() {
         let d = tempfile::tempdir().unwrap();
-        let mut s = load(d.path(), "pc");
+        let mut s = load(d.path(), "pc", IdSource::Host);
         s.device = "kept".into();
         save(d.path(), &s).unwrap();
-        assert_eq!(load(d.path(), "pc"), s, "设备号持久");
+        assert_eq!(load(d.path(), "pc", IdSource::Host), s, "设备号持久");
         std::fs::write(path(d.path()), "{oops").unwrap();
-        let fresh = load(d.path(), "pc");
+        let fresh = load(d.path(), "pc", IdSource::Host);
         assert_eq!(fresh.device, "pc");
         assert!(d.path().join("state.json.bad").exists());
     }
@@ -69,7 +71,7 @@ mod tests {
     #[test]
     fn missing_state_uses_default_id_as_device_and_group() {
         let d = tempfile::tempdir().unwrap();
-        let s = load(d.path(), "desk-1");
+        let s = load(d.path(), "desk-1", IdSource::Host);
         assert_eq!((s.device.as_str(), s.group.as_str()), ("desk-1", "desk-1"));
         assert!(!s.identity_confirmed);
     }

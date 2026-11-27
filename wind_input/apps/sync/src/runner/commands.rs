@@ -147,7 +147,9 @@ impl Runner {
     pub(super) fn finish_adopt(&mut self, changed: bool, init: bool) {
         if changed {
             let device = self.state.device.clone();
+            let source = self.state.id_source;
             self.state = SyncState::new(device.clone());
+            self.state.id_source = source;
             self.state.group = device;
             self.state.identity_confirmed = init;
             self.info_written = None;
@@ -253,14 +255,31 @@ impl Runner {
             Ok(b) => b,
             Err(e) => return Ok(fail(e, None)),
         };
-        match link::decode(raw, pass) {
-            Ok(p) => Ok(json!({
-                "encrypted": encrypted,
-                "backend": p.backend,
-                "skip_cert_verify": p.skip_cert_verify,
-            })),
-            Err(e) => Ok(fail(e, Some(encrypted))),
+        let p = match link::decode(raw, pass) {
+            Ok(p) => p,
+            Err(e) => return Ok(fail(e, Some(encrypted))),
+        };
+        // 与导入同一套校验，确认框能提前看到「将被拒绝」
+        let invalid = self.import_settings(&p).validate().err();
+        let mut v = json!({
+            "encrypted": encrypted,
+            "backend": masked(&p.backend),
+            "skip_cert_verify": p.skip_cert_verify,
+        });
+        if let Some(e) = invalid {
+            v["error_code"] = "invalid_settings".into();
+            v["error"] = e.into();
         }
+        Ok(v)
+    }
+
+    /// 导入后的设置：沿用本机的间隔、设备名与内容开关，换掉存储与证书开关，启用。
+    fn import_settings(&self, p: &LinkPayload) -> SyncSettings {
+        let mut s = self.settings.clone();
+        s.enabled = true;
+        s.backend = Some(p.backend.clone());
+        s.skip_cert_verify = p.skip_cert_verify;
+        s
     }
 
     /// 导入配置链接：先连上链接里的存储并核对密钥，全部通过才写设置与机密；之后待确认身份。
@@ -268,10 +287,7 @@ impl Runner {
     pub(super) fn cmd_import_link(&mut self, args: &Value) -> Result<Value, String> {
         let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
         let p = link::decode(raw, passphrase_arg(args)?).map_err(|e| e.to_string())?;
-        let mut settings = self.settings.clone();
-        settings.enabled = true;
-        settings.backend = Some(p.backend.clone());
-        settings.skip_cert_verify = p.skip_cert_verify;
+        let settings = self.import_settings(&p);
         settings.validate()?;
         let password = p.secret.clone().unwrap_or_default();
         let b = self.factory.build(&settings, &password)?;
@@ -421,14 +437,15 @@ impl Runner {
                         } else {
                             i.last_seen
                         },
-                        "is_self": is_self, "readable": true,
+                        "is_self": is_self, "removable": *id != self.state.device,
+                        "readable": true,
                         "group": i.group,
                         "group_name": wind_sync::devices::group_name_of(&list, &i.group)
                             .unwrap_or_default(),
                     }),
                     Err(_) => json!({
                         "id": id, "name": "", "platform": "", "app_version": "",
-                        "caps": [], "last_seen": 0, "is_self": is_self, "readable": false,
+                        "caps": [], "last_seen": 0, "is_self": is_self, "removable": *id != self.state.device, "readable": false,
                         "group": "", "group_name": "",
                     }),
                 }
@@ -480,6 +497,7 @@ impl Runner {
         }
         // 远端已空：旧基线作废，所有本地文件当作新增上传；本机就是新库的首台设备
         let mut fresh = SyncState::new(self.state.device.clone());
+        fresh.id_source = self.state.id_source;
         fresh.group = group_of(&self.state).to_string();
         fresh.group_name = std::mem::take(&mut self.state.group_name);
         fresh.group_name_at = self.state.group_name_at;
@@ -548,6 +566,26 @@ impl Runner {
         self.usage_busy = true;
         Ok(json!({ "queued": true }))
     }
+}
+
+/// 地址里内嵌的 `user:pass@` 遮成 `***@`（预览不回显密码）。
+fn masked(b: &wind_sync_ipc::Backend) -> wind_sync_ipc::Backend {
+    fn mask(url: &str) -> String {
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return url.to_string();
+        };
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        match rest[..end].rfind('@') {
+            Some(at) => format!("{scheme}://***{}", &rest[at..]),
+            None => url.to_string(),
+        }
+    }
+    let mut b = b.clone();
+    match &mut b {
+        wind_sync_ipc::Backend::Webdav { url, .. } => *url = mask(url),
+        wind_sync_ipc::Backend::S3 { endpoint, .. } => *endpoint = mask(endpoint),
+    }
+    b
 }
 
 /// 口令参数：缺省或 null 为不加口令，全空白同样视为不加；不是字符串报错（免得界面以为加了口令）。
