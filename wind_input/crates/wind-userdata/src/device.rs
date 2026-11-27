@@ -110,6 +110,23 @@ pub fn load_or_renew(
     })
 }
 
+/// 状态目录换了 dir_id 但仍属同一个用户目录（旧版移动端的派生目录迁入本机状态目录）时调：
+/// 把 `device.toml` 记的 `from` 改成 `to`，设备 id 不变。没有文件、读不出或记的不是 `from` 都不动。
+pub fn rebind_dir_id(state_dir: &Path, from: &str, to: &str) -> anyhow::Result<()> {
+    let path = state_dir.join("device.toml");
+    let Some(mut f) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| toml::from_str::<DeviceFile>(&s).ok())
+    else {
+        return Ok(());
+    };
+    if f.dir_id != from {
+        return Ok(());
+    }
+    f.dir_id = to.into();
+    crate::state::atomic_write(&path, toml::to_string(&f)?.as_bytes())
+}
+
 /// 只读实例用：读出现有 device_id，**不校验、不换号、不写任何文件**（换号会封存写者正在
 /// 追加的日志）。没有或读不出 ⇒ `None`。
 pub fn load_existing(state_dir: &Path) -> Option<[u8; 16]> {

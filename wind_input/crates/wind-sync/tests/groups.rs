@@ -19,8 +19,11 @@ struct Dev {
 
 impl Dev {
     fn new(name: &str, group: &str, dek: &Dek) -> Dev {
+        Dev::of_class(name, DeviceClass::Desktop, group, dek)
+    }
+    fn of_class(name: &str, class: DeviceClass, group: &str, dek: &Dek) -> Dev {
         Dev {
-            ns: Namespace::new(DeviceClass::Desktop, group),
+            ns: Namespace::new(class, group),
             local: MemLocal::new(),
             state: SyncState::new(name),
             dek: dek.clone(),
@@ -91,4 +94,100 @@ fn setting_conflict_copies_are_written_locally() {
         bb.sync(&b);
         a.sync(&b);
     }
+}
+
+fn phone_files(d: &mut Dev) {
+    d.local.set("mobile/keyboard.toml", "row_height = 48\n");
+    d.local
+        .set("mobile/skins/ink/skin.toml", "name = \"ink\"\n");
+    d.local.set("mobile/layouts/t9.toml", "rows = 4\n");
+}
+
+/// 同组手机：mobile/ 下的设置与资源都互通。
+#[test]
+fn mobile_dir_syncs_within_group() {
+    use DeviceClass::Mobile;
+    let b = MemBackend::new();
+    let dek = remote::init_remote(&b).unwrap();
+    let mut a = Dev::of_class("a", Mobile, "phones", &dek);
+    let mut c = Dev::of_class("c", Mobile, "phones", &dek);
+    phone_files(&mut a);
+    round(&mut [&mut a, &mut c], &b);
+    assert_eq!(
+        c.local.text("mobile/keyboard.toml").as_deref(),
+        Some("row_height = 48\n")
+    );
+    assert!(c.local.text("mobile/skins/ink/skin.toml").is_some());
+    assert!(c.local.text("mobile/layouts/t9.toml").is_some());
+    assert!(
+        a.state
+            .files
+            .contains_key("groups/phones/mobile/keyboard.toml")
+    );
+    assert!(
+        a.state
+            .files
+            .contains_key("mobile/mobile/skins/ink/skin.toml")
+    );
+}
+
+/// 异组手机：设置不互通，皮肤与布局互通；电脑收不到 mobile/ 下任何东西。
+#[test]
+fn mobile_dir_resources_cross_groups_settings_do_not() {
+    use DeviceClass::{Desktop, Mobile};
+    let b = MemBackend::new();
+    let dek = remote::init_remote(&b).unwrap();
+    let mut a = Dev::of_class("a", Mobile, "phone", &dek);
+    let mut c = Dev::of_class("c", Mobile, "tablet", &dek);
+    let mut pc = Dev::of_class("pc", Desktop, "pcs", &dek);
+    phone_files(&mut a);
+    round(&mut [&mut a, &mut c, &mut pc], &b);
+    assert!(c.local.text("mobile/keyboard.toml").is_none());
+    assert!(c.local.text("mobile/skins/ink/skin.toml").is_some());
+    assert!(c.local.text("mobile/layouts/t9.toml").is_some());
+    assert!(
+        pc.local.files.keys().all(|k| !k.starts_with("mobile/")),
+        "{:?}",
+        pc.local.files.keys()
+    );
+    // 异组各改各的设置，互不覆盖
+    c.local.set("mobile/keyboard.toml", "row_height = 60\n");
+    round(&mut [&mut a, &mut c, &mut pc], &b);
+    assert_eq!(
+        a.local.text("mobile/keyboard.toml").as_deref(),
+        Some("row_height = 48\n")
+    );
+    assert_eq!(
+        c.local.text("mobile/keyboard.toml").as_deref(),
+        Some("row_height = 60\n")
+    );
+}
+
+/// 桌面与手机同名组：桌面收不到手机的 mobile/，自己本机的 mobile/ 也不上传、不被删。
+#[test]
+fn desktop_in_same_named_group_ignores_mobile_dir() {
+    use DeviceClass::{Desktop, Mobile};
+    let b = MemBackend::new();
+    let dek = remote::init_remote(&b).unwrap();
+    let mut ph = Dev::of_class("ph", Mobile, "g", &dek);
+    let mut pc = Dev::of_class("pc", Desktop, "g", &dek);
+    phone_files(&mut ph);
+    pc.local.set("mobile/keyboard.toml", "pc\n");
+    pc.local.set("mobile/skins/mine/skin.toml", "pc\n");
+    round(&mut [&mut ph, &mut pc], &b);
+    assert_eq!(
+        pc.local.text("mobile/keyboard.toml").as_deref(),
+        Some("pc\n")
+    );
+    assert!(pc.local.text("mobile/layouts/t9.toml").is_none());
+    assert!(
+        pc.state.files.keys().all(|k| !k.contains("mobile/")),
+        "{:?}",
+        pc.state.files.keys()
+    );
+    assert_eq!(
+        ph.local.text("mobile/keyboard.toml").as_deref(),
+        Some("row_height = 48\n")
+    );
+    assert!(ph.local.text("mobile/skins/mine/skin.toml").is_none());
 }

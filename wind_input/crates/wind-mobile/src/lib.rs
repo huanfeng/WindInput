@@ -488,8 +488,12 @@ impl MobileCore {
         //
         // 显式声明移动 Profile：平台差异由运行期 Profile 决定，不再靠 `cfg!(target_os)`，
         // 这样主机上的测试与 Android 产物走同一条移动分支。
-        let (coord, rx) =
-            Coordinator::new_session(cfg, Some(data_dir), Some(user_root), InputProfile::mobile());
+        let (coord, rx) = Coordinator::new_mobile_session(
+            cfg,
+            Some(data_dir),
+            Some(user_root),
+            InputProfile::mobile(),
+        );
 
         let warming = Arc::new(AtomicBool::new(true));
         spawn_session_pump(rx, sink, Arc::clone(&warming));

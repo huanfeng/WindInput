@@ -297,3 +297,57 @@ fn runtime_state_is_per_user_dir() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// 学词后台可能起了折回线程，它持着引擎（连同单写者锁）直到折完。
+fn wait_unlocked(state_dir: &Path) {
+    let f = std::fs::File::open(state_dir.join("lock")).unwrap();
+    for _ in 0..500 {
+        if f.try_lock().is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("锁一直未释放: {}", state_dir.display());
+}
+
+/// 移动端：旧版派生目录迁入本机状态目录，日志里没折回的学习与设备标识都跟着走；迁不成就仍用旧目录。
+#[test]
+fn mobile_state_moves_out_of_user_dir() {
+    let root = std::env::temp_dir().join(format!("wind_mobile_state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (user, base) = (root.join("user"), root.join("local/state"));
+    let old = wind_store::store::derived_state_dir(&user.join("userdata.redb"));
+    let derived = wind_store::store::StateLoc {
+        state_dir: old.clone(),
+        dir_id: wind_store::state_relocate::DERIVED_DIR_ID.into(),
+        text_dir: user.join(wind_store::DATA_DIR_NAME),
+        legacy_done: true,
+    };
+    let s = Store::open_with_state(user.join("userdata.redb"), derived.clone()).unwrap();
+    s.learn_temp_word("py", "jiade", "甲的", 800, 0).unwrap();
+    drop(s);
+    wait_unlocked(&old);
+    let id = std::fs::read_to_string(old.join("device.toml")).unwrap();
+
+    // 旧目录被占着：迁不成，按派生布局用旧目录
+    let holder = Store::open_with_state(user.join("userdata.redb"), derived).unwrap();
+    let loc = mobile_state_loc(&base, "d1", &user, true);
+    assert_eq!(loc.state_dir, old);
+    assert_eq!(loc.dir_id, wind_store::state_relocate::DERIVED_DIR_ID);
+    drop(holder);
+    wait_unlocked(&old);
+
+    let loc = mobile_state_loc(&base, "d1", &user, true);
+    assert_eq!(loc.state_dir, base.join("runtime/d1"));
+    assert!(!old.exists());
+    let s = Store::open_with_state(user.join("userdata.redb"), loc).unwrap();
+    assert!(s.get_temp_word("py", "jiade", "甲的").unwrap().is_some());
+    drop(s);
+    let now = std::fs::read_to_string(base.join("runtime/d1/device.toml")).unwrap();
+    assert_eq!(
+        now.lines().find(|l| l.starts_with("device_id")),
+        id.lines().find(|l| l.starts_with("device_id")),
+        "设备标识不变"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

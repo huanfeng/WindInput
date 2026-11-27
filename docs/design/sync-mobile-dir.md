@@ -63,16 +63,18 @@ mobile/{keyboard.toml,skin_prefs.toml,keymap*.toml,skins/,layouts/,icons/}   ←
 
 ## 5. 状态目录迁移（偏差 1）
 
-- 核心：移动端会话改走 `StateChoice::Production`。`mount_dirs` 已把本机目录重定向到 `localRoot`，
-  `Config::state_dir()` 即 `localRoot/state`，与 PC 同一条路径。
-- Android：核心构造前，若 `<userRoot>/userdata.redb.state/` 存在而 `localRoot/state/` 里没有对应内容，整体复制过去再删除旧目录
-  （跨文件系统，不能用 rename），失败则保留旧目录并记日志、本次仍用旧位置。放进 `LegacyUserDataMigration` 一类的一次性迁移。
+- 核心：移动端宿主改用 `Coordinator::new_mobile_session`（`StateChoice::Mobile`，即 Production 加迁移）；
+  `new_session` 仍走派生目录，给测试与无头用。`mount_dirs` 已把本机目录重定向到 `localRoot`，
+  状态目录即 `localRoot/state/runtime/<dir_id>/`，与 PC 同一条路径。
+- 迁移在核心里做（`wind_store::state_relocate`），打开 store 前：`<userRoot>/userdata.redb.state/` 存在而目标为空时，
+  持旧目录的锁整体复制到暂存目录、把 `device.toml` 的 dir_id 从 `derived` 改记成 meta 的 dir_id（否则打开时换新设备 id），
+  逐个落盘、改名到位后持锁删旧目录；目标已有内容不覆盖（旧目录设备 id 与之相同或只剩锁文件时视为迁移残留，删掉）；任何一步失败保留旧目录并记日志，本次仍按派生布局用旧位置。
 - 迁完后 `userdata.redb.state/` 的同步排除项保留，兜住没升级的旧版本。
 
 ## 6. 分期
 
 - **M1 核心**：scope 归类与映射 + 测试；移动端状态目录改 Production；两机测试覆盖 `mobile/` 设置按组、资源跨组。
-- **M2 Android**：状态目录迁移；`IconSet` 生效；模拟器冒烟（两台手机：同组设置互通、异组只共享皮肤与布局）。
+- **M2 Android**：`IconSet` 生效；模拟器冒烟（两台手机：同组设置互通、异组只共享皮肤与布局）。
 - **M3 文档**：用户文档「电脑与手机」一节补键盘设置与皮肤的同步规则。
 
 ## 7. 待定

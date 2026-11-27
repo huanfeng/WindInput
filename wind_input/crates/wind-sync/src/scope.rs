@@ -46,7 +46,9 @@ pub fn kind(local: &str) -> Kind {
         | ["wind_setting_hide.toml"]
         | ["schema_overrides", ..] => Kind::Setting,
         ["data", schema, "dicts.toml"] if *schema != "charsets" => Kind::Setting,
-        ["themes", ..] | ["extensions", ..] => Kind::PerClass,
+        // 移动端独有目录：根下文件是设置，子目录是资源
+        ["mobile", _] => Kind::Setting,
+        ["themes", ..] | ["extensions", ..] | ["mobile", _, ..] => Kind::PerClass,
         _ => Kind::Shared,
     }
 }
@@ -82,8 +84,8 @@ pub fn classify(local: &str) -> Class {
         ["userdata.redb.state", ..] => return Class::Excluded,
         // 本机目录的子目录与安装目录：macOS 上用户目录与本机目录是同一个，它们会混进来
         ["service" | "state" | "logs" | "cache", ..] => return Class::Excluded,
-        // 与远端命名空间前缀同名：能上传却映射不回来
-        ["desktop" | "mobile" | "groups", ..] => return Class::Excluded,
+        // 与远端命名空间前缀同名：能上传却映射不回来（`mobile/` 是移动端独有目录，经类别前缀映射）
+        ["desktop" | "groups", ..] => return Class::Excluded,
         ["data", "stats", ..] => return Class::Excluded,
         ["data", ..]
             if matches!(
@@ -104,9 +106,11 @@ pub fn classify(local: &str) -> Class {
     }
     // 扩展整目录同步：扩展在自身 `extensions/<id>/` 下写的运行期文件也会被同步（已知行为）
     match segs.as_slice() {
-        ["schemas", ..] | ["themes", ..] | ["extensions", ..] | ["system.softkeyboard.toml"] => {
-            Class::Resource
-        }
+        ["schemas", ..]
+        | ["themes", ..]
+        | ["extensions", ..]
+        | ["mobile", ..]
+        | ["system.softkeyboard.toml"] => Class::Resource,
         _ => Class::Data,
     }
 }
@@ -136,8 +140,18 @@ pub fn to_remote(local: &str, ns: &Namespace) -> String {
     }
 }
 
-/// 远端逻辑路径 → 本机路径。别组的设置、别类别的主题、带前缀的数据、无前缀的设置/主题返回 `None`。
+/// 本机路径是否属于该类别设备：`mobile/` 只属于移动设备（桌面与手机即便同名组也不收、不传）。
+fn belongs_to_class(local: &str, class: DeviceClass) -> bool {
+    class == DeviceClass::Mobile || !local.starts_with("mobile/")
+}
+
+/// 远端逻辑路径 → 本机路径。别组的设置、别类别的主题、带前缀的数据、无前缀的设置/主题、
+/// 非移动设备的 `mobile/` 返回 `None`。
 pub fn to_local(remote: &str, ns: &Namespace) -> Option<String> {
+    to_local_any_class(remote, ns).filter(|l| belongs_to_class(l, ns.class))
+}
+
+fn to_local_any_class(remote: &str, ns: &Namespace) -> Option<String> {
     if let Some((head, rest)) = remote.split_once('/') {
         if head == "groups" {
             let (group, local) = rest.split_once('/')?;
@@ -223,6 +237,42 @@ mod tests {
         assert_eq!(to_local("mobile/themes/a", &home), None);
         assert_eq!(to_local("desktop/data/x", &home), None, "数据不带类别前缀");
         assert_eq!(to_local("data/x", &home).as_deref(), Some("data/x"));
+        let phone = ns("mobile", "p1");
+        assert_eq!(
+            to_remote("mobile/keyboard.toml", &phone),
+            "groups/p1/mobile/keyboard.toml"
+        );
+        assert_eq!(
+            to_remote("mobile/skins/a/skin.toml", &phone),
+            "mobile/mobile/skins/a/skin.toml"
+        );
+        assert_eq!(
+            to_local("groups/p1/mobile/keyboard.toml", &phone).as_deref(),
+            Some("mobile/keyboard.toml")
+        );
+        assert_eq!(
+            to_local("mobile/mobile/skins/a/skin.toml", &phone).as_deref(),
+            Some("mobile/skins/a/skin.toml")
+        );
+        assert_eq!(to_local("groups/p2/mobile/keyboard.toml", &phone), None);
+        assert_eq!(to_local("mobile/mobile/skins/a/skin.toml", &home), None);
+        assert_eq!(
+            to_local("mobile/keyboard.toml", &phone),
+            None,
+            "设置不带类别前缀"
+        );
+        // 桌面与手机同名组：桌面既不收也不传 mobile/
+        let pc = ns("desktop", "p1");
+        assert_eq!(to_local("groups/p1/mobile/keyboard.toml", &pc), None);
+        assert!(!in_scope_remote(
+            &to_remote("mobile/keyboard.toml", &pc),
+            &pc
+        ));
+        assert!(!in_scope_remote(
+            &to_remote("mobile/skins/a/skin.toml", &pc),
+            &pc
+        ));
+        assert_eq!(to_local("desktop/mobile/skins/a/skin.toml", &pc), None);
         assert!(in_scope_remote("groups/home/config.toml", &home));
         assert!(!in_scope_remote("groups/office/config.toml", &home));
         assert!(!in_scope_remote("../config.toml", &home));
@@ -298,5 +348,19 @@ mod tests {
         assert_eq!(kind("extensions/k/a"), Kind::PerClass);
         assert_eq!(kind("themes/a"), Kind::PerClass);
         assert_eq!(kind("emoji/a.txt"), Kind::Shared);
+        assert_eq!(kind("mobile/keyboard.toml"), Kind::Setting);
+        assert_eq!(kind("mobile/skins/a/skin.toml"), Kind::PerClass);
+        assert_eq!(kind("mobile/icons/a.svg"), Kind::PerClass);
+    }
+
+    #[test]
+    fn mobile_dir_files_are_settings_and_subdirs_resources() {
+        assert_eq!(classify("mobile/keyboard.toml"), Class::Setting);
+        assert_eq!(classify("mobile/skin_prefs.toml"), Class::Setting);
+        assert_eq!(classify("mobile/layouts/t9.toml"), Class::Resource);
+        assert_eq!(classify("mobile/skins/a/skin.toml"), Class::Resource);
+        assert_eq!(classify("mobile/keymap_editor.toml.tmp"), Class::Excluded);
+        assert_eq!(classify("desktop/x"), Class::Excluded);
+        assert_eq!(classify("groups/x"), Class::Excluded);
     }
 }

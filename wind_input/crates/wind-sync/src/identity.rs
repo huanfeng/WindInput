@@ -108,9 +108,10 @@ pub fn join_group(
             }
         }
         for l in local.list().map_err(le)? {
+            let r = scope::to_remote(&l, ns);
             if scope::kind(&l) == Kind::Setting
-                && scope::in_scope(&l)
-                && !g.get(&scope::to_remote(&l, ns)).is_some_and(|e| !e.deleted)
+                && scope::in_scope_remote(&r, ns)
+                && !g.get(&r).is_some_and(|e| !e.deleted)
                 && !deletes.contains(&l)
             {
                 deletes.push(l);
