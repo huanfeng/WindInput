@@ -83,6 +83,7 @@ impl Node {
         let cfg = Config {
             userdata_dir: dir.path().join("user"),
             secrets: Box::new(FileSecretStore::new(state_dir.join(FILE_NAME))),
+            settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
             state_dir,
             settings,
             link: core.clone(),
@@ -91,6 +92,7 @@ impl Node {
             watch,
             class,
             portable: false,
+            device_hint: Default::default(),
             on_demand,
         };
         let tx2 = tx.clone();
@@ -352,6 +354,52 @@ fn two_devices_converge_with_core_requests() {
     c.join_group_of(&a);
     assert_eq!(c.sync().phase, "idle");
     assert_eq!(c.read("config.toml").as_deref(), Some("a = 2\n"));
+}
+
+/// A 导出配置文本，没配置过同步的 B 粘贴后确认身份即可同步；设置文件由同步进程写好。
+#[test]
+fn config_link_sets_up_a_fresh_device() {
+    let remote = MemBackend::new();
+    let https = SyncSettings {
+        backend: Some(Backend::Webdav {
+            url: "https://example.invalid/dav".into(),
+            user: "u".into(),
+        }),
+        ..settings()
+    };
+    let mut a = Node::with(&remote, false, https.clone());
+    a.setup();
+    a.put("config.toml", "a = 1\n");
+    assert_eq!(a.sync().phase, "idle");
+    let link = a
+        .cmd(Op::ExportLink, json!({"passphrase": "password"}))
+        .unwrap()["link"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut b = Node::with(&remote, false, SyncSettings::default());
+    assert_eq!(b.status().phase, "not_configured");
+    let rep = b
+        .cmd(
+            Op::ImportLink,
+            json!({"link": link, "passphrase": "password"}),
+        )
+        .unwrap();
+    let s: SyncSettings = serde_json::from_value(rep["settings"].clone()).unwrap();
+    assert_eq!(s, https);
+    let file = b
+        .dir
+        .path()
+        .join("state")
+        .join(wind_sync_ipc::SETTINGS_FILE);
+    assert_eq!(wind_sync_ipc::load_settings_file(&file).unwrap(), s);
+    let st = b.status();
+    assert!(st.needs_identity && st.has_secret && st.joined, "{st:?}");
+
+    b.join_group_of(&a);
+    assert_eq!(b.sync().phase, "idle");
+    assert_eq!(b.read("config.toml").as_deref(), Some("a = 1\n"));
 }
 
 #[test]

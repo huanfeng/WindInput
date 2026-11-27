@@ -33,6 +33,29 @@ pub enum Backend {
     },
 }
 
+/// 配置文本解析错误的原文。命令错误只有字符串通道：`import_link` 等失败时界面按这几个常量**整串比对**
+/// 区分（`inspect_link` 另回 `error_code`）。
+pub const LINK_ERR_BROKEN: &str = "配置文本不完整或已损坏，请重新复制完整内容";
+pub const LINK_ERR_NEED_PASSPHRASE: &str = "这段配置文本设了口令，请输入口令";
+pub const LINK_ERR_BAD_PASSPHRASE: &str = "口令不对";
+pub const LINK_ERR_TOO_NEW: &str = "配置文本来自更新版本的清风输入法，请先升级本机";
+/// 宿主等 `import_link` 回执超时：同步进程可能仍在导入，结束后会改写设置与状态。不是失败，界面整串比对后提示刷新。
+pub const LINK_IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
+/// 导入已成功但宿主读不出设置文件：错误为 `"{LINK_IMPORT_ADOPT_FAILED}：<原因>"`。
+pub const LINK_IMPORT_ADOPT_FAILED: &str = "配置已导入，但读取同步设置失败";
+/// 导入进行中宿主拒绝改配置的命令与改设置：排在导入后面的旧设置会把新密码丢掉。
+pub const LINK_IMPORT_BUSY: &str = "正在导入配置文本，请稍后";
+
+/// 导入进行中仍可执行的命令（只读）。
+pub fn allowed_while_importing(op: Op) -> bool {
+    matches!(
+        op,
+        Op::ExportKey | Op::ExportLink | Op::InspectLink | Op::ListDevices
+    )
+}
+
+/// 同步设置文件名，位于同步状态目录下。
+pub const SETTINGS_FILE: &str = "settings.toml";
 pub const DEFAULT_INTERVAL_MIN: u32 = 15;
 pub const MAX_INTERVAL_MIN: u32 = 24 * 60;
 /// 设备名的字符数上限。
@@ -278,6 +301,18 @@ pub enum Op {
     PurgeDevice,
     /// 立即重算远端空间占用（后台进行，结果见 [`Status::usage`]）。
     RefreshUsage,
+    /// 导出配置文本：`{passphrase?}`（非空时至少 8 个字符），回 `{link, encrypted}`。须已配置存储、
+    /// 存有密码且同步密钥已在当前存储核对通过。
+    ExportLink,
+    /// 导入配置文本：`{link, passphrase?}`，回 `{ok, settings}`。连上存储并核对密钥后才改本机
+    /// （设置文件由同步进程写好，宿主不论成败都重读设置文件）；之后待确认身份，同粘贴密钥。
+    ImportLink,
+    /// 只解析配置文本、不连接：`{link, passphrase?}`，回 `{encrypted, backend, skip_cert_verify}`
+    /// （`backend` 与 [`SyncSettings::backend`] 同构，不含密码与密钥），导入前给用户确认。
+    /// 解析失败也是正常回执：`{error_code, error, encrypted?}`，码为 `broken` / `need_passphrase` /
+    /// `bad_passphrase` / `too_new`；能解析但过不了设置校验时为 `invalid_settings`（同时带 backend，
+    /// 地址里内嵌的账号密码遮成 `***@`）。
+    InspectLink,
 }
 
 impl Op {
@@ -358,6 +393,11 @@ pub struct Status {
     pub joined: bool,
     /// 本机设备号。
     pub device: String,
+    /// 本机在名册里的显示名：设置里的设备名，为空时同步进程取的默认名（主机名 / 宿主给的设备名）。
+    pub device_name: String,
+    /// 名册里已有与本机同号的设备时（身份确认页）的建议默认项：`restore`（本机号由名字 / 主机名派生，
+    /// 同号多半是本机重装）或 `new_device`（由型号派生或随机，同号是另一台设备，不得默认顶替）。
+    pub same_id_default: String,
     /// 本机所在设备组号。
     pub group: String,
     pub group_name: String,
@@ -405,6 +445,8 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
         "has_secret": st.has_secret,
         "joined": st.joined,
         "device": st.device,
+        "device_name": st.device_name,
+        "same_id_default": st.same_id_default,
         "group": st.group,
         "group_name": st.group_name,
         "needs_identity": st.needs_identity,

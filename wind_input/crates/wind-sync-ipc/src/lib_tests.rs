@@ -247,6 +247,9 @@ fn group_ops_wire_names() {
         ("claim_device", Op::ClaimDevice),
         ("confirm_identity", Op::ConfirmIdentity),
         ("purge_device", Op::PurgeDevice),
+        ("export_link", Op::ExportLink),
+        ("import_link", Op::ImportLink),
+        ("inspect_link", Op::InspectLink),
     ] {
         assert_eq!(Op::parse(name), Some(op), "{name}");
         assert_eq!(serde_json::to_value(op).unwrap(), json!(name));
@@ -273,14 +276,24 @@ fn hello_without_portable_decodes_as_false() {
 
 #[test]
 fn status_carries_identity_fields() {
-    let v = serde_json::to_value(Status {
+    let st = Status {
         device: "pc".into(),
+        device_name: "家里电脑".into(),
         group: "home".into(),
         group_name: "家".into(),
         needs_identity: true,
         ..Default::default()
-    })
-    .unwrap();
+    };
+    let host = StatusHost {
+        installed: true,
+        enabled: true,
+        running: true,
+        phase: "idle",
+        last_error: None,
+    };
+    assert_eq!(status_view(&st, &host)["device_name"], "家里电脑");
+    let v = serde_json::to_value(st).unwrap();
+    assert_eq!(v["device_name"], "家里电脑");
     assert_eq!(
         (
             &v["device"],

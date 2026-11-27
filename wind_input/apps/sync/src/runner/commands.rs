@@ -3,6 +3,7 @@
 
 use super::*;
 use learn_round::{Joined, LearnCtx};
+use wind_sync::link::{self, LinkPayload};
 
 impl Runner {
     /// 以当前库与本机号构造学习数据上下文执行 `f`；没有库标识（未配置或无密钥）返回 None。
@@ -146,7 +147,9 @@ impl Runner {
     pub(super) fn finish_adopt(&mut self, changed: bool, init: bool) {
         if changed {
             let device = self.state.device.clone();
+            let source = self.state.id_source;
             self.state = SyncState::new(device.clone());
+            self.state.id_source = source;
             self.state.group = device;
             self.state.identity_confirmed = init;
             self.info_written = None;
@@ -208,6 +211,135 @@ impl Runner {
         self.adopt_dek(&dek, false)?;
         // 学习数据私有状态交给首轮 ensure_state 判定（届时身份已确认，可查远端本机贡献）
         Ok(json!({ "ok": true }))
+    }
+
+    /// 配置文本：当前存储设置 + 存储密码 + 同步密钥。
+    pub(super) fn cmd_export_link(&self, args: &Value) -> Result<Value, String> {
+        let backend = self.settings.backend.clone().ok_or("尚未配置存储后端")?;
+        let dek = self
+            .dek()
+            .map_err(|_| "本机尚未加入加密同步，没有可导出的同步密钥".to_string())?;
+        // 启动与改设置时已丢掉不属于当前存储的密码
+        let secret = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
+        if !self.joined() {
+            return Err("同步密钥还没在当前存储上核对通过，请先测试连接或同步一次".into());
+        }
+        let pass = passphrase_arg(args)?;
+        if pass.is_some_and(|p| p.chars().count() < link::MIN_PASSPHRASE_CHARS) {
+            return Err(format!("口令至少 {} 个字符", link::MIN_PASSPHRASE_CHARS));
+        }
+        let p = LinkPayload {
+            v: link::VERSION,
+            backend,
+            skip_cert_verify: self.settings.skip_cert_verify,
+            secret: Some(secret),
+            key: dek.to_key_string(),
+        };
+        Ok(json!({ "link": link::encode(&p, pass), "encrypted": pass.is_some() }))
+    }
+
+    /// 只解析、不连接：导入前给用户确认存储位置。不回密码与密钥。
+    /// 解析失败不走错误通道，回 `{error_code, error}`（`encrypted` 能判断时也带上），界面据码决定
+    /// 是否显示口令框；参数错误才报错。
+    pub(super) fn cmd_inspect_link(&self, args: &Value) -> Result<Value, String> {
+        let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
+        let pass = passphrase_arg(args)?;
+        let fail = |e: link::LinkError, encrypted: Option<bool>| {
+            let mut v = json!({ "error_code": e.code(), "error": e.to_string() });
+            if let Some(b) = encrypted {
+                v["encrypted"] = b.into();
+            }
+            v
+        };
+        let encrypted = match link::is_encrypted(raw) {
+            Ok(b) => b,
+            Err(e) => return Ok(fail(e, None)),
+        };
+        let p = match link::decode(raw, pass) {
+            Ok(p) => p,
+            Err(e) => return Ok(fail(e, Some(encrypted))),
+        };
+        // 与导入同一套校验，确认框能提前看到「将被拒绝」
+        let invalid = self.import_settings(&p).validate().err();
+        let mut v = json!({
+            "encrypted": encrypted,
+            "backend": masked(&p.backend),
+            "skip_cert_verify": p.skip_cert_verify,
+        });
+        if let Some(e) = invalid {
+            v["error_code"] = "invalid_settings".into();
+            v["error"] = e.into();
+        }
+        Ok(v)
+    }
+
+    /// 导入后的设置：沿用本机的间隔、设备名与内容开关，换掉存储与证书开关，启用。
+    fn import_settings(&self, p: &LinkPayload) -> SyncSettings {
+        let mut s = self.settings.clone();
+        s.enabled = true;
+        s.backend = Some(p.backend.clone());
+        s.skip_cert_verify = p.skip_cert_verify;
+        s
+    }
+
+    /// 导入配置文本：先连上配置文本里的存储并核对密钥，全部通过才写设置与机密；之后待确认身份。
+    /// 已配置同步的设备导入等同于换存储 + 换密钥。
+    pub(super) fn cmd_import_link(&mut self, args: &Value) -> Result<Value, String> {
+        let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
+        let p = link::decode(raw, passphrase_arg(args)?).map_err(|e| e.to_string())?;
+        let settings = self.import_settings(&p);
+        settings.validate()?;
+        let password = p.secret.clone().unwrap_or_default();
+        let b = self.factory.build(&settings, &password)?;
+        b.test_connection().map_err(|e| backend_error(&e))?;
+        if Self::read_meta(&*b)?.is_none() {
+            return Err(sync_error(&SyncError::NotInitialized));
+        }
+        let dek = remote::join_with_key(&*b, &p.key).map_err(|e| sync_error(&e))?;
+        self.commit_import(settings, password, &dek)?;
+        log!("已从配置文本导入同步配置");
+        Ok(json!({ "ok": true, "settings": self.settings }))
+    }
+
+    /// 写设置文件与机密；机密存不下则恢复设置文件，本机保持导入前的样子。
+    ///
+    /// 两步之间进程崩溃会留下新设置 + 旧机密：启动时旧密码因存储指纹不符被丢弃、密钥未在新库核对，
+    /// 相当于未加入，不泄露凭据，重导一次即可。`finish_adopt` 里记「已核对」失败只打日志，重启后重新核对。
+    fn commit_import(
+        &mut self,
+        settings: SyncSettings,
+        password: String,
+        dek: &Dek,
+    ) -> Result<(), String> {
+        let file = self.cfg.settings_file.clone();
+        let old_file = match std::fs::read(&file) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("读取同步设置 {} 失败: {e}", file.display())),
+        };
+        wind_sync_ipc::save_settings_file(&file, &settings)?;
+        let old_secrets = self.secrets.clone();
+        self.secrets.password = Some(password);
+        self.secrets.backend_id = backend_fingerprint(settings.backend.as_ref());
+        let prev = self.secrets.dek.replace(dek.to_base64());
+        if let Err(e) = self.save_secrets() {
+            self.secrets = old_secrets;
+            let restored = match old_file {
+                Some(b) => wind_sync_ipc::write_file_atomic(&file, &b),
+                None => std::fs::remove_file(&file).map_err(|e| e.to_string()),
+            };
+            if let Err(r) = restored {
+                log!("恢复同步设置失败: {r}");
+            }
+            return Err(e);
+        }
+        if backend_changed(self.settings.backend.as_ref(), settings.backend.as_ref()) {
+            self.info_written = None;
+        }
+        self.settings = settings;
+        let changed = prev.as_deref() != Some(dek.to_base64().as_str());
+        self.finish_adopt(changed, false);
+        Ok(())
     }
 
     pub(super) fn cmd_export_key(&self) -> Result<Value, String> {
@@ -293,19 +425,27 @@ impl Runner {
         let devices: Vec<Value> = list
             .iter()
             .map(|(id, info)| {
-                let is_self = *id == self.state.device;
+                // 未确认身份时名册里同号的条目是别人的
+                let is_self = *id == self.state.device && self.state.identity_confirmed;
                 match info {
                     Ok(i) => json!({
                         "id": id, "name": i.name, "platform": i.platform,
                         "app_version": i.app_version, "caps": i.caps,
-                        "last_seen": i.last_seen, "is_self": is_self, "readable": true,
+                        // 名册按小时刷新，本机以最近一次成功同步为准
+                        "last_seen": if is_self {
+                            i.last_seen.max(self.state.last_ok.unwrap_or(0))
+                        } else {
+                            i.last_seen
+                        },
+                        "is_self": is_self, "removable": *id != self.state.device,
+                        "readable": true,
                         "group": i.group,
                         "group_name": wind_sync::devices::group_name_of(&list, &i.group)
                             .unwrap_or_default(),
                     }),
                     Err(_) => json!({
                         "id": id, "name": "", "platform": "", "app_version": "",
-                        "caps": [], "last_seen": 0, "is_self": is_self, "readable": false,
+                        "caps": [], "last_seen": 0, "is_self": is_self, "removable": *id != self.state.device, "readable": false,
                         "group": "", "group_name": "",
                     }),
                 }
@@ -357,6 +497,7 @@ impl Runner {
         }
         // 远端已空：旧基线作废，所有本地文件当作新增上传；本机就是新库的首台设备
         let mut fresh = SyncState::new(self.state.device.clone());
+        fresh.id_source = self.state.id_source;
         fresh.group = group_of(&self.state).to_string();
         fresh.group_name = std::mem::take(&mut self.state.group_name);
         fresh.group_name_at = self.state.group_name_at;
@@ -424,6 +565,35 @@ impl Runner {
             .map_err(|e| format!("无法启动统计线程: {e}"))?;
         self.usage_busy = true;
         Ok(json!({ "queued": true }))
+    }
+}
+
+/// 地址里内嵌的 `user:pass@` 遮成 `***@`（预览不回显密码）。
+fn masked(b: &wind_sync_ipc::Backend) -> wind_sync_ipc::Backend {
+    fn mask(url: &str) -> String {
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return url.to_string();
+        };
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        match rest[..end].rfind('@') {
+            Some(at) => format!("{scheme}://***{}", &rest[at..]),
+            None => url.to_string(),
+        }
+    }
+    let mut b = b.clone();
+    match &mut b {
+        wind_sync_ipc::Backend::Webdav { url, .. } => *url = mask(url),
+        wind_sync_ipc::Backend::S3 { endpoint, .. } => *endpoint = mask(endpoint),
+    }
+    b
+}
+
+/// 口令参数：缺省或 null 为不加口令，全空白同样视为不加；不是字符串报错（免得界面以为加了口令）。
+fn passphrase_arg(args: &Value) -> Result<Option<&str>, String> {
+    match args.get("passphrase") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(link::passphrase_of(Some(s))),
+        Some(_) => Err("参数 passphrase 须为字符串".into()),
     }
 }
 

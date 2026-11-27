@@ -82,6 +82,8 @@ hkdf = "0.12"
 getrandom = "0.2"
 base64 = "0.22"
 data-encoding = "2"
+# 配置链接口令的密钥派生（纯 Rust，不要默认的 password-hash / rand）
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 # Error handling
 anyhow = "1"
 thiserror = "2"

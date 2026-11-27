@@ -21,7 +21,7 @@ pub fn valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// 名称转号：小写、非法字符换 `-`、合并连续 `-`、去首尾 `-`、截到 16；结果为空返回 None。
+/// 名称转号：小写、非法字符换 `-`、合并连续 `-`、去首尾 `-`、按词截到 16 以内；结果为空返回 None。
 pub fn id_from_name(name: &str) -> Option<String> {
     let mut out = String::new();
     for c in name.chars().map(|c| c.to_ascii_lowercase()) {
@@ -35,7 +35,15 @@ pub fn id_from_name(name: &str) -> Option<String> {
         }
     }
     let out = out.trim_matches('-');
-    let out = out[..out.len().min(NAME_LEN)].trim_end_matches('-');
+    let mut cut = out.len().min(NAME_LEN);
+    // 截断落在词中间时退到上一个 `-`，免得出现 `pixel-8-p` 这样的半截词
+    if cut < out.len()
+        && out.as_bytes()[cut] != b'-'
+        && let Some(i) = out[..cut].rfind('-')
+    {
+        cut = i;
+    }
+    let out = out[..cut].trim_end_matches('-');
     (!out.is_empty()).then(|| out.to_string())
 }
 

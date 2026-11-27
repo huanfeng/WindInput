@@ -7,6 +7,7 @@
 //! - [`plan`]：逐文件裁决；[`merge`]：三方合并；[`scope`]：同步范围
 //! - [`engine`]：一次同步的编排；[`remote`]：初始化/加入/重置/回收
 //! - [`identity`]：加入/退出设备组、认领设备、改设备号
+//! - [`link`]：同步配置文本的编解码
 //! - [`state`]：可序列化的本机状态与退避
 //! - [`usage`]：远端空间占用
 
@@ -18,6 +19,7 @@ pub mod error;
 pub mod identity;
 pub mod ids;
 pub mod learn;
+pub mod link;
 pub mod local;
 pub mod manifest;
 pub mod merge;

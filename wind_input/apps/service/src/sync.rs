@@ -35,6 +35,12 @@ pub use notices::{SyncNotice, notice_text};
 const TICK: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// 设置端等导入配置文本的上限：连接、核对密钥加一次口令派生，慢网络下可能很久。
+const IMPORT_WAIT: Duration = Duration::from_secs(180);
+/// 后台等导入真正结束的上限（同步进程退出时会立刻结束等待）。
+const IMPORT_BACKGROUND_WAIT: Duration = Duration::from_secs(15 * 60);
+/// 等同步进程回执超时的文案（导入据此判断「同步进程可能还在写」）。
+const FORWARD_TIMEOUT: &str = "等待同步进程回应超时";
 /// 已启用但同步进程尚未连上时，命令最多等这么久再报「未运行」。
 const LINK_WAIT: Duration = Duration::from_secs(5);
 /// 等链路时的轮询间隔。
@@ -127,6 +133,7 @@ struct IdentitySnapshot {
     has_secret: bool,
     joined: bool,
     device: String,
+    device_name: String,
     group: String,
     group_name: String,
 }
@@ -137,6 +144,7 @@ impl IdentitySnapshot {
             has_secret: s.has_secret,
             joined: s.joined,
             device: s.device.clone(),
+            device_name: s.device_name.clone(),
             group: s.group.clone(),
             group_name: s.group_name.clone(),
         }
@@ -148,6 +156,7 @@ impl IdentitySnapshot {
             has_secret: self.has_secret,
             joined: self.joined,
             device: self.device.clone(),
+            device_name: self.device_name.clone(),
             group: self.group.clone(),
             group_name: self.group_name.clone(),
             ..Default::default()
@@ -184,7 +193,8 @@ impl Paths {
     fn production() -> Option<Paths> {
         let state_dir = Config::state_dir()?.join("sync");
         Some(Paths {
-            settings_file: state_dir.join("settings.toml"),
+            // 导入配置文本时同步进程也写它（同步进程按自己的状态目录推出同一路径）
+            settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
             state_dir,
             userdata_dir: Config::user_config_dir()?,
             suffix: wind_config::variant::pipe_suffix().to_string(),
@@ -221,6 +231,8 @@ struct Inner {
     epoch: u64,
     last_reconcile: Option<Instant>,
     track: Track,
+    /// 进行中的配置文本命令数：未启用时也要临时拉起同步进程（配置文本只在那里编解码）。
+    holds: u32,
 }
 
 pub struct SyncHost {
@@ -240,6 +252,15 @@ pub struct SyncHost {
     command_timeout: Duration,
     /// 测试注入的等链路时长；生产用 `LINK_WAIT`。
     link_wait: OnceLock<Duration>,
+    /// 测试注入的等导入时长；生产用 `IMPORT_WAIT`、`IMPORT_BACKGROUND_WAIT`。
+    import_wait: OnceLock<Duration>,
+    import_background_wait: OnceLock<Duration>,
+    /// 进行中的导入数（后台线程等到同步进程真正结束才减）：期间拒绝改配置。
+    importing: AtomicU64,
+    /// 后台等导入也超时了：同步进程退出时再重读一次设置文件。
+    import_unsettled: AtomicBool,
+    /// 服务正在停止：导入线程不再改设置、不再拉起同步进程。
+    stopping: AtomicBool,
     /// 经同步进程成功 `data.beginEdit`、尚未 `data.endEdit` 的 (进程代次, 路径)。
     /// 同步进程退出（含被强杀）时据此代为结束，否则 core 会一直暂停该文件的写回。
     held_edits: Mutex<BTreeSet<(u64, String)>>,
@@ -307,6 +328,7 @@ impl SyncHost {
                 epoch: 0,
                 last_reconcile: None,
                 track: Track::default(),
+                holds: 0,
             }),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -316,6 +338,11 @@ impl SyncHost {
             clock: OnceLock::new(),
             command_timeout,
             link_wait: OnceLock::new(),
+            import_wait: OnceLock::new(),
+            import_background_wait: OnceLock::new(),
+            importing: AtomicU64::new(0),
+            import_unsettled: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
             held_edits: Mutex::new(BTreeSet::new()),
             held_suspends: Mutex::new(BTreeSet::new()),
         });
@@ -354,6 +381,7 @@ impl SyncHost {
 
     /// 服务即将重启或退出：通知同步进程收尾，等不到就强杀。
     pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
         let waiter = {
             let mut inner = lock(&self.inner);
             if let Some(link) = inner.link.take() {
@@ -453,10 +481,15 @@ impl SyncHost {
 
     // ── 期望态 ─────────────────────────────────────────────
 
-    /// 期望态 = 已启用且同步进程已安装。`manual` 表示用户刚改了设置：视为手动干预，解除熔断。
+    /// 期望态 = 已启用（或有配置文本命令在等）且同步进程已安装。`manual` 表示用户刚改了设置：
+    /// 视为手动干预，解除熔断。
     fn reconcile(&self, inner: &mut Inner, now: Instant, manual: bool) {
+        // 服务停止后不再按期望态拉起（导入线程收尾时也会走到这里）
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
         inner.last_reconcile = Some(now);
-        if inner.settings.enabled && (self.installed)() {
+        if (inner.settings.enabled || inner.holds > 0) && (self.installed)() {
             inner.sup.set_wanted(true, now);
             if manual && inner.link.is_none() {
                 inner.sup.retry(now);
@@ -656,6 +689,12 @@ impl SyncHost {
             }
         };
         self.release_held(Some(epoch));
+        // 导入在后台也等超时了：同步进程退出前可能才写好设置。不看代次——收回临时拉起时链路已先摘掉
+        if self.import_unsettled.swap(false, Ordering::SeqCst)
+            && let Err(e) = self.adopt_settings_file()
+        {
+            warn!("同步进程退出后重读同步设置失败: {e}");
+        }
         if was_current {
             self.fail_pending("同步进程已退出");
             self.emit_status();
@@ -738,6 +777,9 @@ impl SyncHost {
                 }))
             }
             "sync.setSettings" => {
+                if self.importing.load(Ordering::SeqCst) > 0 {
+                    anyhow::bail!(wind_sync_ipc::LINK_IMPORT_BUSY);
+                }
                 let raw = params.get("settings").unwrap_or(params);
                 let s: SyncSettings = serde_json::from_value(raw.clone())
                     .map_err(|e| anyhow::anyhow!("同步设置格式不对: {e}"))?;
@@ -793,7 +835,8 @@ impl SyncHost {
                 if inner.link.is_some() {
                     return true;
                 }
-                if !inner.settings.enabled || !(self.installed)() || inner.sup.is_tripped() {
+                let wanted = inner.settings.enabled || inner.holds > 0;
+                if !wanted || !(self.installed)() || inner.sup.is_tripped() {
                     return false;
                 }
             }
@@ -804,8 +847,99 @@ impl SyncHost {
         }
     }
 
-    /// 转发命令并同步等回执。不记 `args`（可能含同步密钥）。
+    /// 配置文本命令：未启用时临时拉起同步进程，结束后按设置收回。
     fn command(&self, op: Op, args: Value) -> Result<Value, String> {
+        if self.importing.load(Ordering::SeqCst) > 0 && !wind_sync_ipc::allowed_while_importing(op)
+        {
+            return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+        }
+        match op {
+            Op::ImportLink => self.import_link(args),
+            Op::ExportLink | Op::InspectLink => {
+                self.set_hold(true);
+                let r = self.forward(op, args, self.command_timeout);
+                self.set_hold(false);
+                r
+            }
+            _ => self.forward(op, args, self.command_timeout),
+        }
+    }
+
+    /// 导入在后台线程里等到同步进程真正结束，再以磁盘上的设置文件为准（成败都重读：超时后同步进程
+    /// 仍可能写好设置），之后才收回临时拉起。设置端最多等 [`IMPORT_WAIT`]，超时回「结果未知」。
+    fn import_link(&self, args: Value) -> Result<Value, String> {
+        let me = self.me.upgrade().ok_or("core 正在退出")?;
+        // 进行中的判定与计数一并做，两个并发导入不会都放行
+        if self
+            .importing
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+        }
+        self.set_hold(true);
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("sync-import".into())
+            .spawn(move || {
+                let bg = me
+                    .import_background_wait
+                    .get()
+                    .copied()
+                    .unwrap_or(IMPORT_BACKGROUND_WAIT);
+                let r = me.forward(Op::ImportLink, args, bg);
+                if matches!(&r, Err(e) if e == FORWARD_TIMEOUT) {
+                    me.import_unsettled.store(true, Ordering::SeqCst);
+                }
+                let r = match (r, me.adopt_settings_file()) {
+                    (r, Ok(())) => r,
+                    (Ok(_), Err(e)) => {
+                        Err(format!("{}：{e}", wind_sync_ipc::LINK_IMPORT_ADOPT_FAILED))
+                    }
+                    (Err(e), Err(a)) => {
+                        warn!("导入失败后重读同步设置也失败: {a}");
+                        Err(e)
+                    }
+                };
+                me.set_hold(false);
+                me.importing.fetch_sub(1, Ordering::SeqCst);
+                let _ = tx.send(r);
+            });
+        if let Err(e) = spawned {
+            self.set_hold(false);
+            self.importing.fetch_sub(1, Ordering::SeqCst);
+            return Err(format!("无法启动导入线程: {e}"));
+        }
+        let wait = self.import_wait.get().copied().unwrap_or(IMPORT_WAIT);
+        rx.recv_timeout(wait)
+            .unwrap_or_else(|_| Err(wind_sync_ipc::LINK_IMPORT_UNKNOWN.into()))
+    }
+
+    /// 设置文件与内存副本不同就采用文件（存盘、下发、按启用拉起或停止）。
+    fn adopt_settings_file(&self) -> Result<(), String> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
+        let s = wind_sync_ipc::load_settings_file(&paths.settings_file)?;
+        if s == lock(&self.inner).settings {
+            return Ok(());
+        }
+        self.set_settings(s)
+    }
+
+    fn set_hold(&self, on: bool) {
+        let mut inner = lock(&self.inner);
+        if on {
+            inner.holds += 1;
+        } else {
+            inner.holds = inner.holds.saturating_sub(1);
+        }
+        self.reconcile(&mut inner, Instant::now(), on);
+    }
+
+    /// 转发命令并同步等回执。不记 `args`（可能含同步密钥）。
+    fn forward(&self, op: Op, args: Value, timeout: Duration) -> Result<Value, String> {
         if !self.wait_for_link() {
             return Err("同步进程未运行".into());
         }
@@ -824,11 +958,11 @@ impl SyncHost {
             lock(&self.pending).remove(&id);
             return Err("同步进程未运行".into());
         }
-        match rx.recv_timeout(self.command_timeout) {
+        match rx.recv_timeout(timeout) {
             Ok(r) => r,
             Err(_) => {
                 lock(&self.pending).remove(&id);
-                Err("等待同步进程回应超时".into())
+                Err(FORWARD_TIMEOUT.into())
             }
         }
     }

@@ -23,7 +23,7 @@ use wind_sync::devices::{
 use wind_sync::identity::{self, Overwrite};
 use wind_sync::ids;
 use wind_sync::scope::{DeviceClass, Kind, Namespace, in_scope, kind, to_remote};
-use wind_sync::state::backoff_secs;
+use wind_sync::state::{IdSource, backoff_secs};
 use wind_sync::{
     Backend, LocalStore, SyncCtx, SyncError, SyncReport, SyncState, manifest, remote, sync_once,
 };
@@ -127,6 +127,15 @@ impl Default for Timing {
     }
 }
 
+/// 宿主给的本机名称：手机上 `gethostname` 没有意义，由宿主在生成设备号之前传入。
+#[derive(Debug, Clone, Default)]
+pub struct DeviceHint {
+    /// 用户起的设备名（安卓 `Settings.Global.DEVICE_NAME`），作默认显示名。
+    pub name: String,
+    /// 型号（厂商 + 型号）：设备号优先由它派生；设备名为空时也作显示名。
+    pub model: String,
+}
+
 pub struct Config {
     pub userdata_dir: std::path::PathBuf,
     pub state_dir: std::path::PathBuf,
@@ -141,6 +150,10 @@ pub struct Config {
     pub class: DeviceClass,
     /// 绿色版：默认设备号加 `-portable`。
     pub portable: bool,
+    /// 宿主给的本机名称；桌面为空，取主机名。
+    pub device_hint: DeviceHint,
+    /// 同步设置文件。平时由宿主写；导入配置文本时由本进程写，失败可原样恢复。
+    pub settings_file: std::path::PathBuf,
     /// 只在被要求时（`sync_now`，含 `auto` / 确认大批量删除）才跑一轮，不按间隔与设置变更自行调度。
     /// 进程内运行的手机端由宿主决定何时同步。
     pub on_demand: bool,
@@ -266,7 +279,8 @@ fn mass_deletion_message(raw: &str) -> String {
     }
 }
 
-const DAY_SECS: u64 = 86400;
+/// 名册里本机 `last_seen` 的刷新粒度：同一小时内不重写（每轮都写太勤，按日又让「最后在线」整天不动）。
+const INFO_REFRESH_SECS: u64 = 3600;
 
 fn platform() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -280,13 +294,62 @@ fn platform() -> &'static str {
     }
 }
 
-/// 本机显示名：设置里填了用它，否则取主机名。
-fn display_name(settings: &SyncSettings) -> String {
-    let name = settings.device_name.trim();
-    if name.is_empty() {
-        crate::hostname::host_name()
-    } else {
-        name.to_string()
+/// 本机显示名：设置里填了用它，否则依次取宿主给的设备名、型号、主机名。
+fn display_name(settings: &SyncSettings, hint: &DeviceHint) -> String {
+    [&settings.device_name, &hint.name, &hint.model]
+        .into_iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .map_or_else(crate::hostname::host_name, str::to_string)
+}
+
+/// 常见的出厂主机名：同名机器很多，由它派生的号同号不代表是本机。
+const GENERIC_HOSTS: &[&str] = &[
+    "localhost",
+    "ubuntu",
+    "debian",
+    "fedora",
+    "archlinux",
+    "raspberrypi",
+    "macbook",
+    "macbook-pro",
+    "macbook-air",
+    "imac",
+    "mac-mini",
+    "mac-studio",
+    "android",
+];
+
+/// 新设备的默认号与其来源：型号优先（设备号明文出现在远端路径里，设备名常带真名），派生不出再依次试
+/// 同步设置里的名字、系统设备名、主机名，都不行才随机。桌面没有型号，即由设置名或主机名派生。
+fn default_device_id(cfg: &Config) -> (String, IdSource) {
+    let host = crate::hostname::real_host_name();
+    let candidates = [
+        (Some(cfg.device_hint.model.trim()), IdSource::Model),
+        (Some(cfg.settings.device_name.trim()), IdSource::Name),
+        (Some(cfg.device_hint.name.trim()), IdSource::DeviceName),
+        (host.as_deref(), IdSource::Host),
+    ];
+    for (name, source) in candidates {
+        if let Some(n) = name.filter(|n| ids::id_from_name(n).is_some()) {
+            let id = ids::default_device_id(n, cfg.portable);
+            let generic = source == IdSource::Host
+                && GENERIC_HOSTS.contains(&ids::id_from_name(n).unwrap_or_default().as_str());
+            return (id, if generic { IdSource::Random } else { source });
+        }
+    }
+    (ids::default_device_id("", cfg.portable), IdSource::Random)
+}
+
+/// 名册里已有与本机同号的设备时界面的建议默认项，由号的来源决定：同步设置里起的名字或（非出厂）主机名
+/// 派生的，同号多半是本机重装，建议恢复；型号、系统设备名（常是出厂型号名）、随机码、出厂主机名或来源
+/// 未知的，同号是另一台设备，建议作为新设备，恢复为它只能由用户主动选——否则会顶替对方的身份。
+fn same_id_default(source: IdSource) -> &'static str {
+    match source {
+        IdSource::Name | IdSource::Host => "restore",
+        IdSource::Model | IdSource::DeviceName | IdSource::Random | IdSource::Unknown => {
+            "new_device"
+        }
     }
 }
 
@@ -300,9 +363,14 @@ fn group_of(state: &SyncState) -> &str {
 }
 
 /// 本机要写进名册的信息。
-fn local_info(settings: &SyncSettings, state: &SyncState, now: u64) -> DeviceInfo {
+fn local_info(
+    settings: &SyncSettings,
+    hint: &DeviceHint,
+    state: &SyncState,
+    now: u64,
+) -> DeviceInfo {
     DeviceInfo {
-        name: display_name(settings),
+        name: display_name(settings, hint),
         platform: platform().into(),
         app_version: env!("WIND_APP_VERSION").into(),
         caps: vec!["files".into()],
@@ -328,14 +396,14 @@ fn adopt_group_name(state: &mut SyncState, roster: &[DeviceEntry]) {
     }
 }
 
-/// 名册里的本机信息是否需要重写：内容变了；`daily` 时另加「last_seen 与现在不在同一个 UTC 日」。
-fn info_stale(written: Option<&DeviceInfo>, want: &DeviceInfo, daily: bool) -> bool {
+/// 名册里的本机信息是否需要重写：内容变了；`periodic` 时另加「last_seen 与现在不在同一个整点小时」。
+fn info_stale(written: Option<&DeviceInfo>, want: &DeviceInfo, periodic: bool) -> bool {
     let Some(w) = written else { return true };
     let same = DeviceInfo {
         last_seen: w.last_seen,
         ..want.clone()
     } == *w;
-    !same || (daily && w.last_seen / DAY_SECS != want.last_seen / DAY_SECS)
+    !same || (periodic && w.last_seen / INFO_REFRESH_SECS != want.last_seen / INFO_REFRESH_SECS)
 }
 
 /// 首个空闲组号：`base`、`base-2`…；不等于 `taken`，也不被名册里 `skip` 以外的成员使用。
@@ -418,8 +486,8 @@ impl Runner {
                 log!("{e}");
             }
         }
-        let default_id = ids::default_device_id(&display_name(&cfg.settings), cfg.portable);
-        let state = statefile::load(&cfg.state_dir, &default_id);
+        let (default_id, source) = default_device_id(&cfg);
+        let state = statefile::load(&cfg.state_dir, &default_id, source);
         let learn_last_ok = learn_library(&cfg.settings, &secrets)
             .map_or(0, |lib| learn_round::load_last_ok(&cfg.state_dir, &lib));
         let settings = cfg.settings.clone();
@@ -587,6 +655,8 @@ impl Runner {
             has_secret: self.ready(),
             joined: self.joined(),
             device: self.state.device.clone(),
+            device_name: display_name(&self.settings, &self.cfg.device_hint),
+            same_id_default: same_id_default(self.state.id_source).into(),
             group: group_of(&self.state).to_string(),
             group_name: self.state.group_name.clone(),
             needs_identity: self.needs_identity(),
@@ -846,7 +916,7 @@ impl Runner {
             learn_library(&self.settings, &self.secrets).filter(|lib| self.usage_due(lib, now));
         self.usage_busy = usage_lib.is_some();
         let echo_before = lock(&self.echo).clone();
-        let want = local_info(&self.settings, &self.state, now);
+        let want = local_info(&self.settings, &self.cfg.device_hint, &self.state, now);
         let info_stale_now = info_stale(self.info_written.as_ref(), &want, true);
         let mut state = self.state.clone();
         let failures_before = state.retry.failures;
@@ -944,7 +1014,7 @@ impl Runner {
                         {
                             retire_old_ids(&*backend, &dek, &mut state);
                         }
-                        // 本机 info 被其他设备「移除」后清单可能重新出现，info 却要等跨日才写回，
+                        // 本机 info 被其他设备「移除」后清单可能重新出现，info 却要等跨小时才写回，
                         // 期间别人看到的是「无法解密」：每轮 stat 一次，缺了就补写。
                         let missing = || {
                             matches!(
@@ -1110,8 +1180,8 @@ impl Runner {
         self.report();
     }
 
-    /// 把本机信息写进远端名册。`daily` 为假时只在内容变了（改名等）才写；失败只记日志，下一轮会重试。
-    fn publish_info(&mut self, daily: bool) {
+    /// 把本机信息写进远端名册。`periodic` 为假时只在内容变了（改名等）才写；失败只记日志，下一轮会重试。
+    fn publish_info(&mut self, periodic: bool) {
         // 未确认身份时本机号可能是别人的，不写名册
         if self.syncing
             || !self.configured()
@@ -1121,8 +1191,13 @@ impl Runner {
         {
             return;
         }
-        let want = local_info(&self.settings, &self.state, now_unix());
-        if !info_stale(self.info_written.as_ref(), &want, daily) {
+        let want = local_info(
+            &self.settings,
+            &self.cfg.device_hint,
+            &self.state,
+            now_unix(),
+        );
+        if !info_stale(self.info_written.as_ref(), &want, periodic) {
             return;
         }
         let (Ok(dek), Ok(b)) = (self.dek(), self.fresh_backend(None)) else {
@@ -1193,6 +1268,7 @@ impl Runner {
                 | Op::ConfirmIdentity
                 | Op::PurgeDevice
                 | Op::RefreshUsage
+                | Op::ImportLink
         );
         // 统计中再点刷新：不算冲突，回「进行中」
         let busy = self.syncing || (self.usage_busy && op != Op::RefreshUsage);
@@ -1218,6 +1294,9 @@ impl Runner {
             Op::ConfirmIdentity => self.cmd_confirm_identity(),
             Op::PurgeDevice => self.cmd_purge_device(args),
             Op::RefreshUsage => self.cmd_refresh_usage(),
+            Op::ExportLink => self.cmd_export_link(args),
+            Op::ImportLink => self.cmd_import_link(args),
+            Op::InspectLink => self.cmd_inspect_link(args),
         }
     }
 }

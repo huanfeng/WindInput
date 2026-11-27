@@ -10,6 +10,11 @@ fn name_to_id() {
     assert_eq!(id_from_name("家里电脑"), None);
     assert_eq!(id_from_name("---"), None);
     assert_eq!(id_from_name(&"a".repeat(30)).unwrap().len(), 16);
+    assert_eq!(
+        id_from_name("Google Pixel 8 Pro").as_deref(),
+        Some("google-pixel-8"),
+        "按词截断"
+    );
 }
 
 #[test]

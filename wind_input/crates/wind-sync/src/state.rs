@@ -57,6 +57,25 @@ pub struct RetiredId {
     pub gen_: u64,
 }
 
+/// 设备号派生自哪里（新建状态时记下）。决定名册里有同号设备时能否默认「恢复为它」。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdSource {
+    /// 未知（旧状态）：按不唯一处理。
+    #[default]
+    Unknown,
+    /// 用户在同步设置里起的名字。
+    Name,
+    /// 宿主给的系统设备名（安卓 `DEVICE_NAME`，常是出厂的型号名）。
+    DeviceName,
+    /// 主机名。
+    Host,
+    /// 型号：同型号设备必然同号。
+    Model,
+    /// 随机码，或取不到名字时的兜底名（如安卓的「Android 设备」）。
+    Random,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
     /// 同步专用的随机设备号（进远端键，字母数字）。
@@ -99,6 +118,9 @@ pub struct SyncState {
     /// 改号后待从远端删除的旧设备号。
     #[serde(default)]
     pub retired_ids: Vec<RetiredId>,
+    /// 设备号的来源；换库重建状态时沿用。
+    #[serde(default)]
+    pub id_source: IdSource,
 }
 
 impl SyncState {
@@ -119,6 +141,7 @@ impl SyncState {
             group_name_at: 0,
             identity_confirmed: false,
             retired_ids: Vec::new(),
+            id_source: IdSource::Unknown,
         }
     }
 }

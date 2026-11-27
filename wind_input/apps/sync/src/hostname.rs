@@ -6,10 +6,14 @@ const FALLBACK: &str = "Android 设备";
 const FALLBACK: &str = "未命名设备";
 
 pub fn host_name() -> String {
+    real_host_name().unwrap_or_else(|| FALLBACK.into())
+}
+
+/// 取得到的真实主机名；取不到（含安卓）为 None。
+pub fn real_host_name() -> Option<String> {
     raw()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| FALLBACK.into())
 }
 
 #[cfg(windows)]
@@ -17,7 +21,7 @@ fn raw() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-// Android 的 gethostname 恒为 localhost，没有意义：交给宿主经 device_name 传入型号。
+// Android 的 gethostname 恒为 localhost，没有意义：宿主经 `DeviceHint` 传入设备名与型号。
 #[cfg(target_os = "android")]
 fn raw() -> Option<String> {
     None

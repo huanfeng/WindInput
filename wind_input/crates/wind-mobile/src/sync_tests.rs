@@ -55,6 +55,14 @@ fn cleanup(user: &Path) {
 }
 
 fn mobile(tag: &str, remote: &MemBackend) -> (Arc<MobileSync>, Arc<MobileCore>, PathBuf) {
+    mobile_with(tag, remote, DeviceHint::default())
+}
+
+fn mobile_with(
+    tag: &str,
+    remote: &MemBackend,
+    device: DeviceHint,
+) -> (Arc<MobileSync>, Arc<MobileCore>, PathBuf) {
     let (core, user) = core(tag);
     let state = local_dir(&user);
     let _ = std::fs::remove_dir_all(&state);
@@ -62,6 +70,7 @@ fn mobile(tag: &str, remote: &MemBackend) -> (Arc<MobileSync>, Arc<MobileCore>, 
         &user,
         &state,
         core.clone(),
+        device,
         Box::new(MemFactory(remote.clone())),
     );
     (sync, core, user)
@@ -171,6 +180,191 @@ fn desktop_dict_reaches_mobile_core_and_config_stays_apart() {
     );
     sync.shutdown();
     cleanup(&user);
+}
+
+/// 设备号由宿主给的名称派生：设备名是全中文时改用型号；同型号两台同库，第二台撞号改用 `<号>-2`。
+#[test]
+fn same_model_phones_get_readable_ids() {
+    let remote = MemBackend::new();
+    let hint = || DeviceHint {
+        name: "我的手机".into(),
+        model: "Google Pixel 8".into(),
+    };
+    let (a, _ca, ua) = mobile_with("ida", &remote, hint());
+    assert_eq!(phase(&a)["device"], "google-pixel-8");
+    assert_eq!(phase(&a)["device_name"], "我的手机", "状态带本机显示名");
+    join(&a, None);
+    let v = wait("a 已加入", &a, |v| v["joined"] == true);
+    assert_eq!(v["device"], "google-pixel-8");
+    let key: Value = serde_json::from_str(&a.command("export_key", "").unwrap()).unwrap();
+
+    let (b, _cb, ub) = mobile_with("idb", &remote, hint());
+    join(&b, key["key"].as_str());
+    let v = wait("b 待确认", &b, |v| v["needs_identity"] == true);
+    // 同型号：本机号与 A 相同，但不建议恢复为 A（那会顶替 A 的身份）
+    assert_eq!(v["device"], "google-pixel-8");
+    assert_eq!(v["same_id_default"], "new_device");
+    let list: Value = serde_json::from_str(&b.command("list_devices", "").unwrap()).unwrap();
+    assert_eq!(list["devices"][0]["is_self"], false);
+    b.command("confirm_identity", "{}").unwrap();
+    let v = wait("b 确认身份", &b, |v| v["needs_identity"] == false);
+    assert_eq!(v["device"], "google-pixel-8-2");
+
+    let list: Value = serde_json::from_str(&a.command("list_devices", "").unwrap()).unwrap();
+    let names: Vec<&str> = list["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["name"].as_str())
+        .collect();
+    assert_eq!(names, ["我的手机", "我的手机"], "显示名取宿主给的设备名");
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
+}
+
+/// 手机经配置文本加入：门面的设置副本跟上 Runner 写好的设置文件，确认身份后照常同步。
+#[test]
+fn import_link_sets_up_a_fresh_phone() {
+    let remote = MemBackend::new();
+    let (a, _ca, ua) = mobile("lka", &remote);
+    join(&a, None);
+    wait("a 已加入", &a, |v| v["joined"] == true);
+    let rep: Value = serde_json::from_str(&a.command("export_link", "").unwrap()).unwrap();
+    let link = rep["link"].as_str().unwrap();
+
+    let (b, _cb, ub) = mobile("lkb", &remote);
+    b.command("import_link", &json!({ "link": link }).to_string())
+        .unwrap();
+    let got: Value = serde_json::from_str(&b.get_settings()).unwrap();
+    let want: Value = serde_json::from_str(&settings_json()).unwrap();
+    assert_eq!(got["settings"]["backend"], want["backend"]);
+    assert_eq!(got["settings"]["enabled"], true);
+    assert_eq!(got["has_secret"], true);
+    let file = local_dir(&ub)
+        .join("sync")
+        .join(wind_sync_ipc::SETTINGS_FILE);
+    assert_eq!(
+        serde_json::to_value(wind_sync_ipc::load_settings_file(&file).unwrap()).unwrap(),
+        got["settings"]
+    );
+    wait("待确认身份", &b, |v| v["needs_identity"] == true);
+    b.command("confirm_identity", "{}").unwrap();
+    assert_eq!(sync_now(&b)["phase"], "idle");
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
+}
+
+/// 在 `open` 之前阻塞建后端的工厂：模拟慢网络。
+struct Gate(MemBackend, Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl BackendFactory for Gate {
+    fn build(&self, _: &SyncSettings, _: &str) -> Result<Box<dyn wind_sync::Backend>, String> {
+        let (m, cv) = &*self.1;
+        let mut open = m.lock().unwrap();
+        while !*open {
+            open = cv.wait(open).unwrap();
+        }
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+/// 导入等不到回执：回「结果未知」而非失败；Runner 迟些完成后门面的设置副本仍跟上磁盘。
+#[test]
+fn slow_import_reports_unknown_then_settings_catch_up() {
+    let remote = MemBackend::new();
+    let (a, _ca, ua) = mobile("slowa", &remote);
+    join(&a, None);
+    wait("a 已加入", &a, |v| v["joined"] == true);
+    let rep: Value = serde_json::from_str(&a.command("export_link", "").unwrap()).unwrap();
+
+    let (core, ub) = core("slowb");
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let b = MobileSync::with_parts(
+        &ub,
+        &local_dir(&ub),
+        core,
+        DeviceHint::default(),
+        Box::new(Gate(remote.clone(), gate.clone())),
+    );
+    b.import_timeout_ms.store(100, Ordering::Relaxed);
+    let e = b
+        .command("import_link", &json!({ "link": rep["link"] }).to_string())
+        .unwrap_err();
+    assert_eq!(e, IMPORT_UNKNOWN);
+    let got: Value = serde_json::from_str(&b.get_settings()).unwrap();
+    assert_eq!(got["settings"]["enabled"], false);
+    {
+        let (m, cv) = &*gate;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let t = Instant::now();
+    loop {
+        let got: Value = serde_json::from_str(&b.get_settings()).unwrap();
+        if got["settings"]["enabled"] == true {
+            break;
+        }
+        assert!(t.elapsed() < WAIT, "设置副本没有跟上: {got}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait("待确认身份", &b, |v| v["needs_identity"] == true);
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
+}
+
+/// 导入进行中拒绝改设置与改配置的命令（`LINK_IMPORT_BUSY`），结束后恢复。
+#[test]
+fn settings_changes_are_refused_while_importing() {
+    let remote = MemBackend::new();
+    let (a, _ca, ua) = mobile("busya", &remote);
+    join(&a, None);
+    wait("a 已加入", &a, |v| v["joined"] == true);
+    let rep: Value = serde_json::from_str(&a.command("export_link", "").unwrap()).unwrap();
+
+    let (core, ub) = core("busyb");
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let b = MobileSync::with_parts(
+        &ub,
+        &local_dir(&ub),
+        core,
+        DeviceHint::default(),
+        Box::new(Gate(remote.clone(), gate.clone())),
+    );
+    let call = {
+        let b = b.clone();
+        let link = rep["link"].as_str().unwrap().to_string();
+        std::thread::spawn(move || b.command("import_link", &json!({ "link": link }).to_string()))
+    };
+    let t = Instant::now();
+    while lock(&b.shared.imports).is_empty() {
+        assert!(t.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let busy = wind_sync_ipc::LINK_IMPORT_BUSY;
+    assert_eq!(b.set_settings(&settings_json()).unwrap_err(), busy);
+    for op in ["set_secret", "import_link", "confirm_identity"] {
+        assert_eq!(b.command(op, "{}").unwrap_err(), busy, "{op}");
+    }
+    {
+        let (m, cv) = &*gate;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    call.join().unwrap().unwrap();
+    assert!(lock(&b.shared.imports).is_empty());
+    let mut s: Value = serde_json::from_str(&b.get_settings()).unwrap();
+    s["settings"]["interval_min"] = 30.into();
+    b.set_settings(&s["settings"].to_string()).unwrap();
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
 }
 
 #[test]
