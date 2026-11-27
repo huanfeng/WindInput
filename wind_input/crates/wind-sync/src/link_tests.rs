@@ -73,11 +73,23 @@ fn truncated_links_are_rejected() {
         Err(LinkError::Broken),
         "短于盐 + nonce + 校验"
     );
-    // 截断、改坏一个字符都先被校验拦下，报不完整而不是口令不对
+    // 截断、改坏一个字符都先被校验拦下，报不完整而不是口令不对；不带口令也先报不完整，不让用户白输口令
     for cut in 1..12 {
         let r = decode(&enc[..enc.len() - cut], Some("p"));
         assert_eq!(r, Err(LinkError::Broken), "截掉 {cut} 个字符");
+        let r = decode(&enc[..enc.len() - cut], None);
+        assert_eq!(r, Err(LinkError::Broken), "无口令截掉 {cut} 个字符");
     }
+    assert_eq!(
+        decode(&enc[..PREFIX.len() + ENC_TAG.len() + 20], None),
+        Err(LinkError::Broken),
+        "无口令且短于盐 + nonce + 校验"
+    );
+    assert_eq!(
+        decode(&enc, None),
+        Err(LinkError::NeedPassphrase),
+        "完整的才要口令"
+    );
     for at in [
         PREFIX.len() + ENC_TAG.len() + 2,
         enc.len() / 2,

@@ -198,8 +198,13 @@ pub fn decode(link: &str, passphrase: Option<&str>) -> Result<LinkPayload, LinkE
     let json = match body.split_once('.') {
         None => unarmor(&body)?,
         Some((tag, data)) if format!("{tag}.") == ENC_TAG => {
+            // 外层校验不依赖口令：先查完整，坏了直接报不完整，不让用户白输口令
+            let raw = unarmor(data)?;
+            if raw.len() < SALT_LEN + NONCE_LEN + TAG_LEN {
+                return Err(LinkError::Broken);
+            }
             let pass = passphrase_of(passphrase).ok_or(LinkError::NeedPassphrase)?;
-            decrypt(pass, data)?
+            decrypt(pass, &raw)?
         }
         // 更新的加密格式（e2. …）
         Some((tag, _)) if is_enc_tag(tag) => return Err(LinkError::TooNew),
@@ -208,11 +213,8 @@ pub fn decode(link: &str, passphrase: Option<&str>) -> Result<LinkPayload, LinkE
     parse_json(&json)
 }
 
-fn decrypt(pass: &str, data: &str) -> Result<Vec<u8>, LinkError> {
-    let raw = unarmor(data)?;
-    if raw.len() < SALT_LEN + NONCE_LEN + TAG_LEN {
-        return Err(LinkError::Broken);
-    }
+/// `raw` 为已过外层校验的 salt‖nonce‖密文。
+fn decrypt(pass: &str, raw: &[u8]) -> Result<Vec<u8>, LinkError> {
     let (salt, rest) = raw.split_at(SALT_LEN);
     let (nonce, ct) = rest.split_at(NONCE_LEN);
     let key = derive(pass, salt);

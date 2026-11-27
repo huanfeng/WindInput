@@ -2197,6 +2197,13 @@ fn inspect_link_previews_storage_without_secrets() {
         .unwrap();
     assert_eq!(v["error_code"], "bad_passphrase");
     assert_eq!(v["error"], "口令不对");
+    // 截断的加密文本不带口令：先报不完整，不要口令
+    let cut = &link[..link.len() - 3];
+    let v = a.command(Op::InspectLink, &json!({"link": cut})).unwrap();
+    assert_eq!(
+        (v["encrypted"].as_bool(), v["error_code"].as_str()),
+        (Some(true), Some("broken"))
+    );
     let v = a
         .command(Op::InspectLink, &json!({"link": "windinput-sync#@@"}))
         .unwrap();
