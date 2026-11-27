@@ -283,6 +283,13 @@ if(WIND_TSF_TESTS)
     endif()
     add_test(NAME composition_recover_policy COMMAND composition_recover_policy_test)
 
+    add_executable(focus_flip_policy_test tests/focus_flip_policy_test.cpp)
+    target_include_directories(focus_flip_policy_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    if(MSVC)
+        target_compile_options(focus_flip_policy_test PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME focus_flip_policy COMMAND focus_flip_policy_test)
+
     add_executable(service_ready_retry_policy_test tests/service_ready_retry_policy_test.cpp)
     target_include_directories(service_ready_retry_policy_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     if(MSVC)

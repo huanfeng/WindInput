@@ -792,6 +792,15 @@ private:
     UINT_PTR       _hDeferredTimer = 0;      // keyup 兜底定时器 id；0=无
     static VOID CALLBACK DeferredTimerProc(HWND, UINT, UINT_PTR idEvent, DWORD);
 
+    // 组合中焦点短暂切到不可编辑 DocMgr 时推迟「换文档」收口，见 FocusFlipPolicy.h。
+    // 推迟期间 _pLastActiveDocMgr 保持原文档不变：回到它就是抖动，超时则以它为 hint 收口。
+    BOOL           _flipPending = FALSE;
+    UINT_PTR       _hFlipTimer = 0;
+    void _BeginFlipDefer();
+    void _CancelFlipDefer();
+    void _FinishFlipDefer();
+    static VOID CALLBACK FlipTimerProc(HWND, UINT, UINT_PTR idEvent, DWORD);
+
     BOOL _InitConversionCompartment();
     void _UninitConversionCompartment();
     BOOL _SetConversionMode(BOOL bChinese);

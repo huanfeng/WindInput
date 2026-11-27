@@ -14,6 +14,7 @@
 #include "WindowTitlePolicy.h" // 窗口标题采集判据（开关 / 截断；compat 的 title 条件）
 #include "ServiceReadyRetryPolicy.h" // focus_gained 补发判决
 #include "CompositionRecoverPolicy.h" // 宿主过早终止组合后接上（受控输入框回写 value）
+#include "FocusFlipPolicy.h"           // 组合中焦点短暂往返不当成换文档
 #include <vector>
 #include <algorithm>
 #include <shellscalingapi.h>
@@ -1469,6 +1470,7 @@ STDAPI CTextService::Deactivate()
     }
 
     // End any active composition before deactivating
+    _CancelFlipDefer();
     _DisarmRecover(L"deactivate");
     EndComposition();
 
@@ -1777,6 +1779,7 @@ STDAPI CTextService::OnKillThreadFocus()
     //   1. locked/transient 是 DocMgr 级判据，线程失焦是进程级事件，跨层复用；
     //   2. 真 transient 场景里该进程此前必有过正常 focus_gained，这条 lost 是对的，挡掉会让工具栏不隐藏；
     //   3. 服务端 `is_stale_focus_event` 只放行 token == active 的失焦，从未获焦的 token 发来的 lost 必被丢弃。
+    _CancelFlipDefer();
     CleanupInputStateForDocChange(_pLastActiveDocMgr, FOCUS_LOST_REASON_THREAD);
     // 失焦时不销毁 HostWindow：SearchHost/任务管理器等的 locked/transient DocMgr 会被跳过 focus_gained，
     // 而 HostWindow 重建依赖 focus_gained，销毁就再也不会重建。失焦时服务端经本进程 event（WriteHide）隐藏即可。
@@ -2766,7 +2769,18 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
         // 拿到焦点时执行，抖动自然被判为同一文档而跳过（见 docs/architecture/tsf-docmgr-focus-semantics.md）。
         // 判据取 _pLastFocusedDocMgr（含 transient）而非 _pLastActiveDocMgr：后者排除 locked/transient，
         // 拿它判抖动会让 transient 次次判成换文档（explorer 地址栏丢首字母）。
-        const BOOL isSameDocMgr = (_pLastFocusedDocMgr != nullptr && pDocMgrFocus == _pLastFocusedDocMgr);
+        BOOL isSameDocMgr = (_pLastFocusedDocMgr != nullptr && pDocMgrFocus == _pLastFocusedDocMgr);
+        // 被推迟的收口：焦点回到原文档就是抖动，当成同一文档；去了别处则先撤掉计时，由下面的常规路径
+        // （hint 仍是原文档）收口。
+        if (_flipPending)
+        {
+            const BOOL returned = wind::focusflip::IsReturnToPending(true, _pLastActiveDocMgr, pDocMgrFocus);
+            WIND_LOG_DEBUG_FMT(L"FlipDefer: %ls", returned ? L"焦点回到原文档，当作抖动" : L"去了别的文档，撤销推迟");
+            _CancelFlipDefer();
+            if (returned)
+                isSameDocMgr = TRUE;
+        }
+        BOOL flipDeferred = FALSE;
         WIND_LOG_DEBUG_FMT(L"Focus gained focusSession=%llu sameDoc=%d doc=0x%p",
                            _focusSessionId, isSameDocMgr ? 1 : 0, pDocMgrFocus);
 
@@ -2780,11 +2794,23 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
             // _DocMgrHasEditableContext 是纯查询，只在真正换文档时多查一次。
             DWORD incomingDynFlags = 0;
             DWORD incomingStatFlags = 0;
-            _DocMgrHasEditableContext(pDocMgrFocus, &incomingDynFlags, &incomingStatFlags);
+            const BOOL incomingEditable =
+                _DocMgrHasEditableContext(pDocMgrFocus, &incomingDynFlags, &incomingStatFlags);
             const BOOL willSkipFocusGained =
                 IsLockedTransientDocMgr(incomingDynFlags, incomingStatFlags);
-            CleanupInputStateForDocChange(_pLastActiveDocMgr, FOCUS_LOST_REASON_DOC_CHANGED,
-                                          !willSkipFocusGained);
+            if (wind::focusflip::ShouldDefer(false, true, incomingEditable != FALSE,
+                                             HasCompositionOrRecover() != FALSE))
+            {
+                // 组合中焦点切到不可编辑文档：多半是页面脚本 blur→focus 的瞬时往返。此刻对旧文档收口必败
+                // （旧 context 不是焦点，组合变孤儿、字母留在页面），还会让服务端清缓冲、空格被放行。先等。
+                _BeginFlipDefer();
+                flipDeferred = TRUE;
+            }
+            else
+            {
+                CleanupInputStateForDocChange(_pLastActiveDocMgr, FOCUS_LOST_REASON_DOC_CHANGED,
+                                              !willSkipFocusGained);
+            }
         }
 
         // Register ITfTextLayoutSink on the new context to receive
@@ -2809,7 +2835,7 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
         // 换文档时复位组合状态。同一文档抖回来不复位：_isComposing/_hasCandidates 清零后 hasInputSession
         // 为假，紧接着的 Backspace / 空格 / 数字选字会被透传给宿主。
         // 配对状态同样在此复位（理由见 CleanupInputStateForDocChange）。
-        if (!isSameDocMgr && _pKeyEventSink != nullptr)
+        if (!isSameDocMgr && !flipDeferred && _pKeyEventSink != nullptr)
         {
             _pKeyEventSink->ResetComposingState();
         }
@@ -2920,7 +2946,7 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
             WIND_LOG_INFO_FMT(
                 L"OnSetFocus: new DocMgr has no editable context, sending focus_lost focusSession=%llu",
                 _focusSessionId);
-            if (_pIPCClient != nullptr && _pIPCClient->IsConnected())
+            if (!flipDeferred && _pIPCClient != nullptr && _pIPCClient->IsConnected())
             {
                 // 同样计入 focusIpcMs：无可编辑上下文的宿主（CAD 绘图区、浏览器非输入区）
                 // 走的是本分支而非 focus_gained，不计就会在最该测的场景里恒报 0。
@@ -2997,7 +3023,7 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
         // 记住本次活跃文档供下次比对。必须 AddRef 保活：旧 DocMgr 释放后新对象可能落在同一地址，
         // 换文档会被误判成抖动而漏清理。locked/transient 不入缓存：否则紧随其后的真实文档会被判成换文档，
         // 清掉刚输入的内容。
-        if (!IsLockedTransientDocMgr(docMgrDynFlags, docMgrStatFlags) &&
+        if (!IsLockedTransientDocMgr(docMgrDynFlags, docMgrStatFlags) && !flipDeferred &&
             _pLastActiveDocMgr != pDocMgrFocus)
         {
             if (_pLastActiveDocMgr != nullptr)
@@ -6407,6 +6433,10 @@ STDAPI CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfCompositio
             _compositionJustStarted = FALSE;
             return S_OK;
         }
+        // 没进恢复的原因要能从日志里看出来：残留读不到（宿主已把文字回写掉）与超窗是两回事。
+        WIND_LOG_INFO_FMT(L"OnCompositionTerminated: 不进恢复 since=%llums leftoverLen=%zu hasCtx=%d hasClone=%d prefixLen=%zu hold=%d\n",
+                          since, leftover.length(), pLeftContext != nullptr ? 1 : 0,
+                          pLeftClone != nullptr ? 1 : 0, _pendingCommitPrefix.length(), holdWasActive ? 1 : 0);
         if (pLeftContext != nullptr)
             pLeftContext->Release();
         if (pLeftClone != nullptr)
@@ -7312,6 +7342,63 @@ static const wchar_t* FocusLostReasonName(uint8_t reason)
     case FOCUS_LOST_REASON_CTX_LOST:    return L"ctx_lost";
     default:                            return L"?";
     }
+}
+
+// 组合中焦点短暂切到不可编辑文档时推迟收口，见 FocusFlipPolicy.h。
+// SetTimer(NULL,...) 的回调在 TSF UI 线程触发，thread_local 实例指针模式同 HoldComposition 计时器。
+static thread_local CTextService* g_flipTimerInstance = nullptr;
+
+void CTextService::_BeginFlipDefer()
+{
+    _CancelFlipDefer();
+    g_flipTimerInstance = this;
+    _hFlipTimer = SetTimer(NULL, 0, wind::focusflip::kReturnWindowMs, FlipTimerProc);
+    if (_hFlipTimer == 0)
+    {
+        // 起不了计时就别推迟：退回立即收口，宁可丢组合也不留悬空状态。
+        WIND_LOG_ERROR(L"FlipDefer: SetTimer failed, cleaning up immediately\n");
+        g_flipTimerInstance = nullptr;
+        CleanupInputStateForDocChange(_pLastActiveDocMgr, FOCUS_LOST_REASON_DOC_CHANGED, TRUE);
+        return;
+    }
+    _flipPending = TRUE;
+    WIND_LOG_DEBUG_FMT(L"FlipDefer: 组合中切到不可编辑文档，推迟收口 %ums（recover=%d composing=%d）\n",
+                       wind::focusflip::kReturnWindowMs, _recoverLeftover.empty() ? 0 : 1,
+                       _pComposition != nullptr ? 1 : 0);
+}
+
+void CTextService::_CancelFlipDefer()
+{
+    if (_hFlipTimer != 0)
+    {
+        KillTimer(NULL, _hFlipTimer);
+        _hFlipTimer = 0;
+    }
+    _flipPending = FALSE;
+    g_flipTimerInstance = nullptr;
+}
+
+// 超时仍没回到原文档：按「真的换了文档」收口，与不推迟时的序列一致（先 doc_changed，再补 no_edit_ctx）。
+void CTextService::_FinishFlipDefer()
+{
+    if (!_flipPending)
+        return;
+    _CancelFlipDefer();
+    WIND_LOG_DEBUG(L"FlipDefer: 超时未回到原文档，按换文档收口\n");
+    CleanupInputStateForDocChange(_pLastActiveDocMgr, FOCUS_LOST_REASON_DOC_CHANGED, TRUE);
+    if (!_hasTextInputContext && _pIPCClient != nullptr && _pIPCClient->IsConnected())
+    {
+        _pIPCClient->SendFocusLost(FOCUS_LOST_REASON_NO_EDIT_CTX);
+        _focusLostSent = TRUE;
+        _editCtxReported = FALSE;
+    }
+}
+
+// static
+VOID CALLBACK CTextService::FlipTimerProc(HWND, UINT, UINT_PTR idEvent, DWORD)
+{
+    if (g_flipTimerInstance != nullptr && idEvent == g_flipTimerInstance->_hFlipTimer)
+        g_flipTimerInstance->_FinishFlipDefer();
 }
 
 // 输入态整体清理。只应由「离开了原来那个文档」的两条路径调用（OnKillThreadFocus /
