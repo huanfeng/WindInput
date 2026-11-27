@@ -162,3 +162,32 @@ fn mobile_dir_resources_cross_groups_settings_do_not() {
         Some("row_height = 60\n")
     );
 }
+
+/// 桌面与手机同名组：桌面收不到手机的 mobile/，自己本机的 mobile/ 也不上传、不被删。
+#[test]
+fn desktop_in_same_named_group_ignores_mobile_dir() {
+    use DeviceClass::{Desktop, Mobile};
+    let b = MemBackend::new();
+    let dek = remote::init_remote(&b).unwrap();
+    let mut ph = Dev::of_class("ph", Mobile, "g", &dek);
+    let mut pc = Dev::of_class("pc", Desktop, "g", &dek);
+    phone_files(&mut ph);
+    pc.local.set("mobile/keyboard.toml", "pc\n");
+    pc.local.set("mobile/skins/mine/skin.toml", "pc\n");
+    round(&mut [&mut ph, &mut pc], &b);
+    assert_eq!(
+        pc.local.text("mobile/keyboard.toml").as_deref(),
+        Some("pc\n")
+    );
+    assert!(pc.local.text("mobile/layouts/t9.toml").is_none());
+    assert!(
+        pc.state.files.keys().all(|k| !k.contains("mobile/")),
+        "{:?}",
+        pc.state.files.keys()
+    );
+    assert_eq!(
+        ph.local.text("mobile/keyboard.toml").as_deref(),
+        Some("row_height = 48\n")
+    );
+    assert!(ph.local.text("mobile/skins/mine/skin.toml").is_none());
+}

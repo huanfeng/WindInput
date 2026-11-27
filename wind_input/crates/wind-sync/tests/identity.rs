@@ -104,6 +104,16 @@ fn join_theirs_replaces_settings_tree() {
     assert_eq!(c.local.text("config.toml").as_deref(), Some("home=1"));
 }
 
+/// 桌面加入组（以组为准）时，本机的 mobile/ 不算设置树的一部分，不被删。
+#[test]
+fn join_theirs_keeps_desktop_mobile_dir() {
+    let (b, _dek, _a, _bb, mut c) = three();
+    c.local.set("mobile/keyboard.toml", "x");
+    let rep = c.join(&b, "home", Overwrite::Theirs);
+    assert_eq!(c.local.text("mobile/keyboard.toml").as_deref(), Some("x"));
+    assert!(!rep.deleted.contains(&"mobile/keyboard.toml".to_string()));
+}
+
 #[test]
 fn join_mine_overwrites_group() {
     let (b, _dek, mut a, mut bb, mut c) = three();

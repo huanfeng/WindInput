@@ -140,8 +140,18 @@ pub fn to_remote(local: &str, ns: &Namespace) -> String {
     }
 }
 
-/// 远端逻辑路径 → 本机路径。别组的设置、别类别的主题、带前缀的数据、无前缀的设置/主题返回 `None`。
+/// 本机路径是否属于该类别设备：`mobile/` 只属于移动设备（桌面与手机即便同名组也不收、不传）。
+fn belongs_to_class(local: &str, class: DeviceClass) -> bool {
+    class == DeviceClass::Mobile || !local.starts_with("mobile/")
+}
+
+/// 远端逻辑路径 → 本机路径。别组的设置、别类别的主题、带前缀的数据、无前缀的设置/主题、
+/// 非移动设备的 `mobile/` 返回 `None`。
 pub fn to_local(remote: &str, ns: &Namespace) -> Option<String> {
+    to_local_any_class(remote, ns).filter(|l| belongs_to_class(l, ns.class))
+}
+
+fn to_local_any_class(remote: &str, ns: &Namespace) -> Option<String> {
     if let Some((head, rest)) = remote.split_once('/') {
         if head == "groups" {
             let (group, local) = rest.split_once('/')?;
@@ -251,6 +261,18 @@ mod tests {
             None,
             "设置不带类别前缀"
         );
+        // 桌面与手机同名组：桌面既不收也不传 mobile/
+        let pc = ns("desktop", "p1");
+        assert_eq!(to_local("groups/p1/mobile/keyboard.toml", &pc), None);
+        assert!(!in_scope_remote(
+            &to_remote("mobile/keyboard.toml", &pc),
+            &pc
+        ));
+        assert!(!in_scope_remote(
+            &to_remote("mobile/skins/a/skin.toml", &pc),
+            &pc
+        ));
+        assert_eq!(to_local("desktop/mobile/skins/a/skin.toml", &pc), None);
         assert!(in_scope_remote("groups/home/config.toml", &home));
         assert!(!in_scope_remote("groups/office/config.toml", &home));
         assert!(!in_scope_remote("../config.toml", &home));
