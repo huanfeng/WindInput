@@ -14,6 +14,11 @@ fn every_known_layout_entry_is_classified() {
                 "data/pinyin/dicts.toml",
                 "wind_setting.toml",
                 "wind_setting_hide.toml",
+                // Android 用户目录 mobile/ 根下的文件
+                "mobile/keyboard.toml",
+                "mobile/keymap.toml",
+                "mobile/keymap_editor.toml",
+                "mobile/skin_prefs.toml",
             ],
         ),
         (
@@ -25,6 +30,11 @@ fn every_known_layout_entry_is_classified() {
                 "extensions/keysound/extension.toml",
                 "extensions/keysound/keysound.exe",
                 "system.softkeyboard.toml",
+                // Android 用户目录 mobile/ 下的子目录
+                "mobile/skins/ink/skin.toml",
+                "mobile/skins/ink/bg.png",
+                "mobile/layouts/t9.toml",
+                "mobile/icons/enter.svg",
             ],
         ),
         (
@@ -45,8 +55,15 @@ fn every_known_layout_entry_is_classified() {
             &[
                 "meta.toml",
                 "desktop/x",
-                "mobile/x",
                 "groups/x",
+                // Android 用户目录：标记文件、写入中的临时文件、旧版留在用户目录的引擎运行时状态
+                ".migrated_from_private",
+                "mobile/keymap_editor.toml.tmp",
+                "mobile/skins/ink/.skin.toml.tmp",
+                "userdata.redb.state/device.toml",
+                "userdata.redb.state/lock",
+                "userdata.redb.state/journal/state",
+                "userdata.redb.state/pinyin/freq.meta",
                 "screenshots/a.png",
                 "charsets/pinyin.toml",
                 "data/.backup/x",
