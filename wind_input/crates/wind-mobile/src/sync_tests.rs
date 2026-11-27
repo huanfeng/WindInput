@@ -318,6 +318,55 @@ fn slow_import_reports_unknown_then_settings_catch_up() {
     }
 }
 
+/// 导入进行中拒绝改设置与改配置的命令（`LINK_IMPORT_BUSY`），结束后恢复。
+#[test]
+fn settings_changes_are_refused_while_importing() {
+    let remote = MemBackend::new();
+    let (a, _ca, ua) = mobile("busya", &remote);
+    join(&a, None);
+    wait("a 已加入", &a, |v| v["joined"] == true);
+    let rep: Value = serde_json::from_str(&a.command("export_link", "").unwrap()).unwrap();
+
+    let (core, ub) = core("busyb");
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let b = MobileSync::with_parts(
+        &ub,
+        &local_dir(&ub),
+        core,
+        DeviceHint::default(),
+        Box::new(Gate(remote.clone(), gate.clone())),
+    );
+    let call = {
+        let b = b.clone();
+        let link = rep["link"].as_str().unwrap().to_string();
+        std::thread::spawn(move || b.command("import_link", &json!({ "link": link }).to_string()))
+    };
+    let t = Instant::now();
+    while lock(&b.shared.imports).is_empty() {
+        assert!(t.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let busy = wind_sync_ipc::LINK_IMPORT_BUSY;
+    assert_eq!(b.set_settings(&settings_json()).unwrap_err(), busy);
+    for op in ["set_secret", "import_link", "confirm_identity"] {
+        assert_eq!(b.command(op, "{}").unwrap_err(), busy, "{op}");
+    }
+    {
+        let (m, cv) = &*gate;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    call.join().unwrap().unwrap();
+    assert!(lock(&b.shared.imports).is_empty());
+    let mut s: Value = serde_json::from_str(&b.get_settings()).unwrap();
+    s["settings"]["interval_min"] = 30.into();
+    b.set_settings(&s["settings"].to_string()).unwrap();
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
+}
+
 #[test]
 fn mobile_config_is_not_applied_on_desktop() {
     let remote = MemBackend::new();

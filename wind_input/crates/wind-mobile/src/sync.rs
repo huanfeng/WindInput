@@ -292,6 +292,9 @@ impl MobileSync {
         let raw = v.get("settings").unwrap_or(&v);
         let s: SyncSettings =
             serde_json::from_value(raw.clone()).map_err(|e| format!("同步设置格式不对: {e}"))?;
+        if !lock(&self.shared.imports).is_empty() {
+            return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+        }
         s.validate()?;
         wind_sync_ipc::save_settings_file(&self.shared.settings_file, &s)?;
         *lock(&self.shared.settings) = s.clone();
@@ -341,14 +344,21 @@ impl MobileSync {
 
     fn send_command(&self, op: Op, args: Value) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // 导入：回执到达时由链路重读设置文件（超时后迟到的回执也一样）
+        let import = op == Op::ImportLink;
+        {
+            // 判定与登记在同一把锁里：两个并发导入不会都放行
+            let mut imports = lock(&self.shared.imports);
+            if !imports.is_empty() && !wind_sync_ipc::allowed_while_importing(op) {
+                return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+            }
+            if import {
+                imports.insert(id);
+            }
+        }
         let (tx, rx) = mpsc::channel();
         // 先登记再发送：回执可能比 send 返回得还早。
         lock(&self.shared.pending).insert(id, tx);
-        // 导入：回执到达时由链路重读设置文件（超时后迟到的回执也一样）
-        let import = op == Op::ImportLink;
-        if import {
-            lock(&self.shared.imports).insert(id);
-        }
         if self
             .tx
             .send(Input::Core(ToSync::Command { id, op, args }))
