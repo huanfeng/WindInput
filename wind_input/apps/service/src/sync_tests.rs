@@ -1303,7 +1303,7 @@ fn slow_import_reports_unknown_then_adopts_settings_file() {
     let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": "import_link" })));
     let (mut stub, id) = expect_link_command(&host, Op::ImportLink);
     let e = call.join().unwrap().unwrap_err();
-    assert_eq!(e.to_string(), IMPORT_UNKNOWN);
+    assert_eq!(e.to_string(), wind_sync_ipc::LINK_IMPORT_UNKNOWN);
     assert!(lock(&host.inner).sup.wanted(), "导入没结束，不收回");
     save_settings(&settings_path(&dir), &webdav(true)).unwrap();
     stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));

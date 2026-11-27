@@ -31,7 +31,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// 导入配置文本等回执的上限：连接、核对密钥加一次口令派生，慢网络下可能很久。
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
 /// 导入超时：Runner 可能仍在导入，稍后会把结果写进设置与状态。
-pub const IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
+pub use wind_sync_ipc::LINK_IMPORT_UNKNOWN as IMPORT_UNKNOWN;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

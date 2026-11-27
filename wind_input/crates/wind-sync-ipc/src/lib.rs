@@ -39,6 +39,8 @@ pub const LINK_ERR_BROKEN: &str = "配置文本不完整或已损坏，请重新
 pub const LINK_ERR_NEED_PASSPHRASE: &str = "这段配置文本设了口令，请输入口令";
 pub const LINK_ERR_BAD_PASSPHRASE: &str = "口令不对";
 pub const LINK_ERR_TOO_NEW: &str = "配置文本来自更新版本的清风输入法，请先升级本机";
+/// 宿主等 `import_link` 回执超时：同步进程可能仍在导入，结束后会改写设置与状态。不是失败，界面整串比对后提示刷新。
+pub const LINK_IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
 
 /// 同步设置文件名，位于同步状态目录下。
 pub const SETTINGS_FILE: &str = "settings.toml";

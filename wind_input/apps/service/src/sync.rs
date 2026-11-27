@@ -39,8 +39,6 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const IMPORT_WAIT: Duration = Duration::from_secs(180);
 /// 后台等导入真正结束的上限（同步进程退出时会立刻结束等待）。
 const IMPORT_BACKGROUND_WAIT: Duration = Duration::from_secs(15 * 60);
-/// 设置端等超时：同步进程可能仍在导入，结束后会改写设置与状态。
-const IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
 /// 已启用但同步进程尚未连上时，命令最多等这么久再报「未运行」。
 const LINK_WAIT: Duration = Duration::from_secs(5);
 /// 等链路时的轮询间隔。
@@ -863,7 +861,7 @@ impl SyncHost {
         }
         let wait = self.import_wait.get().copied().unwrap_or(IMPORT_WAIT);
         rx.recv_timeout(wait)
-            .unwrap_or_else(|_| Err(IMPORT_UNKNOWN.into()))
+            .unwrap_or_else(|_| Err(wind_sync_ipc::LINK_IMPORT_UNKNOWN.into()))
     }
 
     /// 设置文件与内存副本不同就采用文件（存盘、下发、按启用拉起或停止）。
