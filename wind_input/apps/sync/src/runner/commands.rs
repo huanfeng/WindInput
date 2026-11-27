@@ -409,12 +409,19 @@ impl Runner {
         let devices: Vec<Value> = list
             .iter()
             .map(|(id, info)| {
-                let is_self = *id == self.state.device;
+                // 未确认身份时名册里同号的条目是别人的
+                let is_self = *id == self.state.device && self.state.identity_confirmed;
                 match info {
                     Ok(i) => json!({
                         "id": id, "name": i.name, "platform": i.platform,
                         "app_version": i.app_version, "caps": i.caps,
-                        "last_seen": i.last_seen, "is_self": is_self, "readable": true,
+                        // 名册按小时刷新，本机以最近一次成功同步为准
+                        "last_seen": if is_self {
+                            i.last_seen.max(self.state.last_ok.unwrap_or(0))
+                        } else {
+                            i.last_seen
+                        },
+                        "is_self": is_self, "readable": true,
                         "group": i.group,
                         "group_name": wind_sync::devices::group_name_of(&list, &i.group)
                             .unwrap_or_default(),

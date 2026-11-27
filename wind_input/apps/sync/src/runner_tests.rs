@@ -122,27 +122,31 @@ fn info_at(t: u64) -> DeviceInfo {
     )
 }
 
-/// 设备信息：没写过必写；同一 UTC 日不重写；跨日才刷新；改名随时写。
+/// 设备信息：没写过必写；同一整点小时内不重写；跨小时才刷新；改名随时写。
 #[test]
 fn device_info_refresh_rules() {
-    let d0 = 20_000 * DAY_SECS;
-    let written = info_at(d0 + 100);
-    assert!(info_stale(None, &info_at(d0), true));
+    let h0 = 500_000 * INFO_REFRESH_SECS;
+    let written = info_at(h0 + 100);
+    assert!(info_stale(None, &info_at(h0), true));
     assert!(!info_stale(
         Some(&written),
-        &info_at(d0 + DAY_SECS - 101),
+        &info_at(h0 + INFO_REFRESH_SECS - 101),
         true
     ));
-    assert!(info_stale(Some(&written), &info_at(d0 + DAY_SECS), true));
+    assert!(info_stale(
+        Some(&written),
+        &info_at(h0 + INFO_REFRESH_SECS),
+        true
+    ));
     assert!(!info_stale(
         Some(&written),
-        &info_at(d0 + 5 * DAY_SECS),
+        &info_at(h0 + 50 * INFO_REFRESH_SECS),
         false
     ));
-    let mut renamed = info_at(d0 + 200);
+    let mut renamed = info_at(h0 + 200);
     renamed.name = "别名".into();
     assert!(info_stale(Some(&written), &renamed, false));
-    let mut caps = info_at(d0 + 200);
+    let mut caps = info_at(h0 + 200);
     caps.caps.push("clip".into());
     assert!(info_stale(Some(&written), &caps, false));
 }
@@ -243,6 +247,13 @@ fn default_id_and_name_come_from_host_hint() {
         assert_eq!(r.state.device, id);
         assert_eq!(display_name(&r.settings, &r.cfg.device_hint), shown);
         assert_eq!(r.status().device_name, shown);
+        // 有型号（手机）时同号多半是同型号的另一台，不建议恢复
+        let want = if r.cfg.device_hint.model.is_empty() {
+            "restore"
+        } else {
+            "new_device"
+        };
+        assert_eq!(r.status().same_id_default, want, "{id}");
     }
     let d = tempfile::tempdir().unwrap();
     let r = runner_hinted(d.path(), "", hint("小米", "小米"));
@@ -2282,4 +2293,41 @@ fn import_link_busy_and_reimport() {
     let after = b.status();
     assert!(!after.needs_identity);
     assert_eq!((after.device, after.group), (before.device, before.group));
+}
+
+/// 名册里本机的「最后在线」取最近一次成功同步；未确认身份时同号条目不算本机。
+#[test]
+fn list_devices_self_last_seen_and_is_self() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut a, rx) = runner_with(
+        &d.path().join("a"),
+        Box::new(MemFactory(mem.clone())),
+        None,
+        "pc",
+    );
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    round(&mut a, &rx);
+    a.state.last_ok = Some(u64::MAX / 2);
+    let list = a.command(Op::ListDevices, &Value::Null).unwrap();
+    let me = &list["devices"][0];
+    assert_eq!(
+        (me["id"].as_str(), me["is_self"].as_bool()),
+        (Some("pc"), Some(true))
+    );
+    assert_eq!(me["last_seen"], u64::MAX / 2);
+
+    let (mut b, _rx) = runner_with(
+        &d.path().join("b"),
+        Box::new(MemFactory(mem.clone())),
+        None,
+        "pc",
+    );
+    b.command(
+        Op::ImportKey,
+        &json!({"key": a.dek().unwrap().to_key_string()}),
+    )
+    .unwrap();
+    let list = b.command(Op::ListDevices, &Value::Null).unwrap();
+    assert_eq!(list["devices"][0]["is_self"], false, "未确认时同号是别人");
 }

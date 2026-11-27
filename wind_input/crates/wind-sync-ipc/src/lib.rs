@@ -380,6 +380,9 @@ pub struct Status {
     pub device: String,
     /// 本机在名册里的显示名：设置里的设备名，为空时同步进程取的默认名（主机名 / 宿主给的设备名）。
     pub device_name: String,
+    /// 名册里已有与本机同号的设备时（身份确认页）的建议默认项：`restore`（本机号由名字 / 主机名派生，
+    /// 同号多半是本机重装）或 `new_device`（由型号派生或随机，同号是另一台设备，不得默认顶替）。
+    pub same_id_default: String,
     /// 本机所在设备组号。
     pub group: String,
     pub group_name: String,
@@ -428,6 +431,7 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
         "joined": st.joined,
         "device": st.device,
         "device_name": st.device_name,
+        "same_id_default": st.same_id_default,
         "group": st.group,
         "group_name": st.group_name,
         "needs_identity": st.needs_identity,

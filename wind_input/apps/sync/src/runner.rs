@@ -279,7 +279,8 @@ fn mass_deletion_message(raw: &str) -> String {
     }
 }
 
-const DAY_SECS: u64 = 86400;
+/// 名册里本机 `last_seen` 的刷新粒度：同一小时内不重写（每轮都写太勤，按日又让「最后在线」整天不动）。
+const INFO_REFRESH_SECS: u64 = 3600;
 
 fn platform() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -307,6 +308,21 @@ fn display_name(settings: &SyncSettings, hint: &DeviceHint) -> String {
 fn default_device_id(cfg: &Config) -> String {
     let name = display_name(&cfg.settings, &cfg.device_hint);
     ids::default_device_id_from(&[&cfg.device_hint.model, &name], cfg.portable)
+}
+
+/// 名册里已有与本机同号的设备时界面的建议默认项。本机号由用户起的名字或主机名派生时，同号多半是本机
+/// 重装，建议恢复；由型号派生（同型号设备必然同号）或随机得来时，同号是另一台设备，建议作为新设备，
+/// 恢复为它只能由用户主动选——否则会顶替对方的身份。
+fn same_id_default(cfg: &Config, settings: &SyncSettings, device: &str) -> &'static str {
+    let name = [&settings.device_name, &cfg.device_hint.name]
+        .into_iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .map_or_else(crate::hostname::host_name, str::to_string);
+    let from_name = cfg.device_hint.model.is_empty()
+        && ids::id_from_name(&name).is_some()
+        && device == ids::default_device_id(&name, cfg.portable);
+    if from_name { "restore" } else { "new_device" }
 }
 
 /// 本机所在组号；状态里为空按单机组（= 设备号）。
@@ -352,14 +368,14 @@ fn adopt_group_name(state: &mut SyncState, roster: &[DeviceEntry]) {
     }
 }
 
-/// 名册里的本机信息是否需要重写：内容变了；`daily` 时另加「last_seen 与现在不在同一个 UTC 日」。
-fn info_stale(written: Option<&DeviceInfo>, want: &DeviceInfo, daily: bool) -> bool {
+/// 名册里的本机信息是否需要重写：内容变了；`periodic` 时另加「last_seen 与现在不在同一个整点小时」。
+fn info_stale(written: Option<&DeviceInfo>, want: &DeviceInfo, periodic: bool) -> bool {
     let Some(w) = written else { return true };
     let same = DeviceInfo {
         last_seen: w.last_seen,
         ..want.clone()
     } == *w;
-    !same || (daily && w.last_seen / DAY_SECS != want.last_seen / DAY_SECS)
+    !same || (periodic && w.last_seen / INFO_REFRESH_SECS != want.last_seen / INFO_REFRESH_SECS)
 }
 
 /// 首个空闲组号：`base`、`base-2`…；不等于 `taken`，也不被名册里 `skip` 以外的成员使用。
@@ -612,6 +628,7 @@ impl Runner {
             joined: self.joined(),
             device: self.state.device.clone(),
             device_name: display_name(&self.settings, &self.cfg.device_hint),
+            same_id_default: same_id_default(&self.cfg, &self.settings, &self.state.device).into(),
             group: group_of(&self.state).to_string(),
             group_name: self.state.group_name.clone(),
             needs_identity: self.needs_identity(),
@@ -1135,8 +1152,8 @@ impl Runner {
         self.report();
     }
 
-    /// 把本机信息写进远端名册。`daily` 为假时只在内容变了（改名等）才写；失败只记日志，下一轮会重试。
-    fn publish_info(&mut self, daily: bool) {
+    /// 把本机信息写进远端名册。`periodic` 为假时只在内容变了（改名等）才写；失败只记日志，下一轮会重试。
+    fn publish_info(&mut self, periodic: bool) {
         // 未确认身份时本机号可能是别人的，不写名册
         if self.syncing
             || !self.configured()
@@ -1152,7 +1169,7 @@ impl Runner {
             &self.state,
             now_unix(),
         );
-        if !info_stale(self.info_written.as_ref(), &want, daily) {
+        if !info_stale(self.info_written.as_ref(), &want, periodic) {
             return;
         }
         let (Ok(dek), Ok(b)) = (self.dek(), self.fresh_backend(None)) else {

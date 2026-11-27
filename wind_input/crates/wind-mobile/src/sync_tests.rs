@@ -200,6 +200,12 @@ fn same_model_phones_get_readable_ids() {
 
     let (b, _cb, ub) = mobile_with("idb", &remote, hint());
     join(&b, key["key"].as_str());
+    let v = wait("b 待确认", &b, |v| v["needs_identity"] == true);
+    // 同型号：本机号与 A 相同，但不建议恢复为 A（那会顶替 A 的身份）
+    assert_eq!(v["device"], "google-pixel-8");
+    assert_eq!(v["same_id_default"], "new_device");
+    let list: Value = serde_json::from_str(&b.command("list_devices", "").unwrap()).unwrap();
+    assert_eq!(list["devices"][0]["is_self"], false);
     b.command("confirm_identity", "{}").unwrap();
     let v = wait("b 确认身份", &b, |v| v["needs_identity"] == false);
     assert_eq!(v["device"], "google-pixel-8-2");
