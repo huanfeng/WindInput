@@ -95,6 +95,7 @@ pub fn run_process() -> i32 {
     let cfg = Config {
         userdata_dir: PathBuf::from(userdata_dir),
         secrets: secrets::default_store(&state_dir),
+        settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
         state_dir,
         settings,
         link,

@@ -247,6 +247,8 @@ fn group_ops_wire_names() {
         ("claim_device", Op::ClaimDevice),
         ("confirm_identity", Op::ConfirmIdentity),
         ("purge_device", Op::PurgeDevice),
+        ("export_link", Op::ExportLink),
+        ("import_link", Op::ImportLink),
     ] {
         assert_eq!(Op::parse(name), Some(op), "{name}");
         assert_eq!(serde_json::to_value(op).unwrap(), json!(name));

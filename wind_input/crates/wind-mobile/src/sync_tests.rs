@@ -217,6 +217,40 @@ fn same_model_phones_get_readable_ids() {
     }
 }
 
+/// 手机经配置链接加入：门面的设置副本跟上 Runner 写好的设置文件，确认身份后照常同步。
+#[test]
+fn import_link_sets_up_a_fresh_phone() {
+    let remote = MemBackend::new();
+    let (a, _ca, ua) = mobile("lka", &remote);
+    join(&a, None);
+    wait("a 已加入", &a, |v| v["joined"] == true);
+    let rep: Value = serde_json::from_str(&a.command("export_link", "").unwrap()).unwrap();
+    let link = rep["link"].as_str().unwrap();
+
+    let (b, _cb, ub) = mobile("lkb", &remote);
+    b.command("import_link", &json!({ "link": link }).to_string())
+        .unwrap();
+    let got: Value = serde_json::from_str(&b.get_settings()).unwrap();
+    let want: Value = serde_json::from_str(&settings_json()).unwrap();
+    assert_eq!(got["settings"]["backend"], want["backend"]);
+    assert_eq!(got["settings"]["enabled"], true);
+    assert_eq!(got["has_secret"], true);
+    let file = local_dir(&ub)
+        .join("sync")
+        .join(wind_sync_ipc::SETTINGS_FILE);
+    assert_eq!(
+        serde_json::to_value(wind_sync_ipc::load_settings_file(&file).unwrap()).unwrap(),
+        got["settings"]
+    );
+    wait("待确认身份", &b, |v| v["needs_identity"] == true);
+    b.command("confirm_identity", "{}").unwrap();
+    assert_eq!(sync_now(&b)["phase"], "idle");
+    for (s, u) in [(a, ua), (b, ub)] {
+        s.shutdown();
+        cleanup(&u);
+    }
+}
+
 #[test]
 fn mobile_config_is_not_applied_on_desktop() {
     let remote = MemBackend::new();

@@ -1247,3 +1247,41 @@ fn corrupt_identity_snapshot_falls_back_to_default() {
     let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
     assert!(!lock(&host.inner).status.joined);
 }
+
+/// 配置链接命令在未启用时临时拉起同步进程：失败按设置收回；导入成功则采用回执里的设置，继续运行。
+#[test]
+fn link_commands_hold_the_process_while_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert!(!lock(&host.inner).sup.wanted());
+
+    let run = |op: &'static str, reply: Result<Value, String>| {
+        let h = host.clone();
+        let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": op })));
+        wait_for(|| lock(&host.inner).sup.wanted());
+        let mut stub = attach_stub(&host);
+        assert!(matches!(stub.next(), ToSync::Hello { settings, .. } if !settings.enabled));
+        let ToSync::Command { id, op: got, .. } = stub.next() else {
+            panic!("应收到命令");
+        };
+        assert_eq!(Some(got), Op::parse(op));
+        stub.send(FromSync::command_reply(id, reply));
+        (call.join().unwrap(), stub)
+    };
+
+    let (r, stub) = run("export_link", Err("尚未配置存储后端".into()));
+    assert!(r.is_err());
+    assert!(matches!(stub.next(), ToSync::Shutdown));
+    assert!(!lock(&host.inner).sup.wanted(), "失败后按设置收回");
+
+    let reply = json!({ "ok": true, "settings": webdav(true) });
+    let (r, stub) = run("import_link", Ok(reply));
+    assert!(r.is_ok());
+    assert!(matches!(stub.next(), ToSync::Settings(s) if s == webdav(true)));
+    assert!(lock(&host.inner).sup.wanted(), "导入后已启用，继续运行");
+    assert_eq!(lock(&host.inner).settings, webdav(true));
+    assert_eq!(
+        load_settings(&dir.path().join("state/sync/settings.toml")),
+        webdav(true)
+    );
+}

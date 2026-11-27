@@ -33,6 +33,8 @@ pub enum Backend {
     },
 }
 
+/// 同步设置文件名，位于同步状态目录下。
+pub const SETTINGS_FILE: &str = "settings.toml";
 pub const DEFAULT_INTERVAL_MIN: u32 = 15;
 pub const MAX_INTERVAL_MIN: u32 = 24 * 60;
 /// 设备名的字符数上限。
@@ -278,6 +280,11 @@ pub enum Op {
     PurgeDevice,
     /// 立即重算远端空间占用（后台进行，结果见 [`Status::usage`]）。
     RefreshUsage,
+    /// 导出配置链接：`{passphrase?}`，回 `{link}`。须已配置存储、存有密码且同步密钥已在当前存储核对通过。
+    ExportLink,
+    /// 导入配置链接：`{link, passphrase?}`，回 `{ok, settings}`。连上存储并核对密钥后才改本机
+    /// （设置文件由同步进程写好，宿主据 `settings` 更新自己的副本）；之后待确认身份，同粘贴密钥。
+    ImportLink,
 }
 
 impl Op {

@@ -184,7 +184,8 @@ impl Paths {
     fn production() -> Option<Paths> {
         let state_dir = Config::state_dir()?.join("sync");
         Some(Paths {
-            settings_file: state_dir.join("settings.toml"),
+            // 导入配置链接时同步进程也写它（同步进程按自己的状态目录推出同一路径）
+            settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
             state_dir,
             userdata_dir: Config::user_config_dir()?,
             suffix: wind_config::variant::pipe_suffix().to_string(),
@@ -221,6 +222,8 @@ struct Inner {
     epoch: u64,
     last_reconcile: Option<Instant>,
     track: Track,
+    /// 进行中的配置链接命令数：未启用时也要临时拉起同步进程（链接只在那里编解码）。
+    holds: u32,
 }
 
 pub struct SyncHost {
@@ -307,6 +310,7 @@ impl SyncHost {
                 epoch: 0,
                 last_reconcile: None,
                 track: Track::default(),
+                holds: 0,
             }),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -453,10 +457,11 @@ impl SyncHost {
 
     // ── 期望态 ─────────────────────────────────────────────
 
-    /// 期望态 = 已启用且同步进程已安装。`manual` 表示用户刚改了设置：视为手动干预，解除熔断。
+    /// 期望态 = 已启用（或有配置链接命令在等）且同步进程已安装。`manual` 表示用户刚改了设置：
+    /// 视为手动干预，解除熔断。
     fn reconcile(&self, inner: &mut Inner, now: Instant, manual: bool) {
         inner.last_reconcile = Some(now);
-        if inner.settings.enabled && (self.installed)() {
+        if (inner.settings.enabled || inner.holds > 0) && (self.installed)() {
             inner.sup.set_wanted(true, now);
             if manual && inner.link.is_none() {
                 inner.sup.retry(now);
@@ -793,7 +798,8 @@ impl SyncHost {
                 if inner.link.is_some() {
                     return true;
                 }
-                if !inner.settings.enabled || !(self.installed)() || inner.sup.is_tripped() {
+                let wanted = inner.settings.enabled || inner.holds > 0;
+                if !wanted || !(self.installed)() || inner.sup.is_tripped() {
                     return false;
                 }
             }
@@ -804,8 +810,42 @@ impl SyncHost {
         }
     }
 
-    /// 转发命令并同步等回执。不记 `args`（可能含同步密钥）。
+    /// 配置链接命令：未启用时临时拉起同步进程，结束后按设置收回。导入成功后采用同步进程
+    /// 写好的设置（文件已由它写入，这里再存一次无妨），同步进程随之按启用继续运行。
     fn command(&self, op: Op, args: Value) -> Result<Value, String> {
+        if !matches!(op, Op::ImportLink | Op::ExportLink) {
+            return self.forward(op, args);
+        }
+        self.set_hold(true);
+        let r = self.forward(op, args);
+        if op == Op::ImportLink
+            && let Ok(v) = &r
+        {
+            match serde_json::from_value::<SyncSettings>(v["settings"].clone()) {
+                Ok(s) => {
+                    if let Err(e) = self.set_settings(s) {
+                        warn!("采用导入的同步设置失败: {e}");
+                    }
+                }
+                Err(e) => warn!("导入回执里的同步设置无法解析: {e}"),
+            }
+        }
+        self.set_hold(false);
+        r
+    }
+
+    fn set_hold(&self, on: bool) {
+        let mut inner = lock(&self.inner);
+        if on {
+            inner.holds += 1;
+        } else {
+            inner.holds = inner.holds.saturating_sub(1);
+        }
+        self.reconcile(&mut inner, Instant::now(), on);
+    }
+
+    /// 转发命令并同步等回执。不记 `args`（可能含同步密钥）。
+    fn forward(&self, op: Op, args: Value) -> Result<Value, String> {
         if !self.wait_for_link() {
             return Err("同步进程未运行".into());
         }

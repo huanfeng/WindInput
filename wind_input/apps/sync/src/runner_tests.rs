@@ -63,6 +63,7 @@ fn runner_at(
         class: DeviceClass::Desktop,
         portable: false,
         device_hint: DeviceHint::default(),
+        settings_file: dir.join("state").join(wind_sync_ipc::SETTINGS_FILE),
         on_demand: false,
     };
     (Runner::new(cfg, tx), rx)
@@ -169,20 +170,32 @@ fn device_info_carries_group() {
 }
 
 fn runner_hinted(dir: &std::path::Path, name: &str, hint: DeviceHint) -> Runner {
+    fresh_runner(dir, name, hint, Box::new(MemFactory(MemBackend::new()))).0
+}
+
+/// 没配置过同步的设备（无存储设置、无机密）。
+fn fresh_runner(
+    dir: &std::path::Path,
+    name: &str,
+    hint: DeviceHint,
+    factory: Box<dyn BackendFactory>,
+) -> (Runner, Receiver<Input>) {
+    std::fs::create_dir_all(dir.join("user")).unwrap();
     let state_dir = dir.join("state");
-    let (tx, _rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel();
     let cfg = Config {
         userdata_dir: dir.join("user"),
         secrets: Box::new(FileSecretStore::new(
             state_dir.join(crate::secrets::FILE_NAME),
         )),
+        settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
         state_dir,
         settings: SyncSettings {
             device_name: name.into(),
             ..Default::default()
         },
         link: Arc::new(FakeCore::default()),
-        factory: Box::new(MemFactory(MemBackend::new())),
+        factory,
         timing: Timing::default(),
         watch: false,
         class: DeviceClass::Mobile,
@@ -190,7 +203,7 @@ fn runner_hinted(dir: &std::path::Path, name: &str, hint: DeviceHint) -> Runner 
         device_hint: hint,
         on_demand: true,
     };
-    Runner::new(cfg, tx)
+    (Runner::new(cfg, tx), rx)
 }
 
 /// 新设备的号：设置里的名字优先，其次宿主给的设备名、型号；都派生不出才随机。已有状态的设备不改号。
@@ -1862,4 +1875,246 @@ fn panicking_refresh_still_clears_busy() {
     assert_eq!(st.usage_error.as_deref(), Some(commands::USAGE_ABORTED));
     r.force_now = true;
     assert!(r.next_wake(Instant::now()).is_some(), "同步不停摆");
+}
+
+// ── 配置链接 ───────────────────────────────────────────────
+
+/// 按存储地址给不同的内存后端，模拟两套存储。
+struct ByUrl(Vec<(String, MemBackend)>);
+
+impl BackendFactory for ByUrl {
+    fn build(&self, s: &SyncSettings, _: &str) -> Result<Box<dyn Backend>, String> {
+        let Some(Target::Webdav { url, .. }) = &s.backend else {
+            return Err("未配置".into());
+        };
+        self.0
+            .iter()
+            .find(|(u, _)| u == url)
+            .map(|(_, m)| Box::new(m.clone()) as Box<dyn Backend>)
+            .ok_or_else(|| format!("没有 {url}"))
+    }
+}
+
+/// 已建库的设备导出带口令的链接。
+fn exporter(dir: &std::path::Path, mem: &MemBackend) -> (Runner, String) {
+    let (mut a, _rx) = runner_with(dir, Box::new(MemFactory(mem.clone())), None, "pc");
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    let link = a
+        .command(Op::ExportLink, &json!({"passphrase": "芝麻"}))
+        .unwrap()["link"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (a, link)
+}
+
+fn fresh(dir: &std::path::Path, mem: &MemBackend) -> Runner {
+    fresh_runner(
+        dir,
+        "pc",
+        DeviceHint::default(),
+        Box::new(MemFactory(mem.clone())),
+    )
+    .0
+}
+
+/// 导入链接后的本机与「手工填设置 + 存密码 + 粘贴密钥」完全一致：待确认身份，确认时撞号加序号。
+#[test]
+fn import_link_equals_manual_setup() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (a, link) = exporter(&d.path().join("a"), &mem);
+
+    let mut b = fresh(&d.path().join("b"), &mem);
+    let e = b
+        .command(Op::ImportLink, &json!({"link": link}))
+        .unwrap_err();
+    assert_eq!(e, "这条链接设了口令，请输入口令");
+    let rep = b
+        .command(Op::ImportLink, &json!({"link": link, "passphrase": "芝麻"}))
+        .unwrap();
+    let want = SyncSettings {
+        enabled: true,
+        backend: a.settings.backend.clone(),
+        device_name: "pc".into(),
+        ..Default::default()
+    };
+    assert_eq!(b.settings, want);
+    assert_eq!(rep["settings"], serde_json::to_value(&want).unwrap());
+    assert_eq!(
+        wind_sync_ipc::load_settings_file(&b.cfg.settings_file).unwrap(),
+        want,
+        "设置文件已写好"
+    );
+
+    let mut c = fresh(&d.path().join("c"), &mem);
+    c.on_settings(want.clone());
+    c.command(Op::SetSecret, &json!({"password": "pw"}))
+        .unwrap();
+    c.command(
+        Op::ImportKey,
+        &json!({"key": a.dek().unwrap().to_key_string()}),
+    )
+    .unwrap();
+    assert_eq!(b.status(), c.status());
+    assert_eq!(b.secrets, c.secrets);
+    assert_eq!(b.state, c.state);
+    let st = b.status();
+    assert!(st.needs_identity && st.joined && st.has_secret, "{st:?}");
+
+    let rep = b.command(Op::ConfirmIdentity, &Value::Null).unwrap();
+    assert_eq!(rep["device"], "pc-2");
+}
+
+/// 导入失败（链接坏、缺口令、连不上、远端没有库、密钥不对、机密存不下）都不改本机。
+#[test]
+fn failed_import_leaves_no_partial_config() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (_a, link) = exporter(&d.path().join("a"), &mem);
+    let mut b = fresh(&d.path().join("b"), &mem);
+    let old = SyncSettings {
+        interval_min: 30,
+        ..Default::default()
+    };
+    wind_sync_ipc::save_settings_file(&b.cfg.settings_file, &old).unwrap();
+    b.settings = old.clone();
+    let before = (b.settings.clone(), b.secrets.clone(), b.state.clone());
+    let unchanged = |b: &Runner| {
+        assert_eq!(
+            (b.settings.clone(), b.secrets.clone(), b.state.clone()),
+            before
+        );
+        assert_eq!(
+            wind_sync_ipc::load_settings_file(&b.cfg.settings_file).unwrap(),
+            old
+        );
+    };
+    let ok = json!({"link": link, "passphrase": "芝麻"});
+
+    let cut = &link[..wind_sync::link::PREFIX.len() + 30];
+    for (args, msg) in [
+        (json!({"link": cut, "passphrase": "芝麻"}), "链接不完整"),
+        (json!({"link": "windinput://sync#@@"}), "链接不完整"),
+        (json!({"link": link, "passphrase": "错"}), "口令不对"),
+        (json!({}), "缺少参数 link"),
+    ] {
+        let e = b.command(Op::ImportLink, &args).unwrap_err();
+        assert!(e.contains(msg), "{e}");
+        unchanged(&b);
+    }
+
+    mem.fail_all(Some(BackendError::Auth("HTTP 401".into())));
+    let e = b.command(Op::ImportLink, &ok).unwrap_err();
+    assert!(e.starts_with("认证失败"), "{e}");
+    unchanged(&b);
+    mem.fail_all(None);
+
+    b.cfg.secrets = Box::new(FailingStore);
+    let e = b.command(Op::ImportLink, &ok).unwrap_err();
+    assert!(e.contains("磁盘已满"), "{e}");
+    unchanged(&b);
+
+    // 链接指向的存储没有同步库 / 密钥对不上
+    let other = MemBackend::new();
+    let mut c = fresh(&d.path().join("c"), &other);
+    let e = c.command(Op::ImportLink, &ok).unwrap_err();
+    assert_eq!(e, "远端还没有同步库");
+    remote::init_remote(&other).unwrap();
+    let e = c.command(Op::ImportLink, &ok).unwrap_err();
+    assert_eq!(e, "同步密钥不对");
+    assert!(!c.cfg.settings_file.exists());
+    assert_eq!(c.secrets, Secrets::default());
+}
+
+/// 已在别的库里的设备导入链接：换存储、换密钥，旧基线作废，待确认身份；保留本机的间隔与名字。
+#[test]
+fn import_link_on_configured_device_switches_library() {
+    let d = tempfile::tempdir().unwrap();
+    let (m1, m2) = (MemBackend::new(), MemBackend::new());
+    let url2 = "https://two.example.com/dav";
+    let factory = || {
+        Box::new(ByUrl(vec![
+            (TEST_URL.into(), m1.clone()),
+            (url2.into(), m2.clone()),
+        ]))
+    };
+    let (mut a, _rx) = runner_at(&d.path().join("a"), factory(), None, "a", url2, url2);
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    let link = a.command(Op::ExportLink, &Value::Null).unwrap()["link"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (mut x, rx) = runner_with(&d.path().join("x"), factory(), None, "x");
+    x.command(Op::CreateKey, &Value::Null).unwrap();
+    std::fs::write(d.path().join("x/user/config.toml"), "a = 1\n").unwrap();
+    round(&mut x, &rx);
+    x.settings.interval_min = 42;
+    let old_dek = x.secrets.dek.clone();
+
+    x.command(Op::ImportLink, &json!({"link": link})).unwrap();
+    assert_eq!(x.settings.backend, Some(test_target(url2)));
+    assert_eq!(
+        (x.settings.interval_min, x.settings.device_name.as_str()),
+        (42, "x")
+    );
+    assert_ne!(x.secrets.dek, old_dek);
+    assert_eq!(
+        x.secrets.backend_id,
+        backend_fingerprint(Some(&test_target(url2)))
+    );
+    assert_eq!(
+        x.secrets.dek_backend_id,
+        library_id(Some(&test_target(url2)))
+    );
+    assert!(x.state.files.is_empty(), "旧库的基线作废");
+    let st = x.status();
+    assert!(st.needs_identity && st.joined, "{st:?}");
+    assert_eq!(st.device, "x");
+}
+
+#[test]
+fn export_link_requires_a_verified_setup() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fresh(d.path(), &MemBackend::new());
+    let e = f.command(Op::ExportLink, &Value::Null).unwrap_err();
+    assert_eq!(e, "尚未配置存储后端");
+    let (mut r, _rx) = runner_with(
+        &d.path().join("r"),
+        Box::new(MemFactory(MemBackend::new())),
+        None,
+        "pc",
+    );
+    let e = r.command(Op::ExportLink, &Value::Null).unwrap_err();
+    assert!(e.contains("没有可导出的同步密钥"), "{e}");
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    r.secrets.dek_backend_id = None;
+    let e = r.command(Op::ExportLink, &Value::Null).unwrap_err();
+    assert!(e.contains("核对通过"), "{e}");
+}
+
+/// 明文链接里带着当前设置的存储、证书开关、密码与同步密钥。
+#[test]
+fn exported_link_carries_storage_secret_and_key() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_with(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        None,
+        "pc",
+    );
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    r.settings.skip_cert_verify = true;
+    let link = r
+        .command(Op::ExportLink, &json!({"passphrase": ""}))
+        .unwrap()["link"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let p = wind_sync::link::decode(&link, None).unwrap();
+    assert_eq!(p.backend, test_target(TEST_URL));
+    assert!(p.skip_cert_verify);
+    assert_eq!(p.secret.as_deref(), Some("pw"));
+    assert_eq!(p.key, r.dek().unwrap().to_key_string());
 }

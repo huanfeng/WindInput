@@ -198,7 +198,7 @@ impl MobileSync {
         factory: Box<dyn BackendFactory>,
     ) -> Arc<MobileSync> {
         let sync_dir = state_dir.join("sync");
-        let settings_file = sync_dir.join("settings.toml");
+        let settings_file = sync_dir.join(wind_sync_ipc::SETTINGS_FILE);
         let settings = wind_sync_ipc::load_settings_file(&settings_file).unwrap_or_else(|e| {
             tracing::warn!("{e}，按默认值处理");
             SyncSettings::default()
@@ -212,6 +212,7 @@ impl MobileSync {
         let cfg = Config {
             userdata_dir: user_dir.to_path_buf(),
             secrets: secrets::default_store(&sync_dir),
+            settings_file: settings_file.clone(),
             state_dir: sync_dir,
             settings: settings.clone(),
             link,
@@ -291,8 +292,9 @@ impl MobileSync {
 
     /// 同桌面 `sync.command`：`op` 为 `sync_now` / `test_connection` / `create_key` / `import_key` /
     /// `export_key` / `reset_remote` / `set_secret` / `confirm_mass_delete` / `list_devices` /
-    /// `remove_device` 与设备组、身份类命令，`args_json` 为参数对象（空串当无参数）。阻塞到有回执（最多 60 秒），
-    /// 宿主应在后台线程调用。回执 JSON 可能含同步密钥（`create_key` / `export_key` / `reset_remote`），不要记日志。
+    /// `remove_device` / `export_link` / `import_link` 与设备组、身份类命令，`args_json` 为参数对象
+    /// （空串当无参数）。阻塞到有回执（最多 60 秒），宿主应在后台线程调用。回执 JSON 可能含同步密钥
+    /// （`create_key` / `export_key` / `reset_remote` / `export_link`），不要记日志。
     pub fn command(&self, op: &str, args_json: &str) -> Result<String, String> {
         let op = Op::parse(op).ok_or_else(|| format!("未知的同步命令: {op}"))?;
         let args = if args_json.trim().is_empty() {
@@ -300,7 +302,15 @@ impl MobileSync {
         } else {
             serde_json::from_str(args_json).map_err(|e| format!("命令参数不是 JSON: {e}"))?
         };
-        Ok(self.send_command(op, args)?.to_string())
+        let r = self.send_command(op, args)?;
+        // 导入配置链接：设置文件已由 Runner 写好，这里跟上内存里的副本
+        if op == Op::ImportLink {
+            match serde_json::from_value::<SyncSettings>(r["settings"].clone()) {
+                Ok(s) => *lock(&self.settings) = s,
+                Err(e) => tracing::warn!("导入回执里的同步设置无法解析: {e}"),
+            }
+        }
+        Ok(r.to_string())
     }
 
     fn send_command(&self, op: Op, args: Value) -> Result<Value, String> {

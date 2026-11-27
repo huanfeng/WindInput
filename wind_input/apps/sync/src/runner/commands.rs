@@ -3,6 +3,7 @@
 
 use super::*;
 use learn_round::{Joined, LearnCtx};
+use wind_sync::link::{self, LinkPayload};
 
 impl Runner {
     /// 以当前库与本机号构造学习数据上下文执行 `f`；没有库标识（未配置或无密钥）返回 None。
@@ -208,6 +209,87 @@ impl Runner {
         self.adopt_dek(&dek, false)?;
         // 学习数据私有状态交给首轮 ensure_state 判定（届时身份已确认，可查远端本机贡献）
         Ok(json!({ "ok": true }))
+    }
+
+    /// 配置链接：当前存储设置 + 存储密码 + 同步密钥。
+    pub(super) fn cmd_export_link(&self, args: &Value) -> Result<Value, String> {
+        let backend = self.settings.backend.clone().ok_or("尚未配置存储后端")?;
+        let dek = self
+            .dek()
+            .map_err(|_| "本机尚未加入加密同步，没有可导出的同步密钥".to_string())?;
+        // 启动与改设置时已丢掉不属于当前存储的密码
+        let secret = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
+        if !self.joined() {
+            return Err("同步密钥还没在当前存储上核对通过，请先测试连接或同步一次".into());
+        }
+        let p = LinkPayload {
+            v: link::VERSION,
+            backend,
+            skip_cert_verify: self.settings.skip_cert_verify,
+            secret: Some(secret),
+            key: dek.to_key_string(),
+        };
+        Ok(json!({ "link": link::encode(&p, str_arg(args, "passphrase")) }))
+    }
+
+    /// 导入配置链接：先连上链接里的存储并核对密钥，全部通过才写设置与机密；之后待确认身份。
+    /// 已配置同步的设备导入等同于换存储 + 换密钥。
+    pub(super) fn cmd_import_link(&mut self, args: &Value) -> Result<Value, String> {
+        let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
+        let p = link::decode(raw, str_arg(args, "passphrase")).map_err(|e| e.to_string())?;
+        let mut settings = self.settings.clone();
+        settings.enabled = true;
+        settings.backend = Some(p.backend.clone());
+        settings.skip_cert_verify = p.skip_cert_verify;
+        settings.validate()?;
+        let password = p.secret.clone().unwrap_or_default();
+        let b = self.factory.build(&settings, &password)?;
+        b.test_connection().map_err(|e| backend_error(&e))?;
+        if Self::read_meta(&*b)?.is_none() {
+            return Err(sync_error(&SyncError::NotInitialized));
+        }
+        let dek = remote::join_with_key(&*b, &p.key).map_err(|e| sync_error(&e))?;
+        self.commit_import(settings, password, &dek)?;
+        log!("已从配置链接导入同步配置");
+        Ok(json!({ "ok": true, "settings": self.settings }))
+    }
+
+    /// 写设置文件与机密；机密存不下则恢复设置文件，本机保持导入前的样子。
+    fn commit_import(
+        &mut self,
+        settings: SyncSettings,
+        password: String,
+        dek: &Dek,
+    ) -> Result<(), String> {
+        let file = self.cfg.settings_file.clone();
+        let old_file = match std::fs::read(&file) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("读取同步设置 {} 失败: {e}", file.display())),
+        };
+        wind_sync_ipc::save_settings_file(&file, &settings)?;
+        let old_secrets = self.secrets.clone();
+        self.secrets.password = Some(password);
+        self.secrets.backend_id = backend_fingerprint(settings.backend.as_ref());
+        let prev = self.secrets.dek.replace(dek.to_base64());
+        if let Err(e) = self.save_secrets() {
+            self.secrets = old_secrets;
+            let restored = match old_file {
+                Some(b) => wind_sync_ipc::write_file_atomic(&file, &b),
+                None => std::fs::remove_file(&file).map_err(|e| e.to_string()),
+            };
+            if let Err(r) = restored {
+                log!("恢复同步设置失败: {r}");
+            }
+            return Err(e);
+        }
+        if backend_changed(self.settings.backend.as_ref(), settings.backend.as_ref()) {
+            self.info_written = None;
+        }
+        self.settings = settings;
+        let changed = prev.as_deref() != Some(dek.to_base64().as_str());
+        self.finish_adopt(changed, false);
+        Ok(())
     }
 
     pub(super) fn cmd_export_key(&self) -> Result<Value, String> {
