@@ -356,7 +356,7 @@ fn two_devices_converge_with_core_requests() {
     assert_eq!(c.read("config.toml").as_deref(), Some("a = 2\n"));
 }
 
-/// A 导出配置链接，没配置过同步的 B 粘贴后确认身份即可同步；设置文件由同步进程写好。
+/// A 导出配置文本，没配置过同步的 B 粘贴后确认身份即可同步；设置文件由同步进程写好。
 #[test]
 fn config_link_sets_up_a_fresh_device() {
     let remote = MemBackend::new();

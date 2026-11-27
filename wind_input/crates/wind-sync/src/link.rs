@@ -1,9 +1,9 @@
-//! 同步配置链接（设计 `docs/design/sync-config-link.md` §1）：存储设置 + 存储密码 + 同步密钥打成一条链接。
+//! 同步配置文本（设计 `docs/design/sync-config-link.md` §1）：存储设置 + 存储密码 + 同步密钥打成一段文本。
 //!
 //! - 明文：`windinput-sync#<base64url(校验‖JSON)>`
 //! - 加口令：`windinput-sync#e1.<base64url(校验‖salt‖nonce‖密文)>`，Argon2id 派生密钥，XChaCha20-Poly1305 加密同一份 JSON。
 //!
-//! 校验是其后字节的 SHA-256 前 4 字节：截断、改坏先报链接不完整，校验通过而解不开才是口令不对。
+//! 校验是其后字节的 SHA-256 前 4 字节：截断、改坏先报不完整，校验通过而解不开才是口令不对。
 //!
 //! 刻意不做成可点击的 URI（`windinput://` 另有用途）：导入只能由用户主动粘贴。
 
@@ -45,7 +45,7 @@ const B64: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::RequireNone),
 );
 
-/// 链接内容。`Debug` 不输出机密。
+/// 配置文本内容。`Debug` 不输出机密。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkPayload {
     pub v: u64,
@@ -107,9 +107,9 @@ fn derive(passphrase: &str, salt: &[u8]) -> [u8; 32] {
     out
 }
 
-/// 生成链接；`passphrase` 为空或 None 时为明文链接。
+/// 生成配置文本；`passphrase` 为空或 None 时不加口令。
 pub fn encode(p: &LinkPayload, passphrase: Option<&str>) -> String {
-    let json = serde_json::to_vec(p).expect("链接内容可序列化");
+    let json = serde_json::to_vec(p).expect("配置文本内容可序列化");
     let Some(pass) = passphrase_of(passphrase) else {
         return format!("{PREFIX}{}", armor(&json));
     };
@@ -144,7 +144,7 @@ fn armor(bytes: &[u8]) -> String {
     B64.encode(out)
 }
 
-/// [`armor`] 的逆：解不开或校验不符即链接不完整。
+/// [`armor`] 的逆：解不开或校验不符即不完整。
 fn unarmor(s: &str) -> Result<Vec<u8>, LinkError> {
     let raw = B64.decode(s).map_err(|_| LinkError::Broken)?;
     if raw.len() < CHECK_LEN || raw[..CHECK_LEN] != check(&raw[CHECK_LEN..]) {
@@ -192,7 +192,7 @@ pub fn is_encrypted(link: &str) -> Result<bool, LinkError> {
         .is_some_and(|(tag, _)| is_enc_tag(tag)))
 }
 
-/// 解析链接。加口令的链接缺口令报 [`LinkError::NeedPassphrase`]；明文链接忽略口令。
+/// 解析配置文本。加口令的缺口令报 [`LinkError::NeedPassphrase`]；未加口令的忽略口令。
 pub fn decode(link: &str, passphrase: Option<&str>) -> Result<LinkPayload, LinkError> {
     let body = payload_of(link)?;
     let json = match body.split_once('.') {

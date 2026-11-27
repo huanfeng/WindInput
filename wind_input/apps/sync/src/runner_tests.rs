@@ -1914,7 +1914,7 @@ fn panicking_refresh_still_clears_busy() {
     assert!(r.next_wake(Instant::now()).is_some(), "同步不停摆");
 }
 
-// ── 配置链接 ───────────────────────────────────────────────
+// ── 配置文本 ───────────────────────────────────────────────
 
 /// 按存储地址给不同的内存后端，模拟两套存储。
 struct ByUrl(Vec<(String, MemBackend)>);

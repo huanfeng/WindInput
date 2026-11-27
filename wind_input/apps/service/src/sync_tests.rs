@@ -1323,7 +1323,10 @@ fn import_reports_error_when_settings_cannot_be_adopted() {
     std::fs::write(settings_path(&dir), "enabled = [").unwrap();
     stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
     let e = call.join().unwrap().unwrap_err().to_string();
-    assert!(e.starts_with("配置已导入，但更新同步设置失败"), "{e}");
+    assert!(
+        e.starts_with(wind_sync_ipc::LINK_IMPORT_ADOPT_FAILED),
+        "{e}"
+    );
 }
 
 /// 导入进行中（含设置端等超时之后）拒绝改设置与改配置的命令；结束后恢复。

@@ -213,7 +213,7 @@ impl Runner {
         Ok(json!({ "ok": true }))
     }
 
-    /// 配置链接：当前存储设置 + 存储密码 + 同步密钥。
+    /// 配置文本：当前存储设置 + 存储密码 + 同步密钥。
     pub(super) fn cmd_export_link(&self, args: &Value) -> Result<Value, String> {
         let backend = self.settings.backend.clone().ok_or("尚未配置存储后端")?;
         let dek = self
@@ -282,7 +282,7 @@ impl Runner {
         s
     }
 
-    /// 导入配置链接：先连上链接里的存储并核对密钥，全部通过才写设置与机密；之后待确认身份。
+    /// 导入配置文本：先连上配置文本里的存储并核对密钥，全部通过才写设置与机密；之后待确认身份。
     /// 已配置同步的设备导入等同于换存储 + 换密钥。
     pub(super) fn cmd_import_link(&mut self, args: &Value) -> Result<Value, String> {
         let raw = str_arg(args, "link").ok_or("缺少参数 link")?;

@@ -57,15 +57,7 @@ pub fn random_id() -> String {
 
 /// 默认设备号：取自名称，取不出则随机；绿色版加 `-portable`。
 pub fn default_device_id(name: &str, portable: bool) -> String {
-    default_device_id_from(&[name], portable)
-}
-
-/// 同 [`default_device_id`]，按序取第一个能派生出号的名称（如设备名、型号）。
-pub fn default_device_id_from(names: &[&str], portable: bool) -> String {
-    let base = names
-        .iter()
-        .find_map(|n| id_from_name(n))
-        .unwrap_or_else(random_id);
+    let base = id_from_name(name).unwrap_or_else(random_id);
     if portable {
         // 留出后缀位置，截短后可能露出尾 `-`
         let keep = MAX_ID_LEN - PORTABLE_SUFFIX.len();

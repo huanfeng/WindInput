@@ -64,7 +64,10 @@ impl Shared {
             }
             Err(e) => {
                 tracing::warn!("导入后重读同步设置失败: {e}");
-                r.and(Err(format!("配置已导入，但读取同步设置失败：{e}")))
+                r.and(Err(format!(
+                    "{}：{e}",
+                    wind_sync_ipc::LINK_IMPORT_ADOPT_FAILED
+                )))
             }
         }
     }

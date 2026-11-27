@@ -152,7 +152,7 @@ pub struct Config {
     pub portable: bool,
     /// 宿主给的本机名称；桌面为空，取主机名。
     pub device_hint: DeviceHint,
-    /// 同步设置文件。平时由宿主写；导入配置链接时由本进程写，失败可原样恢复。
+    /// 同步设置文件。平时由宿主写；导入配置文本时由本进程写，失败可原样恢复。
     pub settings_file: std::path::PathBuf,
     /// 只在被要求时（`sync_now`，含 `auto` / 确认大批量删除）才跑一轮，不按间隔与设置变更自行调度。
     /// 进程内运行的手机端由宿主决定何时同步。

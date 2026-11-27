@@ -224,7 +224,7 @@ fn same_model_phones_get_readable_ids() {
     }
 }
 
-/// 手机经配置链接加入：门面的设置副本跟上 Runner 写好的设置文件，确认身份后照常同步。
+/// 手机经配置文本加入：门面的设置副本跟上 Runner 写好的设置文件，确认身份后照常同步。
 #[test]
 fn import_link_sets_up_a_fresh_phone() {
     let remote = MemBackend::new();

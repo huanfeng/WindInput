@@ -193,7 +193,7 @@ impl Paths {
     fn production() -> Option<Paths> {
         let state_dir = Config::state_dir()?.join("sync");
         Some(Paths {
-            // 导入配置链接时同步进程也写它（同步进程按自己的状态目录推出同一路径）
+            // 导入配置文本时同步进程也写它（同步进程按自己的状态目录推出同一路径）
             settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
             state_dir,
             userdata_dir: Config::user_config_dir()?,
@@ -231,7 +231,7 @@ struct Inner {
     epoch: u64,
     last_reconcile: Option<Instant>,
     track: Track,
-    /// 进行中的配置链接命令数：未启用时也要临时拉起同步进程（链接只在那里编解码）。
+    /// 进行中的配置文本命令数：未启用时也要临时拉起同步进程（配置文本只在那里编解码）。
     holds: u32,
 }
 
@@ -481,7 +481,7 @@ impl SyncHost {
 
     // ── 期望态 ─────────────────────────────────────────────
 
-    /// 期望态 = 已启用（或有配置链接命令在等）且同步进程已安装。`manual` 表示用户刚改了设置：
+    /// 期望态 = 已启用（或有配置文本命令在等）且同步进程已安装。`manual` 表示用户刚改了设置：
     /// 视为手动干预，解除熔断。
     fn reconcile(&self, inner: &mut Inner, now: Instant, manual: bool) {
         // 服务停止后不再按期望态拉起（导入线程收尾时也会走到这里）
@@ -893,7 +893,9 @@ impl SyncHost {
                 }
                 let r = match (r, me.adopt_settings_file()) {
                     (r, Ok(())) => r,
-                    (Ok(_), Err(e)) => Err(format!("配置已导入，但更新同步设置失败：{e}")),
+                    (Ok(_), Err(e)) => {
+                        Err(format!("{}：{e}", wind_sync_ipc::LINK_IMPORT_ADOPT_FAILED))
+                    }
                     (Err(e), Err(a)) => {
                         warn!("导入失败后重读同步设置也失败: {a}");
                         Err(e)
