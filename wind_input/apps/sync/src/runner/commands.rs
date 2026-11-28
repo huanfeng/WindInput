@@ -122,6 +122,14 @@ impl Runner {
     pub(super) fn cmd_test_connection(&mut self, args: &Value) -> Result<Value, String> {
         let b = self.fresh_backend(str_arg(args, "password"))?;
         b.test_connection().map_err(|e| backend_error(&e))?;
+        match b.account() {
+            Ok(Some(a)) => {
+                let lib = library_id(self.settings.backend.as_ref());
+                self.record_account(lib.as_deref(), a, now_unix());
+            }
+            Ok(None) => {}
+            Err(e) => log!("取账号状态失败: {}", backend_error(&e)),
+        }
         let meta = Self::read_meta(&*b)?;
         let joined = match (&meta, self.dek()) {
             (Some(m), Ok(d)) => m.verify(&d),
@@ -566,15 +574,27 @@ impl Runner {
         let dek = self.dek()?;
         let password = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
         let (factory, settings) = (self.factory.clone(), self.settings.clone());
+        let official = matches!(
+            settings.backend,
+            Some(wind_sync_ipc::Backend::Official { .. })
+        );
         let cancel = self.cancel.clone();
         let reply = UsageReply(Some((self.tx.clone(), lib)));
         std::thread::Builder::new()
             .name("sync-usage".into())
             .spawn(move || {
                 let stop = || cancel.load(Ordering::SeqCst);
-                let r = factory
-                    .build(&settings, &password)
-                    .and_then(|b| crate::usage::measure(&*b, &dek, &stop));
+                let r = factory.build(&settings, &password).and_then(|b| {
+                    // 官方同步用服务端口径，不遍历同步根
+                    if official {
+                        match b.account().map_err(|e| backend_error(&e))? {
+                            Some(a) => Ok(crate::usage::from_account(&a, now_unix())),
+                            None => Err("服务端没有返回用量".into()),
+                        }
+                    } else {
+                        crate::usage::measure(&*b, &dek, &stop)
+                    }
+                });
                 reply.send(r);
             })
             .map_err(|e| format!("无法启动统计线程: {e}"))?;
@@ -599,7 +619,7 @@ fn masked(b: &wind_sync_ipc::Backend) -> wind_sync_ipc::Backend {
     match &mut b {
         wind_sync_ipc::Backend::Webdav { url, .. } => *url = mask(url),
         wind_sync_ipc::Backend::S3 { endpoint, .. } => *endpoint = mask(endpoint),
-        wind_sync_ipc::Backend::Unknown => {}
+        wind_sync_ipc::Backend::Official { .. } | wind_sync_ipc::Backend::Unknown => {}
     }
     b
 }

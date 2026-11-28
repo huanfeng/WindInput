@@ -233,7 +233,13 @@ impl MobileSync {
         core: Arc<MobileCore>,
         device: DeviceHint,
     ) -> Arc<MobileSync> {
-        Self::with_parts(user_dir, state_dir, core, device, Box::new(NetFactory))
+        Self::with_parts(
+            user_dir,
+            state_dir,
+            core,
+            device,
+            Box::new(NetFactory::default()),
+        )
     }
 
     /// 可替换存储后端（测试用内存后端）。目录要求同 [`Self::new`]：`state_dir` 不得位于 `user_dir` 之内。
@@ -276,6 +282,7 @@ impl MobileSync {
             portable: false,
             device_hint: device,
             on_demand: true,
+            api_base: wind_sync::net::official::api_base(),
         };
         let mut runner = Runner::new(cfg, tx.clone());
         *lock(&shared.status) = runner.status();

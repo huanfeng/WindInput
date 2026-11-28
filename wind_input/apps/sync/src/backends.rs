@@ -1,17 +1,33 @@
-//! 按同步设置构建后端。生产用 WebDAV / S3；测试注入内存后端。
+//! 按同步设置构建后端。生产用 WebDAV / S3 / 官方同步；测试注入内存后端。
 
 use wind_sync::Backend;
+use wind_sync::net::official::{self, OfficialBackend, OfficialConfig};
 use wind_sync::net::{S3Backend, S3Config, WebDavBackend, WebDavConfig};
 use wind_sync_ipc::{Backend as Target, SyncSettings};
 
 use crate::errors::backend_error;
 
 pub trait BackendFactory: Send + Sync {
-    /// `secret` 是 WebDAV 密码或 S3 secret access key。
+    /// `secret` 是 WebDAV 密码、S3 secret access key 或官方同步的设备令牌。
     fn build(&self, settings: &SyncSettings, secret: &str) -> Result<Box<dyn Backend>, String>;
 }
 
-pub struct NetFactory;
+pub struct NetFactory {
+    /// 官方同步的 API 根地址。
+    pub api_base: String,
+}
+
+impl NetFactory {
+    pub fn new(api_base: String) -> Self {
+        NetFactory { api_base }
+    }
+}
+
+impl Default for NetFactory {
+    fn default() -> Self {
+        NetFactory::new(official::api_base())
+    }
+}
 
 impl BackendFactory for NetFactory {
     fn build(&self, settings: &SyncSettings, secret: &str) -> Result<Box<dyn Backend>, String> {
@@ -50,6 +66,11 @@ impl BackendFactory for NetFactory {
                 .map_err(|e| backend_error(&e))?;
                 Ok(Box::new(b))
             }
+            Target::Official { .. } => Ok(Box::new(OfficialBackend::new(&OfficialConfig {
+                api_base: self.api_base.clone(),
+                token: secret.to_string(),
+                proxy_from_env: true,
+            }))),
             Target::Unknown => Err(wind_sync_ipc::BACKEND_UNKNOWN.into()),
         }
     }

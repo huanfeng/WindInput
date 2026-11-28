@@ -49,6 +49,8 @@ struct State {
     fail_next: Option<(u16, String)>,
     account: (String, String),
     sign_batches: Vec<usize>,
+    /// 申报过的 put 键（含被拒的申报）。
+    put_requests: Vec<String>,
     put_md5_headers: Vec<Vec<String>>,
     requests: Vec<String>,
     /// 签出的授权码 → (code_challenge, redirect_uri)
@@ -94,6 +96,7 @@ impl FakeCloud {
             fail_next: None,
             account: ("u1".into(), "alice@example.com".into()),
             sign_batches: Vec::new(),
+            put_requests: Vec::new(),
             put_md5_headers: Vec::new(),
             requests: Vec::new(),
             codes: HashMap::new(),
@@ -198,6 +201,13 @@ impl FakeCloud {
         self.g().deny = Some(error.into());
     }
 
+    /// 直接放一个对象（不经签名），修改时间为 `modified`（unix 秒）。
+    pub fn put_object(&self, key: &str, bytes: &[u8], modified: u64) {
+        self.g()
+            .objects
+            .insert(key.to_string(), (bytes.to_vec(), modified));
+    }
+
     /// 被 `DELETE /v1/oauth/token` 吊销的令牌。
     pub fn revoked(&self) -> Vec<String> {
         self.g().revoked.clone()
@@ -214,6 +224,10 @@ impl FakeCloud {
     /// 每次签名请求的项数。
     pub fn sign_batches(&self) -> Vec<usize> {
         self.g().sign_batches.clone()
+    }
+    /// 申报过 put 的键，按顺序，含被拒的申报（只读、空间满）。
+    pub fn put_requests(&self) -> Vec<String> {
+        self.g().put_requests.clone()
     }
     /// 已存的键（有序）。
     pub fn keys(&self) -> Vec<String> {
@@ -714,6 +728,7 @@ fn sign(g: &mut State, v: &Value, base: &str) -> Resp {
                     return Resp::error(400, "bad_request");
                 };
                 put_bytes = put_bytes.saturating_add(size);
+                g.put_requests.push(key.to_string());
                 Some((size, md5.to_string()))
             }
             _ => return Resp::error(400, "bad_request"),

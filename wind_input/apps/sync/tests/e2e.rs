@@ -94,6 +94,7 @@ impl Node {
             portable: false,
             device_hint: Default::default(),
             on_demand,
+            api_base: String::new(),
         };
         let tx2 = tx.clone();
         let handle = std::thread::spawn(move || Runner::new(cfg, tx2).run(rx));

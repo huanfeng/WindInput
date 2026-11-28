@@ -237,7 +237,7 @@ fn json_shape() {
 #[test]
 fn unknown_backend_type_is_too_new() {
     let mut j = serde_json::to_value(sample()).unwrap();
-    j["backend"] = serde_json::json!({ "type": "official", "account": "a***@b.com" });
+    j["backend"] = serde_json::json!({ "type": "future_cloud", "account": "a***@b.com" });
     j.as_object_mut().unwrap().remove("secret");
     assert_eq!(decode(&plain_link(&j), None), Err(LinkError::TooNew));
     // 缺类型仍是损坏

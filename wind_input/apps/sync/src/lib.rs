@@ -92,6 +92,7 @@ pub fn run_process() -> i32 {
         }
     }
 
+    let api_base = wind_sync::net::official::api_base();
     let cfg = Config {
         userdata_dir: PathBuf::from(userdata_dir),
         secrets: secrets::default_store(&state_dir),
@@ -99,7 +100,8 @@ pub fn run_process() -> i32 {
         state_dir,
         settings,
         link,
-        factory: Box::new(NetFactory),
+        factory: Box::new(NetFactory::new(api_base.clone())),
+        api_base,
         timing: Timing::default(),
         watch: true,
         class: wind_sync::DeviceClass::Desktop,

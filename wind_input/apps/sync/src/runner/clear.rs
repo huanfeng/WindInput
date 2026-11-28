@@ -84,6 +84,7 @@ impl Runner {
         self.learn_retry_at = 0;
         self.removed_with_data.clear();
         self.usage = None;
+        self.official = None;
         self.usage_error = None;
         self.usage_retry_at = 0;
 

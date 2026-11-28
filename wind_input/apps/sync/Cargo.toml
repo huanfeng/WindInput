@@ -34,6 +34,8 @@ security-framework = "3"
 
 [dev-dependencies]
 tempfile = "3"
+# 官方同步的测试用假服务端
+wind-sync = { path = "../../crates/wind-sync", features = ["net", "fake-cloud"] }
 
 [lints]
 workspace = true

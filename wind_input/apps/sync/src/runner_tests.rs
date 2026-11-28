@@ -65,6 +65,7 @@ fn runner_at(
         device_hint: DeviceHint::default(),
         settings_file: dir.join("state").join(wind_sync_ipc::SETTINGS_FILE),
         on_demand: false,
+        api_base: String::new(),
     };
     (Runner::new(cfg, tx), rx)
 }
@@ -206,6 +207,7 @@ fn fresh_runner(
         portable: false,
         device_hint: hint,
         on_demand: true,
+        api_base: String::new(),
     };
     (Runner::new(cfg, tx), rx)
 }
@@ -1304,6 +1306,7 @@ fn empty_round(r: &Runner, learn: Option<Result<(), String>>, now: u64) -> Round
         learn,
         removed_with_data: None,
         usage: None,
+        account: None,
     }
 }
 
@@ -2706,6 +2709,7 @@ fn runner_with_legacy_fingerprint(dir: &std::path::Path, saved_url: &str, url: &
             device_hint: DeviceHint::default(),
             settings_file: dir.join("state").join(wind_sync_ipc::SETTINGS_FILE),
             on_demand: false,
+            api_base: String::new(),
         },
         tx,
     )
@@ -2758,7 +2762,7 @@ fn unknown_backend_is_inert_until_reconfigured_or_cleared() {
     let secrets_before = Secrets::load(&*r.cfg.secrets).unwrap();
     std::fs::write(
         &r.cfg.settings_file,
-        "enabled = true\n[backend]\ntype = \"official\"\n",
+        "enabled = true\n[backend]\ntype = \"future_cloud\"\n",
     )
     .unwrap();
     let mut s = r.settings.clone();
@@ -2831,6 +2835,7 @@ fn unknown_backend_at_startup_keeps_secrets() {
         device_hint: DeviceHint::default(),
         settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
         on_demand: false,
+        api_base: String::new(),
     };
     let r = Runner::new(cfg, tx);
     assert_eq!(Secrets::load(&*r.cfg.secrets).unwrap(), saved);

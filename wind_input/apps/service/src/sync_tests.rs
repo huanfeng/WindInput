@@ -1637,7 +1637,7 @@ fn unknown_backend_file_is_kept_until_reconfigured() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("state/sync/settings.toml");
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-    let text = "enabled = true\ndevice_name = \"书房\"\n[backend]\ntype = \"official\"\n";
+    let text = "enabled = true\ndevice_name = \"书房\"\n[backend]\ntype = \"future_cloud\"\n";
     std::fs::write(&f, text).unwrap();
     let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
     let got = host.rpc("sync.getSettings", &Value::Null).unwrap();
@@ -1670,7 +1670,7 @@ fn unknown_backend_overrides_joined_from_snapshot() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         state.join("settings.toml"),
-        "enabled = false\n[backend]\ntype = \"official\"\n",
+        "enabled = false\n[backend]\ntype = \"future_cloud\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -1752,7 +1752,7 @@ fn unknown_backend_starts_silently() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         state.join("settings.toml"),
-        "enabled = true\n[backend]\ntype = \"official\"\n",
+        "enabled = true\n[backend]\ntype = \"future_cloud\"\n",
     )
     .unwrap();
     write_snapshot(dir.path(), r#"{"has_secret":true,"joined":true}"#);
@@ -1773,7 +1773,7 @@ fn unknown_backend_trip_is_silent() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         state.join("settings.toml"),
-        "enabled = true\n[backend]\ntype = \"official\"\n",
+        "enabled = true\n[backend]\ntype = \"future_cloud\"\n",
     )
     .unwrap();
     write_snapshot(dir.path(), r#"{"has_secret":true,"joined":true}"#);
