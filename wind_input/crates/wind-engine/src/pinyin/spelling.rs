@@ -9,8 +9,10 @@
 //!
 //! - `v` → `u`（前一字符 ∈ jqxy）：无损。`v` 在音节表里只跟在 l/n 后，且不能起音节，
 //!   jqxy 后的 `v` 怎么切都是死路。
-//! - `ue` → `ve`（前一字符 ∈ nl）：有损的取舍。`nue` 本能切成 `nu|e`，但那一族真实输入里
-//!   不存在，而 nüe/lüe 是常用字（搜狗/微软同样判给「虐」）。逃生口是手动分隔符 `nu'e`。
+//! - `ue` → `ve`（前一字符 ∈ nl）：**有损**，同一串击键另有 `nu|e`、`lu|er` 的读法
+//!   （路额、鲁尔、卢恩）。主路径取 üe（nüe/lüe 是常用字），另一种读法由引擎再以
+//!   「保留该处 `ue`」的击键串转换一遍补进候选（见 [`ue_alias_count`] 与 `PinyinEngine::convert_with_opts`）。
+//!   逃生口仍是手动分隔符 `nu'e`。
 //!
 //! ## 不变量：等长 1:1 替换
 //!
@@ -32,6 +34,15 @@ fn is_nl(b: u8) -> bool {
     matches!(b, b'n' | b'l')
 }
 
+/// n/l 后的 `ue` 出现处数：每一处都可读作 üe（`nve`）或 `nu|e`，是引擎补跑另一种读法的依据。
+/// 零分配；`ue` 后接什么都算（`luer`、`luen` 同样歧义）。
+pub fn ue_alias_count(input: &str) -> usize {
+    let bytes = input.as_bytes();
+    (1..bytes.len().saturating_sub(1))
+        .filter(|&i| is_nl(bytes[i - 1]) && bytes[i] == b'u' && bytes[i + 1] == b'e')
+        .count()
+}
+
 /// 把全拼击键串里的 ü 变体拼写归一到音节表使用的正字法形态。
 ///
 /// - `xv` → `xu`、`jvn` → `jun`、`qve` → `que`（jqxy 后的 `v` 即 `u`）
@@ -43,6 +54,12 @@ fn is_nl(b: u8) -> bool {
 /// 只接受全拼域的串。双拼击键里 `v` 是布局键（小鹤 `v` = zh 声母），
 /// 拿到这里会被替换成 `u`、毁掉整个双拼输入。调用方必须自行确认域。
 pub fn normalize_u_umlaut(input: &str) -> Cow<'_, str> {
+    normalize_u_umlaut_keeping(input, 0)
+}
+
+/// [`normalize_u_umlaut`]，但 n/l 后的 `ue` 里 `keep` 位为 1 的几处不改写（按出现顺序编号，
+/// 第 0 处是 bit 0），让那处读作 `nu|e`。`keep == 0` 即 [`normalize_u_umlaut`]；jqxy 的 `v` → `u` 不受影响。
+pub fn normalize_u_umlaut_keeping(input: &str, keep: u32) -> Cow<'_, str> {
     let bytes = input.as_bytes();
     // 快速否定：两条规则分别以 `v`、`u` 为目标，一个都没有就直接借用。
     if !bytes.iter().any(|&b| b == b'v' || b == b'u') {
@@ -51,10 +68,18 @@ pub fn normalize_u_umlaut(input: &str) -> Cow<'_, str> {
     // 两条规则的触发条件互斥（前驱集合 jqxy 与 nl 不相交），故可以逐字节独立判断，
     // 且判据取**原串**前驱与后继——替换产物不会连锁触发另一条规则。
     let mut out: Option<Vec<u8>> = None;
+    let mut ue_index = 0u32;
     for i in 0..bytes.len() {
         let replacement = match bytes[i] {
             b'v' if i > 0 && is_jqxy(bytes[i - 1]) => b'u',
-            b'u' if i > 0 && is_nl(bytes[i - 1]) && bytes.get(i + 1) == Some(&b'e') => b'v',
+            b'u' if i > 0 && is_nl(bytes[i - 1]) && bytes.get(i + 1) == Some(&b'e') => {
+                let kept = ue_index < 32 && keep & (1 << ue_index) != 0;
+                ue_index += 1;
+                if kept {
+                    continue;
+                }
+                b'v'
+            }
             _ => continue,
         };
         out.get_or_insert_with(|| bytes.to_vec())[i] = replacement;

@@ -379,6 +379,7 @@ impl MixedEngine {
             aux_continuous: None,
             aux_preedit_separator: None,
             no_correction_tail: false,
+            keep_ue: 0,
         }
     }
 
@@ -399,6 +400,7 @@ impl MixedEngine {
             aux_continuous: None,
             aux_preedit_separator: None,
             no_correction_tail: false,
+            keep_ue: 0,
         }
     }
 

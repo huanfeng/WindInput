@@ -90,6 +90,11 @@ pub struct ConvertResult {
     /// 候选列表只露前 `sentence_count` 条，余下供协调器的切换键滚动、不必重新解码。只在
     /// `sentence_max_count > 1` 时非空，协调器据此判定切换键吃不吃键。目前只有拼音填。
     pub sentence_pool: Vec<Candidate>,
+    /// step 2 首位整句的 `(覆盖字节数, 路径总对数分)`；没有整句时为 `None`。仅拼音引擎填。
+    ///
+    /// 供同一串击键的两种读法（n/l 后的 `ue`，见 `PinyinEngine::convert_with_opts`）之间比整句：
+    /// 候选的 `weight` 是几何平均，词数不同的路径之间不可比，总对数分才是 Viterbi 的比较量。
+    pub sentence_log_prob: Option<(usize, f64)>,
 }
 
 /// [`ConvertOptions::admit`] 的候选准入判据。
@@ -186,6 +191,9 @@ pub struct ConvertOptions {
     /// 编码栏里辅码前插的分隔符（带辅码候选的 `meta.preedit_split`）；`None` =
     /// [`AUX_PREEDIT_SEPARATOR`]。只在 `aux_continuous` 生效时用。
     pub aux_preedit_separator: Option<std::sync::Arc<str>>,
+    /// 引擎内部用：n/l 后的 `ue` 里哪几处（按出现顺序，bit 0 起）保留为 `nu|e` 读法、不改写成 `nve`。
+    /// 调用方不要设；`PinyinEngine::convert_with_opts` 补跑另一种读法时填。
+    pub keep_ue: u32,
 }
 
 /// 编码栏辅码前的默认分隔符：`ni hn'hc`、串尾 `ni'hc hn`（同已发布的串尾直接辅助 `ui'du p`）。

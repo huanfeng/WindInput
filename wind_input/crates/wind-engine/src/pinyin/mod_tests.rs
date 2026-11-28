@@ -102,6 +102,49 @@ fn umlaut_ue_after_nl_recalls_ve_words() {
     }
 }
 
+/// n/l 后的 `ue` 两种读法（üe 与 `lu|e`）都要召回，且 üe 仍是 `lue` 的编码栏形态。
+/// 夹具里 `lve` 与 `lue` 各一词：缺了补跑的那一遍，「卤鹅」就和改写前的 `lve` 一起被吃掉。
+#[test]
+fn umlaut_ue_ambiguity_recalls_both_readings() {
+    let e = engine_with_words(&[
+        ("lve", "略"),
+        ("lue", "卤鹅"),
+        ("lver", "驴儿"),
+        ("luer", "鲁尔"),
+    ]);
+    let r = e.convert("lue", 10).unwrap();
+    let texts: Vec<&str> = r.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert!(
+        texts.contains(&"略") && texts.contains(&"卤鹅"),
+        "{texts:?}"
+    );
+    assert_eq!(texts[0], "略", "üe 读法仍居首");
+    assert_eq!(r.preedit_display, "lve");
+
+    let r = e.convert("luer", 10).unwrap();
+    let texts: Vec<&str> = r.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert!(
+        texts.contains(&"驴儿") && texts.contains(&"鲁尔"),
+        "{texts:?}"
+    );
+}
+
+/// 手打 `v` 或 `'` 是明确读法：不补跑另一种，`lve` 不出「卤鹅」，`lu'e` 不出「略」。
+#[test]
+fn umlaut_explicit_spelling_has_single_reading() {
+    let e = engine_with_words(&[("lve", "略"), ("lue", "卤鹅")]);
+    let texts = |s: &str| -> Vec<String> {
+        e.convert(s, 10)
+            .unwrap()
+            .candidates
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    };
+    assert!(!texts("lve").contains(&"卤鹅".to_string()));
+    assert!(!texts("lu'e").contains(&"略".to_string()));
+}
+
 /// `nv`/`lv` 已经是音节表形态，归一化不得动它们（回归防线：若误加
 /// 「n/l 后 v→u」那一臂，`nv` 会变成 `nu`、「女」直接打不出）。
 #[test]
