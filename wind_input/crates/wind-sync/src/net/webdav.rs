@@ -543,6 +543,41 @@ mod tests {
         assert_eq!(href_to_key("/a/../b", ""), None);
     }
 
+    /// 地址末尾斜杠有无、多少都指向同一目录；填站点根时键直接挂在根下。
+    #[test]
+    fn url_trailing_slashes() {
+        let b = |url: &str| {
+            WebDavBackend::new(&WebDavConfig {
+                url: url.into(),
+                username: "u".into(),
+                password: "p".into(),
+                proxy_from_env: false,
+                skip_cert_verify: false,
+            })
+            .unwrap()
+        };
+        for url in [
+            "https://h:8443/dav",
+            "https://h:8443/dav/",
+            "https://h:8443/dav//",
+        ] {
+            let b = b(url);
+            assert_eq!(
+                (b.url("a/k"), b.base_path.as_str()),
+                ("https://h:8443/dav/a/k".into(), "dav"),
+                "{url}"
+            );
+        }
+        for url in ["https://h:8443", "https://h:8443/", "https://h:8443//"] {
+            let b = b(url);
+            assert_eq!(
+                (b.url("a/k"), b.base_path.as_str()),
+                ("https://h:8443/a/k".into(), ""),
+                "{url}"
+            );
+        }
+    }
+
     #[test]
     fn url_building() {
         let b = WebDavBackend::new(&WebDavConfig {

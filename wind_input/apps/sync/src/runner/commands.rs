@@ -279,6 +279,7 @@ impl Runner {
         s.enabled = true;
         s.backend = Some(p.backend.clone());
         s.skip_cert_verify = p.skip_cert_verify;
+        s.normalize();
         s
     }
 

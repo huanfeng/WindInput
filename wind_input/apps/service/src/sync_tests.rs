@@ -1398,3 +1398,20 @@ fn stopping_host_does_not_adopt_or_relaunch_after_import() {
     assert_eq!(lock(&host.inner).settings, SyncSettings::default());
     assert!(!lock(&host.inner).sup.wanted());
 }
+
+/// 存设置时去掉存储地址末尾的斜杠：同一位置只有一种写法。
+#[test]
+fn set_settings_strips_trailing_slash_from_storage_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let mut s = webdav(false);
+    s.backend = Some(Backend::Webdav {
+        url: "https://dav.example.com/x/".into(),
+        user: "me".into(),
+    });
+    host.rpc("sync.setSettings", &json!({ "settings": s }))
+        .unwrap();
+    let saved = wind_sync_ipc::load_settings_file(&settings_path(&dir)).unwrap();
+    assert_eq!(saved, webdav(false));
+    assert_eq!(lock(&host.inner).settings, webdav(false));
+}

@@ -298,8 +298,9 @@ impl MobileSync {
         let v: Value =
             serde_json::from_str(json_str).map_err(|e| format!("同步设置格式不对: {e}"))?;
         let raw = v.get("settings").unwrap_or(&v);
-        let s: SyncSettings =
+        let mut s: SyncSettings =
             serde_json::from_value(raw.clone()).map_err(|e| format!("同步设置格式不对: {e}"))?;
+        s.normalize();
         if !lock(&self.shared.imports).is_empty() {
             return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
         }

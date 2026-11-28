@@ -216,10 +216,11 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// 存储位置（地址 / 桶 / 账号）的指纹，不含机密。区域、前缀、寻址方式不算：凭据发往的还是同一处。
+/// 存储位置（地址 / 桶 / 账号）的指纹，不含机密。区域、前缀、寻址方式、地址末尾的 `/` 不算：凭据发往的还是同一处。
 fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
+    use wind_sync_ipc::normalize_url;
     match t? {
-        Target::Webdav { url, user } => Some(format!("webdav\n{}\n{user}", url.trim())),
+        Target::Webdav { url, user } => Some(format!("webdav\n{}\n{user}", normalize_url(url))),
         Target::S3 {
             endpoint,
             bucket,
@@ -227,7 +228,7 @@ fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
             ..
         } => Some(format!(
             "s3\n{}\n{}\n{access_key_id}",
-            endpoint.trim(),
+            normalize_url(endpoint),
             bucket.trim()
         )),
     }

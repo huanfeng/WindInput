@@ -1120,6 +1120,27 @@ fn startup_keeps_password_when_backend_unchanged() {
     assert_eq!(r.secrets.password.as_deref(), Some("pw"));
 }
 
+/// 地址只差末尾斜杠：仍是同一存储位置，凭据保留、已加入的结论不作废。
+#[test]
+fn trailing_slash_in_storage_url_is_the_same_location() {
+    let d = tempfile::tempdir().unwrap();
+    let (r, _rx) = runner_at(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        Some(Dek::generate()),
+        "pc",
+        "http://127.0.0.1/x/",
+        "http://127.0.0.1/x",
+    );
+    assert_eq!(r.secrets.password.as_deref(), Some("pw"));
+    assert!(r.joined());
+    let mut slash = s3("a");
+    if let Target::S3 { endpoint, .. } = &mut slash {
+        endpoint.push('/');
+    }
+    assert_eq!(library_id(Some(&slash)), library_id(Some(&s3("a"))));
+}
+
 /// 旧版没有指纹的凭据按「对不上」处理。
 #[test]
 fn startup_drops_password_without_fingerprint() {

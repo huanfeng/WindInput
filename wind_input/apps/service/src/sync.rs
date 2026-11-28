@@ -801,7 +801,8 @@ impl SyncHost {
         }
     }
 
-    fn set_settings(&self, s: SyncSettings) -> Result<(), String> {
+    fn set_settings(&self, mut s: SyncSettings) -> Result<(), String> {
+        s.normalize();
         s.validate()?;
         let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
         save_settings(&paths.settings_file, &s)?;

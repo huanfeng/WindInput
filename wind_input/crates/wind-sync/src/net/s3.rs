@@ -51,13 +51,20 @@ fn decode_key(k: &str) -> String {
         .into_owned()
 }
 
+/// 端点路径收成恰好一个结尾 `/`：rusty-s3 按 URL join 拼桶名与键，`/s3` 会被替换掉、`//` 会多出一段空路径。
+fn endpoint_url(raw: &str) -> Result<url::Url, BackendError> {
+    let mut u = raw
+        .trim()
+        .parse::<url::Url>()
+        .map_err(|e| BackendError::Fatal(format!("S3 端点无效: {e}")))?;
+    let path = format!("{}/", u.path().trim_end_matches('/'));
+    u.set_path(&path);
+    Ok(u)
+}
+
 impl S3Backend {
     pub fn new(cfg: &S3Config) -> Result<Self, BackendError> {
-        let endpoint = cfg
-            .endpoint
-            .trim()
-            .parse::<url::Url>()
-            .map_err(|e| BackendError::Fatal(format!("S3 端点无效: {e}")))?;
+        let endpoint = endpoint_url(&cfg.endpoint)?;
         let style = if cfg.path_style {
             UrlStyle::Path
         } else {
@@ -229,6 +236,66 @@ mod tests {
         assert_eq!(normalize_prefix(""), "");
         assert_eq!(normalize_prefix("/a/b/"), "a/b/");
         assert_eq!(normalize_prefix("a"), "a/");
+    }
+
+    /// 签名 URL 去掉查询串（签名随时间变）。
+    fn object_and_list(endpoint: &str, path_style: bool) -> (String, String) {
+        let b = S3Backend::new(&S3Config {
+            endpoint: endpoint.into(),
+            ..cfg(path_style, "wi")
+        })
+        .unwrap();
+        let strip = |u: url::Url| u.as_str().split('?').next().unwrap().to_string();
+        let key = b.full("k");
+        let obj = b.bucket.get_object(Some(&b.creds), &key);
+        let mut list = ListObjectsV2::new(&b.bucket, Some(&b.creds));
+        list.with_prefix("wi/");
+        (strip(obj.sign(SIGN_TTL)), strip(list.sign(SIGN_TTL)))
+    }
+
+    /// endpoint 末尾斜杠有无、多少都拼出同一地址；带路径时路径不丢（库按 URL join 拼桶名，路径须以 `/` 结尾）。
+    #[test]
+    fn endpoint_trailing_slashes_and_paths() {
+        for (eps, obj, list) in [
+            (
+                ["http://h:9000", "http://h:9000/", "http://h:9000//"],
+                "http://h:9000/bk/wi/k",
+                "http://h:9000/bk/",
+            ),
+            (
+                [
+                    "http://h:9000/s3",
+                    "http://h:9000/s3/",
+                    "http://h:9000/s3//",
+                ],
+                "http://h:9000/s3/bk/wi/k",
+                "http://h:9000/s3/bk/",
+            ),
+        ] {
+            for ep in eps {
+                assert_eq!(object_and_list(ep, true), (obj.into(), list.into()), "{ep}");
+            }
+        }
+        for (eps, obj, list) in [
+            (
+                ["https://h", "https://h/", "https://h//"],
+                "https://bk.h/wi/k",
+                "https://bk.h/",
+            ),
+            (
+                ["https://h/s3", "https://h/s3/", "https://h/s3//"],
+                "https://bk.h/s3/wi/k",
+                "https://bk.h/s3/",
+            ),
+        ] {
+            for ep in eps {
+                assert_eq!(
+                    object_and_list(ep, false),
+                    (obj.into(), list.into()),
+                    "{ep}"
+                );
+            }
+        }
     }
 
     #[test]

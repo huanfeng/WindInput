@@ -138,7 +138,21 @@ impl Default for SyncSettings {
     }
 }
 
+/// 存储地址的规范写法：去掉首尾空白与末尾的 `/`。同一存储位置只有一种写法，存储指纹才不会因多一个斜杠而变。
+pub fn normalize_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
 impl SyncSettings {
+    /// 写盘前规范化存储地址（见 [`normalize_url`]）。
+    pub fn normalize(&mut self) {
+        match &mut self.backend {
+            Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
+            Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
+            None => {}
+        }
+    }
+
     /// 写盘 / 下发前的校验。未启用时只检查已填的部分，允许半成品先存下来。
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=MAX_INTERVAL_MIN).contains(&self.interval_min) {
