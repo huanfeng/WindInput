@@ -342,7 +342,7 @@ fn settings_changes_are_refused_while_importing() {
         std::thread::spawn(move || b.command("import_link", &json!({ "link": link }).to_string()))
     };
     let t = Instant::now();
-    while lock(&b.shared.imports).is_empty() {
+    while lock(&b.shared.exclusive).is_empty() {
         assert!(t.elapsed() < WAIT);
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -357,7 +357,7 @@ fn settings_changes_are_refused_while_importing() {
         cv.notify_all();
     }
     call.join().unwrap().unwrap();
-    assert!(lock(&b.shared.imports).is_empty());
+    assert!(lock(&b.shared.exclusive).is_empty());
     let mut s: Value = serde_json::from_str(&b.get_settings()).unwrap();
     s["settings"]["interval_min"] = 30.into();
     b.set_settings(&s["settings"].to_string()).unwrap();
@@ -692,4 +692,58 @@ fn popup_sync_does_not_clear_device_id_conflict() {
     assert_eq!(phase(&sync)["last_error"], v["last_error"]);
     sync.shutdown();
     cleanup(&user);
+}
+
+/// 清除同步配置：设置副本回到默认，密码、密钥与同步状态都删掉，用户文件留着；关闭后也不写回设备号。
+#[test]
+fn clear_config_returns_to_unconfigured() {
+    let remote = MemBackend::new();
+    let (s, _core, user) = mobile("clear", &remote);
+    join(&s, None);
+    wait("已加入", &s, |v| v["joined"] == true);
+    std::fs::write(user.join("config.toml"), "[ui]\nfont_size = 7\n").unwrap();
+    sync_now(&s);
+    let sync_dir = local_dir(&user).join("sync");
+    assert!(sync_dir.join("state.json").exists());
+
+    assert!(s.command("clear_config", "{}").is_err(), "缺确认");
+    let rep: Value =
+        serde_json::from_str(&s.command("clear_config", r#"{"confirm":true}"#).unwrap()).unwrap();
+    assert_eq!(rep, json!({ "ok": true }));
+
+    let got: Value = serde_json::from_str(&s.get_settings()).unwrap();
+    assert_eq!(got["settings"], json!(SyncSettings::default()));
+    let v = phase(&s);
+    assert_eq!(
+        (&v["enabled"], &v["has_secret"], &v["joined"]),
+        (&json!(false), &json!(false), &json!(false))
+    );
+    assert_eq!(
+        std::fs::read_dir(&sync_dir).unwrap().count(),
+        0,
+        "同步目录应清空"
+    );
+    assert!(user.join("config.toml").exists());
+    s.shutdown();
+    assert!(!sync_dir.join("state.json").exists());
+    cleanup(&user);
+}
+
+/// 清除进行中一律拒绝（含只读命令与改设置）；导入进行中只放行只读命令。
+#[test]
+fn busy_reason_while_clearing_or_importing() {
+    let clearing = HashMap::from([(1, Op::ClearConfig)]);
+    for op in [None, Some(Op::ExportKey), Some(Op::ImportLink)] {
+        assert_eq!(busy_reason(&clearing, op), Some(CLEAR_BUSY), "{op:?}");
+    }
+    let importing = HashMap::from([(1, Op::ImportLink)]);
+    assert_eq!(busy_reason(&importing, Some(Op::ExportKey)), None);
+    for op in [None, Some(Op::ClearConfig), Some(Op::SetSecret)] {
+        assert_eq!(
+            busy_reason(&importing, op),
+            Some(LINK_IMPORT_BUSY),
+            "{op:?}"
+        );
+    }
+    assert_eq!(busy_reason(&HashMap::new(), Some(Op::ClearConfig)), None);
 }

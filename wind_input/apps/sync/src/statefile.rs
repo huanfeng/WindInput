@@ -27,6 +27,11 @@ pub fn load(state_dir: &Path, default_id: &str, source: IdSource) -> SyncState {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => log!("读取同步状态失败: {e}"),
     }
+    fresh(default_id, source)
+}
+
+/// 新设备的状态：组号同号，记下号的来源。
+pub fn fresh(default_id: &str, source: IdSource) -> SyncState {
     let mut s = SyncState::new(default_id);
     s.group = default_id.to_string();
     s.id_source = source;

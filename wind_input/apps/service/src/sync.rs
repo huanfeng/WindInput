@@ -257,6 +257,8 @@ pub struct SyncHost {
     import_background_wait: OnceLock<Duration>,
     /// 进行中的导入数（后台线程等到同步进程真正结束才减）：期间拒绝改配置。
     importing: AtomicU64,
+    /// 正在清除同步配置：期间拒绝其他命令与改设置。
+    clearing: AtomicBool,
     /// 后台等导入也超时了：同步进程退出时再重读一次设置文件。
     import_unsettled: AtomicBool,
     /// 服务正在停止：导入线程不再改设置、不再拉起同步进程。
@@ -341,6 +343,7 @@ impl SyncHost {
             import_wait: OnceLock::new(),
             import_background_wait: OnceLock::new(),
             importing: AtomicU64::new(0),
+            clearing: AtomicBool::new(false),
             import_unsettled: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             held_edits: Mutex::new(BTreeSet::new()),
@@ -780,6 +783,9 @@ impl SyncHost {
                 if self.importing.load(Ordering::SeqCst) > 0 {
                     anyhow::bail!(wind_sync_ipc::LINK_IMPORT_BUSY);
                 }
+                if self.clearing.load(Ordering::SeqCst) {
+                    anyhow::bail!(wind_sync_ipc::CLEAR_BUSY);
+                }
                 let raw = params.get("settings").unwrap_or(params);
                 let s: SyncSettings = serde_json::from_value(raw.clone())
                     .map_err(|e| anyhow::anyhow!("同步设置格式不对: {e}"))?;
@@ -854,8 +860,12 @@ impl SyncHost {
         {
             return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
         }
+        if self.clearing.load(Ordering::SeqCst) {
+            return Err(wind_sync_ipc::CLEAR_BUSY.into());
+        }
         match op {
             Op::ImportLink => self.import_link(args),
+            Op::ClearConfig => self.clear_config(args),
             Op::ExportLink | Op::InspectLink => {
                 self.set_hold(true);
                 let r = self.forward(op, args, self.command_timeout);
@@ -877,6 +887,11 @@ impl SyncHost {
             .is_err()
         {
             return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+        }
+        // 与清除各自先占位再查对方，并发时至少一方让路
+        if self.clearing.load(Ordering::SeqCst) {
+            self.importing.fetch_sub(1, Ordering::SeqCst);
+            return Err(wind_sync_ipc::CLEAR_BUSY.into());
         }
         self.set_hold(true);
         let (tx, rx) = mpsc::channel();
@@ -914,6 +929,68 @@ impl SyncHost {
         let wait = self.import_wait.get().copied().unwrap_or(IMPORT_WAIT);
         rx.recv_timeout(wait)
             .unwrap_or_else(|_| Err(wind_sync_ipc::LINK_IMPORT_UNKNOWN.into()))
+    }
+
+    /// 清除同步配置：清除只能在同步进程里做（macOS 的机密在 Keychain，进程内的状态也要一并重置），
+    /// 未启用时临时拉起；同步进行中由同步进程回「正在同步」。成功后采用默认设置、清掉身份快照并收回进程；
+    /// 失败（可能清了一半）以磁盘上的设置文件为准。
+    fn clear_config(&self, args: Value) -> Result<Value, String> {
+        if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+            return Err(
+                "清除同步配置会删掉本机的存储密码与同步密钥，须明确确认（confirm=true）".into(),
+            );
+        }
+        if self
+            .clearing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(wind_sync_ipc::CLEAR_BUSY.into());
+        }
+        if self.importing.load(Ordering::SeqCst) > 0 {
+            self.clearing.store(false, Ordering::SeqCst);
+            return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+        }
+        self.set_hold(true);
+        let r = self.forward(Op::ClearConfig, args, self.command_timeout);
+        match &r {
+            Ok(_) => self.adopt_cleared(),
+            Err(e) => {
+                if let Err(a) = self.adopt_settings_file() {
+                    warn!("清除同步配置失败（{e}）后重读同步设置也失败: {a}");
+                }
+            }
+        }
+        self.set_hold(false);
+        self.clearing.store(false, Ordering::SeqCst);
+        r
+    }
+
+    /// 同步进程已删掉设置文件与状态目录：内存里换成默认设置（不写文件），身份快照一并清掉。
+    fn adopt_cleared(&self) {
+        let was_enabled = {
+            let mut inner = lock(&self.inner);
+            let was = inner.settings.enabled;
+            inner.settings = SyncSettings::default();
+            inner.status = Status::default();
+            inner.saved_identity = IdentitySnapshot::default();
+            inner.track = Track::default();
+            was
+        };
+        // 收到清除前的状态帧时可能刚写过快照
+        if let Some(p) = &self.paths {
+            match std::fs::remove_file(IdentitySnapshot::file(&p.state_dir)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    warn!("删除同步状态快照失败: {e}");
+                }
+                _ => {}
+            }
+        }
+        if was_enabled && let Some(h) = self.enabled_hook.get() {
+            h(false);
+        }
+        info!("已清除本机同步配置");
+        self.emit_status();
     }
 
     /// 设置文件与内存副本不同就采用文件（存盘、下发、按启用拉起或停止）。

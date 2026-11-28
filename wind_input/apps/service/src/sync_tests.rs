@@ -1399,6 +1399,124 @@ fn stopping_host_does_not_adopt_or_relaunch_after_import() {
     assert!(!lock(&host.inner).sup.wanted());
 }
 
+fn clear_args() -> Value {
+    json!({ "op": "clear_config", "args": { "confirm": true } })
+}
+
+/// 清除同步配置：同步进程删完文件回执后，core 采用默认设置（不重写设置文件）、清掉身份快照、收回进程。
+#[test]
+fn clear_config_adopts_defaults_and_stops_the_process() {
+    let mut r = rig();
+    assert!(matches!(r.stub.next(), ToSync::Hello { .. }));
+    let state = r.dir.path().join("state/sync");
+    send_status(&mut r, identity_status());
+    wait_for(|| IdentitySnapshot::file(&state).exists());
+
+    let h = r.host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &clear_args()));
+    let ToSync::Command { id, op, args } = r.stub.next() else {
+        panic!("应收到命令");
+    };
+    assert_eq!((op, args), (Op::ClearConfig, json!({ "confirm": true })));
+    // 同步进程：删掉设置与状态目录，先报新状态再回执
+    std::fs::remove_file(settings_path(&r.dir)).unwrap();
+    send_status(
+        &mut r,
+        Status {
+            phase: "not_configured".into(),
+            device: "fresh".into(),
+            ..Default::default()
+        },
+    );
+    r.stub
+        .send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    assert_eq!(call.join().unwrap().unwrap(), json!({ "ok": true }));
+
+    assert!(matches!(r.stub.next(), ToSync::Shutdown));
+    assert_eq!(lock(&r.host.inner).settings, SyncSettings::default());
+    assert!(!settings_path(&r.dir).exists(), "不重写设置文件");
+    assert!(!IdentitySnapshot::file(&state).exists());
+    let v = r.host.rpc("sync.status", &Value::Null).unwrap();
+    assert_eq!(
+        (&v["enabled"], &v["has_secret"], &v["joined"], &v["device"]),
+        (&json!(false), &json!(false), &json!(false), &json!(""))
+    );
+}
+
+/// 未启用时也能清除：临时拉起同步进程，结束后收回。
+#[test]
+fn clear_config_holds_the_process_while_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &clear_args()));
+    let (mut stub, id) = expect_link_command(&host, Op::ClearConfig);
+    stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    assert!(call.join().unwrap().is_ok());
+    assert!(matches!(stub.next(), ToSync::Shutdown));
+    assert!(!lock(&host.inner).sup.wanted());
+}
+
+/// 缺确认直接拒绝，不拉起同步进程。
+#[test]
+fn clear_config_without_confirm_is_refused_up_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    for args in [json!({}), json!({ "confirm": false })] {
+        let p = json!({ "op": "clear_config", "args": args });
+        assert!(host.rpc("sync.command", &p).is_err());
+    }
+    assert!(!lock(&host.inner).sup.wanted());
+}
+
+/// 清除进行中拒绝改设置与其他命令（排在后面的旧设置会把配置写回来）；同步进程报错时以设置文件为准。
+#[test]
+fn settings_changes_are_refused_while_clearing() {
+    let mut r = rig();
+    assert!(matches!(r.stub.next(), ToSync::Hello { .. }));
+    let h = r.host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &clear_args()));
+    let ToSync::Command { id, .. } = r.stub.next() else {
+        panic!("应收到命令");
+    };
+    let busy = wind_sync_ipc::CLEAR_BUSY;
+    let e = r
+        .host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap_err();
+    assert_eq!(e.to_string(), busy);
+    for op in ["set_secret", "import_link", "clear_config", "export_key"] {
+        let p = json!({ "op": op, "args": { "confirm": true } });
+        let e = r.host.rpc("sync.command", &p).unwrap_err();
+        assert_eq!(e.to_string(), busy, "{op}");
+    }
+    r.stub.send(FromSync::command_reply(
+        id,
+        Err("正在同步，请稍后再试".into()),
+    ));
+    assert!(call.join().unwrap().is_err());
+    assert_eq!(
+        lock(&r.host.inner).settings,
+        webdav(true),
+        "没清成，设置照旧"
+    );
+    assert!(!r.host.clearing.load(Ordering::SeqCst));
+}
+
+/// 导入配置文本进行中不能清除。
+#[test]
+fn clear_config_is_refused_while_importing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": "import_link" })));
+    let (mut stub, id) = expect_link_command(&host, Op::ImportLink);
+    let e = host.rpc("sync.command", &clear_args()).unwrap_err();
+    assert_eq!(e.to_string(), wind_sync_ipc::LINK_IMPORT_BUSY);
+    stub.send(FromSync::command_reply(id, Err("口令不对".into())));
+    assert!(call.join().unwrap().is_err());
+}
+
 /// 存设置时去掉存储地址末尾的斜杠：同一位置只有一种写法。
 #[test]
 fn set_settings_strips_trailing_slash_from_storage_url() {

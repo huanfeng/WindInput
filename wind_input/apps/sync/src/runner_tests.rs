@@ -2501,3 +2501,104 @@ fn list_devices_marks_removable() {
             .is_err()
     );
 }
+
+/// 已同步过一轮的设备：建库、确认身份、上传一个用户文件。
+fn synced_runner(dir: &std::path::Path, mem: &MemBackend) -> (Runner, Receiver<Input>) {
+    let (mut r, rx) = runner_with(dir, Box::new(MemFactory(mem.clone())), None, "old-pc");
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    std::fs::write(dir.join("user").join("config.toml"), "a = 1\n").unwrap();
+    wind_sync_ipc::save_settings_file(&r.cfg.settings_file, &r.settings).unwrap();
+    round(&mut r, &rx);
+    assert!(!r.state.files.is_empty(), "前提：已同步过");
+    (r, rx)
+}
+
+/// 清除配置要显式确认：误调不得删掉密码与密钥。
+#[test]
+fn clear_config_requires_confirm() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    for args in [Value::Null, json!({}), json!({"confirm": false})] {
+        assert!(r.command(Op::ClearConfig, &args).is_err(), "{args}");
+    }
+    assert!(r.ready() && r.cfg.settings_file.exists());
+}
+
+/// 清除后回到从未配置：设置、机密、状态目录全删，状态里不再有密钥与密码；本机用户文件与远端都不动，
+/// 进程退出时也不把旧设备号写回去。
+#[test]
+fn clear_config_returns_to_unconfigured_and_keeps_user_data() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = synced_runner(d.path(), &mem);
+    let remote_before = mem.list("").unwrap().len();
+    let state_dir = d.path().join("state");
+    assert!(statefile::path(&state_dir).exists());
+
+    assert_eq!(
+        r.command(Op::ClearConfig, &json!({"confirm": true}))
+            .unwrap(),
+        json!({"ok": true})
+    );
+
+    let st = r.status();
+    assert_eq!(st.phase, "not_configured");
+    assert!(!st.has_secret && !st.joined && !st.needs_identity);
+    assert_eq!(r.settings, SyncSettings::default());
+    assert_eq!(Secrets::load(&*r.cfg.secrets).unwrap(), Secrets::default());
+    assert!(r.state.files.is_empty() && !r.state.identity_confirmed);
+    assert_eq!(
+        std::fs::read_dir(&state_dir).unwrap().count(),
+        0,
+        "同步状态目录应清空"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("user").join("config.toml")).unwrap(),
+        "a = 1\n"
+    );
+    assert_eq!(mem.list("").unwrap().len(), remote_before, "远端不动");
+
+    drop(rx);
+    r.save_state();
+    assert!(
+        !statefile::path(&state_dir).exists(),
+        "未再配置前不落盘设备号"
+    );
+}
+
+/// 清除后再配置：设备号按新设置重新派生，用上之后才落盘。
+#[test]
+fn device_id_is_regenerated_after_clear() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    assert_eq!(r.state.device, "old-pc");
+    let key = r.command(Op::ExportKey, &Value::Null).unwrap()["key"].clone();
+    r.command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap();
+    r.on_settings(SyncSettings {
+        enabled: true,
+        backend: Some(test_target(TEST_URL)),
+        device_name: "new-pc".into(),
+        ..Default::default()
+    });
+    assert_eq!(r.state.device, "new-pc");
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap_err(); // 密码已清
+    r.command(Op::SetSecret, &json!({"password": "pw"}))
+        .unwrap();
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert!(r.status().needs_identity, "旧号已不记得，要重新确认身份");
+    assert!(statefile::path(&d.path().join("state")).exists());
+}
+
+/// 同步进行中拒绝清除：工作线程结束时会把旧状态写回来。
+#[test]
+fn clear_config_is_refused_while_syncing() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    r.syncing = true;
+    assert_eq!(
+        r.command(Op::ClearConfig, &json!({"confirm": true})),
+        Err(BUSY_MSG.to_string())
+    );
+    assert!(r.ready());
+}

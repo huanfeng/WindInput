@@ -46,6 +46,9 @@ pub const LINK_IMPORT_ADOPT_FAILED: &str = "配置已导入，但读取同步设
 /// 导入进行中宿主拒绝改配置的命令与改设置：排在导入后面的旧设置会把新密码丢掉。
 pub const LINK_IMPORT_BUSY: &str = "正在导入配置文本，请稍后";
 
+/// 清除同步配置进行中，宿主拒绝其他命令与改设置：排在清除后面的旧设置会把配置写回来。
+pub const CLEAR_BUSY: &str = "正在清除同步配置，请稍后";
+
 /// 导入进行中仍可执行的命令（只读）。
 pub fn allowed_while_importing(op: Op) -> bool {
     matches!(
@@ -327,6 +330,10 @@ pub enum Op {
     /// `bad_passphrase` / `too_new`；能解析但过不了设置校验时为 `invalid_settings`（同时带 backend，
     /// 地址里内嵌的账号密码遮成 `***@`）。
     InspectLink,
+    /// 清除本机同步配置：`{confirm: true}`，回 `{ok: true}`。删掉同步设置文件、存储密码与同步密钥、
+    /// 整个同步状态目录（设备号、文件清单、组与身份等），回到从未配置的样子；不动本机用户数据与远端。
+    /// 同步进行中回「正在同步」、导入配置文本进行中回 [`LINK_IMPORT_BUSY`]，都不清。
+    ClearConfig,
 }
 
 impl Op {

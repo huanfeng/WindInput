@@ -250,10 +250,17 @@ fn group_ops_wire_names() {
         ("export_link", Op::ExportLink),
         ("import_link", Op::ImportLink),
         ("inspect_link", Op::InspectLink),
+        ("clear_config", Op::ClearConfig),
     ] {
         assert_eq!(Op::parse(name), Some(op), "{name}");
         assert_eq!(serde_json::to_value(op).unwrap(), json!(name));
     }
+}
+
+/// 清除配置会改写设置与机密，导入配置文本进行中不得放行。
+#[test]
+fn clear_config_is_not_allowed_while_importing() {
+    assert!(!allowed_while_importing(Op::ClearConfig));
 }
 
 #[test]
