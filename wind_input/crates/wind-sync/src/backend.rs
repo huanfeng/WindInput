@@ -38,6 +38,9 @@ impl std::fmt::Display for QuotaReason {
     }
 }
 
+/// 官方同步账号未开通（`usage.state = none`）时测试连接、初始化给的提示。
+pub const NOT_ACTIVATED: &str = "尚未开通官方同步，请到账号中心查看";
+
 /// 登录失效时 `Auth` 的固定文案；界面据此整串比对并引导重新登录。
 pub use wind_sync_ipc::RELOGIN;
 

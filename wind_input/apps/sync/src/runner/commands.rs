@@ -3,6 +3,7 @@
 
 use super::*;
 use learn_round::{Joined, LearnCtx};
+use wind_sync::backend::{AccountState, NOT_ACTIVATED};
 use wind_sync::link::{self, LinkPayload};
 
 impl Runner {
@@ -124,8 +125,12 @@ impl Runner {
         b.test_connection().map_err(|e| backend_error(&e))?;
         match b.account() {
             Ok(Some(a)) => {
+                let not_activated = a.state == AccountState::NotActivated;
                 let lib = library_id(self.settings.backend.as_ref());
                 self.record_account(lib.as_deref(), a, now_unix());
+                if not_activated {
+                    return Err(NOT_ACTIVATED.into());
+                }
             }
             Ok(None) => {}
             Err(e) => log!("取账号状态失败: {}", backend_error(&e)),
@@ -190,6 +195,12 @@ impl Runner {
     /// 远端还没有同步库：生成同步密钥并建库，本机身份自动确认；远端已有则拒绝。
     pub(super) fn cmd_create_key(&mut self) -> Result<Value, String> {
         let b = self.fresh_backend(None)?;
+        // 未开通的账号写入会被拒成「只读」，先给准确的提示
+        if let Ok(Some(a)) = b.account()
+            && a.state == AccountState::NotActivated
+        {
+            return Err(NOT_ACTIVATED.into());
+        }
         if Self::read_meta(&*b)?.is_some() {
             return Err(sync_error(&SyncError::AlreadyInitialized));
         }

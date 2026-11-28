@@ -233,6 +233,22 @@ fn not_activated_round_is_pull_only() {
     assert_eq!(a.status().official.unwrap().state, "none");
 }
 
+/// 未开通时测试连接、初始化给「尚未开通」，不报「已到期只读」，也不建库。
+#[test]
+fn not_activated_test_and_init_say_not_activated() {
+    let fake = FakeCloud::start();
+    fake.set_state("none");
+    let da = tempfile::tempdir().unwrap();
+    let (mut a, _rx) = runner(da.path(), &fake, "pc");
+    let e = a.command(Op::TestConnection, &Value::Null).unwrap_err();
+    assert_eq!(e, wind_sync::backend::NOT_ACTIVATED);
+    assert_eq!(a.status().official.unwrap().state, "none");
+    let e = a.command(Op::CreateKey, &Value::Null).unwrap_err();
+    assert_eq!(e, wind_sync::backend::NOT_ACTIVATED);
+    assert!(fake.keys().is_empty());
+    assert!(fake.put_requests().is_empty());
+}
+
 #[test]
 fn quota_failure_backs_off_max_and_next_round_tight_gc() {
     let fake = FakeCloud::start();
