@@ -32,10 +32,10 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
 /// 导入超时：Runner 可能仍在导入，稍后会把结果写进设置与状态。
 pub use wind_sync_ipc::LINK_IMPORT_UNKNOWN as IMPORT_UNKNOWN;
-/// 配置文本与清除配置相关的错误原文（整串比对用），绑定层只能经本 crate 拿核心，在此再导出。
+/// 配置文本、清除配置与未知存储类型的错误原文（整串比对用），绑定层只能经本 crate 拿核心，在此再导出。
 pub use wind_sync_ipc::{
-    CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
-    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
+    BACKEND_UNKNOWN, CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN,
+    LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
 };
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -317,6 +317,7 @@ impl MobileSync {
         if let Some(why) = busy_reason(&exclusive, None) {
             return Err(why.into());
         }
+        s.check_replaces(&lock(&self.shared.settings))?;
         s.validate()?;
         wind_sync_ipc::save_settings_file(&self.shared.settings_file, &s)?;
         *lock(&self.shared.settings) = s.clone();
@@ -329,8 +330,15 @@ impl MobileSync {
 
     /// 同桌面 `sync.status`（[`wind_sync_ipc::status_view`]）。
     pub fn status(&self) -> String {
-        let enabled = lock(&self.shared.settings).enabled;
-        let st = lock(&self.shared.status).clone();
+        let (enabled, unknown) = {
+            let s = lock(&self.shared.settings);
+            (s.enabled, s.backend_unknown())
+        };
+        let mut st = lock(&self.shared.status).clone();
+        // 同桌面：未知存储类型一律不算已加入
+        if unknown {
+            st.joined = false;
+        }
         let running = lock(&self.handle).is_some();
         let phase = if !enabled {
             "disabled"

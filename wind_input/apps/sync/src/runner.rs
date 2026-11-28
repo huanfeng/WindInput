@@ -220,9 +220,11 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// 存储位置（地址 / 桶 / 账号）的指纹，不含机密。区域、前缀、寻址方式、地址末尾的 `/` 不算：凭据发往的还是同一处。
+/// 未知类型没有指纹。
 fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
     use wind_sync_ipc::normalize_url;
     match t? {
+        Target::Unknown => None,
         Target::Webdav { url, user } => Some(format!("webdav\n{}\n{user}", normalize_url(url))),
         Target::S3 {
             endpoint,
@@ -241,8 +243,9 @@ fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
 /// 当前地址原样与「规范化后 + `/`」两种写法都试，宿主已把地址规范化后再启动也认得出。
 fn legacy_ids(t: Option<&Target>) -> Vec<(String, String)> {
     let Some(t) = t else { return Vec::new() };
-    let (raw, user_part, tail) = match t {
-        Target::Webdav { url, user } => (url, format!("\n{user}"), String::new()),
+    let (kind, raw, user_part, tail) = match t {
+        Target::Unknown => return Vec::new(),
+        Target::Webdav { url, user } => ("webdav", url, format!("\n{user}"), String::new()),
         Target::S3 {
             endpoint,
             bucket,
@@ -250,14 +253,11 @@ fn legacy_ids(t: Option<&Target>) -> Vec<(String, String)> {
             prefix,
             ..
         } => (
+            "s3",
             endpoint,
             format!("\n{}\n{access_key_id}", bucket.trim()),
             format!("\n{}", prefix.trim().trim_matches('/')),
         ),
-    };
-    let kind = match t {
-        Target::Webdav { .. } => "webdav",
-        Target::S3 { .. } => "s3",
     };
     let mut urls = vec![
         raw.trim().to_string(),
@@ -314,8 +314,11 @@ fn backend_changed(old: Option<&Target>, new: Option<&Target>) -> bool {
 }
 
 /// 已存的存储密码只属于保存它时的存储位置；对不上（含没有指纹）就丢弃，返回是否丢了。
-/// 实时改设置与进程启动（停用期间改过设置）共用这一处。
+/// 实时改设置与进程启动（停用期间改过设置）共用这一处。未知类型不动：本版本用不上它，也不该替新版本丢凭据。
 fn drop_password_if_backend_moved(secrets: &mut Secrets, backend: Option<&Target>) -> bool {
+    if matches!(backend, Some(Target::Unknown)) {
+        return false;
+    }
     if secrets.password.is_some() && secrets.backend_id != backend_fingerprint(backend) {
         secrets.password = None;
         secrets.backend_id = None;
@@ -623,8 +626,9 @@ impl Runner {
 
     // ── 状态 ───────────────────────────────────────────────
 
+    /// 已启用且存储类型可用；未知类型不算，不调度同步轮。
     fn configured(&self) -> bool {
-        self.settings.enabled && self.settings.backend.is_some()
+        self.settings.enabled && self.settings.backend.is_some() && !self.settings.backend_unknown()
     }
 
     /// 已持有同步密钥，且它在当前存储位置核对通过过；换了存储位置后要重新核对。
@@ -692,7 +696,10 @@ impl Runner {
     }
 
     pub fn status(&self) -> Status {
-        let phase = if !self.configured() {
+        let unknown = self.settings.backend_unknown();
+        let phase = if unknown {
+            "error"
+        } else if !self.configured() {
             "not_configured"
         } else if !self.ready() {
             "needs_setup"
@@ -713,6 +720,7 @@ impl Runner {
             last_error: self
                 .secret_error
                 .clone()
+                .or_else(|| unknown.then(|| wind_sync_ipc::BACKEND_UNKNOWN.to_string()))
                 .or_else(|| self.state.retry.last_error.clone()),
             pending: self.state.pending.len() as u32,
             conflicts: self.conflicts.len() as u32,

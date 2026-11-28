@@ -2749,3 +2749,90 @@ fn legacy_s3_fingerprint_is_migrated_after_normalization() {
     }
     assert!(!migrate_fingerprints(&mut secrets.clone(), Some(&t)));
 }
+
+/// 更新版本写下的存储类型（降级打开）：不调度、不丢凭据，联网命令报需升级；清除照常。
+#[test]
+fn unknown_backend_is_inert_until_reconfigured_or_cleared() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    let secrets_before = Secrets::load(&*r.cfg.secrets).unwrap();
+    std::fs::write(
+        &r.cfg.settings_file,
+        "enabled = true\n[backend]\ntype = \"official\"\n",
+    )
+    .unwrap();
+    let mut s = r.settings.clone();
+    s.backend = Some(Target::Unknown);
+    r.on_settings(s);
+
+    let st = r.status();
+    assert_eq!(st.phase, "error");
+    assert_eq!(
+        st.last_error.as_deref(),
+        Some(wind_sync_ipc::BACKEND_UNKNOWN)
+    );
+    assert!(!r.runnable());
+    assert_eq!(
+        Secrets::load(&*r.cfg.secrets).unwrap(),
+        secrets_before,
+        "凭据不动"
+    );
+    for (op, args) in [
+        (Op::SyncNow, Value::Null),
+        (Op::TestConnection, Value::Null),
+        (Op::RefreshUsage, Value::Null),
+        (Op::ExportLink, Value::Null),
+        (Op::SetSecret, json!({"password": "x"})),
+        (Op::SetSecret, json!({"password": null})),
+    ] {
+        assert_eq!(
+            r.command(op, &args),
+            Err(wind_sync_ipc::BACKEND_UNKNOWN.to_string()),
+            "{op:?}"
+        );
+    }
+
+    r.command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap();
+    assert_eq!(r.status().phase, "not_configured");
+    assert!(!r.cfg.settings_file.exists());
+}
+
+/// 启动时设置就是未知类型：已存的密码不因「没有指纹」被丢掉。
+#[test]
+fn unknown_backend_at_startup_keeps_secrets() {
+    let d = tempfile::tempdir().unwrap();
+    let state_dir = d.path().join("state");
+    let store = FileSecretStore::new(state_dir.join(crate::secrets::FILE_NAME));
+    let saved = Secrets {
+        dek: Some(Dek::generate().to_base64()),
+        password: Some("token".into()),
+        backend_id: Some("official\nusr_1".into()),
+        dek_backend_id: Some("official\nusr_1".into()),
+    };
+    saved.save(&store).unwrap();
+    std::fs::create_dir_all(d.path().join("user")).unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let cfg = Config {
+        userdata_dir: d.path().join("user"),
+        secrets: Box::new(store),
+        state_dir: state_dir.clone(),
+        settings: SyncSettings {
+            enabled: true,
+            backend: Some(Target::Unknown),
+            ..Default::default()
+        },
+        link: Arc::new(FakeCore::default()),
+        factory: Box::new(MemFactory(MemBackend::new())),
+        timing: Timing::default(),
+        watch: false,
+        class: DeviceClass::Desktop,
+        portable: false,
+        device_hint: DeviceHint::default(),
+        settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
+        on_demand: false,
+    };
+    let r = Runner::new(cfg, tx);
+    assert_eq!(Secrets::load(&*r.cfg.secrets).unwrap(), saved);
+    assert_eq!(r.status().phase, "error");
+}

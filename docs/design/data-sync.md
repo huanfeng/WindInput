@@ -87,6 +87,9 @@
 
 - 设置：`<local>/state/sync/settings.toml`（设备本地）：`enabled`、`backend`（`webdav{url, user}` / `s3{endpoint, region, bucket, prefix, access_key_id, path_style}`）、
   `scope`（四类开关：配置 / 方案 / 主题 / 词库与短语）、`interval_min`（默认 15）。
+- 未知存储类型：更新版本写下的 `backend.type`（如将来的官方同步服务）在旧版本里解析为 `Backend::Unknown`，其余设置照常读出。
+  此时不调度同步、联网命令与 `set_secret` 回 `BACKEND_UNKNOWN`、已存机密不动；宿主拒绝只改间隔等的 `setSettings`（会丢掉原存储参数），
+  设置文件不写盘，只能换成认识的存储重新配置，或 `clear_config` 清除。设置端把它显示为只读的「未知存储类型」。
 - 机密：WebDAV 密码、S3 secret、加密数据密钥（DEK）合存一份 `<local>/state/sync/secrets.bin`：
   - Windows：DPAPI（当前用户）封装，系统 API，不加依赖。
   - macOS：DEK 与凭据存 Keychain，文件里只留条目名。

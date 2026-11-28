@@ -468,3 +468,73 @@ fn normalize_strips_trailing_slashes_from_storage_urls() {
     s.normalize();
     assert_eq!(s, with_endpoint("https://h:9000"));
 }
+
+#[test]
+fn unknown_backend_type_loads_as_unknown() {
+    let text = "enabled = true\ndevice_name = \"书房\"\n[backend]\ntype = \"official\"\naccount = \"a@b\"\n";
+    let s: SyncSettings = toml::from_str(text).unwrap();
+    assert_eq!(s.backend, Some(Backend::Unknown));
+    assert!(s.enabled);
+    assert_eq!(s.device_name, "书房");
+    assert!(s.backend_unknown());
+    let j: SyncSettings =
+        serde_json::from_value(json!({"backend": {"type": "official", "x": 1}})).unwrap();
+    assert_eq!(j.backend, Some(Backend::Unknown));
+}
+
+#[test]
+fn unknown_backend_fails_validate_and_is_not_written() {
+    let mut s = SyncSettings {
+        backend: Some(Backend::Unknown),
+        ..SyncSettings::default()
+    };
+    s.normalize();
+    assert_eq!(s.validate(), Err(BACKEND_UNKNOWN.to_string()));
+    let dir = std::env::temp_dir().join(format!("wind-sync-ipc-unknown-{}", std::process::id()));
+    let path = dir.join(SETTINGS_FILE);
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(&path, "[backend]\ntype = \"official\"\n").unwrap();
+    assert_eq!(
+        save_settings_file(&path, &s),
+        Err(BACKEND_UNKNOWN.to_string())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[backend]\ntype = \"official\"\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_backend_survives_the_pipe() {
+    // 宿主经管道把设置下发给同步进程：未知类型仍要认作未知，不能解析失败
+    roundtrip(ToSync::Settings(SyncSettings {
+        backend: Some(Backend::Unknown),
+        ..SyncSettings::default()
+    }));
+}
+
+#[test]
+fn unknown_backend_can_only_be_replaced_by_a_known_one() {
+    let old = SyncSettings {
+        enabled: true,
+        backend: Some(Backend::Unknown),
+        ..SyncSettings::default()
+    };
+    let only_interval = SyncSettings {
+        interval_min: 30,
+        ..SyncSettings::default()
+    };
+    assert_eq!(
+        only_interval.check_replaces(&old),
+        Err(BACKEND_UNKNOWN.to_string())
+    );
+    assert_eq!(
+        webdav("https://dav.example.com").check_replaces(&old),
+        Ok(())
+    );
+    assert_eq!(
+        only_interval.check_replaces(&SyncSettings::default()),
+        Ok(())
+    );
+}

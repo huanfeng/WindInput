@@ -750,3 +750,36 @@ fn busy_reason_while_clearing_or_importing() {
     }
     assert_eq!(busy_reason(&HashMap::new(), Some(Op::ClearConfig)), None);
 }
+
+/// 降级打开：设置文件是更新版本的存储类型。只改间隔被拒、文件不动，状态不报已加入；换成认识的存储可以。
+#[test]
+fn unknown_backend_settings_are_kept_until_reconfigured() {
+    let (core, user) = core("unknown");
+    let state = local_dir(&user);
+    let _ = std::fs::remove_dir_all(&state);
+    let file = state.join("sync/settings.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "enabled = false\ninterval_min = 15\n[backend]\ntype = \"official\"\n";
+    std::fs::write(&file, text).unwrap();
+    let sync = MobileSync::with_parts(
+        &user,
+        &state,
+        core,
+        DeviceHint::default(),
+        Box::new(MemFactory(MemBackend::new())),
+    );
+    let got: Value = serde_json::from_str(&sync.get_settings()).unwrap();
+    assert_eq!(got["settings"]["backend"]["type"], "unknown");
+    let err = sync
+        .set_settings(&json!({ "enabled": false, "interval_min": 30 }).to_string())
+        .unwrap_err();
+    assert_eq!(err, wind_sync_ipc::BACKEND_UNKNOWN);
+    let err = sync.set_settings(&got["settings"].to_string()).unwrap_err();
+    assert_eq!(err, wind_sync_ipc::BACKEND_UNKNOWN);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(phase(&sync)["joined"], false);
+    sync.set_settings(&settings_json()).unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("webdav"));
+    sync.shutdown();
+    cleanup(&user);
+}

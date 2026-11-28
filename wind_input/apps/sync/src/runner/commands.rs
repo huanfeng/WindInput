@@ -67,7 +67,20 @@ impl Runner {
         self.kick();
     }
 
+    /// 存储后端已配置且是本版本认识的类型。
+    pub(super) fn backend_usable(&self) -> Result<(), String> {
+        match &self.settings.backend {
+            None => Err("尚未配置存储后端".into()),
+            Some(wind_sync_ipc::Backend::Unknown) => Err(wind_sync_ipc::BACKEND_UNKNOWN.into()),
+            Some(_) => Ok(()),
+        }
+    }
+
     pub(super) fn cmd_set_secret(&mut self, args: &Value) -> Result<Value, String> {
+        // 未知存储类型：存和清都不做，凭据留给更新版本
+        if self.settings.backend_unknown() {
+            return Err(wind_sync_ipc::BACKEND_UNKNOWN.into());
+        }
         match args.get("password") {
             Some(Value::String(p)) => {
                 self.secrets.password = Some(p.clone());
@@ -86,9 +99,7 @@ impl Runner {
 
     /// 不经缓存、可带临时密码地建后端：测试连接与同步密钥命令都用它。
     pub(super) fn fresh_backend(&self, password: Option<&str>) -> Result<Box<dyn Backend>, String> {
-        if self.settings.backend.is_none() {
-            return Err("尚未配置存储后端".into());
-        }
+        self.backend_usable()?;
         let pw = password
             .map(str::to_string)
             .or_else(|| self.secrets.password.clone())
@@ -215,6 +226,7 @@ impl Runner {
 
     /// 配置文本：当前存储设置 + 存储密码 + 同步密钥。
     pub(super) fn cmd_export_link(&self, args: &Value) -> Result<Value, String> {
+        self.backend_usable()?;
         let backend = self.settings.backend.clone().ok_or("尚未配置存储后端")?;
         let dek = self
             .dek()
@@ -357,6 +369,7 @@ impl Runner {
     /// 票号取补的那一轮（auto 轮被跳过时同样晚一轮兑现）。
     pub(super) fn cmd_sync_now(&mut self, args: &Value) -> Result<Value, String> {
         let auto = args.get("auto").and_then(Value::as_bool).unwrap_or(false);
+        self.backend_usable()?;
         if !self.configured() {
             return Err("同步未启用或尚未配置存储后端".into());
         }
@@ -544,6 +557,7 @@ impl Runner {
         if self.usage_busy {
             return Ok(json!({ "queued": false, "busy": true }));
         }
+        self.backend_usable()?;
         if !self.configured() {
             return Err("同步未启用或尚未配置存储后端".into());
         }
@@ -585,6 +599,7 @@ fn masked(b: &wind_sync_ipc::Backend) -> wind_sync_ipc::Backend {
     match &mut b {
         wind_sync_ipc::Backend::Webdav { url, .. } => *url = mask(url),
         wind_sync_ipc::Backend::S3 { endpoint, .. } => *endpoint = mask(endpoint),
+        wind_sync_ipc::Backend::Unknown => {}
     }
     b
 }

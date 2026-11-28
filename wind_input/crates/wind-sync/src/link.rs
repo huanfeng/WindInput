@@ -232,6 +232,10 @@ fn parse_json(json: &[u8]) -> Result<LinkPayload, LinkError> {
         _ => return Err(LinkError::Broken),
     }
     let p: LinkPayload = serde_json::from_value(v).map_err(|_| LinkError::Broken)?;
+    // 更新版本加的存储类型：格式版本不变，按「需升级」报，不说成损坏
+    if p.backend == Backend::Unknown {
+        return Err(LinkError::TooNew);
+    }
     if Dek::from_key_string(&p.key).is_err() {
         return Err(LinkError::Broken);
     }

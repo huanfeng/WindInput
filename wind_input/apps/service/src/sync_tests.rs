@@ -1610,3 +1610,69 @@ fn clear_holds_busy_without_a_background_deadline() {
     wait_for(|| !r.host.clearing.load(Ordering::SeqCst));
     assert_eq!(lock(&r.host.inner).settings, webdav(true));
 }
+
+/// 设置文件是更新版本写的存储类型：其余设置照常读出，只改间隔等不覆写文件，重新配置可以。
+#[test]
+fn unknown_backend_file_is_kept_until_reconfigured() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("state/sync/settings.toml");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let text = "enabled = true\ndevice_name = \"书房\"\n[backend]\ntype = \"official\"\n";
+    std::fs::write(&f, text).unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let got = host.rpc("sync.getSettings", &Value::Null).unwrap();
+    assert_eq!(got["settings"]["backend"]["type"], "unknown");
+    assert_eq!(got["settings"]["device_name"], "书房");
+
+    let err = host
+        .rpc(
+            "sync.setSettings",
+            &json!({ "settings": { "enabled": true, "interval_min": 30 } }),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), wind_sync_ipc::BACKEND_UNKNOWN);
+    let err = host
+        .rpc("sync.setSettings", &json!({ "settings": got["settings"] }))
+        .unwrap_err();
+    assert_eq!(err.to_string(), wind_sync_ipc::BACKEND_UNKNOWN);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+
+    host.rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(load_settings(&f), webdav(true));
+}
+
+/// 降级打开：快照里记着更新版本时的 joined=true，未启用不拉同步进程，状态也不能报已加入。
+#[test]
+fn unknown_backend_overrides_joined_from_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state/sync");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("settings.toml"),
+        "enabled = false\n[backend]\ntype = \"official\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        state.join("last_status.json"),
+        r#"{"has_secret":true,"joined":true,"device":"pc-1"}"#,
+    )
+    .unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let v = host.rpc("sync.status", &Value::Null).unwrap();
+    assert_eq!(v["joined"], false, "{v}");
+    assert_eq!(v["has_secret"], true);
+    assert_eq!(v["device"], "pc-1");
+
+    // 对照：认识的存储照常沿用快照
+    std::fs::write(
+        state.join("settings.toml"),
+        "enabled = false\n[backend]\ntype = \"webdav\"\nurl = \"https://dav.example.com\"\nuser = \"u\"\n",
+    )
+    .unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert_eq!(
+        host.rpc("sync.status", &Value::Null).unwrap()["joined"],
+        true
+    );
+}

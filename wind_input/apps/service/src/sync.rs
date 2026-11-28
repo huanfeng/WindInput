@@ -746,6 +746,14 @@ impl SyncHost {
             phase: &phase,
             last_error: last_error.as_deref(),
         };
+        // 未知存储类型：快照里可能还记着更新版本时的 joined=true，不能让设置端当成已配置
+        if inner.settings.backend_unknown() {
+            let st = Status {
+                joined: false,
+                ..inner.status.clone()
+            };
+            return wind_sync_ipc::status_view(&st, &host);
+        }
         wind_sync_ipc::status_view(&inner.status, &host)
     }
 
@@ -813,6 +821,7 @@ impl SyncHost {
 
     fn set_settings(&self, mut s: SyncSettings) -> Result<(), String> {
         s.normalize();
+        s.check_replaces(&lock(&self.inner).settings)?;
         s.validate()?;
         let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
         save_settings(&paths.settings_file, &s)?;
