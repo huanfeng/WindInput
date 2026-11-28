@@ -161,7 +161,8 @@ pub struct Calls {
     pub list_prefixes: Vec<String>,
     /// 每次 `prepare` 的内容（元素为 `get <键>` / `put <键>`），按调用顺序。
     pub prepare_batches: Vec<Vec<String>>,
-    /// get / put / delete 的调用顺序（`get <键>` / `put <键>` / `delete <键>`）。
+    /// get / put / delete / prepare 的调用顺序（`get <键>` / `put <键>` / `delete <键>`；
+    /// prepare 记为 `prepare get|put|mixed <项数>`）。
     pub ops: Vec<String>,
 }
 
@@ -303,6 +304,16 @@ impl Backend for MemBackend {
     }
     fn prepare(&self, ops: &[PlannedOp<'_>]) -> Result<(), BackendError> {
         let mut g = self.g();
+        let gets = ops
+            .iter()
+            .filter(|o| matches!(o, PlannedOp::Get(_)))
+            .count();
+        let kind = match gets {
+            0 => "put",
+            n if n == ops.len() => "get",
+            _ => "mixed",
+        };
+        g.calls.ops.push(format!("prepare {kind} {}", ops.len()));
         g.calls.prepare_batches.push(
             ops.iter()
                 .map(|o| match o {

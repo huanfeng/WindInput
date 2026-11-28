@@ -371,14 +371,20 @@ fn prepare_precedes_blob_uploads_in_batches() {
         .collect();
     let sizes: Vec<usize> = puts.iter().map(|v| v.len()).collect();
     assert_eq!(sizes, [100, 50]);
-    // 每批的键都在随后被 put，且批次在这些 put 之前
-    let mut at = 0;
-    for batch in puts {
-        for k in batch {
-            let p = calls.ops[at..].iter().position(|o| o == k);
-            assert!(p.is_some(), "{k} 未在批次之后被 put");
-        }
-        at += batch.len();
+    // 每批预签名都紧挨在它那批 put 之前
+    let marks: Vec<usize> = calls
+        .ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.starts_with("prepare put "))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(marks.len(), 2, "{:?}", calls.ops);
+    for (batch, at) in puts.iter().zip(&marks) {
+        assert_eq!(calls.ops[*at], format!("prepare put {}", batch.len()));
+        let following = &calls.ops[at + 1..at + 1 + batch.len()];
+        let want: Vec<String> = batch.to_vec();
+        assert_eq!(following, &want[..], "批次之后应依次 put 这批键");
     }
     assert_eq!(
         calls.ops.iter().filter(|o| o.contains("/blobs/")).count(),
@@ -436,4 +442,232 @@ fn quota_read_only_does_not_set_flag() {
     b.fail_put_nth(1, BackendError::Quota(QuotaReason::ReadOnly));
     assert!(d[0].sync(&b).is_err());
     assert!(!d[0].state.quota_hit);
+}
+
+#[test]
+fn quota_read_only_after_full_keeps_flag() {
+    use wind_sync::backend::QuotaReason;
+    let (b, mut d) = setup(1);
+    d[0].local.set("themes/a.json", "a");
+    b.fail_put_nth(1, BackendError::Quota(QuotaReason::Full));
+    assert!(d[0].sync(&b).is_err());
+    assert!(d[0].state.quota_hit);
+    b.fail_put_nth(1, BackendError::Quota(QuotaReason::ReadOnly));
+    assert!(d[0].sync(&b).is_err());
+    assert!(d[0].state.quota_hit, "只读失败不能清掉满额标记");
+}
+
+fn blob_key_of(dek: &Dek, content: &str) -> String {
+    let h = wind_sync::crypto::content_hash(content.as_bytes());
+    manifest::blob_key(&wind_sync::crypto::blob_id(&dek.files_key(), &h))
+}
+
+#[test]
+fn prepare_lists_base_and_remote_for_merge() {
+    let (b, mut d) = setup(2);
+    d[0].local.set("config.toml", "a = 1\n");
+    d[0].ok(&b);
+    d[1].ok(&b);
+    d[0].local.set("config.toml", "a = 1\nb = 2\n");
+    d[1].local.set("config.toml", "a = 1\nc = 3\n");
+    d[0].ok(&b);
+    b.reset_calls();
+    let r = d[1].ok(&b);
+    assert_eq!(r.merged, vec!["config.toml".to_string()]);
+    let calls = b.calls();
+    let gets: Vec<&Vec<String>> = calls
+        .prepare_batches
+        .iter()
+        .filter(|v| v.iter().all(|s| s.starts_with("get ")))
+        .collect();
+    assert_eq!(gets.len(), 1, "{:?}", calls.prepare_batches);
+    let dek = d[1].dek.clone();
+    let mut want = vec![
+        format!("get {}", blob_key_of(&dek, "a = 1\n")),
+        format!("get {}", blob_key_of(&dek, "a = 1\nb = 2\n")),
+    ];
+    let mut got = gets[0].clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+}
+
+// ───────── 10. 只拉取轮与紧回收 ─────────
+
+fn remote_path(local: &str) -> String {
+    wind_sync::scope::to_remote(local, &test_ns())
+}
+
+fn pull_only_ctx() -> SyncCtx {
+    let mut ctx = SyncCtx::new(T0, test_ns());
+    ctx.force = true;
+    ctx.pull_only = true;
+    ctx
+}
+
+fn orphan_blob() -> String {
+    format!("{}{}", manifest::blobs_prefix(), "0".repeat(64))
+}
+
+/// d0 本机新增 c、改了 d；d1 远端改了 a、删了 b。之后 d0 跑一轮只拉取。
+fn pull_only_scenario() -> (MemBackend, Vec<Dev>, String, SyncReport) {
+    let (b, mut d) = setup(2);
+    for f in ["a", "b", "d"] {
+        d[0].local.set(&format!("themes/{f}.json"), "v0");
+    }
+    d[0].ok(&b);
+    d[1].ok(&b);
+    d[1].local.set("themes/a.json", "a1");
+    d[1].local.files.remove("themes/b.json");
+    d[1].ok(&b);
+    d[0].local.set("themes/c.json", "c0");
+    d[0].local.set("themes/d.json", "d1");
+    let old_d = d[0].state.files[&remote_path("themes/d.json")].hash.clone();
+    b.raw_put(&orphan_blob(), vec![1]); // 无引用且很旧
+    b.reset_calls();
+    let mut ctx = pull_only_ctx();
+    ctx.tight_gc = true; // 只拉取轮不回收
+    let r = d[0].sync_with(&b, &ctx).expect("只拉取轮应成功");
+    (b, d, old_d, r)
+}
+
+#[test]
+fn pull_only_applies_remote_changes_only() {
+    let (b, d, old_d, _) = pull_only_scenario();
+    let calls = b.calls();
+    assert_eq!(calls.put, 0, "{:?}", calls.ops);
+    assert_eq!(calls.delete, 0, "{:?}", calls.ops);
+    assert!(b.raw_get(&orphan_blob()).is_some(), "只拉取轮不回收");
+    assert_eq!(d[0].local.text("themes/a.json").unwrap(), "a1");
+    assert!(!d[0].local.files.contains_key("themes/b.json"));
+    assert_eq!(d[0].local.text("themes/c.json").unwrap(), "c0");
+    assert_eq!(d[0].local.text("themes/d.json").unwrap(), "d1");
+    let own: Vec<String> = b.keys(&format!("{}dev0/", manifest::devices_prefix()));
+    assert_eq!(own.len(), 1, "不得写新清单代：{own:?}");
+    let st = &d[0].state;
+    assert!(!st.files.contains_key(&remote_path("themes/c.json")));
+    assert_eq!(st.files[&remote_path("themes/d.json")].hash, old_d);
+    assert!(st.files[&remote_path("themes/b.json")].deleted);
+    assert_eq!(st.gen_, 1);
+    let mut pending = st.pending.clone();
+    pending.sort();
+    assert_eq!(
+        pending,
+        vec![remote_path("themes/c.json"), remote_path("themes/d.json")]
+    );
+}
+
+#[test]
+fn pull_only_keeps_local_when_both_changed() {
+    let (b, mut d) = setup(2);
+    d[0].local.set("themes/x.json", "v0");
+    d[0].ok(&b);
+    d[1].ok(&b);
+    d[1].local.set("themes/x.json", "remote");
+    d[1].ok(&b);
+    d[0].local.set("themes/x.json", "local");
+    let before = d[0].state.files[&remote_path("themes/x.json")].clone();
+    let r = d[0].sync_with(&b, &pull_only_ctx()).unwrap();
+    assert!(r.conflicts.is_empty(), "{:?}", r.conflicts);
+    assert_eq!(d[0].local.text("themes/x.json").unwrap(), "local");
+    assert_eq!(d[0].local.files.len(), 1, "不出冲突副本");
+    assert_eq!(d[0].state.files[&remote_path("themes/x.json")], before);
+    assert_eq!(d[0].state.pending, vec![remote_path("themes/x.json")]);
+}
+
+#[test]
+fn writes_resume_after_pull_only() {
+    let (b, mut d, _, _) = pull_only_scenario();
+    let r = d[0].ok(&b);
+    let mut up = r.uploaded.clone();
+    up.sort();
+    assert_eq!(up, vec!["themes/c.json", "themes/d.json"]);
+    assert!(d[0].state.pending.is_empty());
+    for c in ["c0", "d1"] {
+        let k = blob_key_of(&d[0].dek, c);
+        assert!(b.raw_get(&k).is_some(), "缺 blob {c}");
+    }
+    d[1].ok(&b);
+    assert_eq!(d[1].local.text("themes/c.json").unwrap(), "c0");
+    assert_eq!(d[1].local.text("themes/d.json").unwrap(), "d1");
+    assert_eq!(d[1].local.text("themes/a.json").unwrap(), "a1");
+}
+
+#[test]
+fn pull_only_success_keeps_quota_hit() {
+    let (b, mut d) = setup(1);
+    d[0].local.set("themes/a.json", "a");
+    d[0].state.quota_hit = true;
+    d[0].sync_with(&b, &pull_only_ctx()).unwrap();
+    assert!(d[0].state.quota_hit);
+    d[0].ok(&b);
+    assert!(!d[0].state.quota_hit);
+}
+
+#[test]
+fn tight_gc_runs_first_with_one_hour_age() {
+    let (b, mut d) = setup(1);
+    d[0].local.set("themes/a.json", "a");
+    d[0].ok(&b);
+    let old = format!("{}{}", manifest::blobs_prefix(), "0".repeat(64));
+    let young = format!("{}{}", manifest::blobs_prefix(), "1".repeat(64));
+    b.set_now(T0 - 3601);
+    b.raw_put(&old, vec![1]);
+    b.set_now(T0 - 10);
+    b.raw_put(&young, vec![1]);
+    b.set_now(T0);
+    d[0].local.set("themes/b.json", "b");
+    b.reset_calls();
+    let mut ctx = SyncCtx::new(T0, test_ns());
+    ctx.force = true;
+    ctx.tight_gc = true;
+    let r = d[0].sync_with(&b, &ctx).unwrap();
+    assert!(b.raw_get(&old).is_none(), "超过一小时的应回收");
+    assert!(b.raw_get(&young).is_some(), "不到一小时的保留");
+    assert_eq!(r.gc_removed, 1);
+    let ops = b.calls().ops;
+    let first_del = ops.iter().position(|o| o.starts_with("delete ")).unwrap();
+    let first_put = ops.iter().position(|o| o.starts_with("put ")).unwrap();
+    assert!(first_del < first_put, "{ops:?}");
+}
+
+#[test]
+fn needs_tight_gc_thresholds() {
+    use wind_sync::backend::{AccountState, AccountStatus};
+    use wind_sync::engine::needs_tight_gc;
+    let acct = |used, quota| AccountStatus {
+        used,
+        quota,
+        state: AccountState::Active,
+        expires_at: None,
+        purge_at: None,
+        manage_url: String::new(),
+    };
+    assert!(needs_tight_gc(Some(&acct(90, 100)), false));
+    assert!(!needs_tight_gc(Some(&acct(89, 100)), false));
+    assert!(needs_tight_gc(Some(&acct(0, 100)), true));
+    assert!(!needs_tight_gc(Some(&acct(0, 0)), false));
+    assert!(!needs_tight_gc(None, false));
+    assert!(needs_tight_gc(None, true));
+}
+
+#[test]
+fn pull_only_unless_account_active() {
+    use wind_sync::backend::{AccountState, AccountStatus};
+    use wind_sync::engine::needs_pull_only;
+    let acct = |state| AccountStatus {
+        used: 0,
+        quota: 100,
+        state,
+        expires_at: None,
+        purge_at: None,
+        manage_url: String::new(),
+    };
+    assert!(!needs_pull_only(Some(&acct(AccountState::Active))));
+    assert!(needs_pull_only(Some(&acct(AccountState::ReadOnly))));
+    assert!(needs_pull_only(Some(&acct(AccountState::NotActivated))));
+    assert!(needs_pull_only(Some(&acct(AccountState::Other(
+        "purged".into()
+    )))));
+    assert!(!needs_pull_only(None), "非账号型后端照常读写");
 }

@@ -4,7 +4,9 @@
 //! 「两边结果相同」（领养）或再次得到同样的合并结果，blob 内容寻址、重复上传被跳过，
 //! 清单只在全部 blob 就位后才写。
 
-use crate::backend::{Backend, BackendError, ObjMeta, PlannedOp, QuotaReason};
+use crate::backend::{
+    AccountState, AccountStatus, Backend, BackendError, ObjMeta, PlannedOp, QuotaReason,
+};
 use crate::crypto::{self, Dek, FilesKey, ObjKind, content_hash};
 use crate::error::SyncError;
 use crate::local::{LocalError, LocalStore, NsLocal, under_skip};
@@ -18,6 +20,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// blob 回收的最小年龄（设计 §4）。
 pub const GC_MIN_AGE_SECS: u64 = 7 * 86400;
+/// 紧回收的最小年龄：空间将满时下一轮开始先回收的 blob 年龄下限。
+pub const TIGHT_GC_MIN_AGE_SECS: u64 = 3600;
+
+/// 下一轮是否先做紧回收：上一轮因空间已满失败，或用量达到配额的九成。
+pub fn needs_tight_gc(acct: Option<&AccountStatus>, quota_hit: bool) -> bool {
+    quota_hit || acct.is_some_and(|a| a.quota > 0 && a.used * 10 >= a.quota * 9)
+}
+
+/// 是否只拉取：账号状态已知且不是 `active`（只读、已清除、未开通）。
+pub fn needs_pull_only(acct: Option<&AccountStatus>) -> bool {
+    acct.is_some_and(|a| a.state != AccountState::Active)
+}
 
 /// 大批量删除护栏：本轮删除数超过此值且过已同步文件数的一半时中止。
 pub const MASS_DELETE_MIN: usize = 20;
@@ -76,6 +90,10 @@ pub struct SyncCtx {
     pub gc: bool,
     /// 用户已确认放行大批量删除（见 `SyncError::mass_deletion`）。
     pub allow_mass_delete: bool,
+    /// 只拉取：只应用远端变化，不传 blob、不写清单、不回收；本机改动留待下一轮。
+    pub pull_only: bool,
+    /// 开头先回收超过 `TIGHT_GC_MIN_AGE_SECS` 的无引用 blob（失败只记警告）。
+    pub tight_gc: bool,
 }
 
 impl SyncCtx {
@@ -86,6 +104,8 @@ impl SyncCtx {
             force: false,
             gc: false,
             allow_mass_delete: false,
+            pull_only: false,
+            tight_gc: false,
         }
     }
 }
@@ -164,7 +184,10 @@ pub fn sync_once(
     match run(backend, &mut mapped, state, dek, ctx) {
         Ok(r) => {
             state.retry.record_success();
-            state.quota_hit = false;
+            // 只拉取轮没写过，不能说明空间已腾出
+            if !ctx.pull_only {
+                state.quota_hit = false;
+            }
             Ok(localize_report(r, &ctx.ns))
         }
         Err(e) => {
@@ -271,6 +294,12 @@ fn run(
     if !crypto::Meta::from_json(&raw)?.verify(root) {
         return Err(crypto::CryptoError::BadKey.into());
     }
+    if ctx.tight_gc && !ctx.pull_only {
+        match remote::gc_blobs(backend, root, ctx.now, TIGHT_GC_MIN_AGE_SECS) {
+            Ok(v) => rep.gc_removed += v.len(),
+            Err(e) => rep.warnings.push(format!("紧回收 blob 失败: {e}")),
+        }
+    }
 
     // 1. 扫描本地
     let skips = local.skip_prefixes();
@@ -370,12 +399,26 @@ fn run(
 
     // 3. 裁决
     let refs: Vec<&Manifest> = remotes.iter().collect();
-    let plan = decide(&PlanInput {
+    let mut plan = decide(&PlanInput {
         local: &hashes,
         state: &state.files,
         remotes: &refs,
         in_scope: &plan_scope,
     });
+    // 只拉取：只留纯远端变化，要发布本机内容的路径（含两边都改）原样留在本地，记为待传
+    let mut held: Vec<String> = Vec::new();
+    if ctx.pull_only {
+        plan.retain(|(path, action)| {
+            let keep = matches!(
+                action,
+                Action::Download(_) | Action::DeleteLocal(_) | Action::Adopt(_)
+            );
+            if !keep {
+                held.push(path.clone());
+            }
+            keep
+        });
+    }
 
     if !ctx.allow_mass_delete {
         let deletes = plan
@@ -773,6 +816,17 @@ fn run(
         .collect();
     if !execs.is_empty() {
         local.set_exec(&execs).map_err(le)?;
+    }
+
+    if ctx.pull_only {
+        // 只把应用了的远端条目并进状态；代数、nonce、已发布摘要不动，下一轮照常发布本机改动
+        for o in outs {
+            state.files.insert(o.path, o.entry);
+        }
+        state.lamport = lamport;
+        state.remote_cache = new_cache;
+        state.pending = held;
+        return Ok(rep);
     }
 
     // 5. 传 blob（先于清单）
