@@ -357,6 +357,7 @@ fn reset_skips_traversal_keys() {
 #[test]
 fn prepare_precedes_blob_uploads_in_batches() {
     let (b, mut d) = setup(1);
+    b.set_wants_prepare(true);
     for i in 0..150 {
         d[0].local
             .set(&format!("themes/t{i}.json"), &format!("{i}"));
@@ -393,6 +394,44 @@ fn prepare_precedes_blob_uploads_in_batches() {
 }
 
 #[test]
+fn backend_without_prepare_uploads_one_by_one() {
+    let (b, mut d) = setup(1);
+    for i in 0..150 {
+        d[0].local
+            .set(&format!("themes/t{i}.json"), &format!("{i}"));
+    }
+    b.reset_calls();
+    d[0].ok(&b);
+    let calls = b.calls();
+    assert!(
+        !calls.ops.iter().any(|o| o.starts_with("prepare put ")),
+        "{:?}",
+        calls.prepare_batches
+    );
+    assert_eq!(
+        calls
+            .ops
+            .iter()
+            .filter(|o| o.starts_with("put ") && o.contains("/blobs/"))
+            .count(),
+        150
+    );
+}
+
+/// 只看 blob 的 get 预签批次。
+fn blob_get_batches(calls: &wind_sync::backend::Calls) -> Vec<Vec<String>> {
+    calls
+        .prepare_batches
+        .iter()
+        .filter(|v| {
+            v.iter()
+                .all(|s| s.starts_with("get ") && s.contains("/blobs/"))
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
 fn prepare_lists_blobs_to_download() {
     let (b, mut d) = setup(2);
     for i in 0..3 {
@@ -403,22 +442,85 @@ fn prepare_lists_blobs_to_download() {
     b.reset_calls();
     d[1].ok(&b);
     let calls = b.calls();
-    assert_eq!(
-        calls.prepare_batches.len(),
-        1,
-        "{:?}",
-        calls.prepare_batches
-    );
+    let batches = blob_get_batches(&calls);
+    assert_eq!(batches.len(), 1, "{:?}", calls.prepare_batches);
     let mut want: Vec<String> = b
         .keys(&manifest::blobs_prefix())
         .into_iter()
         .map(|k| format!("get {k}"))
         .collect();
-    let mut got = calls.prepare_batches[0].clone();
+    let mut got = batches[0].clone();
     want.sort();
     got.sort();
     assert_eq!(got.len(), 3);
     assert_eq!(got, want);
+}
+
+/// 大批下载按窗口预签：每批至多 SIGN_BATCH 个键，且紧挨在这批 get 之前，不在轮初一次签完。
+#[test]
+fn download_signing_is_windowed() {
+    let (b, mut d) = setup(2);
+    for i in 0..250 {
+        d[0].local
+            .set(&format!("themes/t{i}.json"), &format!("{i}"));
+    }
+    d[0].ok(&b);
+    b.reset_calls();
+    d[1].ok(&b);
+    let calls = b.calls();
+    let batches = blob_get_batches(&calls);
+    let sizes: Vec<usize> = batches.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [100, 100, 50]);
+    let marks: Vec<usize> = calls
+        .ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.starts_with("prepare get ") && *o != "prepare get 1")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(marks.len(), 3, "{:?}", calls.ops);
+    for (batch, at) in batches.iter().zip(&marks) {
+        let following = &calls.ops[at + 1..at + 1 + batch.len()];
+        assert_eq!(following, &batch[..], "批次之后应依次 get 这批键");
+    }
+}
+
+/// 缓存未命中的设备清单先预签一次；缓存命中后不再预签。
+#[test]
+fn uncached_manifests_are_prepared() {
+    let (b, mut d) = setup(2);
+    d[0].local.set("themes/a.json", "a");
+    d[0].ok(&b);
+    b.reset_calls();
+    d[1].ok(&b);
+    let manifest_batches = |calls: &wind_sync::backend::Calls| -> Vec<Vec<String>> {
+        calls
+            .prepare_batches
+            .iter()
+            .filter(|v| v.iter().all(|s| s.contains("/devices/")))
+            .cloned()
+            .collect()
+    };
+    let gens = b.keys(&manifest::devices_prefix());
+    let dev0_top = gens
+        .iter()
+        .filter(|k| manifest::parse_manifest_key(k).is_some_and(|(dev, _)| dev == "dev0"))
+        .max_by_key(|k| manifest::parse_manifest_key(k).map(|(_, g)| g))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        manifest_batches(&b.calls()),
+        vec![vec![format!("get {dev0_top}")]]
+    );
+    // dev1 刚写过自己的清单；dev0 没变，下一轮 dev0 命中缓存，只预签本设备的
+    b.reset_calls();
+    d[1].ok(&b);
+    let batches = manifest_batches(&b.calls());
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert!(
+        batches[0].iter().all(|s| s.contains("/dev1/")),
+        "{batches:?}"
+    );
 }
 
 #[test]
@@ -475,11 +577,7 @@ fn prepare_lists_base_and_remote_for_merge() {
     let r = d[1].ok(&b);
     assert_eq!(r.merged, vec!["config.toml".to_string()]);
     let calls = b.calls();
-    let gets: Vec<&Vec<String>> = calls
-        .prepare_batches
-        .iter()
-        .filter(|v| v.iter().all(|s| s.starts_with("get ")))
-        .collect();
+    let gets = blob_get_batches(&calls);
     assert_eq!(gets.len(), 1, "{:?}", calls.prepare_batches);
     let dek = d[1].dek.clone();
     let mut want = vec![

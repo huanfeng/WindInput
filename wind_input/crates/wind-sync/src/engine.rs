@@ -277,6 +277,68 @@ fn check_own_chain(me: &str, state: &SyncState, top: &Manifest) -> Result<(), Sy
     }
 }
 
+/// 一项动作要取的 blob 哈希（远端版本，以及合并要用的基准版本）。
+fn blob_reads(action: &Action, base: Option<&str>) -> Vec<String> {
+    let mut hs: Vec<String> = match action {
+        Action::Download(r) | Action::ConflictCopy(r) => vec![r.hash.clone()],
+        Action::Merge(r) => vec![r.hash.clone()],
+        Action::Multi(cands) => cands
+            .iter()
+            .filter(|c| !c.deleted)
+            .map(|c| c.hash.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let needs_base = matches!(action, Action::Merge(_) | Action::Multi(_)) && !hs.is_empty();
+    if needs_base && let Some(b) = base {
+        hs.push(b.to_string());
+    }
+    hs
+}
+
+/// 下载签名分窗：签名有有效期，轮初一次签完大批下载会在中途过期、退化成逐个单签；
+/// 动作循环每推进到尚未预签的键，才为接下来至多 [`SIGN_BATCH`] 个键预签。
+struct ReadWindow {
+    /// 去重后按计划顺序排列的键。
+    keys: Vec<String>,
+    /// 第 i 项动作需要 `keys[..need[i]]` 已预签。
+    need: Vec<usize>,
+    signed: usize,
+}
+
+impl ReadWindow {
+    fn new(per_action: impl Iterator<Item = Vec<String>>) -> Self {
+        let mut seen = BTreeSet::new();
+        let (mut keys, mut need) = (Vec::new(), Vec::new());
+        for ks in per_action {
+            for k in ks {
+                if seen.insert(k.clone()) {
+                    keys.push(k);
+                }
+            }
+            need.push(keys.len());
+        }
+        ReadWindow {
+            keys,
+            need,
+            signed: 0,
+        }
+    }
+
+    fn before(&mut self, i: usize, backend: &dyn Backend) -> Result<(), BackendError> {
+        while self.signed < self.need[i] {
+            let end = (self.signed + SIGN_BATCH).min(self.keys.len());
+            let ops: Vec<PlannedOp> = self.keys[self.signed..end]
+                .iter()
+                .map(|k| PlannedOp::Get(k))
+                .collect();
+            backend.prepare(&ops)?;
+            self.signed = end;
+        }
+        Ok(())
+    }
+}
+
 fn run(
     backend: &dyn Backend,
     local: &mut dyn LocalStore,
@@ -342,6 +404,28 @@ fn run(
         }
     }
     let own_gens = by_dev.remove(&me).unwrap_or_default();
+    // 缓存未命中、要拉取的各设备最新清单（含本设备的）一次预签
+    {
+        let mut keys: Vec<String> = by_dev
+            .iter()
+            .filter_map(|(dev, gens)| {
+                let top = gens.iter().copied().max()?;
+                let cached = state.remote_cache.get(dev).is_some_and(|c| c.gen_ == top);
+                (!cached).then(|| manifest::manifest_key(dev, top))
+            })
+            .collect();
+        keys.extend(
+            own_gens
+                .iter()
+                .copied()
+                .max()
+                .map(|g| manifest::manifest_key(&me, g)),
+        );
+        for chunk in keys.chunks(SIGN_BATCH) {
+            let ops: Vec<PlannedOp> = chunk.iter().map(|k| PlannedOp::Get(k)).collect();
+            backend.prepare(&ops)?;
+        }
+    }
     let mut remotes: Vec<Manifest> = Vec::new();
     let mut new_cache = BTreeMap::new();
     for (dev, mut gens) in by_dev {
@@ -449,47 +533,20 @@ fn run(
         absorbed: Vec::new(),
         exec: false,
     };
-    // 预先告知后端要取哪些 blob（需要签名的后端借此批量准备）
-    {
-        let mut hs: BTreeSet<&str> = BTreeSet::new();
-        for (path, action) in &plan {
-            match action {
-                Action::Download(r) | Action::ConflictCopy(r) => {
-                    hs.insert(&r.hash);
-                }
-                Action::Merge(r) => {
-                    hs.insert(&r.hash);
-                    hs.extend(state.files.get(path).and_then(Entry::value));
-                }
-                Action::Multi(cands) => {
-                    let live = cands.iter().filter(|c| !c.deleted);
-                    let mut any = false;
-                    for c in live {
-                        hs.insert(&c.hash);
-                        any = true;
-                    }
-                    if any {
-                        hs.extend(state.files.get(path).and_then(Entry::value));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let keys: Vec<String> = hs
+    // 下载签名分窗：按计划顺序，动作推进到哪里才为接下来一批预签（需要签名的后端借此批量准备）
+    let mut reads = ReadWindow::new(plan.iter().map(|(path, action)| {
+        blob_reads(action, base_of(path).as_deref())
             .into_iter()
-            .map(|h| manifest::blob_key(&crypto::blob_id(dek, h)))
-            .collect();
-        if !keys.is_empty() {
-            let ops: Vec<PlannedOp> = keys.iter().map(|k| PlannedOp::Get(k)).collect();
-            backend.prepare(&ops)?;
-        }
-    }
+            .map(|h| manifest::blob_key(&crypto::blob_id(dek, &h)))
+            .collect()
+    }));
     let mut outs: Vec<Out> = Vec::new();
     // 范围外的冲突副本：只写本地，不进状态与清单
     let mut untracked: Vec<(String, Vec<u8>)> = Vec::new();
     let mut used_copies: BTreeSet<String> = BTreeSet::new();
 
-    for (path, action) in plan {
+    for (i, (path, action)) in plan.into_iter().enumerate() {
+        reads.before(i, backend)?;
         let base = base_of(&path);
         // 合并失败 / 不可合并 都落到冲突副本
         let conflict_with: Entry;
@@ -876,19 +933,28 @@ fn run(
                 todo.push((key, id, bytes));
             }
         }
-        // 分块密封：内存里同时最多 SIGN_BATCH 份密文，每块先预签名再逐个上传。
-        for chunk in todo.chunks(SIGN_BATCH) {
-            let sealed: Vec<(&str, Vec<u8>)> = chunk
-                .iter()
-                .map(|(key, id, bytes)| (key.as_str(), crypto::seal(dek, ObjKind::Blob, id, bytes)))
-                .collect();
-            let ops: Vec<PlannedOp> = sealed
-                .iter()
-                .map(|(key, bytes)| PlannedOp::Put { key, bytes })
-                .collect();
-            backend.prepare(&ops)?;
-            for (key, bytes) in &sealed {
-                backend.put(key, bytes)?;
+        if backend.wants_prepare() {
+            // 分块密封：内存里同时最多 SIGN_BATCH 份密文，每块先预签名再逐个上传。
+            for chunk in todo.chunks(SIGN_BATCH) {
+                let sealed: Vec<(&str, Vec<u8>)> = chunk
+                    .iter()
+                    .map(|(key, id, bytes)| {
+                        (key.as_str(), crypto::seal(dek, ObjKind::Blob, id, bytes))
+                    })
+                    .collect();
+                let ops: Vec<PlannedOp> = sealed
+                    .iter()
+                    .map(|(key, bytes)| PlannedOp::Put { key, bytes })
+                    .collect();
+                backend.prepare(&ops)?;
+                for (key, bytes) in &sealed {
+                    backend.put(key, bytes)?;
+                }
+            }
+        } else {
+            // 无需预签：逐份密封上传，内存里只有一份密文
+            for (key, id, bytes) in &todo {
+                backend.put(key, &crypto::seal(dek, ObjKind::Blob, id, bytes))?;
             }
         }
     }

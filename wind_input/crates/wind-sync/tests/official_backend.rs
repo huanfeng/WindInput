@@ -360,3 +360,38 @@ fn md5_header_sent() {
     b.put(&k("blobs/n"), b"world").unwrap();
     assert_eq!(b.get(&k("blobs/n")).unwrap(), Some(b"world".to_vec()));
 }
+
+/// 签名很快过期时大批下载仍按批预签：引擎在动作循环里分窗预签，不在轮初一次签完再逐个重签。
+#[test]
+fn bulk_download_with_short_lived_signatures_signs_in_batches() {
+    use wind_sync::engine::{SyncCtx, sync_once};
+    use wind_sync::local::MemLocal;
+    use wind_sync::state::SyncState;
+
+    let fake = FakeCloud::start();
+    let b = backend(&fake);
+    let dek = wind_sync::remote::init_remote(&b).unwrap();
+    let ns = wind_sync::scope::Namespace::new(wind_sync::DeviceClass::Desktop, "g");
+    let mut ctx = SyncCtx::new(1_795_478_400, ns);
+    ctx.force = true;
+
+    const N: usize = 250;
+    let mut l0 = MemLocal::new();
+    for i in 0..N {
+        l0.set(&format!("themes/t{i}.json"), &format!("{i}"));
+    }
+    let mut s0 = SyncState::new("dev0");
+    sync_once(&b, &mut l0, &mut s0, &dek, &ctx).unwrap();
+
+    fake.set_sign_life_transfers(150);
+    let before = fake.sign_batches().len();
+    let mut l1 = MemLocal::new();
+    let mut s1 = SyncState::new("dev1");
+    let r = sync_once(&b, &mut l1, &mut s1, &dek, &ctx).unwrap();
+    assert_eq!(r.downloaded.len(), N);
+    let batches = fake.sign_batches()[before..].to_vec();
+    let big: Vec<usize> = batches.iter().copied().filter(|n| *n > 1).collect();
+    assert_eq!(big, [100, 100, 50], "{batches:?}");
+    // 其余是元数据、清单这类单签，不随下载数增长
+    assert!(batches.len() <= N.div_ceil(100) + 3, "{batches:?}");
+}

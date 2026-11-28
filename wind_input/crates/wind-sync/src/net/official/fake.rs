@@ -28,6 +28,8 @@ struct Sig {
     /// put：(size, 申报的 md5)
     put: Option<(u64, String)>,
     expired: bool,
+    /// 签出时已发生的直传次数。
+    issued_at: u64,
 }
 
 struct State {
@@ -43,6 +45,10 @@ struct State {
     unix_times: bool,
     list_page: usize,
     expire_next: u32,
+    /// 签名在其后满这么多次直传即失效（以直传次数模拟很快过期）。
+    sign_life: Option<u64>,
+    /// 已发生的直传次数。
+    transfers: u64,
     corrupt_md5_next: bool,
     /// (retry_after, 是否只放在 Retry-After 头里)
     rate_limits: VecDeque<(u64, bool)>,
@@ -91,6 +97,8 @@ impl FakeCloud {
             unix_times: false,
             list_page: 1000,
             expire_next: 0,
+            sign_life: None,
+            transfers: 0,
             corrupt_md5_next: false,
             rate_limits: VecDeque::new(),
             fail_next: None,
@@ -162,6 +170,10 @@ impl FakeCloud {
     /// 接下来签出的 `n` 个 URL 直传时回 403。
     pub fn expire_next_signed(&self, n: u32) {
         self.g().expire_next = n;
+    }
+    /// 此后签出的 URL 在其后满 `n` 次直传即失效（模拟签名很快过期）。
+    pub fn set_sign_life_transfers(&self, n: u64) {
+        self.g().sign_life = Some(n);
     }
     /// 下一个 put 签名的 `headers` 给错的 `Content-MD5`。
     pub fn corrupt_next_put_md5(&self) {
@@ -782,6 +794,7 @@ fn sign(g: &mut State, v: &Value, base: &str) -> Resp {
                 key,
                 put,
                 expired,
+                issued_at: g.transfers,
             },
         );
     }
@@ -790,12 +803,15 @@ fn sign(g: &mut State, v: &Value, base: &str) -> Resp {
 
 /// 直传：校验签名序号、请求头与正文。
 fn object(g: &mut State, req: &Req, key: &str) -> Resp {
+    let done = g.transfers;
+    g.transfers += 1;
     let seq: Option<u64> = req.query.get("sig").and_then(|s| s.parse().ok());
     let Some(sig) = seq.and_then(|s| g.sigs.get(&s)) else {
         return Resp::raw(403, b"denied".to_vec());
     };
     let sig_ok = req.header("x-fake-sig") == seq.map(|s| s.to_string()).as_deref();
-    if sig.expired || !sig_ok || sig.method != req.method || sig.key != key {
+    let stale = g.sign_life.is_some_and(|n| done - sig.issued_at >= n);
+    if sig.expired || stale || !sig_ok || sig.method != req.method || sig.key != key {
         return Resp::raw(403, b"denied".to_vec());
     }
     match &sig.put {

@@ -569,6 +569,10 @@ impl Backend for OfficialBackend {
         }))
     }
 
+    fn wants_prepare(&self) -> bool {
+        true
+    }
+
     fn prepare(&self, ops: &[PlannedOp<'_>]) -> Result<(), BackendError> {
         let now = now_secs();
         let mut seen = std::collections::HashSet::new();

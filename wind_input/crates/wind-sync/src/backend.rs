@@ -124,6 +124,11 @@ pub trait Backend {
         Ok(None)
     }
 
+    /// 是否需要预先签名：为真时引擎按批密封上传并先调 `prepare`，否则逐份密封上传。
+    fn wants_prepare(&self) -> bool {
+        false
+    }
+
     /// 即将进行的一批请求；需要预先签名的后端借此批量准备，其余后端无需处理。
     fn prepare(&self, _ops: &[PlannedOp<'_>]) -> Result<(), BackendError> {
         Ok(())
@@ -147,6 +152,7 @@ struct MemInner {
     fail_all: Option<BackendError>,
     provider: Option<ProviderUsage>,
     account: Option<AccountStatus>,
+    wants_prepare: bool,
 }
 
 /// 各方法的调用计数。
@@ -194,6 +200,10 @@ impl MemBackend {
     /// `usage()` 的返回值。
     pub fn set_provider_usage(&self, u: Option<ProviderUsage>) {
         self.g().provider = u;
+    }
+    /// `wants_prepare()` 的返回值（模拟需要预签的后端）。
+    pub fn set_wants_prepare(&self, on: bool) {
+        self.g().wants_prepare = on;
     }
     /// `account()` 的返回值。
     pub fn set_account(&self, a: Option<AccountStatus>) {
@@ -301,6 +311,9 @@ impl Backend for MemBackend {
             return Err(e.clone());
         }
         Ok(g.provider)
+    }
+    fn wants_prepare(&self) -> bool {
+        self.g().wants_prepare
     }
     fn prepare(&self, ops: &[PlannedOp<'_>]) -> Result<(), BackendError> {
         let mut g = self.g();
