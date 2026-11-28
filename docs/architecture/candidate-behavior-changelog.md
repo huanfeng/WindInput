@@ -37,7 +37,8 @@
   战略任务 / 虐女 等 üe 的词不变。手打 `v`（`lver`、`nver`）或 `'`（`lu'e`）是明确读法，不补跑。
 - 触发条件：出厂即生效；输入里有 n/l 后接 `ue` 才多跑一遍（至多 3 处逐一组合，更多处只跑全保留与各保留一处）。
 - 回退旧行为：无（设计变更）。
-- 钉住的测试：`wind-engine/tests/pinyin_ue_alias.rs`（真实词库）、`pinyin/mod_tests.rs::umlaut_ue_ambiguity_recalls_both_readings`、
+- 加词：码 `lue` 按词的读音落库——「卤鹅」落 `lue`（`lu|e`）、「略」落 `lve`；此前一律落 `lve`。设计与局限见 `docs/design/pinyin-ue-ambiguity.md`。
+- 钉住的测试：`wind-coordinator/tests/user_words_api.rs::add_ue_code_picks_reading_by_word`、`wind-engine/tests/pinyin_ue_alias.rs`（真实词库）、`pinyin/mod_tests.rs::umlaut_ue_ambiguity_recalls_both_readings`、
   `pinyin/spelling_tests.rs::keeping_selects_ue_occurrences_by_order`。
 - 来源：GH#406。
 
