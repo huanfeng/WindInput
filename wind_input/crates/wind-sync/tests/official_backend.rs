@@ -195,6 +195,20 @@ fn error_codes_map() {
 
     assert_eq!(b.stat(&k("blobs/none")).unwrap(), None);
 
+    // not_found 只在 stat / delete 表示不存在，其它端点按 Fatal，不把 NotFound 漏给引擎
+    let nf = r#"{"error":{"code":"not_found","message":"m"}}"#;
+    fake.fail_next(404, nf);
+    let e = err_of(b.list(P));
+    assert!(matches!(e, BackendError::Fatal(_)), "{e:?}");
+    fake.fail_next(404, nf);
+    let e = err_of(b.usage());
+    assert!(matches!(e, BackendError::Fatal(_)), "{e:?}");
+    fake.fail_next(404, nf);
+    let e = err_of(b.put(&key, b"x"));
+    assert!(matches!(e, BackendError::Fatal(_)), "{e:?}");
+    fake.fail_next(404, nf);
+    b.delete(&key).unwrap();
+
     fake.revoke_all();
     for e in [
         err_of(b.list(P)),

@@ -205,7 +205,11 @@ enum XferFail {
 pub struct OfficialBackend {
     api: String,
     token: String,
+    proxy_from_env: bool,
+    /// 业务接口用的 agent（代理按 API 主机决定）。
     agent: ureq::Agent,
+    /// 直传用的 agent，按签名 URL 的主机懒建（代理按存储主机决定）。
+    storage_agents: Mutex<HashMap<String, ureq::Agent>>,
     cache: Mutex<HashMap<CacheKey, Signed>>,
 }
 
@@ -214,6 +218,8 @@ impl OfficialBackend {
         let api = cfg.api_base.trim().trim_end_matches('/').to_string();
         Self {
             agent: new_agent(cfg.proxy_from_env, false, &host_of(&api)),
+            proxy_from_env: cfg.proxy_from_env,
+            storage_agents: Mutex::new(HashMap::new()),
             api,
             token: cfg.token.clone(),
             cache: Mutex::new(HashMap::new()),
@@ -224,8 +230,35 @@ impl OfficialBackend {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 发一次业务请求；限流时 `retry_after` 不超过上限就等一次再试。
+    /// 直传目标主机的 agent。
+    fn storage_agent(&self, url: &str) -> ureq::Agent {
+        let host = host_of(url);
+        let mut m = self
+            .storage_agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        m.entry(host)
+            .or_insert_with_key(|h| new_agent(self.proxy_from_env, false, h))
+            .clone()
+    }
+
+    /// 业务请求；`not_found` 只有 stat / delete 认，其余端点按 `Fatal`。
     fn call_api(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        what: &str,
+    ) -> Result<Vec<u8>, BackendError> {
+        match self.request_api(method, path, query, body, what) {
+            Err(BackendError::NotFound(m)) => Err(BackendError::Fatal(m)),
+            r => r,
+        }
+    }
+
+    /// 发一次业务请求，`not_found` 返回 `NotFound`；限流时 `retry_after` 不超过上限就等一次再试。
+    fn request_api(
         &self,
         method: &str,
         path: &str,
@@ -282,9 +315,7 @@ impl OfficialBackend {
         body: Option<&Value>,
         what: &str,
     ) -> Result<Value, BackendError> {
-        let bytes = self.call_api(method, path, query, body, what)?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| BackendError::Transient(format!("{what}: 响应解析失败: {e}")))
+        parse_json(&self.call_api(method, path, query, body, what)?, what)
     }
 
     /// 签一批（≤ [`SIGN_BATCH`]）并写入缓存。
@@ -321,7 +352,7 @@ impl OfficialBackend {
 
     /// 按签名结果直传。
     fn transfer(&self, s: &Signed, body: Option<&[u8]>, what: &str) -> Result<Vec<u8>, XferFail> {
-        let mut req = self.agent.request(&s.method, &s.url);
+        let mut req = self.storage_agent(&s.url).request(&s.method, &s.url);
         for (k, v) in &s.headers {
             // 正文长度由 ureq 按实际字节自带，避免重复头
             if !k.eq_ignore_ascii_case("content-length") {
@@ -404,6 +435,11 @@ impl OfficialBackend {
                 .to_string(),
         })
     }
+}
+
+fn parse_json(bytes: &[u8], what: &str) -> Result<Value, BackendError> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| BackendError::Transient(format!("{what}: 响应解析失败: {e}")))
 }
 
 fn fresh(s: &Signed, now: u64) -> bool {
@@ -495,7 +531,7 @@ impl Backend for OfficialBackend {
 
     fn delete(&self, key: &str) -> Result<(), BackendError> {
         let body = json!({"keys": [key]});
-        match self.call_api(
+        match self.request_api(
             "POST",
             "/v1/sync/delete",
             &[],
@@ -509,8 +545,8 @@ impl Backend for OfficialBackend {
 
     fn stat(&self, key: &str) -> Result<Option<ObjMeta>, BackendError> {
         let what = format!("官方同步 stat {key}");
-        match self.call_json("GET", "/v1/sync/stat", &[("key", key)], None, &what) {
-            Ok(v) => Ok(Some(obj_meta(key, &v))),
+        match self.request_api("GET", "/v1/sync/stat", &[("key", key)], None, &what) {
+            Ok(b) => Ok(Some(obj_meta(key, &parse_json(&b, &what)?))),
             Err(BackendError::NotFound(_)) => Ok(None),
             Err(e) => Err(e),
         }
@@ -535,7 +571,8 @@ impl Backend for OfficialBackend {
         let now = now_secs();
         let mut seen = std::collections::HashSet::new();
         let pending: Vec<Item> = {
-            let cache = self.cache();
+            let mut cache = self.cache();
+            cache.retain(|_, s| fresh(s, now));
             ops.iter()
                 .map(|o| match o {
                     PlannedOp::Get(k) => Item::get(k),
@@ -543,7 +580,7 @@ impl Backend for OfficialBackend {
                 })
                 .filter(|it| {
                     let ck = it.cache_key();
-                    !cache.get(&ck).is_some_and(|s| fresh(s, now)) && seen.insert(ck)
+                    !cache.contains_key(&ck) && seen.insert(ck)
                 })
                 .collect()
         };
@@ -589,6 +626,48 @@ mod tests {
         assert_eq!(e.code, None);
         let e = api_error(502, b"<html>", None);
         assert_eq!((e.code, e.retry_after), (None, None));
+    }
+
+    /// 直传 agent 按签名 URL 的主机缓存；回环 API 与外部存储主机的代理判定不同。
+    #[test]
+    fn storage_agent_per_host() {
+        let b = OfficialBackend::new(&OfficialConfig {
+            api_base: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+            proxy_from_env: true,
+        });
+        b.storage_agent("https://store.example.com/a?sig=1");
+        b.storage_agent("https://store.example.com/b?sig=2");
+        b.storage_agent("http://127.0.0.1:1/obj/c?sig=3");
+        let mut hosts: Vec<String> = b.storage_agents.lock().unwrap().keys().cloned().collect();
+        hosts.sort();
+        assert_eq!(hosts, ["127.0.0.1", "store.example.com"]);
+        let no_env = |_: &str| None;
+        assert!(super::super::bypass_proxy(&host_of(&b.api), no_env));
+        assert!(!super::super::bypass_proxy("store.example.com", no_env));
+    }
+
+    #[test]
+    fn expired_signatures_purged_on_prepare() {
+        let b = OfficialBackend::new(&OfficialConfig {
+            api_base: "http://127.0.0.1:1".into(),
+            token: "t".into(),
+            proxy_from_env: false,
+        });
+        let signed = |expires_at| Signed {
+            url: String::new(),
+            method: "GET".into(),
+            headers: vec![],
+            expires_at,
+        };
+        let now = now_secs();
+        b.cache()
+            .insert(Item::get("old").cache_key(), signed(Some(now)));
+        b.cache()
+            .insert(Item::get("new").cache_key(), signed(Some(now + 3600)));
+        b.prepare(&[]).unwrap();
+        let keys: Vec<String> = b.cache().keys().map(|k| k.1.clone()).collect();
+        assert_eq!(keys, ["new"]);
     }
 
     #[test]
