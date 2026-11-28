@@ -404,6 +404,28 @@ $env:WIND_REMOTE_SLOT = "off"    # 关掉槽位，与主树共用目录（串台
 - 候选逻辑速验：`dev.sh r`（repl）。
 - 部署 / 远程诊断：`dev.sh pd1`、`rproc`、`shot` 等（推的是编译机产出的产物）。
 
+#### ARM64（Windows on ARM）交叉：`ak` / `ab` / `abr`
+
+`ARCH=arm64`（缺省 `x64`，x64 行为与产物路径不变）让 `dev.sh` 交叉到 `aarch64-pc-windows-msvc`。
+只用于「编不编得过 / 链得出 PE32+ AArch64」，不是交付链路。
+
+| 命令 | 做什么 |
+|---|---|
+| `dev.sh ak` | ARM64 全 workspace check（等价 `ARCH=arm64 dev.sh k`，`l` / `sk` 同理） |
+| `dev.sh ab` / `abr` | 构建服务 + 扩展宿主 + 同步进程 + wind-setting + wind-portable（dev / release），落 `.cache/arm64-cross/<profile>/`，并逐个校验 PE 机器类型 = `0xAA64` |
+
+- **前置：`clang-19`**。`ring` 0.17 在 aarch64 Windows 上 build.rs 强制用 `clang`（clang-cl 不算数；
+  依赖链 wind-sync → ureq → rustls → ring，wind_sync_host 与 wind-setting 都有）。cargo-xwin 给的
+  `/imsvc` 参数 gnu 模式 clang 不认，`dev.sh` 在 `$XWIN_BIN/arm64-shim/` 放一个 `clang` 包装
+  （把 `/imsvc` 换成 `-isystem`）并只在 arm64 时前置进 PATH，x64 与 pack-installer 共用的软链不动。
+  缺 clang 时 `setup_arm64_env` 会报错。xwin 需有 aarch64 的 CRT/SDK（arm64 时 `XWIN_ARCH` 取
+  `x86_64,aarch64`，可用 `XWIN_ARCH_ARM64` 覆盖）。
+- `ARCH=arm64` 下 `1`/`d1`/`m1..m4`/打包/部署等命令会被拒（交付物布局仍是 x64）。
+- 邻仓不在 `../` 时用 `WIND_SETTING_DIR` / `WIND_PORTABLE_DIR` 指路（worktree 里常用）。
+- 已验证（Linux 交叉）：核心三个 exe、wind-setting、wind-portable、wind-installer / uninstaller 均链接出
+  `PE32+ Aarch64`。**未验证**：任何 ARM64 上的运行；TSF（`wind_tsf`，另有分支）；编译机
+  `dev.ps1 -Arch arm64`（原生 MSVC，同样只开放 `m2/m3/m4/dm*` 与 `k/l`，输出 `build[_dev]_arm64\`）。
+
 #### 邻仓 wind-setting：交叉 + wine（`sk` / `st` / `sg`）
 
 `wind-setting` 依赖的 `windui` 已有原生 Linux 后端（默认 X11，Wayland 桌面经 XWayland；Nix 包见
