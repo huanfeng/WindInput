@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 pub const CLIENT_ID: &str = "windinput";
-pub const APP_REDIRECT: &str = "com.windinput.ime:/oauth/callback";
+pub use wind_sync_ipc::APP_REDIRECT;
 const SCOPE: &str = "sync";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// 设备名最多这么多字符（服务端同样截断）。

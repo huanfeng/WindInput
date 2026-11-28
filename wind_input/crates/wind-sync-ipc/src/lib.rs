@@ -56,6 +56,8 @@ pub const LINK_ERR_BAD_PASSPHRASE: &str = "口令不对";
 pub const LINK_ERR_TOO_NEW: &str = "配置文本来自更新版本的清风输入法，请先升级本机";
 /// 官方同步令牌失效时 `Auth` 的固定文案；界面整串比对后引导重新登录。
 pub const RELOGIN: &str = "登录已失效，请重新登录";
+/// 官方同步安卓授权回跳地址；清单文件与设置端按它认回跳。
+pub const APP_REDIRECT: &str = "com.windinput.ime:/oauth/callback";
 /// 配置文本属于另一个账号（官方同步）。
 pub const LINK_ERR_OTHER_ACCOUNT: &str = "配置文本属于另一个账号";
 /// 导入官方同步的配置文本前需要先登录对应账号。
