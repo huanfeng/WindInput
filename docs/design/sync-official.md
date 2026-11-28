@@ -24,12 +24,13 @@
 
 ## 3. 存储操作
 
-官方后端实现 `Backend`。键都相对同步根（如 `blobs/<id>`）。
+官方后端实现 `Backend`。键原样传给服务端（即 `Backend` 收到的完整键，如 `windinput-sync/v1/blobs/<id>`）；list 的前缀须以 `windinput-sync/v1/` 开头。
 
 | 操作 | 方式 |
 |---|---|
 | list | `GET /v1/sync/list?prefix=&after=`，翻页直到 `next` 为空 |
-| stat | `GET /v1/sync/stat?key=` |
+| （签名请求与响应） | `POST /v1/sync/sign {items:[…]}` → `{items:[…]}`，每批 ≤ 100 |
+| stat | `GET /v1/sync/stat?key=`，不存在回 404 `not_found` |
 | delete | `POST /v1/sync/delete {keys}` |
 | put | `POST /v1/sync/sign` 申报 `{op:"put", key, size, md5}`，拿到 `{url, method, headers}` 后直接上传，原样带上 `headers` |
 | get | 同上申报 `{op:"get", key}`；存储回 404 即不存在 |
@@ -40,7 +41,9 @@
 
 ## 4. 错误
 
-| 服务端 `error` | 客户端 |
+`/v1/sync/*` 的错误体为 `{"error":{"code","message",…}}`，`used`、`quota`、`retry_after` 在 `error` 对象里（`rate_limited` 另带 `Retry-After` 头）。OAuth 的 token 与设备码端点按 RFC 回 `{error, error_description}`，请求体为 `application/x-www-form-urlencoded`，`client_id` 为 `windinput`。`usage.state` 为 `active` / `read_only` / `none`（未开通）/ `purged`。
+
+| 服务端错误码 | 客户端 |
 |---|---|
 | `unauthorized` | `BackendError::Auth`：停在错误态，提示「登录已失效，请重新登录」 |
 | `quota_exceeded` | `BackendError::Quota`（新增）：可重试，退避直接取上限（30 分钟）；状态写「云端空间已满」 |
