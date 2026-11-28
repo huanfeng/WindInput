@@ -1610,3 +1610,34 @@ fn clear_holds_busy_without_a_background_deadline() {
     wait_for(|| !r.host.clearing.load(Ordering::SeqCst));
     assert_eq!(lock(&r.host.inner).settings, webdav(true));
 }
+
+/// 设置文件是更新版本写的存储类型：其余设置照常读出，只改间隔等不覆写文件，重新配置可以。
+#[test]
+fn unknown_backend_file_is_kept_until_reconfigured() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("state/sync/settings.toml");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let text = "enabled = true\ndevice_name = \"书房\"\n[backend]\ntype = \"official\"\n";
+    std::fs::write(&f, text).unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let got = host.rpc("sync.getSettings", &Value::Null).unwrap();
+    assert_eq!(got["settings"]["backend"]["type"], "unknown");
+    assert_eq!(got["settings"]["device_name"], "书房");
+
+    let err = host
+        .rpc(
+            "sync.setSettings",
+            &json!({ "settings": { "enabled": true, "interval_min": 30 } }),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), wind_sync_ipc::BACKEND_UNKNOWN);
+    let err = host
+        .rpc("sync.setSettings", &json!({ "settings": got["settings"] }))
+        .unwrap_err();
+    assert_eq!(err.to_string(), wind_sync_ipc::BACKEND_UNKNOWN);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+
+    host.rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(load_settings(&f), webdav(true));
+}

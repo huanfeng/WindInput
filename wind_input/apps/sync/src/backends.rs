@@ -50,6 +50,7 @@ impl BackendFactory for NetFactory {
                 .map_err(|e| backend_error(&e))?;
                 Ok(Box::new(b))
             }
+            Target::Unknown => Err(wind_sync_ipc::BACKEND_UNKNOWN.into()),
         }
     }
 }

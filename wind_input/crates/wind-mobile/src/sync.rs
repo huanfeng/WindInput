@@ -317,6 +317,7 @@ impl MobileSync {
         if let Some(why) = busy_reason(&exclusive, None) {
             return Err(why.into());
         }
+        s.check_replaces(&lock(&self.shared.settings))?;
         s.validate()?;
         wind_sync_ipc::save_settings_file(&self.shared.settings_file, &s)?;
         *lock(&self.shared.settings) = s.clone();

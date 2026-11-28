@@ -12,7 +12,7 @@ use serde_json::Value;
 /// 单帧上限。命令参数只有几个字符串，超过即视为对端出错。
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
-/// WebDAV 或 S3 兼容存储。
+/// 存储后端：WebDAV、S3 兼容存储，或本版本不认识的类型。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Backend {
@@ -31,7 +31,13 @@ pub enum Backend {
         #[serde(default)]
         path_style: bool,
     },
+    /// 本版本不认识的存储类型（更新版本写下的）。不能同步、不能写盘，只能重新配置或清除。
+    #[serde(other)]
+    Unknown,
 }
+
+/// 遇到 [`Backend::Unknown`] 时的说明，设置校验、同步状态与命令错误共用。
+pub const BACKEND_UNKNOWN: &str = "这种存储类型需要更新版本的清风输入法，请升级，或重新配置存储";
 
 /// 配置文本解析错误的原文。命令错误只有字符串通道：`import_link` 等失败时界面按这几个常量**整串比对**
 /// 区分（`inspect_link` 另回 `error_code`）。
@@ -154,8 +160,22 @@ impl SyncSettings {
         match &mut self.backend {
             Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
-            None => {}
+            Some(Backend::Unknown) | None => {}
         }
+    }
+
+    /// 存储类型是本版本不认识的。
+    pub fn backend_unknown(&self) -> bool {
+        matches!(self.backend, Some(Backend::Unknown))
+    }
+
+    /// 能否用本设置替换 `old`：旧设置是未知存储类型时，只有换成认识的存储（重新配置）才行，
+    /// 只改间隔、设备名等会把未知存储的参数丢掉。清除走 `clear_config`，不经这里。
+    pub fn check_replaces(&self, old: &SyncSettings) -> Result<(), String> {
+        if old.backend_unknown() && self.backend.is_none() {
+            return Err(BACKEND_UNKNOWN.into());
+        }
+        Ok(())
     }
 
     /// 写盘 / 下发前的校验。未启用时只检查已填的部分，允许半成品先存下来。
@@ -169,6 +189,7 @@ impl SyncSettings {
         match &self.backend {
             None if self.enabled => return Err("启用同步前须先配置存储后端".into()),
             None => {}
+            Some(Backend::Unknown) => return Err(BACKEND_UNKNOWN.into()),
             Some(Backend::Webdav { url, .. }) => {
                 let u = url.trim();
                 if u.is_empty() {
@@ -279,8 +300,11 @@ pub fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), Str
     r
 }
 
-/// 写设置文件。
+/// 写设置文件。未知存储类型拒写：写出去就丢了原来的存储参数。
 pub fn save_settings_file(path: &std::path::Path, s: &SyncSettings) -> Result<(), String> {
+    if s.backend_unknown() {
+        return Err(BACKEND_UNKNOWN.into());
+    }
     let text = toml::to_string_pretty(s).map_err(|e| format!("序列化同步设置失败: {e}"))?;
     write_file_atomic(path, text.as_bytes())
 }

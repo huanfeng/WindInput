@@ -813,6 +813,7 @@ impl SyncHost {
 
     fn set_settings(&self, mut s: SyncSettings) -> Result<(), String> {
         s.normalize();
+        s.check_replaces(&lock(&self.inner).settings)?;
         s.validate()?;
         let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
         save_settings(&paths.settings_file, &s)?;
