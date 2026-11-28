@@ -538,15 +538,14 @@ fn arrow_key_wrap_also_counts_as_paging() {
 
 // ───────────────────── 审查补漏：无候选那一格刻意不碰 ─────────────────────
 
-/// 无候选时 `-` 不进缓冲：键走到标点臂，按 `input.punct_on_empty_behavior` 甩掉废码。
+/// 无候选（空码）时 `-` 同样进缓冲，不再交给 `punct_on_empty_behavior` 当废码甩掉。
 ///
-/// 那是打错码时的退出口，夺走它 `-` 就成了唯一甩不掉废码的标点键。
+/// 前置的 `vvvv` 查不到任何候选；符号进缓冲后含符号的缓冲候选恒空，空码策略不再适用。
 #[test]
-fn does_not_take_over_when_there_are_no_candidates() {
+fn takes_over_when_there_are_no_candidates() {
     let Some(coord) = coord_with("-") else { return };
 
-    // 一串查不到任何候选的废码。⚠️ 别用 `zzzz`：出厂 `system.phrases.toml` 有 37 条 `zz*`
-    // 标点短语，它反而候选满满，用例就测到「有候选」那一格去了。
+    // ⚠️ 别用 `zzzz`：出厂 `system.phrases.toml` 有 37 条 `zz*` 标点短语，它反而候选满满。
     press(&coord, "vvvv");
     assert!(
         coord.debug_page_texts().is_empty(),
@@ -554,10 +553,10 @@ fn does_not_take_over_when_there_are_no_candidates() {
     );
 
     let act = press_vk(&coord, VK_MINUS);
-    assert_ne!(
+    assert_eq!(
         composing(&act),
         Some("vvvv-"),
-        "无候选那一格 `-` 不该进缓冲（它原本会甩掉废码），实际: {act:?}"
+        "空码那一格 `-` 也进缓冲，实际: {act:?}"
     );
 }
 
@@ -856,4 +855,156 @@ fn plain_digit_still_selects_even_if_listed() {
         !text.is_empty() && !text.contains('3'),
         "数字键 3 应选第 3 候选上屏，实际: {act:?}"
     );
+}
+
+// ───────────────────── 空码也进缓冲 ─────────────────────
+
+/// 五笔 + 指定符号集 + 指定空码标点策略。
+fn wubi_coord(symbols: &str, punct_on_empty: &str) -> Option<std::sync::Arc<Coordinator>> {
+    let d = data_dir();
+    if !wubi_ready(&d) {
+        eprintln!("跳过：五笔词库不存在");
+        return None;
+    }
+    let mut cfg = pinyin_config(symbols);
+    cfg.schema.available = vec!["wubi86".into()];
+    cfg.schema.active = "wubi86".into();
+    cfg.input.punct_on_empty_behavior = punct_on_empty.into();
+    Some(Coordinator::new_headless(cfg, Some(&d)))
+}
+
+/// 五笔里确实没有候选的 4 码。
+const WUBI_EMPTY_4: &str = "qqqx";
+
+/// 五笔 4 码空码后，配置里的符号照样进缓冲，`clear` 策略也清不掉。
+#[test]
+fn wubi_empty_code_keeps_configured_symbols() {
+    for vk in [VK_MINUS, VK_COMMA, VK_PERIOD] {
+        let Some(coord) = wubi_coord("-,.", "clear") else {
+            return;
+        };
+        press(&coord, WUBI_EMPTY_4);
+        assert!(
+            coord.debug_page_texts().is_empty(),
+            "前置：`{WUBI_EMPTY_4}` 在五笔里应无候选"
+        );
+        let act = press_vk(&coord, vk);
+        let want = format!(
+            "{WUBI_EMPTY_4}{}",
+            match vk {
+                VK_MINUS => '-',
+                VK_COMMA => ',',
+                _ => '.',
+            }
+        );
+        assert_eq!(
+            composing(&act),
+            Some(want.as_str()),
+            "空码后 vk={vk:#x} 应进缓冲，实际: {act:?}"
+        );
+    }
+}
+
+/// 进缓冲之后还能继续打字、退格回到空码。
+#[test]
+fn wubi_empty_code_symbol_then_continue_typing() {
+    let Some(coord) = wubi_coord("-", "clear") else {
+        return;
+    };
+    press(&coord, WUBI_EMPTY_4);
+    press_vk(&coord, VK_MINUS);
+    let act = press(&coord, "a");
+    assert_eq!(composing(&act), Some("qqqx-a"), "实际: {act:?}");
+    press_vk(&coord, VK_BACK);
+    let act = press_vk(&coord, VK_BACK);
+    assert_eq!(composing(&act), Some("qqqx"), "实际: {act:?}");
+}
+
+/// 对照：不在符号集里的标点，空码照旧按 `clear` 清空。
+#[test]
+fn wubi_empty_code_unlisted_punct_still_clears() {
+    let Some(coord) = wubi_coord("-", "clear") else {
+        return;
+    };
+    press(&coord, WUBI_EMPTY_4);
+    let act = press_vk(&coord, VK_COMMA);
+    assert_ne!(composing(&act), Some("qqqx,"), "实际: {act:?}");
+    assert!(
+        !matches!(act, KeyAction::InsertText { .. }),
+        "`clear` 不该上屏废码，实际: {act:?}"
+    );
+    // 已清空：再按 `-` 是空闲态，不是进缓冲。
+    let act = press_vk(&coord, VK_MINUS);
+    assert_ne!(
+        composing(&act),
+        Some("-"),
+        "空闲态 `-` 不进缓冲，实际: {act:?}"
+    );
+}
+
+/// 对照：配置留空，空码的 `-` 仍按空码策略处置（不进缓冲）。
+#[test]
+fn wubi_empty_code_empty_charset_still_clears() {
+    let Some(coord) = wubi_coord("", "clear") else {
+        return;
+    };
+    press(&coord, WUBI_EMPTY_4);
+    let act = press_vk(&coord, VK_MINUS);
+    assert_ne!(composing(&act), Some("qqqx-"), "实际: {act:?}");
+}
+
+/// 对照：同一方案 4 码有候选时行为不变（进缓冲）。
+#[test]
+fn wubi_with_candidates_symbol_still_enters() {
+    let Some(coord) = wubi_coord("-", "clear") else {
+        return;
+    };
+    press(&coord, "sunf");
+    assert!(!coord.debug_page_texts().is_empty(), "前置：`sunf` 有候选");
+    let act = press_vk(&coord, VK_MINUS);
+    assert_eq!(composing(&act), Some("sunf-"), "实际: {act:?}");
+}
+
+/// 空码 + `-`：翻页键组仍然让位的格子——PageUp/PageDown 换键后 `-` 无会话身份，空码照进。
+/// 默认 `minus_equal` 下，未翻过页的空码 `-` 进缓冲（`PagePrev` 在未翻页时让位）。
+#[test]
+fn wubi_empty_code_minus_with_default_page_keys() {
+    let Some(coord) = wubi_coord("-", "clear") else {
+        return;
+    };
+    press(&coord, WUBI_EMPTY_4);
+    let act = press_vk(&coord, VK_MINUS);
+    assert_eq!(composing(&act), Some("qqqx-"), "实际: {act:?}");
+}
+
+/// 拼音空码：出厂只有 `-`，空码后 `-` 进缓冲。
+#[test]
+fn pinyin_empty_code_minus_enters_buffer() {
+    let Some(coord) = coord_with("-") else { return };
+    press(&coord, "vvvv");
+    assert!(coord.debug_page_texts().is_empty(), "前置：`vvvv` 无候选");
+    let act = press_vk(&coord, VK_MINUS);
+    assert_eq!(composing(&act), Some("vvvv-"), "实际: {act:?}");
+}
+
+/// 翻页相关各格（出厂 `-` = 上一页）：
+/// - 翻过页 + 有候选：`-` 翻页（见 `minus_pages_again_after_paging`）；
+/// - 翻页后敲字母，候选重装（`paged` 清零）：有候选 `-` 进缓冲（见
+///   `paging_history_expires_with_the_candidate_list`），重装后空码同样进缓冲；
+/// - 翻过页 + 候选空：`paged` 只在 `reset_candidate_view` 清零，而候选一空必经它，
+///   所以这一格不可达；用 PageDown 键组把 `-` 摘出翻页身份后另测页码归零。
+#[test]
+fn paged_then_retyped_into_empty_code_minus_enters_buffer() {
+    let Some(coord) = coord_with("-") else { return };
+    press(&coord, "sun");
+    press_vk(&coord, VK_EQUAL);
+    assert_eq!(coord.debug_page_info().0, 1, "前置：已翻页");
+    // 打成无候选的串：vvvv 无候选，但先要让 `paged` 被重装清零。
+    for _ in 0..3 {
+        press_vk(&coord, VK_BACK);
+    }
+    press(&coord, "vvvv");
+    assert!(coord.debug_page_texts().is_empty(), "前置：候选已空");
+    let act = press_vk(&coord, VK_MINUS);
+    assert_eq!(composing(&act), Some("vvvv-"), "实际: {act:?}");
 }
