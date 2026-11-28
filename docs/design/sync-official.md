@@ -101,3 +101,29 @@
 | 其余 4xx（如 `forbidden`、`bad_content_type`） | `Fatal` |
 
 所有 `/v1/sync/*` 端点（sign / list / stat / delete / usage）都可能回 `rate_limited`。
+
+### 7.3 登录（OAuth）
+
+- **元数据**：`GET /.well-known/oauth-authorization-server`，取 `authorization_endpoint`（账号站点的页面，不一定在 API 域名下）、`token_endpoint`、`device_authorization_endpoint`。吊销固定为 API 上的 `DELETE /v1/oauth/token`。
+- **公共参数**：`client_id = windinput`，`scope = sync`；授权页与设备码请求都带 `device_name` 与 `platform`（`windows` / `macos` / `linux` / `android`）。设备名去控制字符、trim 后为空时依次回退主机名、「本机」，按 64 字符截断（服务端同样截断）。
+- **授权页地址**：`authorization_endpoint` 加查询参数 `response_type=code`、`client_id`、`redirect_uri`、`code_challenge`、`code_challenge_method=S256`、`state`、`scope`、`device_name`、`platform`。`code_verifier` 为 32 字节随机数的 base64url（无填充），`code_challenge` 为其 SHA-256 的 base64url；`state` 同样 32 字节随机。`redirect_uri` 逐字为 `http://127.0.0.1:<端口>/callback`（写 `127.0.0.1`，不用 `localhost`，端口无前导 0）或安卓的 `com.windinput.ime:/oauth/callback`，形态不对服务端回 400。
+- **回跳**：成功带 `code` 与 `state`；用户拒绝带 `error=access_denied` 与 `state`。`state` 不符一律拒收。设备数已满不回跳（网页上提示），只会在令牌端点出现。
+- **回环监听**：只认 `GET /callback`，其它路径回 404；`state` 不符、既无 `code` 也无 `error` 的请求回错误页并继续等，不算结束。5 分钟超时，可取消，结束即释放端口。
+- **令牌请求**：`POST token_endpoint`，`application/x-www-form-urlencoded`，字段按 RFC 6749 / 8628：
+  - 授权码：`grant_type=authorization_code`、`code`、`redirect_uri`、`client_id`、`code_verifier`；
+  - 设备码：`grant_type=urn:ietf:params:oauth:grant-type:device_code`、`device_code`、`client_id`。
+  - 响应 `{access_token, token_type: "Bearer", scope, account_id}`；`account_id` 以此为准。
+- **设备码请求**：`POST device_authorization_endpoint`（表单：`client_id`、`scope`、`device_name`、`platform`）→ `{device_code, user_code, verification_uri, interval, expires_in}`；`verification_uri_complete` 客户端不用。每次轮询前先等 `interval` 秒（缺省 5），累计等待超过 `expires_in` 视为过期。
+- **OAuth 错误**：token 与设备码端点按 RFC 平铺 `{error, error_description}`，HTTP 400（`server_error` 可能是 500）。
+
+  | `error` | 客户端 |
+  |---|---|
+  | `authorization_pending` | 继续轮询 |
+  | `slow_down` | 间隔加 5 秒后继续 |
+  | `access_denied` | 「已取消授权」 |
+  | `expired_token` | 「验证码已过期，请重新获取」 |
+  | `device_limit` | 「设备数已满，请到账号中心移除不用的设备后重试」 |
+  | 其余（`invalid_grant` / `invalid_request` / `server_error` …） | 显示 `error_description` |
+
+- **`GET /v1/account/me`**（带令牌）→ `{"user":{"id","email"}}`。`user.id` 须等于令牌响应的 `account_id`，不符按服务端错误处理；`user.email` 由客户端打码：本地部分只留首字符，`alice@example.com` → `a***@example.com`，没有 `@` 或本地部分为空 → `***`。错误体为 §7.2 的嵌套形态。
+- **吊销**：`DELETE /v1/oauth/token`（带令牌），超时 5 秒；回 401（令牌已失效）也算成功，其它失败只记日志、不阻塞退出登录。

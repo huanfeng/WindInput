@@ -4,6 +4,9 @@
 //! 签出的 URL 指回自己的 `/obj/<键>?sig=<序号>`，直传时要求带上签名响应 `headers` 里的
 //! `x-fake-sig`（不符回 403）与正确的 `Content-MD5` / `Content-Length`（不符回 400）。
 //! 错误码只用公开约定里的那些。
+//!
+//! OAuth：元数据、授权页（直接 302 回跳，不渲染页面）、令牌与设备码端点按 RFC 平铺错误；
+//! 授权页对 `redirect_uri` 形态、必填参数从严校验，不符回 400。
 
 use super::md5_b64;
 use serde_json::{Value, json};
@@ -48,6 +51,16 @@ struct State {
     sign_batches: Vec<usize>,
     put_md5_headers: Vec<Vec<String>>,
     requests: Vec<String>,
+    /// 签出的授权码 → (code_challenge, redirect_uri)
+    codes: HashMap<String, (String, String)>,
+    device_codes: HashSet<String>,
+    next_id: u64,
+    pending_polls: u32,
+    slow_down_next: bool,
+    deny: Option<String>,
+    revoked: Vec<String>,
+    authorize_query: BTreeMap<String, String>,
+    token_requests: Vec<BTreeMap<String, String>>,
 }
 
 pub struct FakeCloud {
@@ -83,6 +96,15 @@ impl FakeCloud {
             sign_batches: Vec::new(),
             put_md5_headers: Vec::new(),
             requests: Vec::new(),
+            codes: HashMap::new(),
+            device_codes: HashSet::new(),
+            next_id: 1,
+            pending_polls: 0,
+            slow_down_next: false,
+            deny: None,
+            revoked: Vec::new(),
+            authorize_query: BTreeMap::new(),
+            token_requests: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (st2, stop2, base) = (st.clone(), stop.clone(), addr.clone());
@@ -161,6 +183,32 @@ impl FakeCloud {
     /// `GET /v1/account/me` 的账号。
     pub fn set_account(&self, id: &str, email: &str) {
         self.g().account = (id.into(), email.into());
+    }
+    /// 设备码轮询先回这么多次 `authorization_pending`。
+    pub fn login_pending_polls(&self, n: u32) {
+        self.g().pending_polls = n;
+    }
+    /// pending 用完后的下一次设备码轮询回 `slow_down`。
+    pub fn slow_down_next(&self) {
+        self.g().slow_down_next = true;
+    }
+    /// 下一次登录被拒：`access_denied` 作用在授权页（回跳带 `error`）或设备码轮询，
+    /// 其它错误码（`device_limit` / `expired_token` / `invalid_grant` …）作用在令牌端点。
+    pub fn deny_login(&self, error: &str) {
+        self.g().deny = Some(error.into());
+    }
+
+    /// 被 `DELETE /v1/oauth/token` 吊销的令牌。
+    pub fn revoked(&self) -> Vec<String> {
+        self.g().revoked.clone()
+    }
+    /// 最近一次授权页请求的查询参数。
+    pub fn authorize_query(&self) -> BTreeMap<String, String> {
+        self.g().authorize_query.clone()
+    }
+    /// 每次令牌请求的表单字段。
+    pub fn token_requests(&self) -> Vec<BTreeMap<String, String>> {
+        self.g().token_requests.clone()
     }
 
     /// 每次签名请求的项数。
@@ -338,11 +386,33 @@ fn route(g: &mut State, req: &Req, base: &str) -> Resp {
     if let Some(key) = req.path.strip_prefix("/obj/") {
         return object(g, req, key);
     }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/.well-known/oauth-authorization-server") => {
+            return Resp::json(
+                200,
+                json!({
+                    "issuer": base,
+                    "authorization_endpoint": format!("{base}/oauth/authorize"),
+                    "token_endpoint": format!("{base}/v1/oauth/token"),
+                    "device_authorization_endpoint": format!("{base}/v1/oauth/device_authorization"),
+                }),
+            );
+        }
+        ("GET", "/oauth/authorize") => return authorize(g, req),
+        _ => {}
+    }
     if !req.path.starts_with("/v1/") {
         return Resp::raw(404, b"not found".to_vec());
     }
     if let Some((status, body)) = g.fail_next.take() {
         return Resp::raw(status, body.into_bytes());
+    }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v1/oauth/token") => return with_form(req, |f| token(g, &f)),
+        ("POST", "/v1/oauth/device_authorization") => {
+            return with_form(req, |f| device_authorization(g, &f, base));
+        }
+        _ => {}
     }
     let token = req
         .header("Authorization")
@@ -398,6 +468,14 @@ fn route(g: &mut State, req: &Req, base: &str) -> Resp {
                 "manage_url": format!("{base}/account"),
             }),
         ),
+        ("DELETE", "/v1/oauth/token") => {
+            if let Some(t) = token {
+                let t = t.to_string();
+                g.tokens.remove(&t);
+                g.revoked.push(t);
+            }
+            Resp::raw(204, Vec::new())
+        }
         ("GET", "/v1/account/me") => Resp::json(
             200,
             json!({"user": {"id": g.account.0, "email": g.account.1}}),
@@ -416,6 +494,167 @@ fn with_json(req: &Req, f: impl FnOnce(Value) -> Resp) -> Resp {
         Ok(v) => f(v),
         Err(_) => Resp::error(400, "bad_request"),
     }
+}
+
+/// OAuth 端点只收表单。
+fn with_form(req: &Req, f: impl FnOnce(BTreeMap<String, String>) -> Resp) -> Resp {
+    let ct = req.header("Content-Type").unwrap_or("");
+    if !ct.starts_with("application/x-www-form-urlencoded") {
+        return oauth_error("invalid_request");
+    }
+    f(url::form_urlencoded::parse(&req.body)
+        .into_owned()
+        .collect())
+}
+
+/// RFC 6749 平铺错误体，一律 400。
+fn oauth_error(code: &str) -> Resp {
+    Resp::json(400, json!({"error": code, "error_description": code}))
+}
+
+const PLATFORMS: [&str; 4] = ["windows", "macos", "linux", "android"];
+
+/// `http://127.0.0.1:<端口>/callback`（端口无前导 0）或安卓固定回跳。
+fn redirect_ok(uri: &str) -> bool {
+    if uri == super::oauth::APP_REDIRECT {
+        return true;
+    }
+    let Some(port) = uri
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|r| r.strip_suffix("/callback"))
+    else {
+        return false;
+    };
+    !port.is_empty()
+        && !port.starts_with('0')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok()
+}
+
+fn s256(verifier: &str) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier))
+}
+
+fn next_id(g: &mut State, prefix: &str) -> String {
+    let id = g.next_id;
+    g.next_id += 1;
+    format!("{prefix}-{id}")
+}
+
+fn authorize(g: &mut State, req: &Req) -> Resp {
+    let q = req.query.clone();
+    g.authorize_query = q.clone();
+    let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+    let state = get("state");
+    let valid = get("response_type") == "code"
+        && get("client_id") == super::oauth::CLIENT_ID
+        && redirect_ok(get("redirect_uri"))
+        && !get("code_challenge").is_empty()
+        && get("code_challenge_method") == "S256"
+        && !state.is_empty()
+        && state.len() <= 256
+        && get("scope") == "sync"
+        && !get("device_name").trim().is_empty()
+        && PLATFORMS.contains(&get("platform"));
+    if !valid {
+        return Resp::raw(400, b"invalid authorization request".to_vec());
+    }
+    let redirect = get("redirect_uri").to_string();
+    let mut back = url::form_urlencoded::Serializer::new(String::new());
+    if g.deny.as_deref() == Some("access_denied") {
+        g.deny = None;
+        back.append_pair("error", "access_denied");
+    } else {
+        let code = next_id(g, "code");
+        g.codes.insert(
+            code.clone(),
+            (get("code_challenge").into(), redirect.clone()),
+        );
+        back.append_pair("code", &code);
+    }
+    back.append_pair("state", state);
+    let mut r = Resp::raw(302, Vec::new());
+    r.headers
+        .push(("Location".into(), format!("{redirect}?{}", back.finish())));
+    r
+}
+
+fn issue_token(g: &mut State) -> Resp {
+    let token = next_id(g, "token");
+    g.tokens.insert(token.clone());
+    Resp::json(
+        200,
+        json!({"access_token": token, "token_type": "Bearer", "scope": "sync",
+               "account_id": g.account.0}),
+    )
+}
+
+fn token(g: &mut State, f: &BTreeMap<String, String>) -> Resp {
+    g.token_requests.push(f.clone());
+    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
+    if get("client_id") != super::oauth::CLIENT_ID {
+        return oauth_error("invalid_client");
+    }
+    match get("grant_type") {
+        "authorization_code" => {
+            let Some((challenge, redirect)) = g.codes.remove(get("code")) else {
+                return oauth_error("invalid_grant");
+            };
+            if redirect != get("redirect_uri") || s256(get("code_verifier")) != challenge {
+                return oauth_error("invalid_grant");
+            }
+            if let Some(e) = g.deny.take() {
+                return oauth_error(&e);
+            }
+            issue_token(g)
+        }
+        "urn:ietf:params:oauth:grant-type:device_code" => {
+            if !g.device_codes.contains(get("device_code")) {
+                return oauth_error("invalid_grant");
+            }
+            if let Some(e) = g.deny.take() {
+                return oauth_error(&e);
+            }
+            if g.pending_polls > 0 {
+                g.pending_polls -= 1;
+                return oauth_error("authorization_pending");
+            }
+            if std::mem::take(&mut g.slow_down_next) {
+                return oauth_error("slow_down");
+            }
+            g.device_codes.remove(get("device_code"));
+            issue_token(g)
+        }
+        _ => oauth_error("unsupported_grant_type"),
+    }
+}
+
+fn device_authorization(g: &mut State, f: &BTreeMap<String, String>, base: &str) -> Resp {
+    let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
+    if get("client_id") != super::oauth::CLIENT_ID {
+        return oauth_error("invalid_client");
+    }
+    if get("scope") != "sync"
+        || get("device_name").trim().is_empty()
+        || !PLATFORMS.contains(&get("platform"))
+    {
+        return oauth_error("invalid_request");
+    }
+    let device_code = next_id(g, "device");
+    g.device_codes.insert(device_code.clone());
+    Resp::json(
+        200,
+        json!({
+            "device_code": device_code,
+            "user_code": "WXYZ-2345",
+            "verification_uri": format!("{base}/device"),
+            "verification_uri_complete": format!("{base}/device?user_code=WXYZ-2345"),
+            "interval": 5,
+            "expires_in": 600,
+        }),
+    )
 }
 
 fn list(g: &State, req: &Req) -> Resp {

@@ -415,7 +415,7 @@ pub(crate) fn map_status(code: u16, what: &str) -> BackendError {
 }
 
 /// 传输错误的文字：只取种类、说明与底层原因，不带 URL（S3 预签名 URL 的查询串里有凭据与签名）。
-fn transport_text(t: &ureq::Transport) -> String {
+pub(crate) fn transport_text(t: &ureq::Transport) -> String {
     let mut s = t.kind().to_string();
     if let Some(m) = t.message() {
         s.push_str(": ");

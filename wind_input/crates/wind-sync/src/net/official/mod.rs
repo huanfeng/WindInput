@@ -7,6 +7,8 @@
 
 #[cfg(any(test, feature = "fake-cloud"))]
 pub mod fake;
+pub mod loopback;
+pub mod oauth;
 
 use super::{host_of, map_transport, new_agent, parse_iso_date, read_body};
 use crate::backend::{
