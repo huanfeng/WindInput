@@ -12,7 +12,7 @@ use serde_json::Value;
 /// 单帧上限。命令参数只有几个字符串，超过即视为对端出错。
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
-/// 存储后端：WebDAV、S3 兼容存储，或本版本不认识的类型。
+/// 存储后端：WebDAV、S3 兼容存储、官方同步，或本版本不认识的类型。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Backend {
@@ -31,6 +31,15 @@ pub enum Backend {
         #[serde(default)]
         path_style: bool,
     },
+    /// 官方同步：设备令牌放在机密里，这里只存账号。
+    Official {
+        /// 账号号（服务端 `user.id`）；缺省为空，由 [`SyncSettings::validate`] 报未登录。
+        #[serde(default)]
+        account_id: String,
+        /// 显示用的打码邮箱。
+        #[serde(default)]
+        account: String,
+    },
     /// 本版本不认识的存储类型（更新版本写下的）。不能同步、不能写盘，只能重新配置或清除。
     #[serde(other)]
     Unknown,
@@ -45,6 +54,16 @@ pub const LINK_ERR_BROKEN: &str = "配置文本不完整或已损坏，请重新
 pub const LINK_ERR_NEED_PASSPHRASE: &str = "这段配置文本设了口令，请输入口令";
 pub const LINK_ERR_BAD_PASSPHRASE: &str = "口令不对";
 pub const LINK_ERR_TOO_NEW: &str = "配置文本来自更新版本的清风输入法，请先升级本机";
+/// 官方同步令牌失效时 `Auth` 的固定文案；界面整串比对后引导重新登录。
+pub const RELOGIN: &str = "登录已失效，请重新登录";
+/// 官方同步安卓授权回跳地址；清单文件与设置端按它认回跳。
+pub const APP_REDIRECT: &str = "com.windinput.ime:/oauth/callback";
+/// 配置文本属于另一个账号（官方同步）。
+pub const LINK_ERR_OTHER_ACCOUNT: &str = "配置文本属于另一个账号";
+/// 导入官方同步的配置文本前需要先登录对应账号。
+pub const LINK_NEED_LOGIN: &str = "请先登录配置文本里的清风账号";
+/// 官方同步存储还没有登录账号时的校验文案。
+pub const NEED_LOGIN: &str = "请先登录清风账号";
 /// 宿主等 `import_link` 回执超时：同步进程可能仍在导入，结束后会改写设置与状态。不是失败，界面整串比对后提示刷新。
 pub const LINK_IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
 /// 导入已成功但宿主读不出设置文件：错误为 `"{LINK_IMPORT_ADOPT_FAILED}：<原因>"`。
@@ -160,7 +179,7 @@ impl SyncSettings {
         match &mut self.backend {
             Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
-            Some(Backend::Unknown) | None => {}
+            Some(Backend::Official { .. } | Backend::Unknown) | None => {}
         }
     }
 
@@ -217,6 +236,10 @@ impl SyncSettings {
                     return Err("S3 access key id 不能为空".into());
                 }
             }
+            Some(Backend::Official { account_id, .. }) if account_id.trim().is_empty() => {
+                return Err(NEED_LOGIN.into());
+            }
+            Some(Backend::Official { .. }) => {}
         }
         Ok(())
     }
@@ -342,7 +365,7 @@ pub enum Op {
     ConfirmIdentity,
     /// 清除已移除设备留在远端的学习数据：`{device}`，须不在名册里。
     PurgeDevice,
-    /// 立即重算远端空间占用（后台进行，结果见 [`Status::usage`]）。
+    /// 立即重算远端空间占用（后台进行，结果见 [`Status::usage`]）；官方同步直接取服务端用量。
     RefreshUsage,
     /// 导出配置文本：`{passphrase?}`（非空时至少 8 个字符），回 `{link, encrypted}`。须已配置存储、
     /// 存有密码且同步密钥已在当前存储核对通过。
@@ -361,6 +384,13 @@ pub enum Op {
     /// 机密删不掉时什么都不删、回错误。宿主等回执超时回 [`CLEAR_UNKNOWN`]。
     /// 同步进行中回「正在同步」、导入配置文本进行中回 [`LINK_IMPORT_BUSY`]，都不清。
     ClearConfig,
+    /// 登录清风账号（官方同步）：`{method: "browser" | "device" | "app", expect_account?}`，
+    /// 回执带这次登录的 `id`，进度与结果见 [`Status::login`]（`id` 相同的那份）。
+    LoginStart,
+    /// 安卓回跳：`{url}`，只在 `app` 方式的登录里有效。
+    LoginCallback,
+    /// 取消进行中的登录。
+    LoginCancel,
 }
 
 impl Op {
@@ -467,6 +497,53 @@ pub struct Status {
     /// 最近一次统计失败的原因；成功后清空。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_error: Option<String>,
+    /// 官方同步的账号状态；存储不是官方同步或还没取到时为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub official: Option<OfficialStatus>,
+    /// 进行中或刚结束的登录。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<LoginStatus>,
+}
+
+/// 官方同步的账号状态（服务端口径），时间均为 Unix 秒。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OfficialStatus {
+    /// 打码邮箱。
+    pub account: String,
+    pub used: u64,
+    pub quota: u64,
+    /// `active` / `read_only` / `purged` / `none`。
+    pub state: String,
+    pub expires_at: Option<i64>,
+    pub purge_at: Option<i64>,
+    /// 账号管理页（续费、扩容）。
+    pub manage_url: String,
+    /// 取到这份状态的时间。
+    pub checked_at: i64,
+}
+
+/// 登录进度。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoginStatus {
+    /// 这次登录的编号，与 `login_start` 回执的 `id` 相同；界面只认与自己发起的那次相同的状态。
+    pub id: u64,
+    /// `waiting` / `ok` / `error`。
+    pub state: String,
+    /// `browser` / `device` / `app`。
+    pub method: String,
+    /// 浏览器方式的授权页。
+    pub url: String,
+    /// 设备码方式要用户输入的码与输入页。
+    pub user_code: String,
+    pub verification_uri: String,
+    /// 本次登录的截止时间（Unix 秒）。
+    pub expires_at: i64,
+    /// 登录成功的账号。
+    pub account_id: String,
+    pub account: String,
+    pub error: String,
 }
 
 /// [`status_view`] 里由宿主判定的字段：同步是否装了、开了、进程是否在跑、对外的阶段与错误。
@@ -510,6 +587,12 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
     }
     if let Some(e) = &st.usage_error {
         v["usage_error"] = serde_json::json!(e);
+    }
+    if let Some(o) = &st.official {
+        v["official"] = serde_json::json!(o);
+    }
+    if let Some(l) = &st.login {
+        v["login"] = serde_json::json!(l);
     }
     v
 }

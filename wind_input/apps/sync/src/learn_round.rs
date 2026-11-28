@@ -48,6 +48,8 @@ pub struct LearnCtx<'a> {
     pub content: SyncContent,
     /// 库标识：后端位置 + `meta.check`，见 [`library_key`]
     pub library: &'a str,
+    /// 只拉取（账号只读等）：不发布本机贡献、不删远端旧号。
+    pub pull_only: bool,
     #[cfg(test)]
     pub fail_at: Option<FailPoint>,
 }
@@ -70,6 +72,7 @@ impl<'a> LearnCtx<'a> {
             now,
             content,
             library,
+            pull_only: false,
             #[cfg(test)]
             fail_at: None,
         }
@@ -1259,6 +1262,7 @@ fn prune_mirrors(ctx: &LearnCtx, st: &LearnState) {
 }
 
 /// 第 3、5 步：发布本机贡献、拉取他机镜像、物化各设备合计，最后回收旧镜像并记成功时间。
+/// 只拉取时跳过发布与删旧号。
 /// `skip`：本轮计入时进不了编辑的组，不物化。
 pub fn exchange_and_materialize(
     ctx: &LearnCtx,
@@ -1270,8 +1274,12 @@ pub fn exchange_and_materialize(
     let mut rep = LearnReport::default();
     let keys = list_learn(b).map_err(|e| sync_error(&e))?;
     let owner = ensure_owner(ctx, st)?;
-    publish_own(ctx, b, key, st, &owner, &keys, &mut rep.warnings)?;
-    let purged = purge_retired(ctx, b, st, &mut rep.warnings);
+    let purged = if ctx.pull_only {
+        Vec::new()
+    } else {
+        publish_own(ctx, b, key, st, &owner, &keys, &mut rep.warnings)?;
+        purge_retired(ctx, b, st, &mut rep.warnings)
+    };
     fetch_mirrors(ctx, b, key, st, &keys, &mut rep.warnings)?;
     rep.devices = devices_in(&keys);
     for d in purged {

@@ -1,16 +1,18 @@
 //! 把同步库的错误转成用户读得懂的中文，区分「认证失败」「网络不可达」「同步密钥不对」「远端格式不认识」。
 
 use wind_sync::crypto::CryptoError;
-use wind_sync::{BackendError, SyncError};
+use wind_sync::{BackendError, RELOGIN, SyncError};
 
 pub fn backend_error(e: &BackendError) -> String {
     match e {
+        BackendError::Auth(d) if d == RELOGIN => RELOGIN.into(),
         BackendError::Auth(_) => "认证失败：用户名、密码或访问密钥不正确，或没有读写权限".into(),
         BackendError::Transient(d) => {
             format!("网络不可达或服务暂时不可用，稍后自动重试（{d}）")
         }
         BackendError::NotFound(d) => format!("找不到远端目录或对象，请检查地址与路径（{d}）"),
         BackendError::Fatal(d) => format!("远端格式不认识或服务返回异常（{d}）"),
+        BackendError::Quota(r) => format!("{r}，扩容或续费后会自动恢复"),
     }
 }
 

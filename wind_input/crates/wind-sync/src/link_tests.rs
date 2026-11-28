@@ -237,10 +237,28 @@ fn json_shape() {
 #[test]
 fn unknown_backend_type_is_too_new() {
     let mut j = serde_json::to_value(sample()).unwrap();
-    j["backend"] = serde_json::json!({ "type": "official", "account": "a***@b.com" });
+    j["backend"] = serde_json::json!({ "type": "future_cloud", "account": "a***@b.com" });
     j.as_object_mut().unwrap().remove("secret");
     assert_eq!(decode(&plain_link(&j), None), Err(LinkError::TooNew));
     // 缺类型仍是损坏
     j["backend"] = serde_json::json!({ "url": "https://dav.example.com" });
     assert_eq!(decode(&plain_link(&j), None), Err(LinkError::Broken));
+}
+
+#[test]
+fn official_payload_roundtrip_has_no_secret() {
+    let p = LinkPayload {
+        backend: Backend::Official {
+            account_id: "u1".into(),
+            account: "a***@example.com".into(),
+        },
+        secret: None,
+        ..sample()
+    };
+    for pass in [None, Some("芝麻开门芝麻开门")] {
+        let link = encode(&p, pass);
+        assert_eq!(decode(&link, pass).unwrap(), p);
+    }
+    let raw = String::from_utf8(unarmor(&encode(&p, None)[PREFIX.len()..]).unwrap()).unwrap();
+    assert!(!raw.contains("secret"), "{raw}");
 }

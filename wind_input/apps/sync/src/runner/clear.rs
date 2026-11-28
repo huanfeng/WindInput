@@ -49,6 +49,8 @@ impl Runner {
                 "清除同步配置会删掉本机的存储密码与同步密钥，须明确确认（confirm=true）".into(),
             );
         }
+        // 先吊销官方同步令牌（失败不阻塞），再删本地机密
+        self.revoke_for_clear();
         // 机密先删：macOS 的 Keychain 条目名记在状态目录里，先删目录就找不到条目了
         if let Err(e) = self.cfg.secrets.delete() {
             let e = format!("清除机密存储失败: {e}");
@@ -84,6 +86,7 @@ impl Runner {
         self.learn_retry_at = 0;
         self.removed_with_data.clear();
         self.usage = None;
+        self.official = None;
         self.usage_error = None;
         self.usage_retry_at = 0;
 

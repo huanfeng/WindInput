@@ -759,7 +759,7 @@ fn unknown_backend_settings_are_kept_until_reconfigured() {
     let _ = std::fs::remove_dir_all(&state);
     let file = state.join("sync/settings.toml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let text = "enabled = false\ninterval_min = 15\n[backend]\ntype = \"official\"\n";
+    let text = "enabled = false\ninterval_min = 15\n[backend]\ntype = \"future_cloud\"\n";
     std::fs::write(&file, text).unwrap();
     let sync = MobileSync::with_parts(
         &user,

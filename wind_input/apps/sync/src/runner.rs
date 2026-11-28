@@ -20,14 +20,18 @@ use wind_sync::crypto::{Dek, Meta, content_hash};
 use wind_sync::devices::{
     DeviceEntry, DeviceInfo, id_taken, list_devices, put_device_info, remove_device,
 };
+use wind_sync::engine::{needs_pull_only, needs_tight_gc};
 use wind_sync::identity::{self, Overwrite};
 use wind_sync::ids;
 use wind_sync::scope::{DeviceClass, Kind, Namespace, in_scope, kind, to_remote};
-use wind_sync::state::{IdSource, backoff_secs};
+use wind_sync::state::{BACKOFF_MAX_SECS, IdSource, backoff_secs};
 use wind_sync::{
-    Backend, LocalStore, SyncCtx, SyncError, SyncReport, SyncState, manifest, remote, sync_once,
+    AccountState, AccountStatus, Backend, BackendError, LocalStore, SyncCtx, SyncError, SyncReport,
+    SyncState, manifest, remote, sync_once,
 };
-use wind_sync_ipc::{Backend as Target, FromSync, Op, RoundStats, Status, SyncSettings, ToSync};
+use wind_sync_ipc::{
+    Backend as Target, FromSync, OfficialStatus, Op, RoundStats, Status, SyncSettings, ToSync,
+};
 
 use crate::backends::BackendFactory;
 use crate::backup;
@@ -44,6 +48,7 @@ use crate::watch;
 mod clear;
 mod commands;
 mod groups;
+mod login;
 
 /// 主循环的输入。
 #[derive(Debug)]
@@ -59,6 +64,8 @@ pub enum Input {
     RoundDone(Box<Round>),
     /// 手动刷新的空间占用统计完成：(统计时的库, 结果)。
     UsageDone(Box<(String, Result<wind_sync_ipc::Usage, String>)>),
+    /// 登录线程结束。
+    LoginDone(Box<login::LoginDone>),
 }
 
 /// 一轮同步的结果（工作线程 → 主循环）。
@@ -81,6 +88,8 @@ pub struct Round {
     removed_with_data: Option<Vec<String>>,
     /// 本轮顺带的空间占用统计：(统计时的库, 结果)；None = 没算。
     usage: Option<(String, Result<wind_sync_ipc::Usage, String>)>,
+    /// 本轮开始时取到的官方同步账号状态；不是账号型存储或没取到为 None。
+    account: Option<AccountStatus>,
 }
 
 impl std::fmt::Debug for Round {
@@ -158,6 +167,15 @@ pub struct Config {
     /// 只在被要求时（`sync_now`，含 `auto` / 确认大批量删除）才跑一轮，不按间隔与设置变更自行调度。
     /// 进程内运行的手机端由宿主决定何时同步。
     pub on_demand: bool,
+    /// 官方同步的 API 根地址（登录用；与后端工厂里的同源）。
+    pub api_base: String,
+}
+
+/// 最近一次取到的官方同步账号状态。
+struct OfficialSeen {
+    acct: AccountStatus,
+    /// 取到的时间（unix 秒）。
+    checked_at: u64,
 }
 
 pub struct Runner {
@@ -208,6 +226,15 @@ pub struct Runner {
     usage_retry_at: u64,
     /// 清除配置后还没执行过会改状态的命令：不写 `state.json`，设备号随设置重新派生。
     cleared: bool,
+    /// 当前官方同步账号的状态；存储不是官方同步时为 None。
+    official: Option<OfficialSeen>,
+    /// 登录成功、等设置切到该账号才写进机密的令牌。
+    pending_login: Option<login::PendingLogin>,
+    /// 进行中或刚结束的登录（状态里的 `login`）。
+    login: Option<wind_sync_ipc::LoginStatus>,
+    login_session: Option<login::LoginSession>,
+    /// 登录线程的编号，用来认出已作废的结果。
+    login_seq: u64,
     _watch: Option<watch::Watch>,
 }
 
@@ -220,7 +247,7 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// 存储位置（地址 / 桶 / 账号）的指纹，不含机密。区域、前缀、寻址方式、地址末尾的 `/` 不算：凭据发往的还是同一处。
-/// 未知类型没有指纹。
+/// 官方同步按账号号，显示名不算。未知类型没有指纹。
 fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
     use wind_sync_ipc::normalize_url;
     match t? {
@@ -236,6 +263,7 @@ fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
             normalize_url(endpoint),
             bucket.trim()
         )),
+        Target::Official { account_id, .. } => Some(format!("official\n{account_id}")),
     }
 }
 
@@ -244,7 +272,8 @@ fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
 fn legacy_ids(t: Option<&Target>) -> Vec<(String, String)> {
     let Some(t) = t else { return Vec::new() };
     let (kind, raw, user_part, tail) = match t {
-        Target::Unknown => return Vec::new(),
+        // 官方同步出现时指纹已是新写法，没有旧格式可迁
+        Target::Unknown | Target::Official { .. } => return Vec::new(),
         Target::Webdav { url, user } => ("webdav", url, format!("\n{user}"), String::new()),
         Target::S3 {
             endpoint,
@@ -343,6 +372,16 @@ fn mass_deletion_message(raw: &str) -> String {
 
 /// 名册里本机 `last_seen` 的刷新粒度：同一小时内不重写（每轮都写太勤，按日又让「最后在线」整天不动）。
 const INFO_REFRESH_SECS: u64 = 3600;
+
+/// 账号状态在状态里的写法，与服务端 `usage.state` 一致。
+fn account_state_name(s: &AccountState) -> String {
+    match s {
+        AccountState::Active => "active".into(),
+        AccountState::ReadOnly => "read_only".into(),
+        AccountState::NotActivated => "none".into(),
+        AccountState::Other(o) => o.clone(),
+    }
+}
 
 fn platform() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -552,8 +591,10 @@ impl Runner {
                 log!("{e}");
             }
         }
+        let (old_id, old_password) = (secrets.backend_id.clone(), secrets.password.clone());
         if drop_password_if_backend_moved(&mut secrets, cfg.settings.backend.as_ref()) {
             log!("存储后端已变更，已清除保存的存储凭据");
+            login::revoke_if_official(&cfg.api_base, old_id.as_deref(), old_password);
             if let Err(e) = secrets.save(&*cfg.secrets) {
                 log!("{e}");
             }
@@ -620,6 +661,11 @@ impl Runner {
             usage_retry_at: 0,
             skips,
             cleared: false,
+            official: None,
+            pending_login: None,
+            login: None,
+            login_session: None,
+            login_seq: 0,
             _watch: watch.flatten(),
         }
     }
@@ -744,6 +790,42 @@ impl Runner {
             usage: self.current_usage().cloned(),
             usage_busy: self.usage_busy,
             usage_error: self.usage_error.clone(),
+            official: self.official_status(),
+            login: self.login.clone(),
+        }
+    }
+
+    /// 状态里的官方同步一块：账号用设置里的打码邮箱。
+    fn official_status(&self) -> Option<OfficialStatus> {
+        let Some(Target::Official { account, .. }) = &self.settings.backend else {
+            return None;
+        };
+        let seen = self.official.as_ref()?;
+        let a = &seen.acct;
+        Some(OfficialStatus {
+            account: account.clone(),
+            used: a.used,
+            quota: a.quota,
+            state: account_state_name(&a.state),
+            expires_at: a.expires_at.map(|t| t as i64),
+            purge_at: a.purge_at.map(|t| t as i64),
+            manage_url: a.manage_url.clone(),
+            checked_at: seen.checked_at as i64,
+        })
+    }
+
+    /// 已知账号不在可写状态：只拉取，不写远端（含名册里的本机信息）。
+    fn pull_only(&self) -> bool {
+        needs_pull_only(self.official.as_ref().map(|s| &s.acct))
+    }
+
+    /// 记下官方同步账号状态（取到时的库须仍是当前库）。
+    fn record_account(&mut self, lib: Option<&str>, acct: AccountStatus, now: u64) {
+        if lib.is_some() && lib == library_id(self.settings.backend.as_ref()).as_deref() {
+            self.official = Some(OfficialSeen {
+                acct,
+                checked_at: now,
+            });
         }
     }
 
@@ -854,17 +936,26 @@ impl Runner {
         log!("同步进程退出");
     }
 
-    /// 退出前：叫停进行中的一轮，等它释放编辑会话（等不到就不等了，core 会代为收尾）。
+    /// 退出前：取消登录并吊销没用上的令牌；叫停进行中的一轮，等它释放编辑会话（等不到就不等了，core 会代为收尾）。
     fn wind_down(&mut self, rx: &Receiver<Input>) {
         self.cancel.store(true, Ordering::SeqCst);
+        let revoking = self.revoke_for_shutdown();
         let end = Instant::now() + SHUTDOWN_WAIT;
         while self.syncing {
             let left = end.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
                 Ok(Input::RoundDone(r)) => self.finish_round(*r),
+                Ok(Input::LoginDone(d)) => {
+                    // 取消前已换到的令牌：不会再用，吊销
+                    let tokens: Vec<String> = d.into_token().into_iter().collect();
+                    login::revoke_all_now(&self.cfg.api_base, &tokens);
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }
+        }
+        if let Some(h) = revoking {
+            let _ = h.join();
         }
     }
 
@@ -875,6 +966,10 @@ impl Runner {
                 let (lib, r) = *d;
                 self.usage_busy = false;
                 self.apply_usage(lib, r, now_unix());
+                self.report();
+            }
+            Input::LoginDone(d) => {
+                self.on_login_done(*d);
                 self.report();
             }
             Input::Core(ToSync::Settings(s)) => self.on_settings(s),
@@ -898,9 +993,14 @@ impl Runner {
         {
             log!("{e}");
         }
-        // 存储位置变了，已存的密码不能再发往新地址（防凭据被转发到别处）
+        // 存储位置变了，已存的密码不能再发往新地址（防凭据被转发到别处）；换出官方账号时吊销其令牌
+        let (old_id, old_password) = (
+            self.secrets.backend_id.clone(),
+            self.secrets.password.clone(),
+        );
         if drop_password_if_backend_moved(&mut self.secrets, s.backend.as_ref()) {
             log!("存储后端已变更，已清除保存的存储凭据");
+            login::revoke_if_official(&self.cfg.api_base, old_id.as_deref(), old_password);
             if let Err(e) = self.save_secrets() {
                 log!("{e}");
             }
@@ -909,12 +1009,17 @@ impl Runner {
         let old_library = learn_library(&self.settings, &self.secrets);
         let stats_off = self.settings.content.stats && !s.content.stats;
         self.settings = s;
+        // 切到了刚登录的账号：这时才把令牌写进机密
+        self.commit_pending_login();
         // 清除后还没用过：设备号按新设置（设备名）重新派生
         if self.cleared {
             self.reset_fresh_state();
         }
         if moved {
             self.info_written = None;
+        }
+        if moved || !matches!(self.settings.backend, Some(Target::Official { .. })) {
+            self.official = None;
         }
         if learn_library(&self.settings, &self.secrets) != old_library {
             self.reload_learn_clock();
@@ -1033,6 +1138,7 @@ impl Runner {
             self.cfg.link.clone(),
         );
         let content = self.settings.content;
+        let official = matches!(self.settings.backend, Some(Target::Official { .. }));
         let cancel = self.cancel.clone();
         let tx = self.tx.clone();
         self.report();
@@ -1043,8 +1149,9 @@ impl Runner {
                 let mut learn: Option<Result<(), String>> = None;
                 let mut removed_with_data = None;
                 let mut usage = None;
+                let mut account = None;
                 let device = state.device.clone();
-                let lctx = learn_lib.as_deref().map(|lib| {
+                let mut lctx = learn_lib.as_deref().map(|lib| {
                     learn_round::LearnCtx::new(
                         &userdata, &state_dir, &*link, &device, now, content, lib,
                     )
@@ -1052,6 +1159,17 @@ impl Runner {
                 let result = match factory.build(&settings, &password) {
                     Err(m) => Err(m),
                     Ok(backend) => {
+                        // 账号状态决定本轮只拉取与紧回收；取不到按没有，随后的同步会遇到同样的错误并退避
+                        account = backend.account().unwrap_or_else(|e| {
+                            log!("取账号状态失败: {}", backend_error(&e));
+                            None
+                        });
+                        let mut ctx = ctx;
+                        ctx.pull_only = needs_pull_only(account.as_ref());
+                        ctx.tight_gc = needs_tight_gc(account.as_ref(), state.quota_hit);
+                        if let Some(c) = lctx.as_mut() {
+                            c.pull_only = ctx.pull_only;
+                        }
                         // 第 2 步在文件同步之前；私有状态缺失时先按 §4.7 初始化
                         let mut lstate = None;
                         if let Some(c) = &lctx {
@@ -1101,6 +1219,7 @@ impl Runner {
                         }
                         if let Ok(rep) = &r
                             && !rep.skipped
+                            && !ctx.pull_only
                         {
                             retire_old_ids(&*backend, &dek, &mut state);
                         }
@@ -1114,6 +1233,7 @@ impl Runner {
                         };
                         if let Ok(rep) = &r
                             && !rep.skipped
+                            && !ctx.pull_only
                             && (info_stale_now || missing())
                         {
                             let info = want;
@@ -1132,8 +1252,15 @@ impl Runner {
                             && !rep.skipped
                             && !cancel.load(Ordering::SeqCst)
                         {
-                            let stop = || cancel.load(Ordering::SeqCst);
-                            usage = Some((lib, usage::measure(&*backend, &dek, &stop)));
+                            // 官方同步用服务端口径，不遍历同步根
+                            usage = if official {
+                                account
+                                    .as_ref()
+                                    .map(|a| (lib, Ok(usage::from_account(a, now))))
+                            } else {
+                                let stop = || cancel.load(Ordering::SeqCst);
+                                Some((lib, usage::measure(&*backend, &dek, &stop)))
+                            };
                         }
                         Ok(r)
                     }
@@ -1150,6 +1277,7 @@ impl Runner {
                     learn,
                     removed_with_data,
                     usage,
+                    account,
                 };
                 let _ = tx.send(Input::RoundDone(Box::new(round)));
             });
@@ -1193,6 +1321,9 @@ impl Runner {
             self.apply_usage(lib, u, r.now);
         }
         self.state = r.state;
+        if let Some(a) = r.account {
+            self.record_account(r.library_id.as_deref(), a, r.now);
+        }
         if r.info_written.is_some() {
             self.info_written = r.info_written;
         }
@@ -1278,6 +1409,7 @@ impl Runner {
             || !self.ready()
             || !self.joined()
             || !self.state.identity_confirmed
+            || self.pull_only()
         {
             return;
         }
@@ -1328,9 +1460,13 @@ impl Runner {
             self.state.retry.halted = Some(msg.clone());
         }
         self.state.retry.last_error = Some(msg);
-        // 重试按退避；停止态不排期（runnable 为假）
-        let backoff = Duration::from_secs(backoff_secs(self.state.retry.failures));
-        self.periodic_at = now + backoff.min(interval(&self.settings));
+        // 重试按退避；停止态不排期（runnable 为假）。空间满 / 只读直接按最长间隔，不和同步间隔取小
+        self.periodic_at = if matches!(e, SyncError::Backend(BackendError::Quota(_))) {
+            now + Duration::from_secs(BACKOFF_MAX_SECS)
+        } else {
+            let backoff = Duration::from_secs(backoff_secs(self.state.retry.failures));
+            now + backoff.min(interval(&self.settings))
+        };
         true
     }
 
@@ -1392,6 +1528,9 @@ impl Runner {
             Op::ImportLink => self.cmd_import_link(args),
             Op::InspectLink => self.cmd_inspect_link(args),
             Op::ClearConfig => self.cmd_clear_config(args),
+            Op::LoginStart => self.cmd_login_start(args),
+            Op::LoginCallback => self.cmd_login_callback(args),
+            Op::LoginCancel => self.cmd_login_cancel(),
         }
     }
 }
@@ -1399,3 +1538,11 @@ impl Runner {
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "runner/official_tests.rs"]
+mod official_tests;
+
+#[cfg(test)]
+#[path = "runner/login_tests.rs"]
+mod login_tests;

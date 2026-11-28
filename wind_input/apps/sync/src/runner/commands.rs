@@ -3,6 +3,7 @@
 
 use super::*;
 use learn_round::{Joined, LearnCtx};
+use wind_sync::backend::{AccountState, NOT_ACTIVATED};
 use wind_sync::link::{self, LinkPayload};
 
 impl Runner {
@@ -122,6 +123,18 @@ impl Runner {
     pub(super) fn cmd_test_connection(&mut self, args: &Value) -> Result<Value, String> {
         let b = self.fresh_backend(str_arg(args, "password"))?;
         b.test_connection().map_err(|e| backend_error(&e))?;
+        match b.account() {
+            Ok(Some(a)) => {
+                let not_activated = a.state == AccountState::NotActivated;
+                let lib = library_id(self.settings.backend.as_ref());
+                self.record_account(lib.as_deref(), a, now_unix());
+                if not_activated {
+                    return Err(NOT_ACTIVATED.into());
+                }
+            }
+            Ok(None) => {}
+            Err(e) => log!("取账号状态失败: {}", backend_error(&e)),
+        }
         let meta = Self::read_meta(&*b)?;
         let joined = match (&meta, self.dek()) {
             (Some(m), Ok(d)) => m.verify(&d),
@@ -182,6 +195,12 @@ impl Runner {
     /// 远端还没有同步库：生成同步密钥并建库，本机身份自动确认；远端已有则拒绝。
     pub(super) fn cmd_create_key(&mut self) -> Result<Value, String> {
         let b = self.fresh_backend(None)?;
+        // 未开通的账号写入会被拒成「只读」，先给准确的提示
+        if let Ok(Some(a)) = b.account()
+            && a.state == AccountState::NotActivated
+        {
+            return Err(NOT_ACTIVATED.into());
+        }
         if Self::read_meta(&*b)?.is_some() {
             return Err(sync_error(&SyncError::AlreadyInitialized));
         }
@@ -232,7 +251,9 @@ impl Runner {
             .dek()
             .map_err(|_| "本机尚未加入加密同步，没有可导出的同步密钥".to_string())?;
         // 启动与改设置时已丢掉不属于当前存储的密码
-        let secret = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
+        let password = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
+        // 官方账号的令牌不进配置文本，导入端自己登录
+        let secret = (!matches!(backend, Target::Official { .. })).then_some(password);
         if !self.joined() {
             return Err("同步密钥还没在当前存储上核对通过，请先测试连接或同步一次".into());
         }
@@ -244,7 +265,7 @@ impl Runner {
             v: link::VERSION,
             backend,
             skip_cert_verify: self.settings.skip_cert_verify,
-            secret: Some(secret),
+            secret,
             key: dek.to_key_string(),
         };
         Ok(json!({ "link": link::encode(&p, pass), "encrypted": pass.is_some() }))
@@ -300,9 +321,18 @@ impl Runner {
     pub(super) fn cmd_import_link(&mut self, args: &Value) -> Result<Value, String> {
         let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
         let p = link::decode(raw, passphrase_arg(args)?).map_err(|e| e.to_string())?;
-        let settings = self.import_settings(&p);
+        let mut settings = self.import_settings(&p);
         settings.validate()?;
-        let password = p.secret.clone().unwrap_or_default();
+        let password = match &mut settings.backend {
+            Some(t @ Target::Official { .. }) => {
+                let (token, shown) = self.import_token(t)?;
+                if let (Some(a), Target::Official { account, .. }) = (shown, &mut *t) {
+                    *account = a;
+                }
+                token
+            }
+            _ => p.secret.clone().unwrap_or_default(),
+        };
         let b = self.factory.build(&settings, &password)?;
         b.test_connection().map_err(|e| backend_error(&e))?;
         if Self::read_meta(&*b)?.is_none() {
@@ -332,7 +362,7 @@ impl Runner {
         };
         wind_sync_ipc::save_settings_file(&file, &settings)?;
         let old_secrets = self.secrets.clone();
-        self.secrets.password = Some(password);
+        self.secrets.password = Some(password.clone());
         self.secrets.backend_id = backend_fingerprint(settings.backend.as_ref());
         let prev = self.secrets.dek.replace(dek.to_base64());
         if let Err(e) = self.save_secrets() {
@@ -350,6 +380,22 @@ impl Runner {
             self.info_written = None;
         }
         self.settings = settings;
+        // 令牌已落进机密：换下的旧令牌后台吊销，用掉的登录结果清空（别的账号的留着）
+        if old_secrets.password.as_deref() != Some(password.as_str()) {
+            login::revoke_if_official(
+                &self.cfg.api_base,
+                old_secrets.backend_id.as_deref(),
+                old_secrets.password,
+            );
+        }
+        if let Some(Target::Official { account_id, .. }) = &self.settings.backend
+            && self
+                .pending_login
+                .as_ref()
+                .is_some_and(|p| p.account_id == *account_id)
+        {
+            self.pending_login = None;
+        }
         let changed = prev.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, false);
         Ok(())
@@ -566,15 +612,27 @@ impl Runner {
         let dek = self.dek()?;
         let password = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
         let (factory, settings) = (self.factory.clone(), self.settings.clone());
+        let official = matches!(
+            settings.backend,
+            Some(wind_sync_ipc::Backend::Official { .. })
+        );
         let cancel = self.cancel.clone();
         let reply = UsageReply(Some((self.tx.clone(), lib)));
         std::thread::Builder::new()
             .name("sync-usage".into())
             .spawn(move || {
                 let stop = || cancel.load(Ordering::SeqCst);
-                let r = factory
-                    .build(&settings, &password)
-                    .and_then(|b| crate::usage::measure(&*b, &dek, &stop));
+                let r = factory.build(&settings, &password).and_then(|b| {
+                    // 官方同步用服务端口径，不遍历同步根
+                    if official {
+                        match b.account().map_err(|e| backend_error(&e))? {
+                            Some(a) => Ok(crate::usage::from_account(&a, now_unix())),
+                            None => Err("服务端没有返回用量".into()),
+                        }
+                    } else {
+                        crate::usage::measure(&*b, &dek, &stop)
+                    }
+                });
                 reply.send(r);
             })
             .map_err(|e| format!("无法启动统计线程: {e}"))?;
@@ -599,7 +657,7 @@ fn masked(b: &wind_sync_ipc::Backend) -> wind_sync_ipc::Backend {
     match &mut b {
         wind_sync_ipc::Backend::Webdav { url, .. } => *url = mask(url),
         wind_sync_ipc::Backend::S3 { endpoint, .. } => *endpoint = mask(endpoint),
-        wind_sync_ipc::Backend::Unknown => {}
+        wind_sync_ipc::Backend::Official { .. } | wind_sync_ipc::Backend::Unknown => {}
     }
     b
 }

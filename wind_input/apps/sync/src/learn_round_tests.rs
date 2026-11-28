@@ -24,6 +24,7 @@ struct Dev {
     content: SyncContent,
     now: u64,
     lib: String,
+    pull_only: bool,
 }
 
 impl Dev {
@@ -40,6 +41,7 @@ impl Dev {
             content: SyncContent::default(),
             now: 1_000_000,
             lib: LIB.into(),
+            pull_only: false,
         }
     }
 
@@ -64,6 +66,7 @@ impl Dev {
             &self.lib,
         );
         c.fail_at = fail_at;
+        c.pull_only = self.pull_only;
         c
     }
 
@@ -147,6 +150,33 @@ fn two_devices_counts_add_up() {
     }
     assert_eq!(freq(&a), Some(7));
     assert_eq!(freq(&bb), Some(7));
+}
+
+/// 只拉取：他机的贡献照样拉到并物化，本机的不发布、远端一个不写；恢复后照常发布。
+#[test]
+fn pull_only_fetches_without_publishing() {
+    let b = MemBackend::new();
+    let (mut a, mut bb) = (Dev::new("pc-a"), Dev::new("pc-b"));
+    set_freq(&a, 3);
+    a.round(&b);
+    set_freq(&bb, 4);
+    bb.pull_only = true;
+    let (puts, ops) = (b.put_count(), b.calls().ops.len());
+    bb.round(&b);
+    assert_eq!(freq(&bb), Some(7));
+    assert_eq!(b.put_count(), puts);
+    let written: Vec<String> = b.calls().ops[ops..]
+        .iter()
+        .filter(|o| !o.starts_with("get "))
+        .cloned()
+        .collect();
+    assert!(written.is_empty(), "{written:?}");
+    a.round(&b);
+    assert_eq!(freq(&a), Some(3));
+    bb.pull_only = false;
+    bb.round(&b);
+    a.round(&b);
+    assert_eq!(freq(&a), Some(7));
 }
 
 #[test]

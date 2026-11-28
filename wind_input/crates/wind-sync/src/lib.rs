@@ -31,7 +31,10 @@ pub mod scope;
 pub mod state;
 pub mod usage;
 
-pub use backend::{Backend, BackendError, MemBackend, ObjMeta, ProviderUsage};
+pub use backend::{
+    AccountState, AccountStatus, Backend, BackendError, MemBackend, ObjMeta, PlannedOp,
+    ProviderUsage, QuotaReason, RELOGIN,
+};
 pub use crypto::Dek;
 pub use engine::{SyncCtx, SyncReport, sync_once};
 pub use error::SyncError;

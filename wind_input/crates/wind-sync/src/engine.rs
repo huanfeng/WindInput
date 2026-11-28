@@ -4,7 +4,9 @@
 //! 「两边结果相同」（领养）或再次得到同样的合并结果，blob 内容寻址、重复上传被跳过，
 //! 清单只在全部 blob 就位后才写。
 
-use crate::backend::{Backend, ObjMeta};
+use crate::backend::{
+    AccountState, AccountStatus, Backend, BackendError, ObjMeta, PlannedOp, QuotaReason,
+};
 use crate::crypto::{self, Dek, FilesKey, ObjKind, content_hash};
 use crate::error::SyncError;
 use crate::local::{LocalError, LocalStore, NsLocal, under_skip};
@@ -18,6 +20,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// blob 回收的最小年龄（设计 §4）。
 pub const GC_MIN_AGE_SECS: u64 = 7 * 86400;
+/// 紧回收的最小年龄：空间将满时下一轮开始先回收的 blob 年龄下限。
+pub const TIGHT_GC_MIN_AGE_SECS: u64 = 3600;
+
+/// 下一轮是否先做紧回收：上一轮因空间已满失败，或用量达到配额的九成。
+pub fn needs_tight_gc(acct: Option<&AccountStatus>, quota_hit: bool) -> bool {
+    quota_hit
+        || acct.is_some_and(|a| a.quota > 0 && u128::from(a.used) * 10 >= u128::from(a.quota) * 9)
+}
+
+/// 是否只拉取：账号状态已知且不是 `active`（只读、已清除、未开通）。
+pub fn needs_pull_only(acct: Option<&AccountStatus>) -> bool {
+    acct.is_some_and(|a| a.state != AccountState::Active)
+}
 
 /// 大批量删除护栏：本轮删除数超过此值且过已同步文件数的一半时中止。
 pub const MASS_DELETE_MIN: usize = 20;
@@ -27,6 +42,8 @@ pub const MAX_FILE_BYTES: u64 = 64 << 20;
 const BLOB_REFRESH_SECS: u64 = 86400;
 /// 待传 blob 数不超过它时逐个 stat 判存在，超过则一次 list。
 const STAT_THRESHOLD: usize = 32;
+/// 每批预先签名（`Backend::prepare`）的上限，也是内存里同时持有的密文份数上限。
+pub const SIGN_BATCH: usize = 100;
 /// 条目继承的 `absorbed` 上限（超出丢最旧）。
 const ABSORBED_CAP: usize = 64;
 
@@ -74,6 +91,10 @@ pub struct SyncCtx {
     pub gc: bool,
     /// 用户已确认放行大批量删除（见 `SyncError::mass_deletion`）。
     pub allow_mass_delete: bool,
+    /// 只拉取：只应用远端变化，不传 blob、不写清单、不回收；本机改动留待下一轮。
+    pub pull_only: bool,
+    /// 开头先回收超过 `TIGHT_GC_MIN_AGE_SECS` 的无引用 blob（失败只记警告）。
+    pub tight_gc: bool,
 }
 
 impl SyncCtx {
@@ -84,6 +105,8 @@ impl SyncCtx {
             force: false,
             gc: false,
             allow_mass_delete: false,
+            pull_only: false,
+            tight_gc: false,
         }
     }
 }
@@ -162,9 +185,19 @@ pub fn sync_once(
     match run(backend, &mut mapped, state, dek, ctx) {
         Ok(r) => {
             state.retry.record_success();
+            // 只拉取轮没写过，不能说明空间已腾出
+            if !ctx.pull_only {
+                state.quota_hit = false;
+            }
             Ok(localize_report(r, &ctx.ns))
         }
         Err(e) => {
+            if matches!(
+                e,
+                SyncError::Backend(BackendError::Quota(QuotaReason::Full))
+            ) {
+                state.quota_hit = true;
+            }
             state.retry.record_failure(&e, ctx.now);
             Err(e)
         }
@@ -244,6 +277,68 @@ fn check_own_chain(me: &str, state: &SyncState, top: &Manifest) -> Result<(), Sy
     }
 }
 
+/// 一项动作要取的 blob 哈希（远端版本，以及合并要用的基准版本）。
+fn blob_reads(action: &Action, base: Option<&str>) -> Vec<String> {
+    let mut hs: Vec<String> = match action {
+        Action::Download(r) | Action::ConflictCopy(r) => vec![r.hash.clone()],
+        Action::Merge(r) => vec![r.hash.clone()],
+        Action::Multi(cands) => cands
+            .iter()
+            .filter(|c| !c.deleted)
+            .map(|c| c.hash.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let needs_base = matches!(action, Action::Merge(_) | Action::Multi(_)) && !hs.is_empty();
+    if needs_base && let Some(b) = base {
+        hs.push(b.to_string());
+    }
+    hs
+}
+
+/// 下载签名分窗：签名有有效期，轮初一次签完大批下载会在中途过期、退化成逐个单签；
+/// 动作循环每推进到尚未预签的键，才为接下来至多 [`SIGN_BATCH`] 个键预签。
+struct ReadWindow {
+    /// 去重后按计划顺序排列的键。
+    keys: Vec<String>,
+    /// 第 i 项动作需要 `keys[..need[i]]` 已预签。
+    need: Vec<usize>,
+    signed: usize,
+}
+
+impl ReadWindow {
+    fn new(per_action: impl Iterator<Item = Vec<String>>) -> Self {
+        let mut seen = BTreeSet::new();
+        let (mut keys, mut need) = (Vec::new(), Vec::new());
+        for ks in per_action {
+            for k in ks {
+                if seen.insert(k.clone()) {
+                    keys.push(k);
+                }
+            }
+            need.push(keys.len());
+        }
+        ReadWindow {
+            keys,
+            need,
+            signed: 0,
+        }
+    }
+
+    fn before(&mut self, i: usize, backend: &dyn Backend) -> Result<(), BackendError> {
+        while self.signed < self.need[i] {
+            let end = (self.signed + SIGN_BATCH).min(self.keys.len());
+            let ops: Vec<PlannedOp> = self.keys[self.signed..end]
+                .iter()
+                .map(|k| PlannedOp::Get(k))
+                .collect();
+            backend.prepare(&ops)?;
+            self.signed = end;
+        }
+        Ok(())
+    }
+}
+
 fn run(
     backend: &dyn Backend,
     local: &mut dyn LocalStore,
@@ -261,6 +356,12 @@ fn run(
         .ok_or(SyncError::NotInitialized)?;
     if !crypto::Meta::from_json(&raw)?.verify(root) {
         return Err(crypto::CryptoError::BadKey.into());
+    }
+    if ctx.tight_gc && !ctx.pull_only {
+        match remote::gc_blobs(backend, root, ctx.now, TIGHT_GC_MIN_AGE_SECS) {
+            Ok(v) => rep.gc_removed += v.len(),
+            Err(e) => rep.warnings.push(format!("紧回收 blob 失败: {e}")),
+        }
     }
 
     // 1. 扫描本地
@@ -303,6 +404,28 @@ fn run(
         }
     }
     let own_gens = by_dev.remove(&me).unwrap_or_default();
+    // 缓存未命中、要拉取的各设备最新清单（含本设备的）一次预签
+    {
+        let mut keys: Vec<String> = by_dev
+            .iter()
+            .filter_map(|(dev, gens)| {
+                let top = gens.iter().copied().max()?;
+                let cached = state.remote_cache.get(dev).is_some_and(|c| c.gen_ == top);
+                (!cached).then(|| manifest::manifest_key(dev, top))
+            })
+            .collect();
+        keys.extend(
+            own_gens
+                .iter()
+                .copied()
+                .max()
+                .map(|g| manifest::manifest_key(&me, g)),
+        );
+        for chunk in keys.chunks(SIGN_BATCH) {
+            let ops: Vec<PlannedOp> = chunk.iter().map(|k| PlannedOp::Get(k)).collect();
+            backend.prepare(&ops)?;
+        }
+    }
     let mut remotes: Vec<Manifest> = Vec::new();
     let mut new_cache = BTreeMap::new();
     for (dev, mut gens) in by_dev {
@@ -361,12 +484,27 @@ fn run(
 
     // 3. 裁决
     let refs: Vec<&Manifest> = remotes.iter().collect();
-    let plan = decide(&PlanInput {
+    let mut plan = decide(&PlanInput {
         local: &hashes,
         state: &state.files,
         remotes: &refs,
         in_scope: &plan_scope,
     });
+    // 只拉取：只留纯远端变化，要发布本机内容的路径（含两边都改）原样留在本地，记为待传。
+    // Multi 也压下：只读期发布不了合并结果，恢复写入后再合并各并发版本。
+    let mut held: Vec<String> = Vec::new();
+    if ctx.pull_only {
+        plan.retain(|(path, action)| {
+            let keep = matches!(
+                action,
+                Action::Download(_) | Action::DeleteLocal(_) | Action::Adopt(_)
+            );
+            if !keep {
+                held.push(path.clone());
+            }
+            keep
+        });
+    }
 
     if !ctx.allow_mass_delete {
         let deletes = plan
@@ -395,12 +533,20 @@ fn run(
         absorbed: Vec::new(),
         exec: false,
     };
+    // 下载签名分窗：按计划顺序，动作推进到哪里才为接下来一批预签（需要签名的后端借此批量准备）
+    let mut reads = ReadWindow::new(plan.iter().map(|(path, action)| {
+        blob_reads(action, base_of(path).as_deref())
+            .into_iter()
+            .map(|h| manifest::blob_key(&crypto::blob_id(dek, &h)))
+            .collect()
+    }));
     let mut outs: Vec<Out> = Vec::new();
     // 范围外的冲突副本：只写本地，不进状态与清单
     let mut untracked: Vec<(String, Vec<u8>)> = Vec::new();
     let mut used_copies: BTreeSet<String> = BTreeSet::new();
 
-    for (path, action) in plan {
+    for (i, (path, action)) in plan.into_iter().enumerate() {
+        reads.before(i, backend)?;
         let base = base_of(&path);
         // 合并失败 / 不可合并 都落到冲突副本
         let conflict_with: Entry;
@@ -731,6 +877,17 @@ fn run(
         local.set_exec(&execs).map_err(le)?;
     }
 
+    if ctx.pull_only {
+        // 只把应用了的远端条目并进状态；代数、nonce、已发布摘要不动，下一轮照常发布本机改动
+        for o in outs {
+            state.files.insert(o.path, o.entry);
+        }
+        state.lamport = lamport;
+        state.remote_cache = new_cache;
+        state.pending = held;
+        return Ok(rep);
+    }
+
     // 5. 传 blob（先于清单）
     state.pending = outs
         .iter()
@@ -766,13 +923,38 @@ fn run(
         } else {
             None
         };
+        let mut todo: Vec<(String, String, &[u8])> = Vec::new();
         for (key, id, bytes) in items {
             let skip = match &fresh {
                 Some(set) => set.contains(&key),
                 None => backend.stat(&key)?.is_some_and(|m| is_fresh(&m)),
             };
             if !skip {
-                backend.put(&key, &crypto::seal(dek, ObjKind::Blob, &id, bytes))?;
+                todo.push((key, id, bytes));
+            }
+        }
+        if backend.wants_prepare() {
+            // 分块密封：内存里同时最多 SIGN_BATCH 份密文，每块先预签名再逐个上传。
+            for chunk in todo.chunks(SIGN_BATCH) {
+                let sealed: Vec<(&str, Vec<u8>)> = chunk
+                    .iter()
+                    .map(|(key, id, bytes)| {
+                        (key.as_str(), crypto::seal(dek, ObjKind::Blob, id, bytes))
+                    })
+                    .collect();
+                let ops: Vec<PlannedOp> = sealed
+                    .iter()
+                    .map(|(key, bytes)| PlannedOp::Put { key, bytes })
+                    .collect();
+                backend.prepare(&ops)?;
+                for (key, bytes) in &sealed {
+                    backend.put(key, bytes)?;
+                }
+            }
+        } else {
+            // 无需预签：逐份密封上传，内存里只有一份密文
+            for (key, id, bytes) in &todo {
+                backend.put(key, &crypto::seal(dek, ObjKind::Blob, id, bytes))?;
             }
         }
     }
@@ -824,7 +1006,7 @@ fn run(
 
     if ctx.gc {
         match remote::gc_blobs(backend, root, ctx.now, GC_MIN_AGE_SECS) {
-            Ok(v) => rep.gc_removed = v.len(),
+            Ok(v) => rep.gc_removed += v.len(),
             Err(e) => rep.warnings.push(format!("回收 blob 失败: {e}")),
         }
     }

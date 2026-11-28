@@ -50,6 +50,8 @@ const RECONCILE_EVERY: Duration = Duration::from_secs(5);
 const LOG_MAX: u64 = 1024 * 1024;
 /// 主动同步的票等这么久还没结果就放弃。
 const TICKET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// 登录期间保活同步进程的上限。
+const LOGIN_HOLD_MAX: Duration = Duration::from_secs(10 * 60);
 
 /// 一次主动同步在等什么。
 enum Active {
@@ -236,6 +238,8 @@ struct Inner {
     track: Track,
     /// 进行中的配置文本命令数：未启用时也要临时拉起同步进程（配置文本只在那里编解码）。
     holds: u32,
+    /// 登录期间的保活（占 `holds` 里的一份）及其开始时间：登录结果在同步进程内存里，设置切过去之前不能退出。
+    login_hold: Option<Instant>,
 }
 
 pub struct SyncHost {
@@ -336,6 +340,7 @@ impl SyncHost {
                 last_reconcile: None,
                 track: Track::default(),
                 holds: 0,
+                login_hold: None,
             }),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -516,6 +521,7 @@ impl SyncHost {
     // ── 监护节拍 ───────────────────────────────────────────
 
     fn tick(self: &Arc<Self>, now: Instant) {
+        self.expire_login_hold(now);
         let changed = {
             let mut inner = lock(&self.inner);
             if inner
@@ -571,7 +577,9 @@ impl SyncHost {
     }
 
     fn on_exit(&self, inner: &mut Inner, next: Decision) -> bool {
-        inner.link = None;
+        if inner.link.take().is_some() {
+            self.release_login_hold_locked(inner);
+        }
         inner.status.phase.clear();
         self.fail_pending("同步进程已退出");
         if matches!(next, Decision::Tripped) {
@@ -641,6 +649,17 @@ impl SyncHost {
                     if inner.link.as_ref().map(|l| l.epoch) != Some(epoch) || inner.status == s {
                         false
                     } else {
+                        // 登录刚出错：同步进程里没有要留的登录结果了
+                        let error =
+                            |st: &Status| st.login.as_ref().is_some_and(|l| l.state == "error");
+                        if error(&s) && !error(&inner.status) {
+                            self.release_login_hold_locked(&mut inner);
+                        }
+                        // 登录刚成功：令牌留在同步进程里等设置切过去，保活从此刻重新计时
+                        let ok = |st: &Status| st.login.as_ref().is_some_and(|l| l.state == "ok");
+                        if ok(&s) && !ok(&inner.status) && inner.login_hold.is_some() {
+                            inner.login_hold = Some(self.now());
+                        }
                         inner.status = s;
                         to_save = self.identity_changed(&mut inner);
                         true
@@ -692,6 +711,7 @@ impl SyncHost {
             if inner.link.as_ref().map(|l| l.epoch) == Some(epoch) {
                 inner.link = None;
                 inner.status.phase.clear();
+                self.release_login_hold_locked(&mut inner);
                 true
             } else {
                 false
@@ -836,6 +856,16 @@ impl SyncHost {
             if let Some(l) = &inner.link {
                 let _ = l.tx.send(ToSync::Settings(s));
             }
+            // 设置已下发（登录结果在同步进程里随之写进机密或留待下次）：登录保活到此为止；
+            // 还在等授权时不放，否则同步进程被收回、登录随之中断
+            let waiting = inner
+                .status
+                .login
+                .as_ref()
+                .is_some_and(|l| l.state == "waiting");
+            if !waiting && inner.login_hold.take().is_some() {
+                inner.holds = inner.holds.saturating_sub(1);
+            }
             self.reconcile(&mut inner, Instant::now(), true);
             was
         };
@@ -888,6 +918,19 @@ impl SyncHost {
                 self.set_hold(false);
                 r
             }
+            Op::LoginStart => {
+                self.hold_for_login();
+                let r = self.forward(op, args, Some(self.command_timeout));
+                if r.is_err() {
+                    self.release_login_hold();
+                }
+                r
+            }
+            Op::LoginCancel => {
+                let r = self.forward(op, args, Some(self.command_timeout));
+                self.release_login_hold();
+                r
+            }
             _ => self.forward(op, args, Some(self.command_timeout)),
         }
     }
@@ -935,6 +978,7 @@ impl SyncHost {
                         Err(e)
                     }
                 };
+                me.release_login_hold();
                 me.set_hold(false);
                 me.importing.fetch_sub(1, Ordering::SeqCst);
                 let _ = tx.send(r);
@@ -1059,6 +1103,40 @@ impl SyncHost {
             inner.holds = inner.holds.saturating_sub(1);
         }
         self.reconcile(&mut inner, Instant::now(), on);
+    }
+
+    /// 登录开始：占一份保活（再次登录沿用同一份），记下开始时间。
+    fn hold_for_login(&self) {
+        let now = self.now();
+        let mut inner = lock(&self.inner);
+        if inner.login_hold.is_none() {
+            inner.holds += 1;
+        }
+        inner.login_hold = Some(now);
+        self.reconcile(&mut inner, Instant::now(), true);
+    }
+
+    /// 放掉登录保活（没有则不动），并按设置收回。
+    fn release_login_hold_locked(&self, inner: &mut Inner) {
+        if inner.login_hold.take().is_some() {
+            inner.holds = inner.holds.saturating_sub(1);
+            self.reconcile(inner, Instant::now(), false);
+        }
+    }
+
+    fn release_login_hold(&self) {
+        self.release_login_hold_locked(&mut lock(&self.inner));
+    }
+
+    /// 登录保活超过 [`LOGIN_HOLD_MAX`] 就放掉（监护节拍里查）。
+    fn expire_login_hold(&self, now: Instant) {
+        let mut inner = lock(&self.inner);
+        if inner
+            .login_hold
+            .is_some_and(|t| now.saturating_duration_since(t) >= LOGIN_HOLD_MAX)
+        {
+            self.release_login_hold_locked(&mut inner);
+        }
     }
 
     /// 转发命令并同步等回执；`timeout` 为 None 时等到回执或链路断开。不记 `args`（可能含同步密钥）。

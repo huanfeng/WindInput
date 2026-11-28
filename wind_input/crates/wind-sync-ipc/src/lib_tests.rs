@@ -471,14 +471,14 @@ fn normalize_strips_trailing_slashes_from_storage_urls() {
 
 #[test]
 fn unknown_backend_type_loads_as_unknown() {
-    let text = "enabled = true\ndevice_name = \"书房\"\n[backend]\ntype = \"official\"\naccount = \"a@b\"\n";
+    let text = "enabled = true\ndevice_name = \"书房\"\n[backend]\ntype = \"future_cloud\"\naccount = \"a@b\"\n";
     let s: SyncSettings = toml::from_str(text).unwrap();
     assert_eq!(s.backend, Some(Backend::Unknown));
     assert!(s.enabled);
     assert_eq!(s.device_name, "书房");
     assert!(s.backend_unknown());
     let j: SyncSettings =
-        serde_json::from_value(json!({"backend": {"type": "official", "x": 1}})).unwrap();
+        serde_json::from_value(json!({"backend": {"type": "future_cloud", "x": 1}})).unwrap();
     assert_eq!(j.backend, Some(Backend::Unknown));
 }
 
@@ -493,14 +493,14 @@ fn unknown_backend_fails_validate_and_is_not_written() {
     let dir = std::env::temp_dir().join(format!("wind-sync-ipc-unknown-{}", std::process::id()));
     let path = dir.join(SETTINGS_FILE);
     let _ = std::fs::create_dir_all(&dir);
-    std::fs::write(&path, "[backend]\ntype = \"official\"\n").unwrap();
+    std::fs::write(&path, "[backend]\ntype = \"future_cloud\"\n").unwrap();
     assert_eq!(
         save_settings_file(&path, &s),
         Err(BACKEND_UNKNOWN.to_string())
     );
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        "[backend]\ntype = \"official\"\n"
+        "[backend]\ntype = \"future_cloud\"\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -537,4 +537,97 @@ fn unknown_backend_can_only_be_replaced_by_a_known_one() {
         only_interval.check_replaces(&SyncSettings::default()),
         Ok(())
     );
+}
+
+fn official(account_id: &str) -> SyncSettings {
+    SyncSettings {
+        enabled: true,
+        backend: Some(Backend::Official {
+            account_id: account_id.into(),
+            account: "a***@x.com".into(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// 官方同步存储：线上形态与往返；没登录（账号号为空）过不了校验；其余未知类型仍认作未知。
+#[test]
+fn official_backend_serde_and_validate() {
+    let v = json!({"type": "official", "account_id": "u1", "account": "a***@x.com"});
+    let b: Backend = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(b, official("u1").backend.unwrap());
+    assert_eq!(serde_json::to_value(&b).unwrap(), v);
+    roundtrip(ToSync::Settings(official("u1")));
+    let text = toml::to_string_pretty(&official("u1")).unwrap();
+    assert_eq!(
+        toml::from_str::<SyncSettings>(&text).unwrap(),
+        official("u1")
+    );
+    assert_eq!(official("u1").validate(), Ok(()));
+    assert_eq!(official(" ").validate(), Err(NEED_LOGIN.to_string()));
+    assert_eq!(NEED_LOGIN, "请先登录清风账号");
+    // 缺账号号不让整份设置解析失败
+    let s: SyncSettings = serde_json::from_value(json!({"backend": {"type": "official"}})).unwrap();
+    assert_eq!(s.validate(), Err(NEED_LOGIN.to_string()));
+    let s: SyncSettings =
+        serde_json::from_value(json!({"backend": {"type": "future_cloud"}})).unwrap();
+    assert_eq!(s.backend, Some(Backend::Unknown));
+}
+
+/// 状态视图原样带出官方同步状态与登录进度，空时省略。
+#[test]
+fn status_view_carries_official_and_login() {
+    let host = StatusHost {
+        installed: true,
+        enabled: true,
+        running: true,
+        phase: "idle",
+        last_error: None,
+    };
+    let v = status_view(&Status::default(), &host);
+    assert!(
+        v.get("official").is_none() && v.get("login").is_none(),
+        "{v}"
+    );
+    let official = OfficialStatus {
+        account: "a***@x.com".into(),
+        used: 5,
+        quota: 10,
+        state: "read_only".into(),
+        expires_at: Some(100),
+        purge_at: None,
+        manage_url: "https://example.com/account".into(),
+        checked_at: 42,
+    };
+    let login = LoginStatus {
+        id: 3,
+        state: "waiting".into(),
+        method: "device".into(),
+        user_code: "ABCD-EFGH".into(),
+        verification_uri: "https://example.com/device".into(),
+        expires_at: 300,
+        ..Default::default()
+    };
+    let st = Status {
+        official: Some(official.clone()),
+        login: Some(login.clone()),
+        ..Default::default()
+    };
+    let v = status_view(&st, &host);
+    assert_eq!(v["official"], serde_json::to_value(&official).unwrap());
+    assert_eq!(v["login"], serde_json::to_value(&login).unwrap());
+    assert_eq!(v["official"]["state"], "read_only");
+    assert_eq!(v["login"]["user_code"], "ABCD-EFGH");
+    assert_eq!(v["login"]["id"], 3);
+    roundtrip(FromSync::Status(st));
+}
+
+#[test]
+fn op_parse_login() {
+    assert_eq!(Op::parse("login_start"), Some(Op::LoginStart));
+    assert_eq!(Op::parse("login_callback"), Some(Op::LoginCallback));
+    assert_eq!(Op::parse("login_cancel"), Some(Op::LoginCancel));
+    for op in [Op::LoginStart, Op::LoginCallback, Op::LoginCancel] {
+        assert!(!allowed_while_importing(op));
+    }
 }

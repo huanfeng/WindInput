@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use wind_sync::{Backend, Dek};
+use wind_sync::{AccountStatus, Backend, Dek};
 use wind_sync_ipc::{DeviceUsage, ProviderUsage, Usage};
 
 use crate::errors::{backend_error, sync_error};
@@ -83,6 +83,20 @@ pub fn measure(b: &dyn Backend, dek: &Dek, cancelled: &dyn Fn() -> bool) -> Resu
         other: r.other,
         provider,
     })
+}
+
+/// 官方同步的用量：直接用服务端口径，不遍历同步根（分项给不出，只填合计与配额）。
+pub fn from_account(a: &AccountStatus, now: u64) -> Usage {
+    Usage {
+        computed_at: now as i64,
+        total: a.used,
+        provider: Some(ProviderUsage {
+            used: a.used,
+            available: Some(a.quota.saturating_sub(a.used)),
+            quota: Some(a.quota),
+        }),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
