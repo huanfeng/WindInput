@@ -60,6 +60,41 @@ pub fn normalize_u_umlaut(input: &str) -> Cow<'_, str> {
 /// [`normalize_u_umlaut`]，但 n/l 后的 `ue` 里 `keep` 位为 1 的几处不改写（按出现顺序编号，
 /// 第 0 处是 bit 0），让那处读作 `nu|e`。`keep == 0` 即 [`normalize_u_umlaut`]；jqxy 的 `v` → `u` 不受影响。
 pub fn normalize_u_umlaut_keeping(input: &str, keep: u32) -> Cow<'_, str> {
+    normalize_with(input, |_, idx| idx < 32 && keep & (1 << idx) != 0)
+}
+
+/// [`normalize_u_umlaut`]，但按已知音节边界（`boundary` 的位 i = 字节 i 起一个音节）判：`u` 与 `e`
+/// 之间有边界（`lu|e`）的不改写。加词时码里自带切分用它。
+pub fn normalize_u_umlaut_bounded(input: &str, boundary: u64) -> Cow<'_, str> {
+    normalize_with(input, |pos, _| {
+        pos + 1 < 64 && boundary & (1 << (pos + 1)) != 0
+    })
+}
+
+/// 一串击键 / 编码的全部 ü 读法：每处 n/l 后 `ue` 取 `ve` 或保留 `ue` 的组合，jqxy 的 `v` 恒归一。
+/// 第 0 个是全部改写（üe 读法），第 1 个是全部保留；超过 3 处歧义时只给这两个。
+/// 供加词按词的读音挑编码形态、删除规则按各种形态比对，不在按键热路径上。
+pub fn ue_forms(input: &str) -> Vec<String> {
+    let n = ue_alias_count(input);
+    let masks: Vec<u32> = if n == 0 {
+        vec![0]
+    } else if n <= 3 {
+        let all = (1u32 << n) - 1;
+        std::iter::once(0)
+            .chain(std::iter::once(all))
+            .chain(1..all)
+            .collect()
+    } else {
+        vec![0, u32::MAX]
+    };
+    masks
+        .into_iter()
+        .map(|m| normalize_u_umlaut_keeping(input, m).into_owned())
+        .collect()
+}
+
+/// `keep(u 的字节位置, 该处在 n/l 后 ue 里的序号)` 为真的不改写。
+fn normalize_with(input: &str, keep: impl Fn(usize, u32) -> bool) -> Cow<'_, str> {
     let bytes = input.as_bytes();
     // 快速否定：两条规则分别以 `v`、`u` 为目标，一个都没有就直接借用。
     if !bytes.iter().any(|&b| b == b'v' || b == b'u') {
@@ -73,7 +108,7 @@ pub fn normalize_u_umlaut_keeping(input: &str, keep: u32) -> Cow<'_, str> {
         let replacement = match bytes[i] {
             b'v' if i > 0 && is_jqxy(bytes[i - 1]) => b'u',
             b'u' if i > 0 && is_nl(bytes[i - 1]) && bytes.get(i + 1) == Some(&b'e') => {
-                let kept = ue_index < 32 && keep & (1 << ue_index) != 0;
+                let kept = keep(i, ue_index);
                 ue_index += 1;
                 if kept {
                     continue;

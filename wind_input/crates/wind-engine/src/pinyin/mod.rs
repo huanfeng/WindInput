@@ -4852,6 +4852,49 @@ impl PinyinEngine {
         })
     }
 
+    /// 一个确定编码形态的边界求解（[`Engine::resolve_code_form`] 对每个形态各调一次）。
+    ///
+    /// 层序是层 2 → 层 4 → 层 3，与设计文档 §3.1 的可信度排序有意不同：层 3
+    /// （`generate_word_pinyin`）枚举读音笛卡尔积，最贵；层 4 便宜且唯一解时同样确定，故只在
+    /// 它给出多解时才请层 3 消歧。
+    ///
+    /// 层 4 无解即判非法、不再试层 3：若推导码 flat 后等于 `code`，其音节序列本身就是一条
+    /// 「音节数 == 字数」的合法路径，与层 4 无解矛盾。
+    fn resolve_form_boundary(&self, code: &str, text: &str) -> (BoundaryResolution, bool) {
+        // 层 2：词典真值点查——最便宜也最权威。
+        let exact = self.syllable_boundary_of(code, text);
+        if exact != 0 {
+            return (BoundaryResolution::Exact(exact), true);
+        }
+        // bitmask 装不下 ⇒ 合法但无边界（既定降级语义），既不求解也不拒收。
+        if code.len() > 64 {
+            return (BoundaryResolution::NoInfo, false);
+        }
+        let idx = self
+            .char_pinyin_idx
+            .get_or_init(|| CharPinyinIndex::build(&self.dict));
+        // 层 4：字数约束求解。
+        let Some(sol) = generate::boundary_by_char_count(idx, &self.trie, code, text) else {
+            return (BoundaryResolution::Unresolvable, false);
+        };
+        // 读音表整体缺席（text 含无读音字符）⇒ 切分已定但验证不了。必须先于 `ambiguous` 判：
+        // 那一档的语义是「已按读音权重择一」，这里没有权重可择（层 3 也必返回 None）。
+        if sol.no_reading {
+            return (BoundaryResolution::NoReading(sol.mask), false);
+        }
+        if !sol.ambiguous {
+            return (BoundaryResolution::Derived(sol.mask), sol.verified);
+        }
+        // 层 3：仅在多解时出场——推导码与目标码逐字相同，则其切分是确定的。
+        if let Some(spaced) = generate::generate_word_pinyin(&self.dict, idx, text) {
+            let (flat, derived) = wind_store::wdict::split_spaced_code(&spaced);
+            if flat == code && derived != 0 {
+                return (BoundaryResolution::Derived(derived), sol.verified);
+            }
+        }
+        (BoundaryResolution::Ambiguous(sol.mask), sol.verified)
+    }
+
     /// n/l 后的 `ue` 既是 üe（`nve`）又是 `nu|e`：主路径按 üe 转换，再对每个「部分处保留 `ue`」的
     /// 击键串补跑一遍，把只有另一种读法才有的候选并进来（`lue` 的路额、`luer` 的鲁尔、`luen` 的卢恩）。
     ///
@@ -5049,53 +5092,32 @@ impl Engine for PinyinEngine {
             .unwrap_or(0)
     }
 
-    /// 求解 `(code, text)` 的音节边界，兼作拼音词条合法性判据。
-    ///
-    /// 层序是层 2 → 层 4 → 层 3，与设计文档 §3.1 的可信度排序有意不同：层 3
-    /// （`generate_word_pinyin`）枚举读音笛卡尔积，最贵；层 4 便宜且唯一解时同样确定，故只在
-    /// 它给出多解时才请层 3 消歧。
-    ///
-    /// 层 4 无解即判非法、不再试层 3：若推导码 flat 后等于 `code`，其音节序列本身就是一条
-    /// 「音节数 == 字数」的合法路径，与层 4 无解矛盾。
+    /// 求解 `(code, text)` 的音节边界，兼作拼音词条合法性判据；求解链见 [`Self::resolve_form_boundary`]。
     fn resolve_boundary(&self, code: &str, text: &str) -> BoundaryResolution {
-        // ü 拼写归一：用户手打 `xv` 当编码时应等价于 `xu`（规则见 [`spelling`]），否则层 2 与
-        // 层 4 都会落空、判 Unresolvable。这只保证求解正确；落库的 key 由调用侧决定，码归一须由
-        // 调用侧另做一次（wind-coordinator 的 `user_words_api::normalize_add_code`），否则加得进、
-        // 打不出。有意不按 `shuangpin` 短路：入参是词典码域（恒为全拼），不是击键域。
-        let code = spelling::normalize_u_umlaut(code);
-        let code = code.as_ref();
-        // 层 2：词典真值点查——最便宜也最权威。
-        let exact = self.syllable_boundary_of(code, text);
-        if exact != 0 {
-            return BoundaryResolution::Exact(exact);
-        }
-        // bitmask 装不下 ⇒ 合法但无边界（既定降级语义），既不求解也不拒收。
-        if code.len() > 64 {
-            return BoundaryResolution::NoInfo;
-        }
-        let idx = self
-            .char_pinyin_idx
-            .get_or_init(|| CharPinyinIndex::build(&self.dict));
-        // 层 4：字数约束求解。
-        let Some(sol) = generate::boundary_by_char_count(idx, &self.trie, code, text) else {
-            return BoundaryResolution::Unresolvable;
-        };
-        // 读音表整体缺席（text 含无读音字符）⇒ 切分已定但验证不了。必须先于 `ambiguous` 判：
-        // 那一档的语义是「已按读音权重择一」，这里没有权重可择（层 3 也必返回 None）。
-        if sol.no_reading {
-            return BoundaryResolution::NoReading(sol.mask);
-        }
-        if !sol.ambiguous {
-            return BoundaryResolution::Derived(sol.mask);
-        }
-        // 层 3：仅在多解时出场——推导码与目标码逐字相同，则其切分是确定的。
-        if let Some(spaced) = generate::generate_word_pinyin(&self.dict, idx, text) {
-            let (flat, derived) = wind_store::wdict::split_spaced_code(&spaced);
-            if flat == code && derived != 0 {
-                return BoundaryResolution::Derived(derived);
+        self.resolve_code_form(code, text).1
+    }
+
+    /// n/l 后的 `ue` 有 üe 与 `nu|e` 两种读法（规则见 [`spelling`]），按词的读音试：üe 优先，
+    /// 读音表认可的形态胜出，否则取第一个不判 Unresolvable 的；都不行则保持用户写法（`v` → `u` 仍归一）。
+    /// 落库的 key 须用返回的形态（wind-coordinator 的 `user_words_api::normalize_add_codes`），
+    /// 否则加得进、打不出。有意不按 `shuangpin` 短路：入参是词典码域（恒为全拼），不是击键域。
+    fn resolve_code_form(&self, code: &str, text: &str) -> (String, BoundaryResolution) {
+        let forms = spelling::ue_forms(code);
+        let mut first_ok: Option<(String, BoundaryResolution)> = None;
+        for form in &forms {
+            let (r, verified) = self.resolve_form_boundary(form, text);
+            if r == BoundaryResolution::Unresolvable {
+                continue;
             }
+            if verified {
+                return (form.clone(), r);
+            }
+            first_ok.get_or_insert_with(|| (form.clone(), r));
         }
-        BoundaryResolution::Ambiguous(sol.mask)
+        first_ok.unwrap_or_else(|| {
+            let kept = forms.get(1).or(forms.first()).cloned().unwrap_or_default();
+            (kept, BoundaryResolution::Unresolvable)
+        })
     }
 
     /// 为词语生成带空格的全拼音节码（多音字按词典权重消歧）。

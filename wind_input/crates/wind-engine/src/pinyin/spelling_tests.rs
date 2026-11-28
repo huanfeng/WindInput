@@ -111,3 +111,23 @@ fn replacement_preserves_length() {
         assert_eq!(normalize_u_umlaut(s).len(), s.len(), "{s} 长度须不变");
     }
 }
+
+/// 全部读法：第 0 个全改写（üe），第 1 个全保留；jqxy 的 `v` 在每个形态里都归一。
+#[test]
+fn ue_forms_lists_every_reading() {
+    assert_eq!(ue_forms("lue"), ["lve", "lue"]);
+    assert_eq!(ue_forms("hao"), ["hao"]);
+    assert_eq!(ue_forms("xvlue"), ["xulve", "xulue"]);
+    let mut two = ue_forms("luenue");
+    assert_eq!(&two[..2], ["lvenve", "luenue"]);
+    two.sort();
+    assert_eq!(two, ["luenue", "luenve", "lvenue", "lvenve"]);
+}
+
+/// 码里自带切分：`u`、`e` 之间有边界（`lu|e`）不改写，同音节内（`lue`）才改写。
+#[test]
+fn bounded_keeps_ue_split_by_boundary() {
+    assert_eq!(normalize_u_umlaut_bounded("lue", 0b101), "lue");
+    assert_eq!(normalize_u_umlaut_bounded("lue", 0b1), "lve");
+    assert_eq!(normalize_u_umlaut_bounded("xvlue", 0b1001), "xulve");
+}

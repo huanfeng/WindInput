@@ -1159,12 +1159,23 @@ pub trait WebDataRpc: WebDataHost {
         // 不拆则 `ni ha` 一条也匹配不到。拆完仍是前缀语义（`ni ha` → `niha`）。
         // 末尾再过一道 ü 归一，理由见 `user_words_api::list_paged`。
         let (query, _) = wind_store::wdict::split_spaced_code(query);
-        let query = user_words_api::normalize_pinyin_code(self, &schema, query);
-        let items: Vec<Value> = store
-            .search_user_words_prefix(&schema, &query, limit)?
-            .into_iter()
-            .map(word_item)
-            .collect();
+        let mut recs = Vec::new();
+        for q in user_words_api::query_code_forms(self, &schema, &query) {
+            for r in store.search_user_words_prefix(&schema, &q, limit)? {
+                if !recs
+                    .iter()
+                    .any(|x: &wind_store::user_words::UserWordRecord| {
+                        x.code == r.code && x.text == r.text
+                    })
+                {
+                    recs.push(r);
+                }
+            }
+        }
+        if limit > 0 {
+            recs.truncate(limit);
+        }
+        let items: Vec<Value> = recs.into_iter().map(word_item).collect();
         Ok(json!(items))
     }
 

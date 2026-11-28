@@ -216,3 +216,116 @@ fn added_word_is_visible_to_engine_immediately() {
         "加完立即可见，实得 {after:?}"
     );
 }
+
+// ── n/l 后 `ue`：üe 还是 `lu|e` 按词判，不再一律改写成 `lve` ───────────────────
+
+fn typed_texts(c: &Arc<Coordinator>, input: &str) -> Vec<String> {
+    c.engine_mgr()
+        .convert_with("pinyin", input, 300)
+        .candidates
+        .into_iter()
+        .map(|x| x.text)
+        .collect()
+}
+
+/// 2 字的「卤鹅」按 `lue` 加词读成 `lu|e`，1 字的「略」读成 `lve`；各自的 key 与边界正确，
+/// 回读后 `lue` 下两个都打得出，`lu'e` 下只有「卤鹅」。
+#[test]
+fn add_ue_code_picks_reading_by_word() {
+    if !dict_ready() {
+        eprintln!("!!! 跳过：build_dev 词库不存在");
+        return;
+    }
+    let c = with_data("ue_add", "pinyin");
+    api::add(&*c, "pinyin", "lue", "卤鹅", 1200).unwrap();
+    api::add(&*c, "pinyin", "lue", "略", 1200).unwrap();
+    let store = c.user_store().unwrap();
+    let lue = store.get_user_words("pinyin", "lue").unwrap();
+    assert_eq!(lue.len(), 1, "「卤鹅」应落在 lue 下: {lue:?}");
+    assert_eq!((lue[0].text.as_str(), lue[0].boundary), ("卤鹅", 0b101));
+    let lve = store.get_user_words("pinyin", "lve").unwrap();
+    assert!(
+        lve.iter().any(|r| r.text == "略" && r.boundary == 0b1),
+        "「略」应落在 lve 下: {lve:?}"
+    );
+
+    let t = typed_texts(&c, "lue");
+    assert!(
+        t.contains(&"卤鹅".to_string()) && t.contains(&"略".to_string()),
+        "{:?}",
+        &t[..t.len().min(12)]
+    );
+    let t = typed_texts(&c, "lu'e");
+    assert!(
+        t.contains(&"卤鹅".to_string()),
+        "{:?}",
+        &t[..t.len().min(12)]
+    );
+}
+
+/// 码里自带空格是显式切分：`lu e` 的 `u`、`e` 之间有边界，不能改写成 `lve`；`lue` 作单音节才是 `lve`。
+#[test]
+fn explicit_syllables_keep_their_ue_reading() {
+    if !dict_ready() {
+        eprintln!("!!! 跳过：build_dev 词库不存在");
+        return;
+    }
+    let c = with_data("ue_spaced", "pinyin");
+    api::add(&*c, "pinyin", "lu e", "卤鹅", 1200).unwrap();
+    api::add(&*c, "pinyin", "lue", "略", 1200).unwrap();
+    let store = c.user_store().unwrap();
+    assert_eq!(
+        store.get_user_words("pinyin", "lue").unwrap()[0].boundary,
+        0b101
+    );
+    assert!(!store.get_user_words("pinyin", "lve").unwrap().is_empty());
+}
+
+/// 词读不出任何形态时保持用户写法，不擅自改成 `lve`。
+#[test]
+fn unresolvable_ue_code_is_kept_as_typed() {
+    if !dict_ready() {
+        eprintln!("!!! 跳过：build_dev 词库不存在");
+        return;
+    }
+    let c = with_data("ue_keep", "pinyin");
+    api::add(&*c, "pinyin", "lue", "苹果手机", 1200).unwrap();
+    let store = c.user_store().unwrap();
+    assert_eq!(store.get_user_words("pinyin", "lue").unwrap().len(), 1);
+    assert!(store.get_user_words("pinyin", "lve").unwrap().is_empty());
+}
+
+/// 按 `lue` 搜词两种落库形态都搜得到。
+#[test]
+fn search_by_ue_matches_both_stored_forms() {
+    if !dict_ready() {
+        eprintln!("!!! 跳过：build_dev 词库不存在");
+        return;
+    }
+    let c = with_data("ue_search", "pinyin");
+    api::add(&*c, "pinyin", "lue", "卤鹅", 1200).unwrap();
+    api::add(&*c, "pinyin", "lue", "略", 1200).unwrap();
+    let page = api::list_paged(&*c, "pinyin", "lue", None, 0, 50).unwrap();
+    let mut t = texts(&page);
+    t.sort();
+    assert_eq!(t, ["卤鹅", "略"]);
+}
+
+/// 删除规则的键按各种 ü 形态比对：`luenue` 下删的词，以 `lvenue`（一处 üe、一处 `nu|e`）加回也撤得掉。
+#[test]
+fn delete_rule_matches_mixed_ue_forms() {
+    if !dict_ready() {
+        eprintln!("!!! 跳过：build_dev 词库不存在");
+        return;
+    }
+    let c = with_data("ue_rule", "pinyin");
+    let store = c.user_store().unwrap();
+    store.delete_shadow("pinyin", "luenue", "某词").unwrap();
+    api::clear_deleted_for_added(&*c, "pinyin", &[("lvenue", "某词")]);
+    let left = store
+        .get_shadow_rules("pinyin", "luenue")
+        .unwrap()
+        .map(|r| r.deleted)
+        .unwrap_or_default();
+    assert!(left.is_empty(), "规则应被撤掉: {left:?}");
+}

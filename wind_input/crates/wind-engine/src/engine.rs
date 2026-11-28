@@ -346,6 +346,12 @@ pub trait Engine: Send + Sync {
         BoundaryResolution::NoInfo
     }
 
+    /// [`Self::resolve_boundary`]，另返回落库该用的编码形态。拼音对 n/l 后的 `ue`（üe 或 `nu|e`）
+    /// 按词的读音挑能解出来的那个；默认原样返回 `code`。
+    fn resolve_code_form(&self, code: &str, text: &str) -> (String, BoundaryResolution) {
+        (code.to_string(), self.resolve_boundary(code, text))
+    }
+
     /// 运行时启停某扩展词库（按 dict id），无需重建引擎：直接翻 composite 中对应
     /// 系统层的 enabled 标志。返回是否命中该层。默认不支持（拼音等返回 false）；
     /// 码表/混输按 `codetable-extra-<id>` 层翻标志。用于扩展词库热插拔。

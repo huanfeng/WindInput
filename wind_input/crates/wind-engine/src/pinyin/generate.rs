@@ -447,6 +447,8 @@ pub struct BoundarySolve {
     pub ambiguous: bool,
     /// `text` 含无读音字符 ⇒ 读音验证整体缺席（不是「读音对不上」）。
     pub no_reading: bool,
+    /// 切分里每个音节都是对应字的读音（读音表认可）；不认可而退回「唯一即采信」时为假。
+    pub verified: bool,
 }
 
 /// 按「音节数 == 汉字数」求解 `(code, text)` 的音节边界。
@@ -490,6 +492,7 @@ pub fn boundary_by_char_count(
         .filter_map(|p| reading_score(index, &runes, code, p).map(|s| (s, p)))
         .collect();
 
+    let verified = !scored.is_empty();
     let (best, multi) = if scored.is_empty() {
         // 读音表不认可任何一条切分（方言音 / 词库作者用了非常用读音 / 词典单字表不全 /
         // `no_reading`：text 含符号等无读音字符）。
@@ -504,6 +507,7 @@ pub fn boundary_by_char_count(
         mask: mask_of(best),
         ambiguous: multi || truncated,
         no_reading,
+        verified,
     })
 }
 
