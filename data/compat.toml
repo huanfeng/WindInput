@@ -370,8 +370,8 @@ composition_placeholder = "blank"
 #
 # 合并语义：与 [[apps]] 一致，逐字段叠加。classes 是列表，按**整个字段**替换（不做元素级合并）：
 # 想增删其中一项时，请把下面的 classes 整份抄进用户层 compat.toml 再改，只写要加的那一项会让其余几项失效。
-# 例：想让资源管理器窗口也套用 explorer 的 initial_mode，就在用户层写
-#     classes = ["Progman", "WorkerW", "CabinetWClass"]
+# 例：想让任务栏也套用 explorer 的 initial_mode，就在用户层写
+#     classes = ["Progman", "WorkerW", "CabinetWClass", "Shell_TrayWnd"]
 #
 # 独立成段而不是 [[apps]] 的字段：它描述的是「规则在哪些窗口上生效」，是进程规则的适用范围，
 #   不是又一个行为开关；分开写也让本清单与 explorer.exe 的 [[apps]] 行为规则各自叠加、互不牵连。
@@ -391,10 +391,11 @@ pin_anchor_when_start_drifts = true
 
 [[initial_mode_scope]]
 process = "explorer.exe"
-comment = "资源管理器：初始中英态只作用于桌面，任务栏与文件窗口保持现状"
+comment = "资源管理器：初始中英态只作用于桌面与文件窗口，任务栏等壳窗口保持现状"
 classes = [
   "Progman", # 桌面（常规）
   "WorkerW", # 桌面（壁纸切换 / 幻灯片放映期间的桌面顶层窗口）
+  "CabinetWClass", # 资源管理器文件窗口：按应用独立时要能恢复自己的状态，不跟随上一个应用
 ]
 
 # ============================================================================
