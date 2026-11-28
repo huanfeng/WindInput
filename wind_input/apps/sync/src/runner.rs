@@ -48,6 +48,7 @@ use crate::watch;
 mod clear;
 mod commands;
 mod groups;
+mod login;
 
 /// 主循环的输入。
 #[derive(Debug)]
@@ -63,6 +64,8 @@ pub enum Input {
     RoundDone(Box<Round>),
     /// 手动刷新的空间占用统计完成：(统计时的库, 结果)。
     UsageDone(Box<(String, Result<wind_sync_ipc::Usage, String>)>),
+    /// 登录线程结束。
+    LoginDone(Box<login::LoginDone>),
 }
 
 /// 一轮同步的结果（工作线程 → 主循环）。
@@ -225,6 +228,13 @@ pub struct Runner {
     cleared: bool,
     /// 当前官方同步账号的状态；存储不是官方同步时为 None。
     official: Option<OfficialSeen>,
+    /// 登录成功、等设置切到该账号才写进机密的令牌。
+    pending_login: Option<login::PendingLogin>,
+    /// 进行中或刚结束的登录（状态里的 `login`）。
+    login: Option<wind_sync_ipc::LoginStatus>,
+    login_session: Option<login::LoginSession>,
+    /// 登录线程的编号，用来认出已作废的结果。
+    login_seq: u64,
     _watch: Option<watch::Watch>,
 }
 
@@ -581,8 +591,10 @@ impl Runner {
                 log!("{e}");
             }
         }
+        let (old_id, old_password) = (secrets.backend_id.clone(), secrets.password.clone());
         if drop_password_if_backend_moved(&mut secrets, cfg.settings.backend.as_ref()) {
             log!("存储后端已变更，已清除保存的存储凭据");
+            login::revoke_if_official(&cfg.api_base, old_id.as_deref(), old_password);
             if let Err(e) = secrets.save(&*cfg.secrets) {
                 log!("{e}");
             }
@@ -650,6 +662,10 @@ impl Runner {
             skips,
             cleared: false,
             official: None,
+            pending_login: None,
+            login: None,
+            login_session: None,
+            login_seq: 0,
             _watch: watch.flatten(),
         }
     }
@@ -775,7 +791,7 @@ impl Runner {
             usage_busy: self.usage_busy,
             usage_error: self.usage_error.clone(),
             official: self.official_status(),
-            login: None,
+            login: self.login.clone(),
         }
     }
 
@@ -943,6 +959,10 @@ impl Runner {
                 self.apply_usage(lib, r, now_unix());
                 self.report();
             }
+            Input::LoginDone(d) => {
+                self.on_login_done(*d);
+                self.report();
+            }
             Input::Core(ToSync::Settings(s)) => self.on_settings(s),
             Input::Core(ToSync::Command { id, op, args }) => {
                 let r = self.command(op, &args);
@@ -964,9 +984,14 @@ impl Runner {
         {
             log!("{e}");
         }
-        // 存储位置变了，已存的密码不能再发往新地址（防凭据被转发到别处）
+        // 存储位置变了，已存的密码不能再发往新地址（防凭据被转发到别处）；换出官方账号时吊销其令牌
+        let (old_id, old_password) = (
+            self.secrets.backend_id.clone(),
+            self.secrets.password.clone(),
+        );
         if drop_password_if_backend_moved(&mut self.secrets, s.backend.as_ref()) {
             log!("存储后端已变更，已清除保存的存储凭据");
+            login::revoke_if_official(&self.cfg.api_base, old_id.as_deref(), old_password);
             if let Err(e) = self.save_secrets() {
                 log!("{e}");
             }
@@ -975,6 +1000,8 @@ impl Runner {
         let old_library = learn_library(&self.settings, &self.secrets);
         let stats_off = self.settings.content.stats && !s.content.stats;
         self.settings = s;
+        // 切到了刚登录的账号：这时才把令牌写进机密
+        self.commit_pending_login();
         // 清除后还没用过：设备号按新设置（设备名）重新派生
         if self.cleared {
             self.reset_fresh_state();
@@ -1492,9 +1519,9 @@ impl Runner {
             Op::ImportLink => self.cmd_import_link(args),
             Op::InspectLink => self.cmd_inspect_link(args),
             Op::ClearConfig => self.cmd_clear_config(args),
-            Op::LoginStart | Op::LoginCallback | Op::LoginCancel => {
-                Err("本版本还不支持登录清风账号".into())
-            }
+            Op::LoginStart => self.cmd_login_start(args),
+            Op::LoginCallback => self.cmd_login_callback(args),
+            Op::LoginCancel => self.cmd_login_cancel(),
         }
     }
 }
@@ -1506,3 +1533,7 @@ mod tests;
 #[cfg(test)]
 #[path = "runner/official_tests.rs"]
 mod official_tests;
+
+#[cfg(test)]
+#[path = "runner/login_tests.rs"]
+mod login_tests;

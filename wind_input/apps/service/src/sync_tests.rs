@@ -1880,3 +1880,120 @@ fn active_sync_result_notifies_even_before_joining() {
         vec![SyncNotice::Failed("远端还没有同步库".into())]
     );
 }
+
+/// 发 `login_start` 并让桩回执，返回桩。
+fn start_login(host: &Arc<SyncHost>) -> Stub {
+    let h = host.clone();
+    let call = std::thread::spawn(move || {
+        h.rpc(
+            "sync.command",
+            &json!({ "op": "login_start", "args": { "method": "browser" } }),
+        )
+    });
+    let (mut stub, id) = expect_link_command(host, Op::LoginStart);
+    stub.send(FromSync::command_reply(
+        id,
+        Ok(json!({ "url": "https://x" })),
+    ));
+    assert!(call.join().unwrap().is_ok());
+    assert!(lock(&host.inner).sup.wanted(), "登录期间保活");
+    stub
+}
+
+fn login_status(state: &str) -> Status {
+    Status {
+        login: Some(wind_sync_ipc::LoginStatus {
+            state: state.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// 未启用时 `login_start` 拉起同步进程并保活，到下一次改设置或取消登录才放。
+#[test]
+fn login_start_holds_process_until_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert!(!lock(&host.inner).sup.wanted());
+
+    let stub = start_login(&host);
+    host.rpc("sync.setSettings", &json!({ "settings": webdav(false) }))
+        .unwrap();
+    assert!(matches!(stub.next(), ToSync::Settings(_)));
+    assert!(matches!(stub.next(), ToSync::Shutdown));
+    assert!(!lock(&host.inner).sup.wanted(), "改设置后放掉保活");
+    assert_eq!(lock(&host.inner).holds, 0);
+
+    let stub = start_login(&host);
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &json!({ "op": "login_cancel" })));
+    let ToSync::Command { id, op, .. } = stub.next() else {
+        panic!("应收到命令");
+    };
+    assert_eq!(op, Op::LoginCancel);
+    let mut stub = stub;
+    stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    assert!(call.join().unwrap().is_ok());
+    assert!(matches!(stub.next(), ToSync::Shutdown));
+    assert!(!lock(&host.inner).sup.wanted(), "取消登录后放掉保活");
+    assert_eq!(lock(&host.inner).holds, 0);
+}
+
+/// 登录报错、超过保活上限、转发失败都放掉保活；再次登录不重复计数。
+#[test]
+fn login_hold_released_on_error_timeout_or_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+
+    // 登录报错：等待中 → 出错时放掉；出错状态之后再来的帧不重复放
+    let mut stub = start_login(&host);
+    stub.send(FromSync::Status(login_status("waiting")));
+    wait_for(|| lock(&host.inner).status.login.is_some());
+    assert!(lock(&host.inner).sup.wanted());
+    stub.send(FromSync::Status(login_status("error")));
+    assert!(matches!(stub.next(), ToSync::Shutdown));
+    assert_eq!(lock(&host.inner).holds, 0);
+
+    // 超时：登录两次也只占一份保活，十分钟后放掉
+    let mut stub = start_login(&host);
+    let h = host.clone();
+    let call = std::thread::spawn(move || {
+        h.rpc(
+            "sync.command",
+            &json!({ "op": "login_start", "args": { "method": "device" } }),
+        )
+    });
+    let ToSync::Command { id, .. } = stub.next() else {
+        panic!("应收到命令");
+    };
+    stub.send(FromSync::command_reply(id, Ok(json!({ "user_code": "A" }))));
+    assert!(call.join().unwrap().is_ok());
+    assert_eq!(lock(&host.inner).holds, 1);
+    host.expire_login_hold(Instant::now() + LOGIN_HOLD_MAX - Duration::from_secs(5));
+    assert_eq!(lock(&host.inner).holds, 1, "未到上限");
+    host.expire_login_hold(Instant::now() + LOGIN_HOLD_MAX + Duration::from_secs(1));
+    assert_eq!(lock(&host.inner).holds, 0);
+    assert!(matches!(stub.next(), ToSync::Shutdown));
+
+    // 转发失败（同步进程没装）：不留保活
+    let host = host_in(dir.path(), false, COMMAND_TIMEOUT);
+    let e = host.rpc(
+        "sync.command",
+        &json!({ "op": "login_start", "args": { "method": "browser" } }),
+    );
+    assert!(e.is_err());
+    assert_eq!(lock(&host.inner).holds, 0);
+    assert!(lock(&host.inner).login_hold.is_none());
+}
+
+/// 链路换代（同步进程退出）放掉保活。
+#[test]
+fn login_hold_released_when_link_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let stub = start_login(&host);
+    drop(stub);
+    wait_for(|| lock(&host.inner).holds == 0);
+    assert!(!lock(&host.inner).sup.wanted());
+}
