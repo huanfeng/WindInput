@@ -237,43 +237,55 @@ fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
     }
 }
 
-/// 规范化地址之前的指纹（地址原样 trim）：测试包已用它落过盘。
-fn legacy_fingerprint(t: Option<&Target>) -> Option<String> {
-    match t? {
-        Target::Webdav { url, user } => Some(format!("webdav\n{}\n{user}", url.trim())),
+/// 规范化地址之前可能落过盘的（指纹, 库标识）：旧算法用地址原样，测试包里的地址可能带末尾 `/`。
+/// 当前地址原样与「规范化后 + `/`」两种写法都试，宿主已把地址规范化后再启动也认得出。
+fn legacy_ids(t: Option<&Target>) -> Vec<(String, String)> {
+    let Some(t) = t else { return Vec::new() };
+    let (raw, user_part, tail) = match t {
+        Target::Webdav { url, user } => (url, format!("\n{user}"), String::new()),
         Target::S3 {
             endpoint,
             bucket,
             access_key_id,
+            prefix,
             ..
-        } => Some(format!(
-            "s3\n{}\n{}\n{access_key_id}",
-            endpoint.trim(),
-            bucket.trim()
-        )),
-    }
+        } => (
+            endpoint,
+            format!("\n{}\n{access_key_id}", bucket.trim()),
+            format!("\n{}", prefix.trim().trim_matches('/')),
+        ),
+    };
+    let kind = match t {
+        Target::Webdav { .. } => "webdav",
+        Target::S3 { .. } => "s3",
+    };
+    let mut urls = vec![
+        raw.trim().to_string(),
+        format!("{}/", wind_sync_ipc::normalize_url(raw)),
+    ];
+    urls.dedup();
+    urls.into_iter()
+        .map(|u| {
+            let fp = format!("{kind}\n{u}{user_part}");
+            let lib = format!("{fp}{tail}");
+            (fp, lib)
+        })
+        .collect()
 }
 
 /// 机密里按旧算法记的存储指纹换成新算法的，返回是否改了。只差地址末尾 `/` 时不丢密码、不算未加入。
 fn migrate_fingerprints(secrets: &mut Secrets, t: Option<&Target>) -> bool {
+    let (new, new_lib) = (backend_fingerprint(t), library_id(t));
     let mut changed = false;
-    if let Some(old) = legacy_fingerprint(t) {
-        let new = backend_fingerprint(t);
-        if secrets.backend_id.as_deref() == Some(old.as_str()) && secrets.backend_id != new {
-            secrets.backend_id = new;
+    for (fp, lib) in legacy_ids(t) {
+        if secrets.backend_id.as_deref() == Some(fp.as_str()) && secrets.backend_id != new {
+            secrets.backend_id.clone_from(&new);
             changed = true;
         }
-        let old_lib = match t {
-            Some(Target::S3 { prefix, .. }) => {
-                format!("{old}\n{}", prefix.trim().trim_matches('/'))
-            }
-            _ => old,
-        };
-        let new_lib = library_id(t);
-        if secrets.dek_backend_id.as_deref() == Some(old_lib.as_str())
+        if secrets.dek_backend_id.as_deref() == Some(lib.as_str())
             && secrets.dek_backend_id != new_lib
         {
-            secrets.dek_backend_id = new_lib;
+            secrets.dek_backend_id.clone_from(&new_lib);
             changed = true;
         }
     }
@@ -872,6 +884,11 @@ impl Runner {
     fn on_settings(&mut self, s: SyncSettings) {
         if s == self.settings {
             return;
+        }
+        if migrate_fingerprints(&mut self.secrets, s.backend.as_ref())
+            && let Err(e) = self.save_secrets()
+        {
+            log!("{e}");
         }
         // 存储位置变了，已存的密码不能再发往新地址（防凭据被转发到别处）
         if drop_password_if_backend_moved(&mut self.secrets, s.backend.as_ref()) {

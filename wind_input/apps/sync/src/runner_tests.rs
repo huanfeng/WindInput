@@ -2669,36 +2669,29 @@ fn clear_config_keeps_learn_baseline_for_rejoin() {
     );
 }
 
-/// 测试包按旧算法（地址原样）记的指纹、地址末尾带 `/`：启动时认作同一位置，密码与已加入都保留，并改写成新指纹。
-#[test]
-fn legacy_fingerprint_with_trailing_slash_is_migrated() {
-    let d = tempfile::tempdir().unwrap();
-    let url = "http://127.0.0.1/x/";
+/// 落盘按旧算法记的指纹（地址 `saved_url` 原样），再以 `url` 启动。
+fn runner_with_legacy_fingerprint(dir: &std::path::Path, saved_url: &str, url: &str) -> Runner {
     let (r, _rx) = runner_at(
-        d.path(),
+        dir,
         Box::new(MemFactory(MemBackend::new())),
         Some(Dek::generate()),
         "pc",
-        url,
-        url,
+        saved_url,
+        saved_url,
     );
     drop(r);
-    // 把落盘的指纹改成旧算法的结果
-    let store = FileSecretStore::new(d.path().join("state").join(crate::secrets::FILE_NAME));
+    let store = FileSecretStore::new(dir.join("state").join(crate::secrets::FILE_NAME));
     let mut s = Secrets::load(&store).unwrap();
-    let legacy = format!("webdav\n{url}\nu");
+    let legacy = format!("webdav\n{saved_url}\nu");
     s.backend_id = Some(legacy.clone());
     s.dek_backend_id = Some(legacy);
     s.save(&store).unwrap();
-
     let (tx, _rx) = std::sync::mpsc::channel();
-    let r = Runner::new(
+    Runner::new(
         Config {
-            userdata_dir: d.path().join("user"),
-            secrets: Box::new(FileSecretStore::new(
-                d.path().join("state").join(crate::secrets::FILE_NAME),
-            )),
-            state_dir: d.path().join("state"),
+            userdata_dir: dir.join("user"),
+            secrets: Box::new(store),
+            state_dir: dir.join("state"),
             settings: SyncSettings {
                 enabled: true,
                 backend: Some(test_target(url)),
@@ -2711,17 +2704,48 @@ fn legacy_fingerprint_with_trailing_slash_is_migrated() {
             class: DeviceClass::Desktop,
             portable: false,
             device_hint: DeviceHint::default(),
-            settings_file: d.path().join("state").join(wind_sync_ipc::SETTINGS_FILE),
+            settings_file: dir.join("state").join(wind_sync_ipc::SETTINGS_FILE),
             on_demand: false,
         },
         tx,
-    );
-    assert_eq!(r.secrets.password.as_deref(), Some("pw"));
-    assert!(r.joined());
-    let saved = Secrets::load(&store).unwrap();
-    assert_eq!(
-        saved.backend_id,
-        backend_fingerprint(Some(&test_target(url)))
-    );
-    assert_eq!(saved.dek_backend_id, library_id(Some(&test_target(url))));
+    )
+}
+
+/// 测试包按旧算法（地址原样）记的指纹、地址末尾带 `/`：启动时认作同一位置，密码与已加入都保留，并改写成新指纹。
+/// 宿主已把地址规范化（停用期间升级、再启用）后才启动也一样。
+#[test]
+fn legacy_fingerprint_with_trailing_slash_is_migrated() {
+    let saved_url = "http://127.0.0.1/x/";
+    for url in [saved_url, "http://127.0.0.1/x"] {
+        let d = tempfile::tempdir().unwrap();
+        let r = runner_with_legacy_fingerprint(d.path(), saved_url, url);
+        assert_eq!(r.secrets.password.as_deref(), Some("pw"), "{url}");
+        assert!(r.joined(), "{url}");
+        let store = FileSecretStore::new(d.path().join("state").join(crate::secrets::FILE_NAME));
+        let saved = Secrets::load(&store).unwrap();
+        assert_eq!(
+            saved.backend_id,
+            backend_fingerprint(Some(&test_target(url)))
+        );
+        assert_eq!(saved.dek_backend_id, library_id(Some(&test_target(url))));
+    }
+}
+
+/// S3：旧库标识带前缀，规范化后的端点也认得出旧写法。
+#[test]
+fn legacy_s3_fingerprint_is_migrated_after_normalization() {
+    let mut t = s3("/p/");
+    let mut secrets = Secrets {
+        backend_id: Some("s3\nhttps://s3.example/\nb\nk".into()),
+        dek_backend_id: Some("s3\nhttps://s3.example/\nb\nk\np".into()),
+        ..Default::default()
+    };
+    assert!(migrate_fingerprints(&mut secrets, Some(&t)));
+    assert_eq!(secrets.backend_id, backend_fingerprint(Some(&t)));
+    assert_eq!(secrets.dek_backend_id, library_id(Some(&t)));
+    // 别的位置不认
+    if let Target::S3 { endpoint, .. } = &mut t {
+        *endpoint = "https://other.example".into();
+    }
+    assert!(!migrate_fingerprints(&mut secrets.clone(), Some(&t)));
 }

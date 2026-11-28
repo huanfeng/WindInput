@@ -1587,3 +1587,26 @@ fn clear_interrupted_by_exit_adopts_what_is_on_disk() {
     assert_eq!(lock(&r.host.inner).settings, SyncSettings::default());
     assert!(!settings_path(&r.dir).exists(), "不重写设置文件");
 }
+
+/// 清除不设后台等待上限：等多久都占着清除标志，直到同步进程回执。
+#[test]
+fn clear_holds_busy_without_a_background_deadline() {
+    let mut r = rig_with(Some(webdav(true)), Duration::from_millis(50));
+    let _ = r.host.import_background_wait.set(Duration::from_millis(50));
+    assert!(matches!(r.stub.next(), ToSync::Hello { .. }));
+    let h = r.host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &clear_args()));
+    let ToSync::Command { id, .. } = r.stub.next() else {
+        panic!("应收到命令");
+    };
+    assert!(call.join().unwrap().is_err());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(r.host.clearing.load(Ordering::SeqCst));
+    assert!(lock(&r.host.inner).sup.wanted(), "不收回进程");
+    r.stub.send(FromSync::command_reply(
+        id,
+        Err("正在同步，请稍后再试".into()),
+    ));
+    wait_for(|| !r.host.clearing.load(Ordering::SeqCst));
+    assert_eq!(lock(&r.host.inner).settings, webdav(true));
+}

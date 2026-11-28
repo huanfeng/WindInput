@@ -259,8 +259,6 @@ pub struct SyncHost {
     importing: AtomicU64,
     /// 正在清除同步配置（后台线程等到同步进程回执或退出才放）：期间拒绝其他命令与改设置。
     clearing: AtomicBool,
-    /// 后台等清除也超时了：同步进程退出时再按磁盘采用一次结果。
-    clear_unsettled: AtomicBool,
     /// 「查导入 / 清除标志 + 写设置」与「占导入 / 清除标志」互斥，查完到写盘之间不会插进清除。
     gate: Mutex<()>,
     /// 后台等导入也超时了：同步进程退出时再重读一次设置文件。
@@ -348,7 +346,6 @@ impl SyncHost {
             import_background_wait: OnceLock::new(),
             importing: AtomicU64::new(0),
             clearing: AtomicBool::new(false),
-            clear_unsettled: AtomicBool::new(false),
             gate: Mutex::new(()),
             import_unsettled: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -704,9 +701,6 @@ impl SyncHost {
         {
             warn!("同步进程退出后重读同步设置失败: {e}");
         }
-        if self.clear_unsettled.swap(false, Ordering::SeqCst) {
-            self.settle_clear(false);
-        }
         if was_current {
             self.fail_pending("同步进程已退出");
             self.emit_status();
@@ -878,11 +872,11 @@ impl SyncHost {
             Op::ClearConfig => self.clear_config(args),
             Op::ExportLink | Op::InspectLink => {
                 self.set_hold(true);
-                let r = self.forward(op, args, self.command_timeout);
+                let r = self.forward(op, args, Some(self.command_timeout));
                 self.set_hold(false);
                 r
             }
-            _ => self.forward(op, args, self.command_timeout),
+            _ => self.forward(op, args, Some(self.command_timeout)),
         }
     }
 
@@ -915,7 +909,7 @@ impl SyncHost {
                     .get()
                     .copied()
                     .unwrap_or(IMPORT_BACKGROUND_WAIT);
-                let r = me.forward(Op::ImportLink, args, bg);
+                let r = me.forward(Op::ImportLink, args, Some(bg));
                 if matches!(&r, Err(e) if e == FORWARD_TIMEOUT) {
                     me.import_unsettled.store(true, Ordering::SeqCst);
                 }
@@ -973,15 +967,8 @@ impl SyncHost {
         let spawned = std::thread::Builder::new()
             .name("sync-clear".into())
             .spawn(move || {
-                let bg = me
-                    .import_background_wait
-                    .get()
-                    .copied()
-                    .unwrap_or(IMPORT_BACKGROUND_WAIT);
-                let r = me.forward(Op::ClearConfig, args, bg);
-                if matches!(&r, Err(e) if e == FORWARD_TIMEOUT) {
-                    me.clear_unsettled.store(true, Ordering::SeqCst);
-                }
+                // 不设上限：同步进程回执或退出（链路断开时等待者立即失败）才结束，之前一直占着清除标志
+                let r = me.forward(Op::ClearConfig, args, None);
                 me.settle_clear(r.is_ok());
                 me.set_hold(false);
                 me.clearing.store(false, Ordering::SeqCst);
@@ -1062,8 +1049,8 @@ impl SyncHost {
         self.reconcile(&mut inner, Instant::now(), on);
     }
 
-    /// 转发命令并同步等回执。不记 `args`（可能含同步密钥）。
-    fn forward(&self, op: Op, args: Value, timeout: Duration) -> Result<Value, String> {
+    /// 转发命令并同步等回执；`timeout` 为 None 时等到回执或链路断开。不记 `args`（可能含同步密钥）。
+    fn forward(&self, op: Op, args: Value, timeout: Option<Duration>) -> Result<Value, String> {
         if !self.wait_for_link() {
             return Err("同步进程未运行".into());
         }
@@ -1082,9 +1069,13 @@ impl SyncHost {
             lock(&self.pending).remove(&id);
             return Err("同步进程未运行".into());
         }
-        match rx.recv_timeout(timeout) {
-            Ok(r) => r,
-            Err(_) => {
+        let got = match timeout {
+            Some(t) => rx.recv_timeout(t).ok(),
+            None => rx.recv().ok(),
+        };
+        match got {
+            Some(r) => r,
+            None => {
                 lock(&self.pending).remove(&id);
                 Err(FORWARD_TIMEOUT.into())
             }
