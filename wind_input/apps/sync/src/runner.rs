@@ -936,14 +936,20 @@ impl Runner {
         log!("同步进程退出");
     }
 
-    /// 退出前：叫停进行中的一轮，等它释放编辑会话（等不到就不等了，core 会代为收尾）。
+    /// 退出前：取消登录并吊销没用上的令牌；叫停进行中的一轮，等它释放编辑会话（等不到就不等了，core 会代为收尾）。
     fn wind_down(&mut self, rx: &Receiver<Input>) {
         self.cancel.store(true, Ordering::SeqCst);
+        self.revoke_for_shutdown();
         let end = Instant::now() + SHUTDOWN_WAIT;
         while self.syncing {
             let left = end.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
                 Ok(Input::RoundDone(r)) => self.finish_round(*r),
+                Ok(Input::LoginDone(d)) => {
+                    // 取消前已换到的令牌：不会再用，吊销
+                    let tokens: Vec<String> = d.into_token().into_iter().collect();
+                    login::revoke_all_now(&self.cfg.api_base, &tokens);
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }

@@ -442,6 +442,47 @@ fn cancel_releases_port_and_drops_pending() {
     assert_eq!(login_state(&r).error, "已取消登录");
 }
 
+/// 退出时没用上的令牌同步吊销（进程随即退出，后台吊销来不及发出）。
+#[test]
+fn eof_revokes_pending_login() {
+    let fake = FakeCloud::start();
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = runner_with(d.path(), &fake, None, Secrets::default());
+    let v = r
+        .command(Op::LoginStart, &json!({ "method": "browser" }))
+        .unwrap();
+    browse(v["url"].as_str().unwrap());
+    wait_login(&mut r, &rx);
+    assert!(r.pending_login.is_some());
+    // 另起一个登录未完成：关停时一并取消
+    r.command(Op::LoginStart, &json!({ "method": "device" }))
+        .unwrap();
+    r.tx.send(Input::Eof).unwrap();
+    r.run(rx);
+    assert!(r.pending_login.is_none());
+    assert!(r.login_session.is_none());
+    let revoked = fake.revoked();
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert_ne!(revoked[0], fake.token());
+}
+
+/// 关停等本轮结束时收到登录成功：令牌不会再用，同步吊销。
+#[test]
+fn wind_down_revokes_late_login_result() {
+    let fake = FakeCloud::start();
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = runner_with(d.path(), &fake, None, Secrets::default());
+    r.syncing = true;
+    // 借用预置的有效令牌充当登录线程换到的那张
+    let late = fake.token();
+    r.tx.send(Input::LoginDone(Box::new(login::LoginDone::ok_for_test(
+        7, &late,
+    ))))
+    .unwrap();
+    r.wind_down(&rx);
+    assert_eq!(fake.revoked(), vec![late]);
+}
+
 #[test]
 fn switching_away_from_official_revokes_token() {
     let fake = FakeCloud::start();

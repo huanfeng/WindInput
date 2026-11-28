@@ -76,6 +76,30 @@ pub struct LoginDone {
     result: Result<(TokenGrant, Account), LoginError>,
 }
 
+impl LoginDone {
+    /// 测试用：登录线程成功换到 `token`。
+    #[cfg(test)]
+    pub(super) fn ok_for_test(id: u64, token: &str) -> Self {
+        let grant = TokenGrant {
+            access_token: token.into(),
+            account_id: "u1".into(),
+        };
+        let acct = Account {
+            id: "u1".into(),
+            masked: "a***@example.com".into(),
+        };
+        LoginDone {
+            id,
+            result: Ok((grant, acct)),
+        }
+    }
+
+    /// 成功换到的令牌（关停时用来吊销）。
+    pub(super) fn into_token(self) -> Option<String> {
+        self.result.ok().map(|(g, _)| g.access_token)
+    }
+}
+
 impl std::fmt::Debug for LoginDone {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoginDone")
@@ -99,6 +123,15 @@ fn revoke_now(api: &str, token: &str) {
     if let Err(e) = oauth::revoke(api, token) {
         log!("吊销令牌失败: {}", backend_error(&e));
     }
+}
+
+/// 并行同步吊销，最多等一个吊销超时。
+pub(super) fn revoke_all_now(api: &str, tokens: &[String]) {
+    std::thread::scope(|s| {
+        for t in tokens {
+            s.spawn(move || revoke_now(api, t));
+        }
+    });
 }
 
 /// 机密里的密码若是官方同步令牌（指纹为官方账号），后台吊销它。
@@ -420,6 +453,18 @@ impl Runner {
         }
     }
 
+    /// 退出前：取消登录，同步吊销没用上的令牌（进程随即退出，后台吊销来不及发出）。
+    pub(super) fn revoke_for_shutdown(&mut self) {
+        self.cancel_login_session();
+        let tokens: Vec<String> = self
+            .pending_login
+            .take()
+            .map(|p| p.token)
+            .into_iter()
+            .collect();
+        revoke_all_now(&self.cfg.api_base, &tokens);
+    }
+
     /// 清除配置前：取消登录，同步吊销本机令牌与没用上的令牌（失败不阻塞）。
     pub(super) fn revoke_for_clear(&mut self) {
         self.cancel_login_session();
@@ -435,12 +480,6 @@ impl Runner {
         {
             tokens.push(token.clone());
         }
-        // 并行发出，主循环最多等一个吊销超时
-        let api = self.cfg.api_base.as_str();
-        std::thread::scope(|s| {
-            for t in &tokens {
-                s.spawn(move || revoke_now(api, t));
-            }
-        });
+        revoke_all_now(&self.cfg.api_base, &tokens);
     }
 }
