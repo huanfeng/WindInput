@@ -79,7 +79,12 @@
 param(
     # 支持连续命令: .\dev.ps1 d1 pd1 (前者失败则后者不执行)
     # repl 命令后接数据路径: .\dev.ps1 r build_dev/data
-    [Parameter(Position = 0, ValueFromRemainingArguments)] [string[]]$Commands = @()
+    [Parameter(Position = 0, ValueFromRemainingArguments)] [string[]]$Commands = @(),
+    # 目标架构。缺省 x64, 行为与产物路径与从前逐字节一致; arm64 = Windows on ARM
+    # (cargo --target aarch64-pc-windows-msvc, 产物落 build[_dev]_arm64\, 不与 x64 的 build\ 混放)。
+    # arm64 目前只开放 m2/m3/m4/dm2/dm3/dm4 与 k/l (见 Dispatch 的闸门); TSF、全构建、打包、
+    # 部署、远程转发待 S1 (wind_tsf ARM64 + ARM64X 转发器) 合入后统一接线。
+    [ValidateSet("x64", "arm64")] [string]$Arch = "x64"
 )
 
 $ErrorActionPreference = "Stop"
@@ -131,6 +136,18 @@ $PortableDir   = Join-Path $SiblingRoot "wind-portable"  # 绿色版启动器 (�
 $Version       = (Get-Content "$ProductRoot\docs\VERSION" -Raw).Trim()
 $BuildDir      = "$ProductRoot\build"
 $BuildDevDir = "$ProductRoot\build_dev"
+# ---------- 目标架构 ----------
+# x64: 不传 --target (host 即 x86_64-pc-windows-msvc), 产物在 target\<profile>\, 与旧行为一致。
+# arm64: 显式 --target, 产物在 target\aarch64-pc-windows-msvc\<profile>\; 输出目录另开
+#        build[_dev]_arm64\, 避免把 ARM64 PE 混进 x64 的安装目录布局。
+$CargoTargetArgs = @()
+$TargetSub       = ""
+if ($Arch -eq "arm64") {
+    $CargoTargetArgs = @("--target", "aarch64-pc-windows-msvc")
+    $TargetSub       = "aarch64-pc-windows-msvc\"
+    $BuildDir        = "$ProductRoot\build_arm64"
+    $BuildDevDir     = "$ProductRoot\build_dev_arm64"
+}
 $CacheDir      = "$ProductRoot\.cache"        # 外部下载/生成 (不入库)
 $DistDir       = "$ProductRoot\dist"          # 安装包输出目录 (gitignore)
 
@@ -229,21 +246,27 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
     Say "`n[core] 构建 wind_input ($prof)..."
     Push-Location $ProjectRoot
     try {
-        cargo build --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host
+        cargo build @CargoTargetArgs --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_input 构建失败!"; return $false }
     } finally { Pop-Location }
-    $src = Join-Path (Get-CargoTargetDir $ProjectRoot) "$prof\wind_input.exe"
+    if ($Arch -eq "arm64") {
+        $tdir = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof"
+        foreach ($n in "wind_input", "wind_input_ext", "wind_input_sync") {
+            if (-not (Test-PeArch "$tdir\$n.exe" "ARM64")) { ErrMsg "$n.exe 不是 ARM64 PE (机器类型不符)"; return $false }
+        }
+    }
+    $src = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof\wind_input.exe"
     if (-not (Test-Path $src)) { ErrMsg "未找到产物: $src"; return $false }
     Copy-Item $src "$outdir\wind_input$suffix.exe" -Force
     $sz = [math]::Round((Get-Item "$outdir\wind_input$suffix.exe").Length / 1MB, 1)
     Gray "已构建: wind_input$suffix.exe (${sz}MB)"
     # 扩展宿主：核心按 exe 同目录找它，名字随变体带后缀（同名会被另一变体的部署按进程名停掉）。
-    $hostExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$prof\wind_input_ext.exe"
+    $hostExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof\wind_input_ext.exe"
     if (-not (Test-Path $hostExe)) { ErrMsg "未找到产物: $hostExe"; return $false }
     Copy-Item $hostExe "$outdir\wind_input_ext$suffix.exe" -Force
     Gray "已构建: wind_input_ext$suffix.exe"
     # 同步进程：同上，核心按 exe 同目录找它，名字随变体带后缀。
-    $syncExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$prof\wind_input_sync.exe"
+    $syncExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof\wind_input_sync.exe"
     if (-not (Test-Path $syncExe)) { ErrMsg "未找到产物: $syncExe"; return $false }
     Copy-Item $syncExe "$outdir\wind_input_sync$suffix.exe" -Force
     Gray "已构建: wind_input_sync$suffix.exe"
@@ -256,9 +279,12 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
 # ---------- 校验: PE 头的机器类型 ----------
 # x86/x64 共用同一个输出文件名, 改名一旦失手就会把 x64 当 x86 交付, 而 32 位宿主加载它
 # 只是静默失败 (无日志无报错)。故构建后按 PE 头实测一次, 把「产物架构」变成硬判据。
+# platform: "Win32"(x86) / "x64"(缺省) / "ARM64"。
+# TODO(S1 转发器): ARM64X 的判据是「Machine = 0xAA64 且带 CHPE/ARM64X 元数据」, 只在转发器相关
+#   阶段才需要区分; 本函数目前对 ARM64 只看 COFF Machine == 0xAA64。
 function Test-PeArch ([string]$path, [string]$platform) {
     if (-not (Test-Path $path)) { return $false }
-    $want = if ($platform -eq "Win32") { 0x14c } else { 0x8664 }
+    $want = switch ($platform) { "Win32" { 0x14c } "ARM64" { 0xAA64 } default { 0x8664 } }
     $fs = [IO.File]::OpenRead($path)
     try {
         $br = New-Object IO.BinaryReader($fs)
@@ -271,6 +297,8 @@ function Test-PeArch ([string]$path, [string]$platform) {
 }
 
 # ---------- 构建: C++ TSF DLL (x64 + x86; CMake/MSVC) ----------
+# TODO(S1 接线点): ARM64 的 wind_tsf (含 x64/ARM64 双份与 ARM64X 转发器) 由 feat/arm64-tsf 分支改
+#   CMake 与本函数; 合并后在此按 $Arch 选平台 (-A ARM64), 输出名/校验用 Test-PeArch "ARM64"。
 # CMakeLists 把 DLL 写死输出到 ..\build[_dev], x86/x64 同名 wind_tsf.dll。
 # 故先编 x86 → 改名 _x86, 再编 x64 (保留无后缀名), 避免互相覆盖。
 function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
@@ -342,11 +370,12 @@ function Build-Setting ([string]$profile = "release", [string]$outdir = $null) {
     $env:WIND_APP_VERSION = $Version   # 版本注入: docs/VERSION → wind-setting (与主仓统一)
     Push-Location $SettingDir
     try {
-        if ($profile -eq "dev") { cargo build } else { cargo build --release }
+        if ($profile -eq "dev") { cargo build @CargoTargetArgs } else { cargo build @CargoTargetArgs --release }
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_setting 构建失败!"; return $false }
     } finally { Pop-Location }
-    $exe = Join-Path (Get-CargoTargetDir $SettingDir) "$targetDir\wind_setting.exe"
+    $exe = Join-Path (Get-CargoTargetDir $SettingDir) "$TargetSub$targetDir\wind_setting.exe"
     if (-not (Test-Path $exe)) { ErrMsg "未找到产物: $exe"; return $false }
+    if ($Arch -eq "arm64" -and -not (Test-PeArch $exe "ARM64")) { ErrMsg "wind_setting.exe 不是 ARM64 PE"; return $false }
     Copy-Item $exe "$outdir\wind_setting$suffix.exe" -Force
     $sz = [math]::Round((Get-Item "$outdir\wind_setting$suffix.exe").Length / 1MB, 1)
     Gray "已构建: wind_setting$suffix.exe (${sz}MB)"
@@ -363,11 +392,12 @@ function Build-Portable ([string]$profile = "release", [string]$outdir = $null) 
     $env:WIND_APP_VERSION = $Version   # 版本注入: docs/VERSION → wind-portable (与主仓统一)
     Push-Location $PortableDir
     try {
-        cargo build --release
+        cargo build @CargoTargetArgs --release
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_portable 构建失败!"; return $false }
     } finally { Pop-Location }
-    $exe = Join-Path (Get-CargoTargetDir $PortableDir) "release\wind_portable.exe"
+    $exe = Join-Path (Get-CargoTargetDir $PortableDir) "${TargetSub}release\wind_portable.exe"
     if (-not (Test-Path $exe)) { ErrMsg "未找到产物: $exe"; return $false }
+    if ($Arch -eq "arm64" -and -not (Test-PeArch $exe "ARM64")) { ErrMsg "wind_portable.exe 不是 ARM64 PE"; return $false }
     Copy-Item $exe "$outdir\wind_portable.exe" -Force
     $sz = [math]::Round((Get-Item "$outdir\wind_portable.exe").Length / 1MB, 1)
     Gray "已构建: wind_portable.exe (${sz}MB)"
@@ -375,7 +405,7 @@ function Build-Portable ([string]$profile = "release", [string]$outdir = $null) 
 }
 
 # ---------- 代码质量 ----------
-function Do-Check  { Say "`n正在运行 cargo check (全工作区)...";  Push-Location $ProjectRoot; try { cargo check --workspace }  finally { Pop-Location } }
+function Do-Check  { Say "`n正在运行 cargo check (全工作区, $Arch)...";  Push-Location $ProjectRoot; try { cargo check @CargoTargetArgs --workspace }  finally { Pop-Location } }
 # -Deny 把警告升为错误(CI 走这条)。本地 `dev.ps1 l` 不带, 迭代中途的 warning 不该中断。
 # --all-targets 不可省: 不带它连测试代码都不检查, 而测试里同样会长出警告。
 # --keep-going 同样不可省, 且必须与 scripts/dev.sh 的 do_clippy 保持一致:
@@ -390,8 +420,8 @@ function Do-Clippy {
     Say "`n正在运行 cargo clippy (全工作区含测试)..."
     Push-Location $ProjectRoot
     try {
-        if ($Deny) { cargo clippy --keep-going --workspace --all-targets -- -D warnings }
-        else { cargo clippy --keep-going --workspace --all-targets }
+        if ($Deny) { cargo clippy @CargoTargetArgs --keep-going --workspace --all-targets -- -D warnings }
+        else { cargo clippy @CargoTargetArgs --keep-going --workspace --all-targets }
     } finally { Pop-Location }
 }
 function Do-Test   { Say "`n正在运行 cargo test (全工作区)...";   Push-Location $ProjectRoot; try { cargo test --workspace }   finally { Pop-Location } }
@@ -2495,6 +2525,7 @@ function Test-RemoteCommand ([string]$cmd) {
     # 临时强制本机: `$env:WIND_NO_REMOTE = "1"` (编译机关机 / 不在内网 / 要和远程做对照)。
     # 这同时是防递归哨兵 —— remote-build.ps1 回落本机时会设上它再回调本脚本, 两边必须同判据。
     if ($env:WIND_NO_REMOTE) { return $false }
+    if ($Arch -ne "x64") { return $false }   # remote-build.ps1 尚不转发 -Arch (待 S1 合入后接线), 先本机跑
     if (-not $WIND_REMOTE_HOST) { return $false }   # 未配置 → 一律本机, 行为与从前一致
     $list = if ($null -ne $WIND_REMOTE_COMMANDS) { $WIND_REMOTE_COMMANDS } else { $RemoteCommands }
     if ($list -notcontains $cmd) { return $false }
@@ -2512,6 +2543,12 @@ function Test-RemoteCommand ([string]$cmd) {
 }
 
 function Dispatch ([string]$cmd, [string]$arg) {
+    # ARM64 闸门: 只放行 Rust 侧单模块构建与 check/clippy。全构建/TSF/打包/部署都按 x64 布局
+    # 写死, 在 arm64 下跑会把错架构产物混进交付目录, 宁可硬拒。接线点见 Build-TsfAll 的 TODO。
+    if ($Arch -eq "arm64" -and $cmd -notin @("m2", "m3", "m4", "dm2", "dm3", "dm4", "k", "check", "l", "clippy")) {
+        ErrMsg "-Arch arm64 目前只支持 m2/m3/m4/dm2/dm3/dm4 与 k/l (收到 '$cmd'); TSF/全构建/打包/部署待 S1 接线。"
+        return 1
+    }
     # 远程转发闸门。未配置时 Test-RemoteCommand 恒 false, 直落下方本机分支; remote-build.ps1
     # 不入库, 新 worktree 里没有它时同样自动降级为本机构建, 不报错。
     if ((Test-RemoteCommand $cmd) -and (Test-Path "$ScriptDir\remote-build.ps1")) {
