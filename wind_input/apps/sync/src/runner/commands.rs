@@ -313,12 +313,9 @@ impl Runner {
         let mut settings = self.import_settings(&p);
         settings.validate()?;
         let password = match &mut settings.backend {
-            Some(Target::Official {
-                account_id,
-                account,
-            }) => {
-                let (token, shown) = self.import_token(account_id)?;
-                if let Some(a) = shown {
+            Some(t @ Target::Official { .. }) => {
+                let (token, shown) = self.import_token(t)?;
+                if let (Some(a), Target::Official { account, .. }) = (shown, &mut *t) {
                     *account = a;
                 }
                 token
@@ -380,7 +377,14 @@ impl Runner {
                 old_secrets.password,
             );
         }
-        self.commit_pending_login();
+        if let Some(Target::Official { account_id, .. }) = &self.settings.backend
+            && self
+                .pending_login
+                .as_ref()
+                .is_some_and(|p| p.account_id == *account_id)
+        {
+            self.pending_login = None;
+        }
         let changed = prev.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, false);
         Ok(())

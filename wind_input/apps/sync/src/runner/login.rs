@@ -371,20 +371,20 @@ impl Runner {
     }
 
     /// 导入官方账号配置文本时用的令牌与显示名：先取同账号刚登录的，再取机密里属于这个账号的。
-    pub(super) fn import_token(
-        &self,
-        account_id: &str,
-    ) -> Result<(String, Option<String>), String> {
+    pub(super) fn import_token(&self, target: &Target) -> Result<(String, Option<String>), String> {
+        let Target::Official { account_id, .. } = target else {
+            return Err(wind_sync_ipc::LINK_NEED_LOGIN.to_string());
+        };
         if let Some(p) = self
             .pending_login
             .as_ref()
-            .filter(|p| p.account_id == account_id)
+            .filter(|p| p.account_id == *account_id)
         {
             return Ok((p.token.clone(), Some(p.account.clone())));
         }
-        let fp = format!("official\n{account_id}");
+        let fp = backend_fingerprint(Some(target));
         match (&self.secrets.backend_id, &self.secrets.password) {
-            (Some(id), Some(t)) if *id == fp => Ok((t.clone(), None)),
+            (Some(id), Some(t)) if Some(id) == fp.as_ref() => Ok((t.clone(), None)),
             _ => Err(wind_sync_ipc::LINK_NEED_LOGIN.to_string()),
         }
     }

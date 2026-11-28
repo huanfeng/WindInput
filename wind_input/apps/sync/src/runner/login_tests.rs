@@ -569,3 +569,14 @@ fn import_official_other_account_refused() {
     assert_eq!(login_state(&b).error, wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT);
     assert_eq!((std::fs::read(&file).ok(), stored(db.path())), before);
 }
+
+#[test]
+fn import_official_with_stored_token_needs_no_login() {
+    let fake = FakeCloud::start();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_a, link) = export_from_a(&fake, da.path());
+    let (mut b, _rx) = official_runner(db.path(), &fake);
+    assert!(b.pending_login.is_none());
+    b.command(Op::ImportLink, &json!({ "link": link })).unwrap();
+    assert_eq!(stored(db.path()).password, Some(fake.token()));
+}
