@@ -405,7 +405,8 @@ fn run(
         remotes: &refs,
         in_scope: &plan_scope,
     });
-    // 只拉取：只留纯远端变化，要发布本机内容的路径（含两边都改）原样留在本地，记为待传
+    // 只拉取：只留纯远端变化，要发布本机内容的路径（含两边都改）原样留在本地，记为待传。
+    // Multi 也压下：只读期发布不了合并结果，恢复写入后再合并各并发版本。
     let mut held: Vec<String> = Vec::new();
     if ctx.pull_only {
         plan.retain(|(path, action)| {
@@ -938,7 +939,7 @@ fn run(
 
     if ctx.gc {
         match remote::gc_blobs(backend, root, ctx.now, GC_MIN_AGE_SECS) {
-            Ok(v) => rep.gc_removed = v.len(),
+            Ok(v) => rep.gc_removed += v.len(),
             Err(e) => rep.warnings.push(format!("回收 blob 失败: {e}")),
         }
     }

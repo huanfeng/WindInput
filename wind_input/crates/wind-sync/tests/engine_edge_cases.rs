@@ -608,7 +608,9 @@ fn pull_only_success_keeps_quota_hit() {
 fn tight_gc_runs_first_with_one_hour_age() {
     let (b, mut d) = setup(1);
     d[0].local.set("themes/a.json", "a");
-    d[0].ok(&b);
+    b.set_now(T0 - 7200);
+    d[0].ok(&b); // 被清单引用、早于 T0-3601 的 blob
+    let kept = blob_key_of(&d[0].dek, "a");
     let old = format!("{}{}", manifest::blobs_prefix(), "0".repeat(64));
     let young = format!("{}{}", manifest::blobs_prefix(), "1".repeat(64));
     b.set_now(T0 - 3601);
@@ -624,6 +626,7 @@ fn tight_gc_runs_first_with_one_hour_age() {
     let r = d[0].sync_with(&b, &ctx).unwrap();
     assert!(b.raw_get(&old).is_none(), "超过一小时的应回收");
     assert!(b.raw_get(&young).is_some(), "不到一小时的保留");
+    assert!(b.raw_get(&kept).is_some(), "仍被引用的不回收");
     assert_eq!(r.gc_removed, 1);
     let ops = b.calls().ops;
     let first_del = ops.iter().position(|o| o.starts_with("delete ")).unwrap();
