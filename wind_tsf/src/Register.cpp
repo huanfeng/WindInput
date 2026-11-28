@@ -2,9 +2,11 @@
 #include "DisplayAttributeInfo.h"
 #include "Globals.h"
 #include "InstallPaths.h"   // WindResolveInstallRoot: 图标源要落在安装目录, 见 _ResolveIconFile
+#include "ForwarderPath.h"   // ARM64 包: 实现 DLL 路径 → 转发器路径
 #include <shlwapi.h>
 #include <strsafe.h>
 #include <inputscope.h>
+#include <string>
 
 #pragma comment(lib, "shlwapi.lib")
 
@@ -31,14 +33,34 @@ DEFINE_GUID(GUID_TFCAT_TIPCAP_SECUREMODE,
     0x49D2F9CE, 0x1F5E, 0x11D7, 0xA6, 0xD3, 0x00, 0x06, 0x5B, 0x84, 0x43, 0x5C);
 
 // --- 1. COM 服务器注册与卸载 ---
+
+// InprocServer32 要写的路径。ARM64 包里本 DLL 可能是 wind_tsf_arm64 / wind_tsf_x64 实现，
+// 登记必须指向 ARM64X 转发器（同目录、去掉架构段），两种位数的进程才都加载得对；
+// 转发器文件不存在时不写一个坏路径，沿用 szModule。现有产物名不匹配，行为不变。
+static void _ResolveComServerPath(const WCHAR* szModule, WCHAR* outPath, DWORD cchOut)
+{
+    std::wstring fwd = wind::forwarder::ResolveForwarderPath(szModule);
+    if (fwd != szModule)
+    {
+        DWORD attr = GetFileAttributesW(fwd.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) &&
+            SUCCEEDED(StringCchCopyW(outPath, cchOut, fwd.c_str())))
+            return;
+        WIND_LOG_WARN_FMT(L"RegisterCOMServer: 转发器不存在, 回退实现路径 %s\n", fwd.c_str());
+    }
+    StringCchCopyW(outPath, cchOut, szModule);
+}
+
 static HRESULT RegisterCOMServer()
 {
     HRESULT hr = E_FAIL;
+    WCHAR szImpl[MAX_PATH];
     WCHAR szModule[MAX_PATH];
     WCHAR szCLSID[39];
 
-    if (GetModuleFileNameW(g_hInstance, szModule, ARRAYSIZE(szModule)) == 0)
+    if (GetModuleFileNameW(g_hInstance, szImpl, ARRAYSIZE(szImpl)) == 0)
         return E_FAIL;
+    _ResolveComServerPath(szImpl, szModule, ARRAYSIZE(szModule));
 
     // 转换 CLSID 为字符串，整个文件严格依赖 c_clsidTextService，避免手误
     StringFromGUID2(c_clsidTextService, szCLSID, ARRAYSIZE(szCLSID));

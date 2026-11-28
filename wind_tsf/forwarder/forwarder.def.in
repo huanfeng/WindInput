@@ -1,0 +1,7 @@
+; ARM64X 纯转发器的导出表: 每个 COM 入口转发到 @FWD_IMPL@.dll 的同名导出。
+; 同一模板生成 x64 与 ARM64 两份(@FWD_IMPL@ 不同)。
+EXPORTS
+    DllCanUnloadNow     = @FWD_IMPL@.DllCanUnloadNow
+    DllGetClassObject   = @FWD_IMPL@.DllGetClassObject
+    DllRegisterServer   = @FWD_IMPL@.DllRegisterServer
+    DllUnregisterServer = @FWD_IMPL@.DllUnregisterServer

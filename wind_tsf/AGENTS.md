@@ -33,6 +33,8 @@ The DLL exports standard TSF COM interfaces (DllCanUnloadNow, DllGetClassObject,
 | `Makefile` | MinGW 交叉编译（Linux→Windows，本仓库默认路径）；`DEV_VARIANT=1` 出dev 变体 |
 | `CMakeLists.txt` | MSVC/Windows 原生构建（C++17, UTF-8；唯一目标 wind_tsf.dll；从 res/version.rc.in 生成版本资源） |
 | `include/mingw_tsf_compat.h` / `src/mingw_tsf_compat.cpp` | MinGW TSF 兼容垫片（仅 `__MINGW32__`；补缺失接口/GUID/常量） |
+| `forwarder/` | Windows on ARM 的 ARM64X 纯转发器（CMake 自定义目标，默认关） |
+| `include/ForwarderPath.h` | 实现 DLL 路径 → 转发器路径（纯函数，有单测） |
 | `wind_tsf.def` | Module definition file (exports COM entry points) |
 | `README.md` | Project documentation |
 
@@ -64,6 +66,35 @@ cmake .. -G "Visual Studio 17 2022" -A x64
 cmake --build . --config Release      # → build/Release/wind_tsf.dll
 # 版本号：cmake .. -DAPP_VERSION_STR="1.0.0" -DAPP_VERSION_MAJOR=1 ...
 ```
+
+### Windows on ARM：转发器 + 两份实现（未经真机验证）
+
+Win11 ARM 上 ARM64 进程加载不了 x64 DLL，而 ARM64 与 x64 进程共用同一份 64 位 `InprocServer32`，
+所以 ARM64 包注册的是 **ARM64X 纯转发器**，由加载器按进程位数转到实现 DLL：
+
+| 文件 | 内容 | 来源 |
+|------|------|------|
+| `wind_tsf[_dev].dll` | ARM64X 纯转发器（无代码，仅四个 COM 导出转发） | `forwarder/CMakeLists.txt` |
+| `wind_tsf_arm64[_dev].dll` | ARM64 实现 | `cmake -A ARM64`（目标名自动带 `_arm64`） |
+| `wind_tsf_x64[_dev].dll` | x64 实现 = 现有原生 MSVC x64 产物改名，不重编 | 打包流程改名 |
+
+x64 / x86 包形态不变（x64 仍是单个 `wind_tsf.dll`）。
+
+- 构建（ARM64 开发者环境，需 VS 的 ARM64 + ARM64EC 工具集）：
+  `cmake -S wind_tsf -B build/tsf-arm64 -G "Visual Studio 17 2022" -A ARM64 -DWIND_TSF_ARM64_FORWARDER=ON [-DWIND_DEV_VARIANT=ON]`，
+  再 `cmake --build build/tsf-arm64 --config Release`。实现 DLL 落 `../build[_dev]/`，转发器落
+  `build/tsf-arm64/forwarder/out/`（`-DWIND_TSF_FORWARDER_OUTPUT_DIR=` 可改），不覆盖 x64 的 `wind_tsf.dll`。
+- 注册：`Register.cpp` 的 `_ResolveComServerPath` 用 `ForwarderPath.h` 把 `GetModuleFileName`
+  得到的实现路径（`_arm64` / `_x64` 段去掉）推回转发器路径写入 `InprocServer32`；转发器不存在则回退实现路径。
+  现有产物名不匹配该规则，x64 / x86 行为不变。图标源仍取实现 DLL（转发器无资源）。
+- 测试：`tests/forwarder_path_test.cpp`（纯 C++17，g++ 可跑）。
+
+**未验证项**：
+1. 转发导出（`Dll… = wind_tsf_arm64.Dll…`）解析实现 DLL 时的搜索路径是否就是转发器所在目录
+   （系统目录部署形态下尤其要看）；
+2. `System32\IME\<app>\` 的位置筛选对转发器是否仍适用，加固宿主（开始菜单 / 搜索）里 COM 激活是否成功；
+3. ARM64X 转发器与实现 DLL 的签名要求（是否都需签名、签名后 ARM64X 头是否完好）；
+4. ARM64 实现 DLL 本身尚未在真机上跑过（仅 clang aarch64 语法检查）。
 
 ## IPC Communication
 
