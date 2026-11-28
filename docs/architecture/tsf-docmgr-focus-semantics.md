@@ -108,6 +108,24 @@
   `_isProcessForeground`（`GetForegroundWindow` 判据）。热键三处门卫要求两者同时成立，
   `OnChange` 只看前者。单进程宿主下两者恒相等，**热键行为不变**。
 
+### 3.6 组合中焦点往返到只读 DocMgr：收口必败、残留误删
+
+Chromium 页面脚本 blur→focus（X.com 的编辑器、QQ 浏览器页面都见过）会让焦点在可编辑 DocMgr 与
+**只读 DocMgr**（`dynFlags=0x41`）之间往返，间隔 3~100ms，几乎总是回到同一个文档。
+
+- **指纹**：`Focus gained ... sameDoc=0` 后紧跟 `_DocMgrHasEditableCtx: -> 0`；组合中则出现
+  `EndComposition: RequestEditSession failed` + `Releasing orphaned composition`（孤儿，字母留在页面）；
+  核心同时收到 `DocChanged` + `NoEditCtx` 清缓冲，随后空格被放行。
+- **根因**：往返到只读文档被当成「换了文档」，对旧文档收口。旧 context 此刻不是焦点，请求必败；
+  恢复（`OnCompositionTerminated` 保留缓冲）被 `_DisarmRecover("doc change")` 解除，而 Chromium 上不清残留。
+- **修法**（`FocusFlipPolicy.h`）：组合进行中或恢复期内，焦点切到不可编辑文档时推迟收口 250ms；
+  期间回到原文档就当抖动。判据只在新文档不可编辑时生效，可编辑说明用户真去了别处。
+- **连带**：往返后 Chromium 的 TSF 文本缓存可能与页面不同步，恢复里「按位置删残留」会被译成
+  「删页面光标前一个字」，误删已上屏的字。故恢复期间往返过就放弃删除（`_recoverAfterFlip`），宁留残留。
+- **已知限制**：宿主在输入 200ms 之后才终止组合、整个编辑节点被替换（ACP 偏移全部失效）、推迟窗口内
+  按键会被放行，这三种不处理。预编辑区显示字母的方案，往返时可能留下字母残留。
+- **复现**：本地测试页模拟「每次输入后 5~80ms 往返」最贴近真实；日志判据见上。
+
 ## 4. 可推广的判据
 
 1. **先问"这个判据属于哪一层"**，再问"它取什么值"。跨层复用时，原判据的注释和实测支撑都
