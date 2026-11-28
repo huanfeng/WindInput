@@ -789,3 +789,71 @@ fn period_and_comma_after_buffered_symbol_keep_the_text() {
         assert_eq!(committed(&act), Some(want), "vk={vk:#x}，实际: {act:?}");
     }
 }
+
+// ───────────────────── Shift+数字（`#` `!` `@` …）与数字选词键 ─────────────────────
+
+const VK_3: u32 = 0x33;
+const VK_1: u32 = 0x31;
+
+/// 配了 `#` 后 `c` + Shift+3：`#` 是字面符号进缓冲，不能被当成数字选词键让位。
+#[test]
+fn shift_digit_enters_buffer_when_configured() {
+    let Some(coord) = coord_with("-#") else {
+        return;
+    };
+
+    press(&coord, "c");
+    let act = coord.handle_key_event(&key_event_mods(VK_3, MOD_SHIFT));
+
+    assert_eq!(
+        committed(&act),
+        None,
+        "Shift+3 产出的 `#` 已配进缓冲，不该顶出首选上屏，实际: {act:?}"
+    );
+    assert_eq!(composing(&act), Some("c#"), "缓冲应为 c#，实际: {act:?}");
+}
+
+/// 其它 Shift+数字同理（`!` `@` `%`）。
+#[test]
+fn other_shift_digits_enter_buffer_when_configured() {
+    for (vk, want) in [(VK_1, "c!"), (0x32, "c@"), (0x35, "c%")] {
+        let Some(coord) = coord_with("-!@%") else {
+            return;
+        };
+        press(&coord, "c");
+        let act = coord.handle_key_event(&key_event_mods(vk, MOD_SHIFT));
+        assert_eq!(composing(&act), Some(want), "vk={vk:#x}，实际: {act:?}");
+    }
+}
+
+/// 对照：没把 `#` 配进去时行为不变——首选顶屏、`#` 跟在后面。
+#[test]
+fn shift_digit_not_configured_still_commits_highlight_then_symbol() {
+    let Some(coord) = coord_with("-") else { return };
+
+    press(&coord, "c");
+    let act = coord.handle_key_event(&key_event_mods(VK_3, MOD_SHIFT));
+
+    let text = committed(&act).unwrap_or_default();
+    assert!(
+        text.ends_with('#') && text.chars().count() >= 2,
+        "未配置 `#` 应为首选 + `#`，实际: {act:?}"
+    );
+}
+
+/// 对照：无 Shift 的数字键仍是选词，即便把 `3` 写进了 `buffer_symbol_chars`。
+#[test]
+fn plain_digit_still_selects_even_if_listed() {
+    let Some(coord) = coord_with("-3") else {
+        return;
+    };
+
+    press(&coord, "c");
+    let act = press_vk(&coord, VK_3);
+
+    let text = committed(&act).unwrap_or_default();
+    assert!(
+        !text.is_empty() && !text.contains('3'),
+        "数字键 3 应选第 3 候选上屏，实际: {act:?}"
+    );
+}

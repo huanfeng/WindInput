@@ -27,6 +27,22 @@
 
 ---
 
+## 2026-11-28 · 空码时数字键按「候选无效按键 → 数字键无效时」处理；Shift+数字可入编码缓冲（0.134）
+- 范围：所有方案的主输入路径（拼音 / 码表 / 英文 / 混输）。
+- 变化：
+  - 空码（编码缓冲非空、一个候选都没有，如拼音 `v`）按数字键：前：不论配置一律吞键 → 后：
+    `commit` 上屏原码（`v`，口径同回车）、`commit_and_input` 上屏原码并追加数字（`v5`）、
+    `clear_and_input` 清空编码只出数字（`5`）、`ignore` 仍吞键。有候选时的溢出行为不变；
+    缓冲为空、联想态仍吞键 / 走联想口径不变。
+  - `input.buffer_symbol_chars` 含 `#` `!` `@` 等 Shift+数字符号时：前：`c` + Shift+3 被当数字选词键让位，
+    上屏首选 +`#` → 后：`#` 进缓冲，组合区为 `c#`。无 Shift 的数字键仍选词。
+- 触发条件：第一条需 `keys.overflow.number_key` 非 ignore（出厂 ignore，出厂用户无感）；
+  第二条需把对应符号配进 `input.buffer_symbol_chars`（出厂仅 `-`）。
+- 回退旧行为：第一条 `keys.overflow.number_key = ignore`；第二条从 `buffer_symbol_chars` 去掉该符号。
+- 钉住的测试：`wind-coordinator/tests/overflow_number_empty_code.rs`；
+  `wind-coordinator/tests/buffer_symbol_chars.rs::shift_digit_enters_buffer_when_configured` 等。
+- 来源：GH#402。
+
 ## 2026-11-28 · 两字母简拼召回不再只取前 64 个码（0.134）
 - 变化：全拼下只打两个声母（`zd`）：前：键下只取权重最高的 64 个码，低频词（「震荡」，权重排第 69）
   召回就丢了，翻页也找不到 → 后：键下码全部召回（上限 512），「震荡」排在高频词之后可翻到。

@@ -3038,6 +3038,37 @@ impl Coordinator {
             .to_string()
     }
 
+    /// 上屏「已转换前缀 + 剩余原码」并结束本次编码：回车与空码数字键（`overflow.number_key`）共用。
+    ///
+    /// 记账、上屏历史、英文造词、清缓冲、收候选窗都在这里；返回要上屏的文本（已过简繁转换）。
+    /// 不补英文空格（回车是终结性动作）。
+    pub(crate) fn commit_raw_code(&self, state: &mut State) -> String {
+        let prefix = self.take_committed(state);
+        // 上屏的是用户所打的形态：Shift+字母的大写存在影子串里，缓冲恒小写。
+        let raw_code = self.raw_code_to_commit(state);
+        // 上屏剩余拼音原码：prefix(committed) 段已在选词时记过，此处只记 input_buffer 避免重复。
+        self.record_commit(
+            &raw_code,
+            raw_code.len() as u32,
+            -1,
+            wind_store::stats::CommitSource::RawInput,
+        );
+        let raw_text = format!("{}{}", prefix, raw_code);
+        let text = self.maybe_convert(state, &raw_text);
+        // 原码类上屏也进上屏历史（`;` 重复上屏取得到）。记转换前形态（与选词
+        // 出口一致）：重复上屏时会再过一次简繁转换。原码不是词库词，不记词频。
+        self.push_commit_history(&raw_text);
+        // 英文方案上屏原码：英文自动造词的信号（回车是英文里最常用的「上屏原文」）。
+        if prefix.is_empty() && self.engine_mgr.active_is_english() {
+            self.learn_english_raw(&self.engine_mgr.active_schema_id(), &raw_code);
+        }
+        state.input_buffer.clear();
+        state.input_buffer_cased.clear();
+        state.candidates.clear();
+        self.notify_ui_hide();
+        text
+    }
+
     /// 回车键是否配置为「清空编码」（`input.enter_behavior = "clear"`）。
     ///
     /// 回车有五条独立处理路径（主输入 / 临拼 / 临英 / 混输 / 特殊模式），共用此判据；各自内联
@@ -6209,7 +6240,7 @@ impl Coordinator {
     /// 「该告警没告警」，这边漏一臂是「该让位却夺了键」。那边的次选键与以词定字键在这里不单独问：
     /// 它们都是 [`Self::session_action_for`] 的派生，第一问已拦下；哪天改成独立取表就得补问。
     ///
-    /// 音节分隔符与数字选词（`VK_1..=VK_9` 臂）不走 `session_actions`，也要显式问，否则往
+    /// 音节分隔符与数字选词（`VK_1..=VK_9` 臂，仅无 Shift；Shift+数字是 `#` `!` 等符号）不走 `session_actions`，也要显式问，否则往
     /// `buffer_symbol_chars` 加 `'` 会让 `xi'an` 没有候选、加数字会废掉选词。分隔符尤其要问：
     /// `manual_separator_key` 的 `auto` 档挑中 `'` 的条件恰好是前两问的补集，必撞。
     ///
@@ -6243,7 +6274,8 @@ impl Coordinator {
         if self.manual_separator_key(key_code) || self.english_phrase_separator_key(key_code) {
             return false;
         }
-        if (keymap::VK_0..=keymap::VK_9).contains(&key_code) {
+        // 仅无 Shift 的数字键是选词键；Shift+数字产出的是 `#` `!` 等字符，按字符走闸门。
+        if !shift && (keymap::VK_0..=keymap::VK_9).contains(&key_code) {
             return false;
         }
         // 最后一问：这个键此刻真的空转吗（见文档「唯一例外」）。

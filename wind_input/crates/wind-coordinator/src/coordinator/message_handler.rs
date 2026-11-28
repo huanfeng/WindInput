@@ -1868,31 +1868,9 @@ impl MessageHandler for Coordinator {
                         self.notify_ui_hide();
                         return KeyAction::ClearComposition;
                     }
-                    let prefix = self.take_committed(&mut state);
-                    // 上屏的是用户所打的形态：Shift+字母的大写存在影子串里，缓冲恒小写。
-                    let raw_code = self.raw_code_to_commit(&state);
-                    // 上屏剩余拼音原码：prefix(committed) 段已在选词时记过，此处只记 input_buffer 避免重复。
-                    self.record_commit(
-                        &raw_code,
-                        raw_code.len() as u32,
-                        -1,
-                        CommitSource::RawInput,
-                    );
-                    // 本块与上方 VK_SPACE 空码分支同形，唯一差别是不补英文空格
+                    // 与上方 VK_SPACE 空码分支同形，唯一差别是不补英文空格
                     // （`schema.english.commit_space`）：回车是终结性动作，刻意不对称。
-                    let raw_text = format!("{}{}", prefix, raw_code);
-                    let text = self.maybe_convert(&state, &raw_text);
-                    // 原码类上屏也进上屏历史（`;` 重复上屏取得到）。记转换前形态（与选词
-                    // 出口一致）：重复上屏时会再过一次简繁转换。原码不是词库词，不记词频。
-                    self.push_commit_history(&raw_text);
-                    // 英文方案回车上屏原码：英文自动造词的信号（回车是英文里最常用的「上屏原文」）。
-                    if prefix.is_empty() && self.engine_mgr.active_is_english() {
-                        self.learn_english_raw(&self.engine_mgr.active_schema_id(), &raw_code);
-                    }
-                    state.input_buffer.clear();
-                    state.input_buffer_cased.clear();
-                    state.candidates.clear();
-                    self.notify_ui_hide();
+                    let text = self.commit_raw_code(&mut state);
                     Self::commit_action(text, true)
                 } else {
                     KeyAction::PassThrough
