@@ -114,6 +114,10 @@ impl SyncHost {
             }
             None => {}
         }
+        // 后台提示只给启用且已加入的本机：设置中途（换了存储、还没建库或加入）的失败由设置页展示。
+        let joined_now = inner.status.joined && !inner.settings.backend_unknown();
+        let quiet = !inner.settings.enabled || !(joined_now || inner.track.joined_before);
+        inner.track.joined_before = joined_now;
         // 后台失败只看轮次：新一轮失败且无主动同步在管才提示；成功一轮复位。
         let round = inner.status.round;
         if linked && round > inner.track.last_seen_round {
@@ -125,12 +129,12 @@ impl SyncHost {
                         inner.track.conflict_notified = false;
                     } else {
                         // 主动轮的冲突已写进完成提示，只置位不另弹
-                        if !resolved && !inner.track.conflict_notified {
+                        if !resolved && !inner.track.conflict_notified && !quiet {
                             out.push(SyncNotice::BackgroundConflict(r.conflicts));
                         }
-                        inner.track.conflict_notified = true;
+                        inner.track.conflict_notified |= resolved || !quiet;
                     }
-                } else {
+                } else if !quiet {
                     if !inner.track.was_error && !resolved && inner.track.ticket.is_none() {
                         out.push(SyncNotice::BackgroundFailed(
                             r.error
@@ -145,7 +149,7 @@ impl SyncHost {
         }
         // 同步进程反复退出被熔断：进入熔断提示一次，复位仍等之后成功的一轮。
         let tripped = inner.link.is_none() && phase == "error" && inner.sup.is_tripped();
-        if tripped && !inner.track.was_tripped {
+        if tripped && !inner.track.was_tripped && !quiet {
             if !inner.track.was_error {
                 out.push(SyncNotice::BackgroundFailed(
                     "同步进程反复退出，已停止自动同步".into(),

@@ -57,6 +57,11 @@ fn rig_with(pre: Option<SyncSettings>, timeout: Duration) -> Rig {
     if let Some(s) = pre {
         save_settings(&dir.path().join("state/sync/settings.toml"), &s).unwrap();
     }
+    rig_in(dir, timeout)
+}
+
+/// 用 `dir` 里已备好的设置与快照造一个已接上桩的 host。
+fn rig_in(dir: tempfile::TempDir, timeout: Duration) -> Rig {
     let host = host_in(dir.path(), true, timeout);
     let events = Arc::new(Mutex::new(Vec::new()));
     let executed = Arc::new(Mutex::new(Vec::new()));
@@ -677,11 +682,13 @@ fn stale_link_messages_are_ignored() {
 
 // ── 立即同步与提示 ─────────────────────────────────────
 
+/// 已加入同步库的本机报来的状态（后台提示只给已加入的本机）。
 fn round_status(phase: &str, round: u64, last: Option<RoundStats>) -> Status {
     Status {
         phase: phase.into(),
         round,
         last_round: last,
+        joined: true,
         ..Default::default()
     }
 }
@@ -1054,20 +1061,18 @@ fn free_retry_phase_flapping_never_notifies_until_a_round_fails() {
     );
 }
 
-#[test]
-fn supervisor_trip_notifies_once() {
+/// 同步进程一起来就失败、很快熔断的 host（设置与快照由调用方先写进 `dir`）。
+fn tripping_host(dir: &Path) -> (Arc<SyncHost>, Arc<Mutex<Vec<SyncNotice>>>) {
     use wind_supervise::backoff::Backoff;
-    let dir = tempfile::tempdir().unwrap();
-    save_settings(&dir.path().join("state/sync/settings.toml"), &webdav(true)).unwrap();
     let sup = Supervisor::new(|| Err("起不来".into())).with_backoff(Backoff::new(
         Duration::from_millis(1),
         Duration::from_secs(60),
         1,
     ));
     let paths = Paths {
-        settings_file: dir.path().join("state/sync/settings.toml"),
-        state_dir: dir.path().join("state/sync"),
-        userdata_dir: dir.path().join("user"),
+        settings_file: dir.join("state/sync/settings.toml"),
+        state_dir: dir.join("state/sync"),
+        userdata_dir: dir.join("user"),
         suffix: "_t".into(),
     };
     let host = SyncHost::new(Some(paths), sup, Box::new(|| true), COMMAND_TIMEOUT);
@@ -1076,6 +1081,21 @@ fn supervisor_trip_notifies_once() {
         let got = got.clone();
         host.set_notify(Box::new(move |n| lock(&got).push(n)));
     }
+    (host, got)
+}
+
+fn write_snapshot(dir: &Path, json: &str) {
+    let state = dir.join("state/sync");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("last_status.json"), json).unwrap();
+}
+
+#[test]
+fn supervisor_trip_notifies_once() {
+    let dir = tempfile::tempdir().unwrap();
+    save_settings(&dir.path().join("state/sync/settings.toml"), &webdav(true)).unwrap();
+    write_snapshot(dir.path(), r#"{"has_secret":true,"joined":true}"#);
+    let (host, got) = tripping_host(dir.path());
     for _ in 0..5 {
         host.tick(Instant::now());
     }
@@ -1674,5 +1694,189 @@ fn unknown_backend_overrides_joined_from_snapshot() {
     assert_eq!(
         host.rpc("sync.status", &Value::Null).unwrap()["joined"],
         true
+    );
+}
+
+// ── 启动时不该有提示的状态 ─────────────────────────────
+
+/// 服务启动后跑几拍监护节拍、再判定一次，收集到的提示。
+fn startup_notices(host: &Arc<SyncHost>) -> Vec<SyncNotice> {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    {
+        let got = got.clone();
+        host.set_notify(Box::new(move |n| lock(&got).push(n)));
+    }
+    for _ in 0..5 {
+        host.tick(Instant::now());
+    }
+    host.pump();
+    lock(&got).clone()
+}
+
+#[test]
+fn never_configured_starts_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert!(startup_notices(&host).is_empty());
+    assert!(lock(&host.inner).link.is_none());
+}
+
+#[test]
+fn leftover_config_while_disabled_starts_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    save_settings(&dir.path().join("state/sync/settings.toml"), &webdav(false)).unwrap();
+    write_snapshot(
+        dir.path(),
+        r#"{"has_secret":true,"joined":true,"device":"pc"}"#,
+    );
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert!(startup_notices(&host).is_empty());
+    assert_eq!(phase(&host), "disabled");
+}
+
+#[test]
+fn not_installed_starts_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    save_settings(&dir.path().join("state/sync/settings.toml"), &webdav(true)).unwrap();
+    write_snapshot(dir.path(), r#"{"has_secret":true,"joined":true}"#);
+    let host = host_in(dir.path(), false, COMMAND_TIMEOUT);
+    assert!(startup_notices(&host).is_empty());
+    assert_eq!(phase(&host), "not_installed");
+}
+
+/// 降级打开更新版本的配置：同步进程报未知存储类型的错误，快照里还记着 joined=true。
+#[test]
+fn unknown_backend_starts_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state/sync");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("settings.toml"),
+        "enabled = true\n[backend]\ntype = \"official\"\n",
+    )
+    .unwrap();
+    write_snapshot(dir.path(), r#"{"has_secret":true,"joined":true}"#);
+    let mut r = rig_in(dir, COMMAND_TIMEOUT);
+    let mut s = round_status("error", 0, None);
+    s.last_error = Some(wind_sync_ipc::BACKEND_UNKNOWN.into());
+    send_status(&mut r, s);
+    let mut s = round_status("error", 1, fail_round(wind_sync_ipc::BACKEND_UNKNOWN));
+    s.last_error = Some(wind_sync_ipc::BACKEND_UNKNOWN.into());
+    send_status(&mut r, s);
+    assert!(notices(&r).is_empty(), "{:?}", notices(&r));
+}
+
+#[test]
+fn unknown_backend_trip_is_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state/sync");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("settings.toml"),
+        "enabled = true\n[backend]\ntype = \"official\"\n",
+    )
+    .unwrap();
+    write_snapshot(dir.path(), r#"{"has_secret":true,"joined":true}"#);
+    let (host, got) = tripping_host(dir.path());
+    for _ in 0..5 {
+        host.tick(Instant::now());
+    }
+    assert_eq!(phase(&host), "error");
+    assert!(lock(&got).is_empty(), "{:?}", lock(&got));
+}
+
+/// 启用了但还没配完（没存储、没口令、待确认身份）：同步进程不跑轮，也不该有提示。
+#[test]
+fn enabled_but_not_set_up_starts_silently() {
+    for st in [
+        Status {
+            phase: "not_configured".into(),
+            ..Default::default()
+        },
+        Status {
+            phase: "needs_setup".into(),
+            ..Default::default()
+        },
+        Status {
+            phase: "idle".into(),
+            has_secret: true,
+            joined: true,
+            needs_identity: true,
+            ..Default::default()
+        },
+    ] {
+        let mut r = rig();
+        send_status(&mut r, st.clone());
+        assert!(notices(&r).is_empty(), "{st:?}: {:?}", notices(&r));
+    }
+}
+
+/// 启用但未加入时同步进程反复退出：不提示，设置页会显示。
+#[test]
+fn trip_before_joining_is_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    save_settings(&dir.path().join("state/sync/settings.toml"), &webdav(true)).unwrap();
+    let (host, got) = tripping_host(dir.path());
+    for _ in 0..5 {
+        host.tick(Instant::now());
+    }
+    assert_eq!(phase(&host), "error");
+    assert!(lock(&got).is_empty(), "{:?}", lock(&got));
+}
+
+/// 换了存储、还没在新位置建库或加入：后台轮报「远端还没有同步库」不弹，设置页照常显示。
+#[test]
+fn background_failure_before_joining_is_silent() {
+    let mut r = rig();
+    let unjoined = |phase: &str, round, last| Status {
+        joined: false,
+        ..round_status(phase, round, last)
+    };
+    send_status(&mut r, unjoined("idle", 0, None));
+    send_status(&mut r, unjoined("syncing", 0, None));
+    let mut s = unjoined("error", 1, fail_round("远端还没有同步库"));
+    s.last_error = Some("远端还没有同步库".into());
+    send_status(&mut r, s);
+    assert!(notices(&r).is_empty(), "{:?}", notices(&r));
+
+    // 建库后的轮次照常提示
+    send_status(&mut r, round_status("idle", 2, ok_round(0, 1)));
+    send_status(&mut r, round_status("error", 3, fail_round("网络不通")));
+    assert_eq!(
+        notices(&r),
+        vec![SyncNotice::BackgroundFailed("网络不通".into())]
+    );
+}
+
+/// 已加入的本机这一轮发现远端库没了：结果状态里 joined 已作废，按轮前的已加入照常提示。
+#[test]
+fn failure_that_invalidates_joining_still_notifies() {
+    let mut r = rig();
+    send_status(&mut r, round_status("idle", 0, None));
+    let s = Status {
+        joined: false,
+        ..round_status("error", 1, fail_round("远端还没有同步库"))
+    };
+    send_status(&mut r, s);
+    assert_eq!(
+        notices(&r),
+        vec![SyncNotice::BackgroundFailed("远端还没有同步库".into())]
+    );
+}
+
+/// 主动「立即同步」不受已加入限制：结果照常提示。
+#[test]
+fn active_sync_result_notifies_even_before_joining() {
+    let mut r = rig();
+    let _hello = r.stub.next();
+    run_active(&mut r, Ok(json!({ "queued": true, "ticket": 1 })));
+    let s = Status {
+        joined: false,
+        ..round_status("error", 1, fail_round("远端还没有同步库"))
+    };
+    send_status(&mut r, s);
+    assert_eq!(
+        notices(&r),
+        vec![SyncNotice::Failed("远端还没有同步库".into())]
     );
 }

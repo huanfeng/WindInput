@@ -73,6 +73,9 @@ struct Track {
     conflict_notified: bool,
     /// 本次连接已收到第一份状态（用来判断「一连上就在出错」）。
     baseline_seen: bool,
+    /// 上次判定时本机是否已加入同步库：失败轮会作废核对结论，结果状态里的 joined 已是假，
+    /// 要看这一轮开始前的。
+    joined_before: bool,
 }
 
 /// 同步进程能经 core 执行的方法。其余一律拒绝：同步进程持有凭据，被攻破时不能借 core 做别的事。
