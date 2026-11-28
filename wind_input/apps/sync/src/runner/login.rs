@@ -20,7 +20,6 @@ pub const LOGIN_TIMEOUT: Duration = wind_sync::net::official::loopback::LOGIN_TI
 pub struct PendingLogin {
     pub account_id: String,
     /// 打码邮箱；导入配置文本时作显示名。
-    #[allow(dead_code)]
     pub account: String,
     token: String,
 }
@@ -368,6 +367,25 @@ impl Runner {
                 account: acct.masked,
                 token: grant.access_token,
             });
+        }
+    }
+
+    /// 导入官方账号配置文本时用的令牌与显示名：先取同账号刚登录的，再取机密里属于这个账号的。
+    pub(super) fn import_token(
+        &self,
+        account_id: &str,
+    ) -> Result<(String, Option<String>), String> {
+        if let Some(p) = self
+            .pending_login
+            .as_ref()
+            .filter(|p| p.account_id == account_id)
+        {
+            return Ok((p.token.clone(), Some(p.account.clone())));
+        }
+        let fp = format!("official\n{account_id}");
+        match (&self.secrets.backend_id, &self.secrets.password) {
+            (Some(id), Some(t)) if *id == fp => Ok((t.clone(), None)),
+            _ => Err(wind_sync_ipc::LINK_NEED_LOGIN.to_string()),
         }
     }
 

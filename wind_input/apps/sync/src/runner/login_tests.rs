@@ -471,3 +471,101 @@ fn clear_config_revokes_token() {
         .unwrap();
     assert!(stored(d2.path()).password.is_none());
 }
+
+/// A 在假服务端上建库并导出；返回 (A 的目录, A, 配置文本)。
+fn export_from_a(fake: &FakeCloud, dir: &Path) -> (Runner, String) {
+    let (mut a, _rx) = official_runner(dir, fake);
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    let link = a.command(Op::ExportLink, &Value::Null).unwrap()["link"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (a, link)
+}
+
+fn login_as(r: &mut Runner, rx: &Receiver<Input>, expect: Option<&str>) {
+    let mut args = json!({ "method": "browser" });
+    if let Some(e) = expect {
+        args["expect_account"] = e.into();
+    }
+    let v = r.command(Op::LoginStart, &args).unwrap();
+    browse(v["url"].as_str().unwrap());
+    wait_login(r, rx);
+}
+
+#[test]
+fn export_official_link_omits_token() {
+    let fake = FakeCloud::start();
+    let d = tempfile::tempdir().unwrap();
+    let (_a, link) = export_from_a(&fake, d.path());
+    assert!(!link.contains(&fake.token()));
+    let p = wind_sync::link::decode(&link, None).unwrap();
+    assert_eq!(p.secret, None);
+    assert!(matches!(p.backend, Target::Official { ref account_id, .. } if account_id == "u1"));
+}
+
+#[test]
+fn import_official_requires_login() {
+    let fake = FakeCloud::start();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_a, link) = export_from_a(&fake, da.path());
+    let (mut b, _rx) = runner_with(db.path(), &fake, None, Secrets::default());
+    let e = b
+        .command(Op::ImportLink, &json!({ "link": link }))
+        .unwrap_err();
+    assert_eq!(e, wind_sync_ipc::LINK_NEED_LOGIN);
+    assert!(!b.cfg.settings_file.exists());
+    assert!(stored(db.path()).password.is_none());
+}
+
+#[test]
+fn import_official_after_login() {
+    let fake = FakeCloud::start();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_a, link) = export_from_a(&fake, da.path());
+    let (mut b, rx) = runner_with(db.path(), &fake, None, Secrets::default());
+    login_as(&mut b, &rx, Some("u1"));
+    assert_eq!(login_state(&b).state, "ok");
+    b.command(Op::ImportLink, &json!({ "link": link })).unwrap();
+    assert!(matches!(
+        b.settings.backend,
+        Some(Target::Official { ref account_id, .. }) if account_id == "u1"
+    ));
+    let s = stored(db.path());
+    assert!(
+        s.password
+            .as_deref()
+            .is_some_and(|t| t.starts_with("token-"))
+    );
+    assert_eq!(s.backend_id.as_deref(), Some("official\nu1"));
+    assert!(b.pending_login.is_none());
+    b.command(Op::TestConnection, &Value::Null).unwrap();
+}
+
+#[test]
+fn import_official_other_account_refused() {
+    let fake = FakeCloud::start();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_a, link) = export_from_a(&fake, da.path());
+    let secrets = Secrets {
+        password: Some("dav-pass".into()),
+        backend_id: backend_fingerprint(Some(&webdav())),
+        ..Default::default()
+    };
+    let (mut b, rx) = runner_with(db.path(), &fake, Some(webdav()), secrets);
+    b.on_settings(settings(Some(webdav())));
+    let file = b.cfg.settings_file.clone();
+    let before = (std::fs::read(&file).ok(), stored(db.path()));
+    fake.set_account("u2", "bob@example.com");
+    login_as(&mut b, &rx, None);
+    assert_eq!(login_state(&b).state, "ok");
+    // 文本里是 u1：登录成别的账号后，导入拿不到 u1 的令牌
+    let e = b
+        .command(Op::ImportLink, &json!({ "link": link }))
+        .unwrap_err();
+    assert_eq!(e, wind_sync_ipc::LINK_NEED_LOGIN);
+    // 按文本里的 id 再登录则被拒
+    login_as(&mut b, &rx, Some("u1"));
+    assert_eq!(login_state(&b).error, wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT);
+    assert_eq!((std::fs::read(&file).ok(), stored(db.path())), before);
+}

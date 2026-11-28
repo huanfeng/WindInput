@@ -240,7 +240,9 @@ impl Runner {
             .dek()
             .map_err(|_| "本机尚未加入加密同步，没有可导出的同步密钥".to_string())?;
         // 启动与改设置时已丢掉不属于当前存储的密码
-        let secret = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
+        let password = self.secrets.password.clone().ok_or("尚未保存存储凭据")?;
+        // 官方账号的令牌不进配置文本，导入端自己登录
+        let secret = (!matches!(backend, Target::Official { .. })).then_some(password);
         if !self.joined() {
             return Err("同步密钥还没在当前存储上核对通过，请先测试连接或同步一次".into());
         }
@@ -252,7 +254,7 @@ impl Runner {
             v: link::VERSION,
             backend,
             skip_cert_verify: self.settings.skip_cert_verify,
-            secret: Some(secret),
+            secret,
             key: dek.to_key_string(),
         };
         Ok(json!({ "link": link::encode(&p, pass), "encrypted": pass.is_some() }))
@@ -308,9 +310,21 @@ impl Runner {
     pub(super) fn cmd_import_link(&mut self, args: &Value) -> Result<Value, String> {
         let raw = str_arg(args, "link").ok_or("缺少参数 link")?;
         let p = link::decode(raw, passphrase_arg(args)?).map_err(|e| e.to_string())?;
-        let settings = self.import_settings(&p);
+        let mut settings = self.import_settings(&p);
         settings.validate()?;
-        let password = p.secret.clone().unwrap_or_default();
+        let password = match &mut settings.backend {
+            Some(Target::Official {
+                account_id,
+                account,
+            }) => {
+                let (token, shown) = self.import_token(account_id)?;
+                if let Some(a) = shown {
+                    *account = a;
+                }
+                token
+            }
+            _ => p.secret.clone().unwrap_or_default(),
+        };
         let b = self.factory.build(&settings, &password)?;
         b.test_connection().map_err(|e| backend_error(&e))?;
         if Self::read_meta(&*b)?.is_none() {
@@ -340,7 +354,7 @@ impl Runner {
         };
         wind_sync_ipc::save_settings_file(&file, &settings)?;
         let old_secrets = self.secrets.clone();
-        self.secrets.password = Some(password);
+        self.secrets.password = Some(password.clone());
         self.secrets.backend_id = backend_fingerprint(settings.backend.as_ref());
         let prev = self.secrets.dek.replace(dek.to_base64());
         if let Err(e) = self.save_secrets() {
@@ -358,6 +372,15 @@ impl Runner {
             self.info_written = None;
         }
         self.settings = settings;
+        // 令牌已落进机密：换下的旧令牌后台吊销，用掉的登录结果清空（别的账号的留着）
+        if old_secrets.password.as_deref() != Some(password.as_str()) {
+            login::revoke_if_official(
+                &self.cfg.api_base,
+                old_secrets.backend_id.as_deref(),
+                old_secrets.password,
+            );
+        }
+        self.commit_pending_login();
         let changed = prev.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, false);
         Ok(())
