@@ -27,6 +27,18 @@
 
 ---
 
+## 2026-11-28 · 空码时入缓冲符号（出厂 `-`）也进编码栏（0.134）
+- 范围：所有方案；以五笔等码表方案最明显。
+- 变化：五笔打 `qqqx`（4 码无候选）再按 `-`。前：`-` 不进编码栏，被「空码时标点键功能」
+  （`punct_on_empty_behavior`，如「清空编码」）当废码处理 → 后：编码栏变成 `qqqx-`，不再被清空；
+  `input.buffer_symbol_chars` 里配的其它符号（如 `,` `.`）同理。有候选、未翻页时本就进缓冲，不变。
+- 触发条件：出厂即生效（出厂 `buffer_symbol_chars` 为 `-`）。翻过页之后 `-` 仍是翻页键，不受影响；
+  与翻页键 / 选词键等另有身份的键仍按原规则让位。
+- 回退旧行为：`input.buffer_symbol_chars` 设为空。
+- 钉住的测试：`wind-coordinator/tests/buffer_symbol_chars.rs`（`wubi_empty_code_*`、
+  `takes_over_when_there_are_no_candidates`、`paged_then_retyped_into_empty_code_minus_enters_buffer`）
+- 来源：GH#390
+
 ## 2026-11-28 · 拼音分步选字后 Esc 取消，不再保留这几个字的词频（0.134）
 - 范围：拼音（含双拼）主输入路径；临拼 / 快捷输入 / 混输各自的分步选字不在此列。
 - 变化：输入 `nihao` 先选「你」（留在组合区）再 Esc 取消。前：「你」的词频已 +1，单打 `ni` 时「你」被顶前，

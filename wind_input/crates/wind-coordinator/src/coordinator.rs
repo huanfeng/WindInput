@@ -6255,11 +6255,14 @@ impl Coordinator {
     /// `buffer_symbol_chars` 加 `'` 会让 `xi'an` 没有候选、加数字会废掉选词。分隔符尤其要问：
     /// `manual_separator_key` 的 `auto` 档挑中 `'` 的条件恰好是前两问的补集，必撞。
     ///
-    /// 唯一例外：没翻过页的「上一页」且此刻有候选——那一格确是空转（`page_prev` 返回 false、
+    /// 唯一例外：没翻过页的「上一页」——那一格确是空转（`page_prev` 返回 false、
     /// `apply_session_action` 照吞）。判据取 `state.paged` 而非 `current_page == 0`，理由同
-    /// [`State::paged`]。「有候选」不能省：无候选时导航类动作不吞键，键会继续走 `try_z_fallback`、
-    /// 标点臂甩废码（`punct_on_empty_behavior`）、全角与自定义标点映射三条通路，夺过来就一次废掉它们。
-    /// 例外的例外：缓冲里已有本闸门放进来的符号时照收（那串早已不是编码，标点臂会把它整串丢掉）。
+    /// [`State::paged`]。翻过页之后 `paged` 为真，翻页身份不让；候选一旦重装（含重装成空码）
+    /// 必经 `reset_candidate_view` 清零 `paged`，所以「翻过页且候选为空」的格子不可达。
+    ///
+    /// 候选为空（空码）不再单独拦：该符号是用户明确配进 `buffer_symbol_chars` 的码元，空码时
+    /// 把它让给标点臂只会被 `punct_on_empty_behavior` 当废码清掉（五笔 4 码空码后打不出
+    /// `-`）。符号进缓冲后候选恒空且不再走空码策略（见 [`Self::buffer_has_literal_symbol`]）。
     ///
     /// 「下一页」不给这个待遇：末页按 `=` 带 [`Self::try_relax_scope_on_page_end`]，不是空转。
     ///
@@ -6289,8 +6292,7 @@ impl Coordinator {
         if !shift && (keymap::VK_0..=keymap::VK_9).contains(&key_code) {
             return false;
         }
-        // 最后一问：这个键此刻真的空转吗（见文档「唯一例外」）。
-        self.buffer_has_literal_symbol(state) || !state.candidates.is_empty()
+        true
     }
 
     /// 码元字符集与既有按键功能的冲突清单：`(字符, 占用它的功能名)`，空 = 无冲突。
