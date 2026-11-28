@@ -36,6 +36,21 @@
 - 钉住的测试：`wind-engine/tests/pinyin_abbrev_two_letter_window.rs::low_frequency_word_under_two_letter_abbrev_is_recalled`。
 - 来源：GH#401。
 
+## 2026-11-28 · 全拼 n/l 后的 `ue` 同时按 üe 与 `u|e` 两种读法出候选（0.134）
+- 范围：全拼（含混输里的拼音段）；双拼不受影响（`v` 是布局键）。
+- 变化：前：`lue`/`nue` 一律改写成 `lve`/`nve`，只有 üe 一条路——`lue` 无「路额」、`puluezi` 无 lu'e 读法的整句、
+  `luer` 首选「驴儿」（读成 `lv'er`，「鲁尔」出不来）、`nuerhachi` 出「女儿哈吃」、`ailuen` 出「爱侣嗯」。
+  后：改写保留，另对保留 `ue` 的击键串补跑一遍并入候选，两种读法按 step 2 首位整句的路径总分比先后：
+  `lue` 首选仍「略」、`nue` 仍「虐」，「路额」「怒额」作备选；`luer` →「鲁尔」居首（编码栏 `lu'er`）、
+  「驴儿」仍在；`nuer` 首选仍「女儿」，「努尔」可选；`nuerhachi` →「努尔哈赤」；`ailuen` →「艾露恩」。
+  战略任务 / 虐女 等 üe 的词不变。手打 `v`（`lver`、`nver`）或 `'`（`lu'e`）是明确读法，不补跑。
+- 触发条件：出厂即生效；输入里有 n/l 后接 `ue` 才多跑一遍（至多 3 处逐一组合，更多处只跑全保留与各保留一处）。
+- 回退旧行为：无（设计变更）。
+- 加词：码 `lue` 按词的读音落库——「卤鹅」落 `lue`（`lu|e`）、「略」落 `lve`；此前一律落 `lve`。设计与局限见 `docs/design/pinyin-ue-ambiguity.md`。
+- 钉住的测试：`wind-coordinator/tests/user_words_api.rs::add_ue_code_picks_reading_by_word`、`wind-engine/tests/pinyin_ue_alias.rs`（真实词库）、`pinyin/mod_tests.rs::umlaut_ue_ambiguity_recalls_both_readings`、
+  `pinyin/spelling_tests.rs::keeping_selects_ue_occurrences_by_order`。
+- 来源：GH#406。
+
 ## 2026-11-26 · 翻页键首次展开时高亮下移一行（0.134）
 - 变化：开着「翻页时展开候选」，候选多于一页时按翻页键（或点翻页箭头）：前：只展开、高亮停在第一行，
   数字键选的是第一行 → 后：展开的同时高亮落到第二行，数字键从第二行起选。想翻页说明第一行没有要的字，

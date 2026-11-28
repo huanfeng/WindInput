@@ -64,7 +64,8 @@ pub fn list_paged<H: WebDataHost + ?Sized>(
     // 编码前缀须拆成扁平码并做 ü 归一，与写入侧 `normalize_add_code` 同域，否则搜 `xv`
     // 找不到已落成 `xu` 的词（见 `docs/design/pinyin-code-domains.md`）。词条内容搜索仍用原串。
     let (code_prefix, _) = wind_store::wdict::split_spaced_code(query);
-    let code_prefix = normalize_pinyin_code(h, &schema, code_prefix);
+    let prefixes = query_code_forms(h, &schema, &code_prefix);
+    let code_prefix = prefixes[0].clone();
 
     // 不搜也不排序（最常走的路）：按 key 序流式取一页，只物化 `limit` 条。仍须扫完整表
     // 以得到精确 `total`，省的是物化不是扫描。
@@ -88,14 +89,16 @@ pub fn list_paged<H: WebDataHost + ?Sized>(
         // 有搜索词：一遍扫描分两组，编码前缀命中在前；其余组收词条内容包含（用原串）
         // 与编码中段包含（用扁平码，用户不知道搜索框只认前缀）。两组互斥，无需去重。
         let q = query.to_lowercase();
-        let code_q = code_prefix.to_lowercase();
+        let code_qs: Vec<String> = prefixes.iter().map(|p| p.to_lowercase()).collect();
         let mut head = Vec::new();
         let mut tail = Vec::new();
         store.for_each_user_word(&schema, "", &mut |w| {
-            if w.code.starts_with(code_prefix.as_str()) {
+            if prefixes.iter().any(|p| w.code.starts_with(p.as_str())) {
                 head.push(w.to_record());
             } else if w.text.to_lowercase().contains(&q)
-                || (!code_q.is_empty() && w.code.to_lowercase().contains(&code_q))
+                || code_qs
+                    .iter()
+                    .any(|c| !c.is_empty() && w.code.to_lowercase().contains(c.as_str()))
             {
                 tail.push(w.to_record());
             }
@@ -258,7 +261,7 @@ fn delete_rule_buckets<H: WebDataHost + ?Sized>(h: &H, data_schema: &str) -> Vec
 /// 规则键（输入码，`Coordinator::shadow_code_of`）在词条码域里的候选形态，任一与词条码相同即命中。
 ///
 /// 码表与词条码同形，原样比；双拼完整转换时键已是连写全拼。拼音桶的键先去掉手动分隔符 `'`，
-/// 再补一个 ü 归一形态（全拼敲 `xv` / `lue` 删的词，词条码归一成 `xu` / `lve`）。ü 形态只在归一后
+/// 再补 ü 的各种形态（全拼敲 `xv` / `lue` 删的词，词条码可能是 `xu`、`lve` 或 `lue`）。ü 形态只在归一后
 /// 能整段切成全拼音节时才补：双拼未完整转换时键是原始击键（`v` 是布局键），那类串归一后多半切不成
 /// 全拼，不该据此命中。简拼、前缀等别的编码上的规则不算。
 fn delete_rule_key_forms(data_schema: &str) -> impl Fn(&str) -> Vec<String> {
@@ -268,12 +271,10 @@ fn delete_rule_key_forms(data_schema: &str) -> impl Fn(&str) -> Vec<String> {
             return vec![k.to_string()];
         }
         let flat = k.replace('\'', "");
-        let mut forms = Vec::with_capacity(2);
-        if let std::borrow::Cow::Owned(u) = wind_engine::pinyin::spelling::normalize_u_umlaut(&flat)
-            && wind_engine::pinyin::syllable::is_full_pinyin_code(&u, 0)
-        {
-            forms.push(u);
-        }
+        let mut forms: Vec<String> = wind_engine::pinyin::spelling::ue_forms(&flat)
+            .into_iter()
+            .filter(|f| *f != flat && wind_engine::pinyin::syllable::is_full_pinyin_code(f, 0))
+            .collect();
         forms.push(flat);
         forms
     }
@@ -344,18 +345,28 @@ pub fn normalize_add_code<H: WebDataHost + ?Sized>(
 }
 
 /// 一批 [`normalize_add_code`]（`(code, text)`），与入参同序等长；边界求解链整批走一次。
+///
+/// n/l 后的 `ue` 有 üe（`lve`）与 `lu|e` 两种读法，按词判：码里自带空格的看边界在不在 `u`、`e` 之间；
+/// 无边界的交给引擎按词的读音试（[`wind_engine::Engine::resolve_code_form`]），都读不出就保持用户写法。
 pub fn normalize_add_codes<H: WebDataHost + ?Sized>(
     h: &H,
     schema: &str,
     pairs: &[(&str, &str)],
 ) -> Vec<(String, u64)> {
+    let pinyin = target_is_pinyin(h, schema);
     let mut out: Vec<(String, u64)> = pairs
         .iter()
         .map(|(code, _)| {
             let (flat, explicit) = wind_store::wdict::split_spaced_code(code);
-            // ü 归一：落库 key 须与 `PinyinEngine::convert` 归一后的查询同域，否则加得进打不出。
-            // 须先于「显式边界不求解」的分流，带空格的码也要归一；等长替换，不影响 `explicit`。
-            (normalize_pinyin_code(h, schema, flat), explicit)
+            // 落库 key 须与 `PinyinEngine::convert` 归一后的查询同域，否则加得进打不出。
+            // 须先于「显式边界不求解」的分流；等长替换，不影响 `explicit`。
+            if pinyin && explicit != 0 {
+                let norm =
+                    wind_engine::pinyin::spelling::normalize_u_umlaut_bounded(&flat, explicit)
+                        .into_owned();
+                return (norm, explicit);
+            }
+            (flat, explicit)
         })
         .collect();
     let todo: Vec<usize> = (0..out.len()).filter(|&i| out[i].1 == 0).collect();
@@ -366,29 +377,17 @@ pub fn normalize_add_codes<H: WebDataHost + ?Sized>(
         .iter()
         .map(|&i| (out[i].0.as_str(), pairs[i].1))
         .collect();
-    let res = h.engine_mgr().resolve_boundaries(schema, &ask);
-    let resolved: Vec<(usize, wind_engine::BoundaryResolution)> = todo
-        .iter()
-        .enumerate()
-        .map(|(k, &i)| {
-            (
-                i,
-                res.get(k)
-                    .copied()
-                    .unwrap_or(wind_engine::BoundaryResolution::NoInfo),
-            )
-        })
-        .collect();
-    for (i, r) in resolved {
+    let resolved = h.engine_mgr().resolve_code_forms(schema, &ask);
+    for (&i, (form, r)) in todo.iter().zip(resolved) {
         // 求解不出的唯一观测点（这类词的简拼会退化成现猜）。含用户词条，只能用 `debug!`。
         if r == wind_engine::BoundaryResolution::Unresolvable {
             tracing::debug!(
                 "加词：拼音码求解失败，按无边界落库 code={} text={}",
-                out[i].0,
+                form,
                 pairs[i].1
             );
         }
-        out[i].1 = r.boundary();
+        out[i] = (form, r.boundary());
     }
     out
 }
@@ -401,7 +400,10 @@ pub fn target_is_pinyin<H: WebDataHost + ?Sized>(h: &H, schema_id: &str) -> bool
         .unwrap_or(false)
 }
 
-/// 拼音方案的 ü 拼写归一（`xv` → `xu`、`nue` → `nve`）；非拼音方案原样返回。
+/// 拼音方案的 jqxy 后 `v` → `u` 归一（`xv` → `xu`）；非拼音方案原样返回。
+///
+/// n/l 后的 `ue` 不在这里改：它是 üe 还是 `nu|e` 要看词（见 [`normalize_add_codes`]），
+/// 查询用的各形态见 [`query_code_forms`]。
 ///
 /// 不放在 `wind_store::import_formats::CodePolicy`：`wind-store` 拿不到 `wind-engine` 的
 /// `normalize_u_umlaut`，复制规则会漂移。
@@ -415,8 +417,20 @@ pub fn normalize_pinyin_code<H: WebDataHost + ?Sized>(
     if !target_is_pinyin(h, schema_id) {
         return code;
     }
-    match wind_engine::pinyin::spelling::normalize_u_umlaut(&code) {
+    match wind_engine::pinyin::spelling::normalize_u_umlaut_keeping(&code, u32::MAX) {
         std::borrow::Cow::Borrowed(_) => code,
         std::borrow::Cow::Owned(s) => s,
     }
+}
+
+/// 查词用的编码各形态（üe / `nu|e` 的全部组合），第 0 个是 üe 读法。非拼音方案只有原码。
+pub fn query_code_forms<H: WebDataHost + ?Sized>(
+    h: &H,
+    schema_id: &str,
+    code: &str,
+) -> Vec<String> {
+    if !target_is_pinyin(h, schema_id) {
+        return vec![code.to_string()];
+    }
+    wind_engine::pinyin::spelling::ue_forms(code)
 }

@@ -172,13 +172,31 @@ pub fn apply_pinyin_entry_contract<H: WebDataHost + ?Sized>(
     if !user_words_api::target_is_pinyin(h, schema_id) {
         return (rows, EntryContractStats::default());
     }
-    // ü 拼写归一（`xv` → `xu`、`nue` → `nve`），与 `normalize_add_code` 同款。必须改在 `rows`
-    // 上：`flats` 只喂 `resolve_boundaries`、不回写，落库 key 取自 `r.code`，只动 flats 会
-    // 「边界求解对了、词还是打不出」且统计照记 `filled`。归一是等长替换、只看紧邻字节，
-    // 层 1 带空格的码（`nu e`、`n ue`）不会被改写。
+    // ü 拼写归一，与 `normalize_add_code` 同款。必须改在 `rows` 上：`flats` 只喂求解、不回写，
+    // 落库 key 取自 `r.code`。带空格的码按音节写下了切分（`nu e` 不会被改写、`nue lai` 归 `nve`）；
+    // 无空格的码按词的读音挑 üe / `nu|e` 形态（见 `normalize_add_codes`）。
     let mut rows = rows;
-    for r in rows.iter_mut() {
-        r.code = user_words_api::normalize_pinyin_code(h, schema_id, std::mem::take(&mut r.code));
+    let plain: Vec<usize> = (0..rows.len())
+        .filter(|&i| !rows[i].code.contains(char::is_whitespace))
+        .collect();
+    for r in rows
+        .iter_mut()
+        .filter(|r| r.code.contains(char::is_whitespace))
+    {
+        r.code = wind_engine::pinyin::spelling::normalize_u_umlaut(&r.code).into_owned();
+    }
+    let asked: Vec<(&str, &str)> = plain
+        .iter()
+        .map(|&i| (rows[i].code.as_str(), rows[i].text.as_str()))
+        .collect();
+    let forms: Vec<String> = h
+        .engine_mgr()
+        .resolve_code_forms(schema_id, &asked)
+        .into_iter()
+        .map(|(form, _)| form)
+        .collect();
+    for (&i, form) in plain.iter().zip(forms) {
+        rows[i].code = form;
     }
     // 层 1：文件自带空格的行，切分是词库作者写下的真值 —— 直接采信，不进求解。
     let mut flats: Vec<String> = Vec::with_capacity(rows.len());

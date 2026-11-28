@@ -47,8 +47,8 @@ fn umlaut_landing_sites_in_syllable_table_are_fully_covered() {
     }
 }
 
-/// `ue` → `ve` 规则的**无损性**：n/l 后不存在以 `ue` 起头的合法音节，
-/// 故这条规则不可能夺走任何原本有解的单音节切分。
+/// `ue` → `ve` 规则不夺走任何单音节切分：n/l 后不存在以 `ue` 起头的合法音节。
+/// 多音节的 `nu|e` 读法确实被改写掉，由引擎补跑保留 `ue` 的一遍找回（见 `spelling` 模块文档）。
 #[test]
 fn ue_rule_steals_no_valid_syllable() {
     let trie = SyllableTrie::new();

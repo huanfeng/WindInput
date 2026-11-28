@@ -6695,6 +6695,26 @@ impl EngineManager {
             .collect()
     }
 
+    /// [`Self::resolve_boundaries`]，另带回落库该用的编码形态（n/l 后 `ue` 的 üe / `nu|e` 取舍，
+    /// 见 [`Engine::resolve_code_form`]）。方案未加载时原样返回 `code` 与 `NoInfo`。
+    pub fn resolve_code_forms(
+        &self,
+        schema_id: &str,
+        pairs: &[(&str, &str)],
+    ) -> Vec<(String, BoundaryResolution)> {
+        let engine = self
+            .ensure_loaded(schema_id)
+            .then(|| self.loaded_engine(schema_id))
+            .flatten();
+        pairs
+            .iter()
+            .map(|(code, text)| match &engine {
+                Some(e) => e.resolve_code_form(code, text),
+                None => (code.to_string(), BoundaryResolution::NoInfo),
+            })
+            .collect()
+    }
+
     /// 批量版 [`Self::generate_word_pinyin`]：引擎句柄只取一次（`ensure_loaded` +
     /// 一次 `engines` 加锁），其余与逐个调用等价。
     ///
