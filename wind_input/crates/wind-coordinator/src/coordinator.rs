@@ -620,6 +620,13 @@ pub(crate) struct State {
     /// （词频、造词、`boundary` 位移用）。只记全拼码会让双拼退格把 `hao` 并回击键缓冲而错乱；
     /// 用击键码造词会写坏用户词库。非双拼时两者相等。段内边界见 [`CommittedSeg::boundary`]。
     pub(crate) committed_segs: Vec<CommittedSeg>,
+    /// 分步选字时写下的词频的撤销信息（Esc 取消输入时回滚），见 `undo_unfinished_learning`。
+    pub(crate) pending_freq_undo: Vec<crate::handle_candidate::FreqUndo>,
+    /// 会话首次分步选字前的上屏历史快照（`recent_commits`、`recent_shown`），取消时还原。
+    pub(crate) history_snapshot: Option<(
+        std::collections::VecDeque<String>,
+        std::collections::VecDeque<String>,
+    )>,
     /// 当前激活的独占输入模式（临时拼音/快捷输入/临时英文）。`None` = 普通输入。
     /// 单点决策的唯一真相源：结构上保证同一时刻至多一个独占模式（见 `pipeline.rs`）。
     pub(crate) active: Option<ModeKind>,
@@ -2656,6 +2663,8 @@ impl Coordinator {
                 has_more: false,
                 committed_text: String::new(),
                 committed_segs: Vec::new(),
+                pending_freq_undo: Vec::new(),
+                history_snapshot: None,
                 active: None,
                 overlay_body: String::new(),
                 overlay_forms: OverlayPreeditForms::default(),
@@ -5819,6 +5828,8 @@ impl Coordinator {
     pub(crate) fn cancel_session(&self, state: &mut State) -> KeyAction {
         self.note_word_boundary();
         state.clear_comment_flips();
+        // 分步选字的已转换前缀从未上屏：取消即放弃，已记的词频与历史一并撤销。
+        self.undo_unfinished_learning(state);
         match state.active {
             Some(ModeKind::TempPinyin) => self.exit_temp_pinyin(state),
             Some(ModeKind::TempEnglish) => self.exit_temp_english(state),
@@ -6460,6 +6471,8 @@ impl Coordinator {
     /// 码表模式恒为空串，无副作用。
     pub(crate) fn take_committed(&self, state: &mut State) -> String {
         state.committed_segs.clear();
+        state.pending_freq_undo.clear();
+        state.history_snapshot = None;
         std::mem::take(&mut state.committed_text)
     }
 
@@ -6567,6 +6580,8 @@ impl Coordinator {
     pub(crate) fn reset_pinyin_composition(&self, state: &mut State) {
         state.committed_text.clear();
         state.committed_segs.clear();
+        state.pending_freq_undo.clear();
+        state.history_snapshot = None;
         state.input_buffer.clear();
         state.input_buffer_cased.clear();
         state.english_case_variant = crate::english_candidates::CaseVariant::default();

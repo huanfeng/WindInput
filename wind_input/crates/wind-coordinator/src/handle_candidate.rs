@@ -27,6 +27,14 @@ const SLOW_STAGE: std::time::Duration = std::time::Duration::from_millis(15);
 /// 词库词的）已经覆盖「能进前几页」的全部候选者，再多的只是在池尾附近换位置。
 const ENGLISH_RECALL_MAX: usize = 16;
 
+/// 一次选词写下的词频的撤销信息：键 + 写之前的记录（`None` = 原本没有这一行）。
+pub(crate) struct FreqUndo {
+    pub(crate) schema: String,
+    pub(crate) code: String,
+    pub(crate) text: String,
+    pub(crate) prev: Option<FreqRecord>,
+}
+
 /// 候选词条操作（置顶 / 前移 / 后移 / 删除 / 恢复默认）的作用域快照。
 /// 由 [`Coordinator::candidate_op_scope`] 解析，菜单构建、写端、macOS 禁用位三处共用。
 pub(crate) struct CandidateOpScope {
@@ -520,7 +528,10 @@ impl Coordinator {
     /// 英文方案的头部候选（原文 / 大小写变形）按对应词库词记（同 `english_head_dict_word`），
     /// 否则 `(translation, Translation)` 是读端永远查不中的键；找不到词库词的只记上屏历史。
     /// 调用方传入的 `code` 对头部候选就是小写输入缓冲。输入统计由各出口自己记，不经本函数。
-    pub(crate) fn record_selection_cand(&self, code: &str, cand: &Candidate) {
+    ///
+    /// 返回本次实际写入的词频（供「取消输入」撤销，见 [`Self::undo_unfinished_learning`]）；
+    /// 绝大多数调用方不关心，忽略即可。
+    pub(crate) fn record_selection_cand(&self, code: &str, cand: &Candidate) -> Vec<FreqUndo> {
         if self.engine_mgr.active_is_english()
             && crate::english_candidates::is_english_head_candidate(cand, code)
         {
@@ -533,16 +544,22 @@ impl Coordinator {
             // 头部候选找不到词库词：英文自动造词的信号。`english_head_dict_word` 在不记词频时
             // 恒 None，所以「是不是词库词」由 `learn_english_raw` 自己再问一遍引擎。
             self.learn_english_raw(&active, &cand.text);
-            return;
+            return Vec::new();
         }
         // 码表自动造词：登记这个字是用哪条码打出来的。主输入路的选词 / 顶屏出口都经过这里。
         self.note_draft_code_hint(cand, code);
-        self.record_selection_cand_in(None, code, cand);
+        let mut undo = self.record_selection_cand_in(None, code, cand);
         // 混入别的方案的英文候选，词频另记一份进英文桶（与英文方案、临英同一记频口），
         // 在哪儿选过三处都受益。上面按主方案的记账照旧，主方案读端靠它排序。
         if cand.source == CandidateSource::English && !self.engine_mgr.active_is_english() {
-            self.record_freq_only(Some(ENGLISH_SCHEMA), code, cand.freq_text(), cand.source);
+            undo.extend(self.record_freq_only(
+                Some(ENGLISH_SCHEMA),
+                code,
+                cand.freq_text(),
+                cand.source,
+            ));
         }
+        undo
     }
 
     /// 列表里与输入同码的英文完整单词有没有被选用过（拼音首选让英文的「选过即免」）。
@@ -591,11 +608,11 @@ impl Coordinator {
         schema_override: Option<&str>,
         code: &str,
         cand: &Candidate,
-    ) {
+    ) -> Vec<FreqUndo> {
         if cand.is_emoji_suggestion {
             // 只跳词频，历史照记。
             self.push_commit_history_cand(cand);
-            return;
+            return Vec::new();
         }
         // 词频记投影前的词库原文、历史记实际上屏的形态，理由见 `record_selection_cased_in`。
         self.record_selection_shown_in(
@@ -605,7 +622,7 @@ impl Coordinator {
             &cand.text,
             cand.s2t_override.as_deref(),
             cand.source,
-        );
+        )
     }
 
     /// 同 [`Self::record_selection`]，但可指定生效方案（特殊模式用，见
@@ -619,7 +636,7 @@ impl Coordinator {
         text: &str,
         source: CandidateSource,
     ) {
-        self.record_selection_cased_in(schema_override, code, text, text, source)
+        self.record_selection_cased_in(schema_override, code, text, text, source);
     }
 
     /// 同 [`Self::record_selection_in`]，但词频文本与历史文本分开给。
@@ -635,7 +652,14 @@ impl Coordinator {
         history_text: &str,
         source: CandidateSource,
     ) {
-        self.record_selection_shown_in(schema_override, code, freq_text, history_text, None, source)
+        self.record_selection_shown_in(
+            schema_override,
+            code,
+            freq_text,
+            history_text,
+            None,
+            source,
+        );
     }
 
     /// 同 [`Self::record_selection_cased_in`]，另带实际上屏形态（1 对多变体候选的覆盖文本）。
@@ -647,11 +671,13 @@ impl Coordinator {
         history_text: &str,
         shown: Option<&str>,
         source: CandidateSource,
-    ) {
+    ) -> Vec<FreqUndo> {
         // 历史先记、与词频文本空不空无关：两条通路独立。空显示标签的 `$CC` 纯文本命令就是
         // `freq_text` 空而上屏文本非空的例子。
         self.push_commit_history_as(history_text, shown);
-        self.record_freq_only(schema_override, code, freq_text, source);
+        self.record_freq_only(schema_override, code, freq_text, source)
+            .into_iter()
+            .collect()
     }
 
     /// [`Self::record_selection_cased_in`] 的词频半边（不记上屏历史）：一次上屏要记进两个
@@ -662,13 +688,13 @@ impl Coordinator {
         code: &str,
         text: &str,
         source: CandidateSource,
-    ) {
+    ) -> Option<FreqUndo> {
         // 暂停学习：一切选词记账（主路、临拼、快捷输入、特殊模式、英文头部候选）都汇到这里。
         if text.is_empty() || self.learning_suspended() {
-            return;
+            return None;
         }
         if source == CandidateSource::Phrase {
-            return;
+            return None;
         }
         if let Some(store) = &self.store {
             let owner = schema_override
@@ -678,21 +704,68 @@ impl Coordinator {
             // 见 `FreqSettings::records`。
             let settings = self.engine_mgr.freq_settings_for(&owner);
             if !settings.records() {
-                return;
+                return None;
             }
             // 排除区块（`schema.frequency.exclude_blocks`）：这类候选不学词频。必须在
             // `push_commit_history` 之后（重复上屏的数据源），统计 `record_commit` 也不受影响。
             // 读端 `apply_freq_rerank_in` 调同一个 `excluded_from_freq`，两端必须同时跳过。
             if settings.excluded_from_freq(text) {
-                return;
+                return None;
             }
             // 归属 id：非混输折叠自身/拼音；混输按候选来源分流，无法归因则跳过本次记频。
-            let Some(schema) = self.engine_mgr.write_data_schema_id(&owner, source) else {
-                return;
-            };
+            let schema = self.engine_mgr.write_data_schema_id(&owner, source)?;
+            let prev = store.get_freq(&schema, code, text).ok().flatten();
             if let Err(e) = store.record_freq(&schema, code, text) {
                 warn!("record_freq failed: {}", e);
+                return None;
             }
+            return Some(FreqUndo {
+                schema,
+                code: code.to_string(),
+                text: text.to_string(),
+                prev,
+            });
+        }
+        None
+    }
+
+    /// 取消输入（Esc）时撤销本会话里「分步选字」已记下、但尚未落到宿主的学习：词频回到选字前
+    /// 的值、上屏历史（重复上屏的数据源）回到会话开始时。已转换前缀只在组合区里，从没上屏。
+    ///
+    /// 只撤词频与历史；输入统计、自动造词（整串提交时才发生，取消时本就没写）不在此列。
+    /// 必须在 `reset_pinyin_composition` 之前调用（它会清掉这些记录）。
+    pub(crate) fn undo_unfinished_learning(&self, state: &mut State) {
+        let undo = std::mem::take(&mut state.pending_freq_undo);
+        let snapshot = state.history_snapshot.take();
+        // 防陈旧：没有已转换段说明这些记录属于已结束的会话。
+        if state.committed_segs.is_empty() {
+            return;
+        }
+        if let Some(store) = &self.store {
+            for u in undo.into_iter().rev() {
+                if let Err(e) = store.delete_freq(&u.schema, &u.code, &u.text) {
+                    warn!("undo freq failed: {}", e);
+                    continue;
+                }
+                if let Some(p) = u.prev {
+                    let row = wind_store::wdict::FreqIo {
+                        code: u.code,
+                        text: u.text,
+                        count: p.count,
+                        last_used: p.last_used,
+                    };
+                    if let Err(e) = store.import_freq_rows(&u.schema, &[row]) {
+                        warn!("restore freq failed: {}", e);
+                    }
+                }
+            }
+        }
+        if let Some((commits, shown)) = snapshot {
+            *self
+                .recent_commits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = commits;
+            *self.recent_shown.lock().unwrap_or_else(|e| e.into_inner()) = shown;
         }
     }
 
@@ -3625,7 +3698,26 @@ impl Coordinator {
         // 词频记账走 `freq_code`（码表按输入码，拼音/英文按候选码，分段时为前缀码）；
         // 上面的 `code` 仍供 `record_commit` 统计码长使用。
         if !from_assoc {
-            self.record_selection_cand(&self.main_freq_code(&state.input_buffer, cand), cand);
+            // 分步选字（partial）只进组合区、没有上屏：词频与历史记下撤销信息，Esc 取消时回滚。
+            // 没有已转换段 = 新会话的第一次分步选字，丢掉可能陈旧的旧记录。
+            if partial && state.committed_segs.is_empty() {
+                state.pending_freq_undo.clear();
+                state.history_snapshot = Some((
+                    self.recent_commits
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
+                    self.recent_shown
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
+                ));
+            }
+            let undo =
+                self.record_selection_cand(&self.main_freq_code(&state.input_buffer, cand), cand);
+            if partial {
+                state.pending_freq_undo.extend(undo);
+            }
         }
         // 下一词学习的上文：`record_commit` 一律清上文，选词是唯一接得上的出口，故先取出来；
         // 分步选的前段放回去，整体上屏交给 `learn_next_word`。
