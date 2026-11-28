@@ -489,6 +489,8 @@ fn eof_revokes_pending_login() {
     // 另起一个登录未完成：关停时一并取消
     r.command(Op::LoginStart, &json!({ "method": "device" }))
         .unwrap();
+    // 吊销慢一点：退出前须等它完成
+    fake.set_revoke_delay_ms(300);
     r.tx.send(Input::Eof).unwrap();
     r.run(rx);
     assert!(r.pending_login.is_none());

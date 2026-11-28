@@ -458,16 +458,17 @@ impl Runner {
         }
     }
 
-    /// 退出前：取消登录，同步吊销没用上的令牌（进程随即退出，后台吊销来不及发出）。
-    pub(super) fn revoke_for_shutdown(&mut self) {
+    /// 退出前：取消登录，吊销没用上的令牌。与收尾本轮并行，调用方退出前 join（最多一个吊销超时）；
+    /// 进程随即退出，不能交给后台吊销。
+    pub(super) fn revoke_for_shutdown(&mut self) -> Option<std::thread::JoinHandle<()>> {
         self.cancel_login_session();
-        let tokens: Vec<String> = self
-            .pending_login
-            .take()
-            .map(|p| p.token)
-            .into_iter()
-            .collect();
-        revoke_all_now(&self.cfg.api_base, &tokens);
+        let token = self.pending_login.take()?.token;
+        let api = self.cfg.api_base.clone();
+        std::thread::Builder::new()
+            .name("sync-revoke".into())
+            .spawn(move || revoke_now(&api, &token))
+            .map_err(|e| log!("无法启动吊销令牌线程: {e}"))
+            .ok()
     }
 
     /// 清除配置前：取消登录，同步吊销本机令牌与没用上的令牌（失败不阻塞）。

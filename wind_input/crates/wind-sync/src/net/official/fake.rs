@@ -49,6 +49,8 @@ struct State {
     sign_life: Option<u64>,
     /// 已发生的直传次数。
     transfers: u64,
+    /// 吊销请求先等这么久再处理（毫秒）。
+    revoke_delay_ms: u64,
     corrupt_md5_next: bool,
     /// (retry_after, 是否只放在 Retry-After 头里)
     rate_limits: VecDeque<(u64, bool)>,
@@ -99,6 +101,7 @@ impl FakeCloud {
             expire_next: 0,
             sign_life: None,
             transfers: 0,
+            revoke_delay_ms: 0,
             corrupt_md5_next: false,
             rate_limits: VecDeque::new(),
             fail_next: None,
@@ -170,6 +173,10 @@ impl FakeCloud {
     /// 接下来签出的 `n` 个 URL 直传时回 403。
     pub fn expire_next_signed(&self, n: u32) {
         self.g().expire_next = n;
+    }
+    /// 吊销请求先等 `ms` 毫秒再处理（检验调用方是否等它完成）。
+    pub fn set_revoke_delay_ms(&self, ms: u64) {
+        self.g().revoke_delay_ms = ms;
     }
     /// 此后签出的 URL 在其后满 `n` 次直传即失效（模拟签名很快过期）。
     pub fn set_sign_life_transfers(&self, n: u64) {
@@ -354,6 +361,10 @@ fn read_req(conn: &TcpStream) -> Option<Req> {
 
 fn serve(mut conn: TcpStream, st: &Mutex<State>, base: &str) {
     let Some(req) = read_req(&conn) else { return };
+    if req.method == "DELETE" && req.path == "/v1/oauth/token" {
+        let ms = st.lock().unwrap_or_else(|e| e.into_inner()).revoke_delay_ms;
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
     let resp = {
         let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
         g.requests.push(format!("{} {}", req.method, req.path));

@@ -939,7 +939,7 @@ impl Runner {
     /// 退出前：取消登录并吊销没用上的令牌；叫停进行中的一轮，等它释放编辑会话（等不到就不等了，core 会代为收尾）。
     fn wind_down(&mut self, rx: &Receiver<Input>) {
         self.cancel.store(true, Ordering::SeqCst);
-        self.revoke_for_shutdown();
+        let revoking = self.revoke_for_shutdown();
         let end = Instant::now() + SHUTDOWN_WAIT;
         while self.syncing {
             let left = end.saturating_duration_since(Instant::now());
@@ -953,6 +953,9 @@ impl Runner {
                 Ok(_) => {}
                 Err(_) => break,
             }
+        }
+        if let Some(h) = revoking {
+            let _ = h.join();
         }
     }
 
