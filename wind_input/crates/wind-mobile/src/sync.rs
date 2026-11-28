@@ -34,7 +34,7 @@ const IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
 pub use wind_sync_ipc::LINK_IMPORT_UNKNOWN as IMPORT_UNKNOWN;
 /// 配置文本与清除配置相关的错误原文（整串比对用），绑定层只能经本 crate 拿核心，在此再导出。
 pub use wind_sync_ipc::{
-    CLEAR_BUSY, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
+    CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
     LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
 };
 
@@ -312,7 +312,9 @@ impl MobileSync {
         let mut s: SyncSettings =
             serde_json::from_value(raw.clone()).map_err(|e| format!("同步设置格式不对: {e}"))?;
         s.normalize();
-        if let Some(why) = busy_reason(&lock(&self.shared.exclusive), None) {
+        // 查标志到写盘、下发都在这把锁里：之间插不进导入或清除，下发也排在它们的命令之前
+        let exclusive = lock(&self.shared.exclusive);
+        if let Some(why) = busy_reason(&exclusive, None) {
             return Err(why.into());
         }
         s.validate()?;
@@ -321,6 +323,7 @@ impl MobileSync {
         self.tx
             .send(Input::Core(ToSync::Settings(s)))
             .map_err(|_| CLOSED.to_string())?;
+        drop(exclusive);
         Ok(json!({ "ok": true }).to_string())
     }
 
@@ -349,8 +352,9 @@ impl MobileSync {
     /// 同桌面 `sync.command`：`op` 为 `sync_now` / `test_connection` / `create_key` / `import_key` /
     /// `export_key` / `reset_remote` / `set_secret` / `confirm_mass_delete` / `list_devices` /
     /// `remove_device` / `export_link` / `import_link` / `inspect_link` / `clear_config` 与设备组、身份类命令，
-    /// `args_json` 为参数对象（空串当无参数）。阻塞到有回执（最多 60 秒，`import_link` 180 秒，超时回 [`IMPORT_UNKNOWN`]
-    /// 而非失败），宿主应在后台线程调用。回执 JSON 可能含同步密钥
+    /// `args_json` 为参数对象（空串当无参数）。阻塞到有回执（最多 60 秒，`import_link` 180 秒），超时回「等待同步
+    /// 回应超时」；导入、清除超时分别回 [`IMPORT_UNKNOWN`]、[`CLEAR_UNKNOWN`] 而非失败，回执到达前期间仍互斥。
+    /// 宿主应在后台线程调用。回执 JSON 可能含同步密钥
     /// （`create_key` / `export_key` / `reset_remote` / `export_link`），不要记日志。
     pub fn command(&self, op: &str, args_json: &str) -> Result<String, String> {
         let op = Op::parse(op).ok_or_else(|| format!("未知的同步命令: {op}"))?;
@@ -397,10 +401,10 @@ impl MobileSync {
             Ok(r) => r,
             Err(_) => {
                 lock(&self.shared.pending).remove(&id);
-                Err(if import {
-                    IMPORT_UNKNOWN
-                } else {
-                    "等待同步回应超时"
+                Err(match op {
+                    Op::ImportLink => IMPORT_UNKNOWN,
+                    Op::ClearConfig => wind_sync_ipc::CLEAR_UNKNOWN,
+                    _ => "等待同步回应超时",
                 }
                 .into())
             }

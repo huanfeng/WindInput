@@ -694,7 +694,7 @@ fn popup_sync_does_not_clear_device_id_conflict() {
     cleanup(&user);
 }
 
-/// 清除同步配置：设置副本回到默认，密码、密钥与同步状态都删掉，用户文件留着；关闭后也不写回设备号。
+/// 清除同步配置：设置副本回到默认，密码、密钥与同步状态都删掉（学习数据基线留着），用户文件留着；关闭后也不写回设备号。
 #[test]
 fn clear_config_returns_to_unconfigured() {
     let remote = MemBackend::new();
@@ -718,10 +718,13 @@ fn clear_config_returns_to_unconfigured() {
         (&v["enabled"], &v["has_secret"], &v["joined"]),
         (&json!(false), &json!(false), &json!(false))
     );
-    assert_eq!(
-        std::fs::read_dir(&sync_dir).unwrap().count(),
-        0,
-        "同步目录应清空"
+    let left: Vec<String> = std::fs::read_dir(&sync_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        left.iter().all(|n| n == "learn"),
+        "只留学习数据基线: {left:?}"
     );
     assert!(user.join("config.toml").exists());
     s.shutdown();

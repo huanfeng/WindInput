@@ -2547,11 +2547,11 @@ fn clear_config_returns_to_unconfigured_and_keeps_user_data() {
     assert_eq!(r.settings, SyncSettings::default());
     assert_eq!(Secrets::load(&*r.cfg.secrets).unwrap(), Secrets::default());
     assert!(r.state.files.is_empty() && !r.state.identity_confirmed);
-    assert_eq!(
-        std::fs::read_dir(&state_dir).unwrap().count(),
-        0,
-        "同步状态目录应清空"
-    );
+    let left: Vec<String> = std::fs::read_dir(&state_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["learn"], "只留学习数据基线");
     assert_eq!(
         std::fs::read_to_string(d.path().join("user").join("config.toml")).unwrap(),
         "a = 1\n"
@@ -2601,4 +2601,127 @@ fn clear_config_is_refused_while_syncing() {
         Err(BUSY_MSG.to_string())
     );
     assert!(r.ready());
+}
+
+/// 机密存储删除失败的包装：读写照常。
+struct FailingDelete(FileSecretStore);
+
+impl SecretStore for FailingDelete {
+    fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.read()
+    }
+    fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write(bytes)
+    }
+    fn delete(&self) -> std::io::Result<()> {
+        Err(std::io::Error::other("钥匙串已锁定"))
+    }
+}
+
+/// 机密删不掉（钥匙串锁定、拒绝授权）：回错误且什么都不删，否则记着 Keychain 条目名的文件被删、条目成孤儿。
+#[test]
+fn clear_config_touches_nothing_when_secrets_cannot_be_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    let state_dir = d.path().join("state");
+    r.cfg.secrets = Box::new(FailingDelete(FileSecretStore::new(
+        state_dir.join(crate::secrets::FILE_NAME),
+    )));
+    let e = r
+        .command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap_err();
+    assert!(e.contains("钥匙串已锁定"), "{e}");
+    assert!(state_dir.join(crate::secrets::FILE_NAME).exists());
+    assert!(statefile::path(&state_dir).exists());
+    assert!(r.cfg.settings_file.exists());
+    assert!(r.ready() && r.state.identity_confirmed, "内存也不动");
+}
+
+/// 清除保留学习数据基线：重新加入同一个库沿用它，不把已计入他机合计的本地学习数据当新设备再传一遍。
+#[test]
+fn clear_config_keeps_learn_baseline_for_rejoin() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    let state_dir = d.path().join("state");
+    let lib = learn_library(&r.settings, &r.secrets).unwrap();
+    assert!(learn_round::has_state(&state_dir, &lib), "前提：已有基线");
+    let key = r.command(Op::ExportKey, &Value::Null).unwrap()["key"].clone();
+    r.command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap();
+    assert!(learn_round::has_state(&state_dir, &lib));
+
+    r.on_settings(SyncSettings {
+        enabled: true,
+        backend: Some(test_target(TEST_URL)),
+        ..Default::default()
+    });
+    r.command(Op::SetSecret, &json!({"password": "pw"}))
+        .unwrap();
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert_eq!(
+        learn_library(&r.settings, &r.secrets).as_deref(),
+        Some(lib.as_str())
+    );
+    assert_eq!(
+        learn_round::import_joined(&state_dir, &lib),
+        None,
+        "沿用原基线"
+    );
+}
+
+/// 测试包按旧算法（地址原样）记的指纹、地址末尾带 `/`：启动时认作同一位置，密码与已加入都保留，并改写成新指纹。
+#[test]
+fn legacy_fingerprint_with_trailing_slash_is_migrated() {
+    let d = tempfile::tempdir().unwrap();
+    let url = "http://127.0.0.1/x/";
+    let (r, _rx) = runner_at(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        Some(Dek::generate()),
+        "pc",
+        url,
+        url,
+    );
+    drop(r);
+    // 把落盘的指纹改成旧算法的结果
+    let store = FileSecretStore::new(d.path().join("state").join(crate::secrets::FILE_NAME));
+    let mut s = Secrets::load(&store).unwrap();
+    let legacy = format!("webdav\n{url}\nu");
+    s.backend_id = Some(legacy.clone());
+    s.dek_backend_id = Some(legacy);
+    s.save(&store).unwrap();
+
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let r = Runner::new(
+        Config {
+            userdata_dir: d.path().join("user"),
+            secrets: Box::new(FileSecretStore::new(
+                d.path().join("state").join(crate::secrets::FILE_NAME),
+            )),
+            state_dir: d.path().join("state"),
+            settings: SyncSettings {
+                enabled: true,
+                backend: Some(test_target(url)),
+                ..Default::default()
+            },
+            link: Arc::new(FakeCore::default()),
+            factory: Box::new(MemFactory(MemBackend::new())),
+            timing: Timing::default(),
+            watch: false,
+            class: DeviceClass::Desktop,
+            portable: false,
+            device_hint: DeviceHint::default(),
+            settings_file: d.path().join("state").join(wind_sync_ipc::SETTINGS_FILE),
+            on_demand: false,
+        },
+        tx,
+    );
+    assert_eq!(r.secrets.password.as_deref(), Some("pw"));
+    assert!(r.joined());
+    let saved = Secrets::load(&store).unwrap();
+    assert_eq!(
+        saved.backend_id,
+        backend_fingerprint(Some(&test_target(url)))
+    );
+    assert_eq!(saved.dek_backend_id, library_id(Some(&test_target(url))));
 }

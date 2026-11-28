@@ -237,6 +237,49 @@ fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
     }
 }
 
+/// 规范化地址之前的指纹（地址原样 trim）：测试包已用它落过盘。
+fn legacy_fingerprint(t: Option<&Target>) -> Option<String> {
+    match t? {
+        Target::Webdav { url, user } => Some(format!("webdav\n{}\n{user}", url.trim())),
+        Target::S3 {
+            endpoint,
+            bucket,
+            access_key_id,
+            ..
+        } => Some(format!(
+            "s3\n{}\n{}\n{access_key_id}",
+            endpoint.trim(),
+            bucket.trim()
+        )),
+    }
+}
+
+/// 机密里按旧算法记的存储指纹换成新算法的，返回是否改了。只差地址末尾 `/` 时不丢密码、不算未加入。
+fn migrate_fingerprints(secrets: &mut Secrets, t: Option<&Target>) -> bool {
+    let mut changed = false;
+    if let Some(old) = legacy_fingerprint(t) {
+        let new = backend_fingerprint(t);
+        if secrets.backend_id.as_deref() == Some(old.as_str()) && secrets.backend_id != new {
+            secrets.backend_id = new;
+            changed = true;
+        }
+        let old_lib = match t {
+            Some(Target::S3 { prefix, .. }) => {
+                format!("{old}\n{}", prefix.trim().trim_matches('/'))
+            }
+            _ => old,
+        };
+        let new_lib = library_id(t);
+        if secrets.dek_backend_id.as_deref() == Some(old_lib.as_str())
+            && secrets.dek_backend_id != new_lib
+        {
+            secrets.dek_backend_id = new_lib;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// 同步库的位置：在凭据指纹之外再加 S3 前缀（WebDAV 的路径已在 URL 里）。
 fn library_id(t: Option<&Target>) -> Option<String> {
     let base = backend_fingerprint(t)?;
@@ -488,6 +531,12 @@ impl Runner {
             }
         };
         let mut secrets = secrets;
+        if migrate_fingerprints(&mut secrets, cfg.settings.backend.as_ref()) {
+            log!("存储指纹已按新写法更新");
+            if let Err(e) = secrets.save(&*cfg.secrets) {
+                log!("{e}");
+            }
+        }
         if drop_password_if_backend_moved(&mut secrets, cfg.settings.backend.as_ref()) {
             log!("存储后端已变更，已清除保存的存储凭据");
             if let Err(e) = secrets.save(&*cfg.secrets) {

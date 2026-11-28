@@ -2,7 +2,10 @@
 
 use super::*;
 
-/// 删掉目录下的全部内容（目录本身留着）；目录不存在算成功。返回第一个失败。
+/// 学习数据基线目录：清除时保留，重新加入同一个库走 Rejoin，不把已计入他机合计的本地数据再算一遍。
+const KEEP: &[&str] = &["learn"];
+
+/// 删掉目录下除 [`KEEP`] 外的全部内容（目录本身留着）；目录不存在算成功。返回第一个失败。
 fn clear_dir(dir: &Path) -> Result<(), String> {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
@@ -11,6 +14,9 @@ fn clear_dir(dir: &Path) -> Result<(), String> {
     };
     let mut first = None;
     for e in rd.flatten() {
+        if KEEP.iter().any(|k| e.file_name() == *k) {
+            continue;
+        }
         let p = e.path();
         let r = if e.file_type().is_ok_and(|t| t.is_dir()) {
             std::fs::remove_dir_all(&p)
@@ -35,8 +41,8 @@ impl Runner {
         self.cleared = true;
     }
 
-    /// 删机密、设置文件与同步状态目录，内存里的设置、机密与状态换成默认。删除有失败也照样重置内存
-    /// （机密可能已删），回第一个错误，重试即可。
+    /// 删机密、设置文件与同步状态目录（学习数据基线除外），内存里的设置、机密与状态换成默认。
+    /// 机密删不掉就什么都不动、回错误；之后的删除有失败也照样重置内存（机密已删），回第一个错误，重试即可。
     pub(super) fn cmd_clear_config(&mut self, args: &Value) -> Result<Value, String> {
         if args.get("confirm").and_then(Value::as_bool) != Some(true) {
             return Err(
@@ -44,12 +50,12 @@ impl Runner {
             );
         }
         // 机密先删：macOS 的 Keychain 条目名记在状态目录里，先删目录就找不到条目了
-        let mut first = self
-            .cfg
-            .secrets
-            .delete()
-            .err()
-            .map(|e| format!("清除机密存储失败: {e}"));
+        if let Err(e) = self.cfg.secrets.delete() {
+            let e = format!("清除机密存储失败: {e}");
+            log!("{e}");
+            return Err(e);
+        }
+        let mut first = None;
         match std::fs::remove_file(&self.cfg.settings_file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 first.get_or_insert(format!("删除同步设置失败: {e}"));

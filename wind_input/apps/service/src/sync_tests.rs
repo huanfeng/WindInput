@@ -1533,3 +1533,57 @@ fn set_settings_strips_trailing_slash_from_storage_url() {
     assert_eq!(saved, webdav(false));
     assert_eq!(lock(&host.inner).settings, webdav(false));
 }
+
+/// 清除等回执超时：回「结果未知」但不放手，期间改设置与其他命令仍回 CLEAR_BUSY；迟到的成功回执到来后
+/// 才采用默认设置并收回。
+#[test]
+fn slow_clear_keeps_busy_until_the_reply_then_adopts() {
+    let mut r = rig_with(Some(webdav(true)), Duration::from_millis(100));
+    assert!(matches!(r.stub.next(), ToSync::Hello { .. }));
+    let h = r.host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &clear_args()));
+    let ToSync::Command { id, .. } = r.stub.next() else {
+        panic!("应收到命令");
+    };
+    assert_eq!(
+        call.join().unwrap().unwrap_err().to_string(),
+        wind_sync_ipc::CLEAR_UNKNOWN
+    );
+    let busy = wind_sync_ipc::CLEAR_BUSY;
+    let e = r
+        .host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap_err();
+    assert_eq!(e.to_string(), busy);
+    let e = r
+        .host
+        .rpc("sync.command", &json!({ "op": "export_key" }))
+        .unwrap_err();
+    assert_eq!(e.to_string(), busy);
+    assert_eq!(lock(&r.host.inner).settings, webdav(true), "没回执前不采用");
+
+    std::fs::remove_file(settings_path(&r.dir)).unwrap();
+    r.stub
+        .send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    wait_for(|| !r.host.clearing.load(Ordering::SeqCst));
+    assert_eq!(lock(&r.host.inner).settings, SyncSettings::default());
+    assert!(!settings_path(&r.dir).exists());
+}
+
+/// 清除中同步进程退出：设置文件已被删掉就按已清除采用，不把旧设置留在内存里等着被写回。
+#[test]
+fn clear_interrupted_by_exit_adopts_what_is_on_disk() {
+    let r = rig_with(Some(webdav(true)), Duration::from_millis(100));
+    assert!(matches!(r.stub.next(), ToSync::Hello { .. }));
+    let h = r.host.clone();
+    let call = std::thread::spawn(move || h.rpc("sync.command", &clear_args()));
+    let ToSync::Command { .. } = r.stub.next() else {
+        panic!("应收到命令");
+    };
+    assert!(call.join().unwrap().is_err());
+    std::fs::remove_file(settings_path(&r.dir)).unwrap();
+    drop(r.stub.to_core);
+    wait_for(|| !r.host.clearing.load(Ordering::SeqCst));
+    assert_eq!(lock(&r.host.inner).settings, SyncSettings::default());
+    assert!(!settings_path(&r.dir).exists(), "不重写设置文件");
+}
