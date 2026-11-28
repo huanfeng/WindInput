@@ -393,6 +393,32 @@ fn sync_now_menu_item_follows_sync_enabled() {
     assert!(!contains(&c.build_main_menu_items(), "立即同步"));
 }
 
+/// 「立即同步」单独一组，排在重载配置之上；关掉同步时不留多余分隔线。
+#[test]
+fn sync_now_menu_item_is_its_own_group_above_reload() {
+    use crate::coordinator::Coordinator;
+    use wind_config::Config;
+
+    let c = Coordinator::new_headless(Config::default(), None);
+    let labels = |c: &Coordinator| -> Vec<String> {
+        c.build_main_menu_items()
+            .iter()
+            .map(|i| i.label.clone())
+            .collect()
+    };
+    let off = labels(&c);
+    let reload = off.iter().position(|l| l == "重载配置").unwrap();
+    assert_eq!(off[reload - 1], "", "重载配置前是分隔线");
+    assert_ne!(off[reload - 2], "", "不留连续分隔线");
+
+    c.set_sync_enabled(true);
+    let on = labels(&c);
+    let sync = on.iter().position(|l| l == "立即同步").unwrap();
+    assert_eq!(on[sync - 1], "");
+    assert_eq!(on[sync + 1], "");
+    assert_eq!(on[sync + 2], "重载配置");
+}
+
 #[cfg(ext_presenter)]
 #[test]
 fn sync_now_menu_item_follows_sync_enabled_in_macos_tree() {

@@ -1485,6 +1485,7 @@ impl Coordinator {
         items.push(M::separator());
         if self.sync_enabled() {
             items.push(M::leaf("立即同步", cmd(MenuCmd::SyncNow), true, false));
+            items.push(M::separator());
         }
         items.push(M::leaf(
             "重启服务",
@@ -1949,15 +1950,14 @@ impl Coordinator {
                 self.soft_keyboard_menu_item(),
             ]);
         }
-        items.extend([
-            M::submenu("主题", theme_children),
-            M::separator(),
-            M::leaf("重载配置", cmd(MenuCmd::ReloadConfig), true, false),
-        ]);
+        items.extend([M::submenu("主题", theme_children), M::separator()]);
+        // 立即同步单独一组，放在重载配置 / 重启服务之上
         if self.sync_enabled() {
             items.push(M::leaf("立即同步", cmd(MenuCmd::SyncNow), true, false));
+            items.push(M::separator());
         }
         items.extend([
+            M::leaf("重载配置", cmd(MenuCmd::ReloadConfig), true, false),
             M::leaf("重启服务", cmd(MenuCmd::RestartService), true, false),
             M::separator(),
             M::submenu("应用独立配置", per_app_children),
