@@ -238,6 +238,41 @@ fn s3_sync_roundtrip() {
     sync_roundtrip(&s3(None, &uniq(), None));
 }
 
+/// endpoint 末尾带斜杠照样能连（用户常照抄控制台里带 `/` 的地址）。
+#[test]
+#[ignore = "需要 MinIO，见 run_net_tests.sh"]
+fn s3_endpoint_with_trailing_slash() {
+    let b = S3Backend::new(&S3Config {
+        endpoint: format!("{}/", env("S3_ENDPOINT").trim_end_matches('/')),
+        region: "us-east-1".into(),
+        bucket: env("S3_BUCKET"),
+        prefix: uniq(),
+        access_key_id: env("S3_AK"),
+        secret_access_key: env("S3_SK"),
+        path_style: true,
+        proxy_from_env: false,
+        skip_cert_verify: false,
+        list_page_size: None,
+    })
+    .unwrap();
+    crud(&b);
+}
+
+/// WebDAV 地址末尾带斜杠照样能连。
+#[test]
+#[ignore = "需要 WebDAV 服务，见 run_net_tests.sh"]
+fn webdav_url_with_trailing_slash() {
+    let b = WebDavBackend::new(&WebDavConfig {
+        url: format!("{}/{}/", env("WD_URL").trim_end_matches('/'), uniq()),
+        username: env("WD_USER"),
+        password: env("WD_PASS"),
+        proxy_from_env: false,
+        skip_cert_verify: false,
+    })
+    .unwrap();
+    crud(&b);
+}
+
 #[test]
 #[ignore = "无需服务；验证网络不通归类为 Transient"]
 fn unreachable_is_transient() {

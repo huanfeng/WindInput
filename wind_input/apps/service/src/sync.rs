@@ -257,6 +257,10 @@ pub struct SyncHost {
     import_background_wait: OnceLock<Duration>,
     /// 进行中的导入数（后台线程等到同步进程真正结束才减）：期间拒绝改配置。
     importing: AtomicU64,
+    /// 正在清除同步配置（后台线程等到同步进程回执或退出才放）：期间拒绝其他命令与改设置。
+    clearing: AtomicBool,
+    /// 「查导入 / 清除标志 + 写设置」与「占导入 / 清除标志」互斥，查完到写盘之间不会插进清除。
+    gate: Mutex<()>,
     /// 后台等导入也超时了：同步进程退出时再重读一次设置文件。
     import_unsettled: AtomicBool,
     /// 服务正在停止：导入线程不再改设置、不再拉起同步进程。
@@ -341,6 +345,8 @@ impl SyncHost {
             import_wait: OnceLock::new(),
             import_background_wait: OnceLock::new(),
             importing: AtomicU64::new(0),
+            clearing: AtomicBool::new(false),
+            gate: Mutex::new(()),
             import_unsettled: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             held_edits: Mutex::new(BTreeSet::new()),
@@ -777,8 +783,12 @@ impl SyncHost {
                 }))
             }
             "sync.setSettings" => {
+                let _gate = lock(&self.gate);
                 if self.importing.load(Ordering::SeqCst) > 0 {
                     anyhow::bail!(wind_sync_ipc::LINK_IMPORT_BUSY);
+                }
+                if self.clearing.load(Ordering::SeqCst) {
+                    anyhow::bail!(wind_sync_ipc::CLEAR_BUSY);
                 }
                 let raw = params.get("settings").unwrap_or(params);
                 let s: SyncSettings = serde_json::from_value(raw.clone())
@@ -801,7 +811,8 @@ impl SyncHost {
         }
     }
 
-    fn set_settings(&self, s: SyncSettings) -> Result<(), String> {
+    fn set_settings(&self, mut s: SyncSettings) -> Result<(), String> {
+        s.normalize();
         s.validate()?;
         let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
         save_settings(&paths.settings_file, &s)?;
@@ -853,15 +864,19 @@ impl SyncHost {
         {
             return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
         }
+        if self.clearing.load(Ordering::SeqCst) {
+            return Err(wind_sync_ipc::CLEAR_BUSY.into());
+        }
         match op {
             Op::ImportLink => self.import_link(args),
+            Op::ClearConfig => self.clear_config(args),
             Op::ExportLink | Op::InspectLink => {
                 self.set_hold(true);
-                let r = self.forward(op, args, self.command_timeout);
+                let r = self.forward(op, args, Some(self.command_timeout));
                 self.set_hold(false);
                 r
             }
-            _ => self.forward(op, args, self.command_timeout),
+            _ => self.forward(op, args, Some(self.command_timeout)),
         }
     }
 
@@ -869,13 +884,20 @@ impl SyncHost {
     /// 仍可能写好设置），之后才收回临时拉起。设置端最多等 [`IMPORT_WAIT`]，超时回「结果未知」。
     fn import_link(&self, args: Value) -> Result<Value, String> {
         let me = self.me.upgrade().ok_or("core 正在退出")?;
-        // 进行中的判定与计数一并做，两个并发导入不会都放行
-        if self
-            .importing
-            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
         {
-            return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+            // 进行中的判定与计数一并做，两个并发导入不会都放行；与清除、改设置在同一把锁里
+            let _gate = lock(&self.gate);
+            if self
+                .importing
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+            }
+            if self.clearing.load(Ordering::SeqCst) {
+                self.importing.fetch_sub(1, Ordering::SeqCst);
+                return Err(wind_sync_ipc::CLEAR_BUSY.into());
+            }
         }
         self.set_hold(true);
         let (tx, rx) = mpsc::channel();
@@ -887,7 +909,7 @@ impl SyncHost {
                     .get()
                     .copied()
                     .unwrap_or(IMPORT_BACKGROUND_WAIT);
-                let r = me.forward(Op::ImportLink, args, bg);
+                let r = me.forward(Op::ImportLink, args, Some(bg));
                 if matches!(&r, Err(e) if e == FORWARD_TIMEOUT) {
                     me.import_unsettled.store(true, Ordering::SeqCst);
                 }
@@ -915,6 +937,95 @@ impl SyncHost {
             .unwrap_or_else(|_| Err(wind_sync_ipc::LINK_IMPORT_UNKNOWN.into()))
     }
 
+    /// 清除同步配置：清除只能在同步进程里做（macOS 的机密在 Keychain，进程内的状态也要一并重置），
+    /// 未启用时临时拉起；同步进行中由同步进程回「正在同步」。后台线程等到同步进程回执或退出，再按结果采用
+    /// （[`Self::settle_clear`]），之后才放掉临时拉起与清除标志；设置端最多等 `command_timeout`，超时回
+    /// [`wind_sync_ipc::CLEAR_UNKNOWN`]。
+    fn clear_config(&self, args: Value) -> Result<Value, String> {
+        if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+            return Err(
+                "清除同步配置会删掉本机的存储密码与同步密钥，须明确确认（confirm=true）".into(),
+            );
+        }
+        let me = self.me.upgrade().ok_or("core 正在退出")?;
+        {
+            let _gate = lock(&self.gate);
+            if self
+                .clearing
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err(wind_sync_ipc::CLEAR_BUSY.into());
+            }
+            if self.importing.load(Ordering::SeqCst) > 0 {
+                self.clearing.store(false, Ordering::SeqCst);
+                return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+            }
+        }
+        self.set_hold(true);
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("sync-clear".into())
+            .spawn(move || {
+                // 不设上限：同步进程回执或退出（链路断开时等待者立即失败）才结束，之前一直占着清除标志
+                let r = me.forward(Op::ClearConfig, args, None);
+                me.settle_clear(r.is_ok());
+                me.set_hold(false);
+                me.clearing.store(false, Ordering::SeqCst);
+                let _ = tx.send(r);
+            });
+        if let Err(e) = spawned {
+            self.set_hold(false);
+            self.clearing.store(false, Ordering::SeqCst);
+            return Err(format!("无法启动清除线程: {e}"));
+        }
+        rx.recv_timeout(self.command_timeout)
+            .unwrap_or_else(|_| Err(wind_sync_ipc::CLEAR_UNKNOWN.into()))
+    }
+
+    /// 清除结束（成败或同步进程退出）后采用结果：成功或设置文件已被删掉按已清除处理，否则以磁盘上的设置为准。
+    fn settle_clear(&self, ok: bool) {
+        let gone = self
+            .paths
+            .as_ref()
+            .is_some_and(|p| !p.settings_file.exists());
+        if ok || gone {
+            self.adopt_cleared();
+        } else if let Err(e) = self.adopt_settings_file() {
+            warn!("清除同步配置未完成，重读同步设置失败: {e}");
+        }
+    }
+
+    /// 同步进程已删掉设置文件与状态目录：内存里换成默认设置（不写文件），身份快照一并清掉。
+    fn adopt_cleared(&self) {
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let was_enabled = {
+            let mut inner = lock(&self.inner);
+            let was = inner.settings.enabled;
+            inner.settings = SyncSettings::default();
+            inner.status = Status::default();
+            inner.saved_identity = IdentitySnapshot::default();
+            inner.track = Track::default();
+            was
+        };
+        // 收到清除前的状态帧时可能刚写过快照
+        if let Some(p) = &self.paths {
+            match std::fs::remove_file(IdentitySnapshot::file(&p.state_dir)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    warn!("删除同步状态快照失败: {e}");
+                }
+                _ => {}
+            }
+        }
+        if was_enabled && let Some(h) = self.enabled_hook.get() {
+            h(false);
+        }
+        info!("已清除本机同步配置");
+        self.emit_status();
+    }
+
     /// 设置文件与内存副本不同就采用文件（存盘、下发、按启用拉起或停止）。
     fn adopt_settings_file(&self) -> Result<(), String> {
         if self.stopping.load(Ordering::SeqCst) {
@@ -938,8 +1049,8 @@ impl SyncHost {
         self.reconcile(&mut inner, Instant::now(), on);
     }
 
-    /// 转发命令并同步等回执。不记 `args`（可能含同步密钥）。
-    fn forward(&self, op: Op, args: Value, timeout: Duration) -> Result<Value, String> {
+    /// 转发命令并同步等回执；`timeout` 为 None 时等到回执或链路断开。不记 `args`（可能含同步密钥）。
+    fn forward(&self, op: Op, args: Value, timeout: Option<Duration>) -> Result<Value, String> {
         if !self.wait_for_link() {
             return Err("同步进程未运行".into());
         }
@@ -958,9 +1069,13 @@ impl SyncHost {
             lock(&self.pending).remove(&id);
             return Err("同步进程未运行".into());
         }
-        match rx.recv_timeout(timeout) {
-            Ok(r) => r,
-            Err(_) => {
+        let got = match timeout {
+            Some(t) => rx.recv_timeout(t).ok(),
+            None => rx.recv().ok(),
+        };
+        match got {
+            Some(r) => r,
+            None => {
                 lock(&self.pending).remove(&id);
                 Err(FORWARD_TIMEOUT.into())
             }

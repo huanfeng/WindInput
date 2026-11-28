@@ -41,6 +41,7 @@ use crate::statefile;
 use crate::usage;
 use crate::watch;
 
+mod clear;
 mod commands;
 mod groups;
 
@@ -205,6 +206,8 @@ pub struct Runner {
     usage_busy: bool,
     usage_error: Option<String>,
     usage_retry_at: u64,
+    /// 清除配置后还没执行过会改状态的命令：不写 `state.json`，设备号随设置重新派生。
+    cleared: bool,
     _watch: Option<watch::Watch>,
 }
 
@@ -216,10 +219,11 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// 存储位置（地址 / 桶 / 账号）的指纹，不含机密。区域、前缀、寻址方式不算：凭据发往的还是同一处。
+/// 存储位置（地址 / 桶 / 账号）的指纹，不含机密。区域、前缀、寻址方式、地址末尾的 `/` 不算：凭据发往的还是同一处。
 fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
+    use wind_sync_ipc::normalize_url;
     match t? {
-        Target::Webdav { url, user } => Some(format!("webdav\n{}\n{user}", url.trim())),
+        Target::Webdav { url, user } => Some(format!("webdav\n{}\n{user}", normalize_url(url))),
         Target::S3 {
             endpoint,
             bucket,
@@ -227,10 +231,65 @@ fn backend_fingerprint(t: Option<&Target>) -> Option<String> {
             ..
         } => Some(format!(
             "s3\n{}\n{}\n{access_key_id}",
-            endpoint.trim(),
+            normalize_url(endpoint),
             bucket.trim()
         )),
     }
+}
+
+/// 规范化地址之前可能落过盘的（指纹, 库标识）：旧算法用地址原样，测试包里的地址可能带末尾 `/`。
+/// 当前地址原样与「规范化后 + `/`」两种写法都试，宿主已把地址规范化后再启动也认得出。
+fn legacy_ids(t: Option<&Target>) -> Vec<(String, String)> {
+    let Some(t) = t else { return Vec::new() };
+    let (raw, user_part, tail) = match t {
+        Target::Webdav { url, user } => (url, format!("\n{user}"), String::new()),
+        Target::S3 {
+            endpoint,
+            bucket,
+            access_key_id,
+            prefix,
+            ..
+        } => (
+            endpoint,
+            format!("\n{}\n{access_key_id}", bucket.trim()),
+            format!("\n{}", prefix.trim().trim_matches('/')),
+        ),
+    };
+    let kind = match t {
+        Target::Webdav { .. } => "webdav",
+        Target::S3 { .. } => "s3",
+    };
+    let mut urls = vec![
+        raw.trim().to_string(),
+        format!("{}/", wind_sync_ipc::normalize_url(raw)),
+    ];
+    urls.dedup();
+    urls.into_iter()
+        .map(|u| {
+            let fp = format!("{kind}\n{u}{user_part}");
+            let lib = format!("{fp}{tail}");
+            (fp, lib)
+        })
+        .collect()
+}
+
+/// 机密里按旧算法记的存储指纹换成新算法的，返回是否改了。只差地址末尾 `/` 时不丢密码、不算未加入。
+fn migrate_fingerprints(secrets: &mut Secrets, t: Option<&Target>) -> bool {
+    let (new, new_lib) = (backend_fingerprint(t), library_id(t));
+    let mut changed = false;
+    for (fp, lib) in legacy_ids(t) {
+        if secrets.backend_id.as_deref() == Some(fp.as_str()) && secrets.backend_id != new {
+            secrets.backend_id.clone_from(&new);
+            changed = true;
+        }
+        if secrets.dek_backend_id.as_deref() == Some(lib.as_str())
+            && secrets.dek_backend_id != new_lib
+        {
+            secrets.dek_backend_id.clone_from(&new_lib);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// 同步库的位置：在凭据指纹之外再加 S3 前缀（WebDAV 的路径已在 URL 里）。
@@ -322,23 +381,27 @@ const GENERIC_HOSTS: &[&str] = &[
 
 /// 新设备的默认号与其来源：型号优先（设备号明文出现在远端路径里，设备名常带真名），派生不出再依次试
 /// 同步设置里的名字、系统设备名、主机名，都不行才随机。桌面没有型号，即由设置名或主机名派生。
-fn default_device_id(cfg: &Config) -> (String, IdSource) {
+fn default_device_id(
+    settings: &SyncSettings,
+    hint: &DeviceHint,
+    portable: bool,
+) -> (String, IdSource) {
     let host = crate::hostname::real_host_name();
     let candidates = [
-        (Some(cfg.device_hint.model.trim()), IdSource::Model),
-        (Some(cfg.settings.device_name.trim()), IdSource::Name),
-        (Some(cfg.device_hint.name.trim()), IdSource::DeviceName),
+        (Some(hint.model.trim()), IdSource::Model),
+        (Some(settings.device_name.trim()), IdSource::Name),
+        (Some(hint.name.trim()), IdSource::DeviceName),
         (host.as_deref(), IdSource::Host),
     ];
     for (name, source) in candidates {
         if let Some(n) = name.filter(|n| ids::id_from_name(n).is_some()) {
-            let id = ids::default_device_id(n, cfg.portable);
+            let id = ids::default_device_id(n, portable);
             let generic = source == IdSource::Host
                 && GENERIC_HOSTS.contains(&ids::id_from_name(n).unwrap_or_default().as_str());
             return (id, if generic { IdSource::Random } else { source });
         }
     }
-    (ids::default_device_id("", cfg.portable), IdSource::Random)
+    (ids::default_device_id("", portable), IdSource::Random)
 }
 
 /// 名册里已有与本机同号的设备时界面的建议默认项，由号的来源决定：同步设置里起的名字或（非出厂）主机名
@@ -480,13 +543,19 @@ impl Runner {
             }
         };
         let mut secrets = secrets;
+        if migrate_fingerprints(&mut secrets, cfg.settings.backend.as_ref()) {
+            log!("存储指纹已按新写法更新");
+            if let Err(e) = secrets.save(&*cfg.secrets) {
+                log!("{e}");
+            }
+        }
         if drop_password_if_backend_moved(&mut secrets, cfg.settings.backend.as_ref()) {
             log!("存储后端已变更，已清除保存的存储凭据");
             if let Err(e) = secrets.save(&*cfg.secrets) {
                 log!("{e}");
             }
         }
-        let (default_id, source) = default_device_id(&cfg);
+        let (default_id, source) = default_device_id(&cfg.settings, &cfg.device_hint, cfg.portable);
         let state = statefile::load(&cfg.state_dir, &default_id, source);
         let learn_last_ok = learn_library(&cfg.settings, &secrets)
             .map_or(0, |lib| learn_round::load_last_ok(&cfg.state_dir, &lib));
@@ -547,6 +616,7 @@ impl Runner {
             usage_error: None,
             usage_retry_at: 0,
             skips,
+            cleared: false,
             _watch: watch.flatten(),
         }
     }
@@ -715,6 +785,9 @@ impl Runner {
     }
 
     fn save_state(&self) {
+        if self.cleared {
+            return;
+        }
         if let Err(e) = statefile::save(&self.cfg.state_dir, &self.state) {
             log!("{e}");
         }
@@ -812,6 +885,11 @@ impl Runner {
         if s == self.settings {
             return;
         }
+        if migrate_fingerprints(&mut self.secrets, s.backend.as_ref())
+            && let Err(e) = self.save_secrets()
+        {
+            log!("{e}");
+        }
         // 存储位置变了，已存的密码不能再发往新地址（防凭据被转发到别处）
         if drop_password_if_backend_moved(&mut self.secrets, s.backend.as_ref()) {
             log!("存储后端已变更，已清除保存的存储凭据");
@@ -823,6 +901,10 @@ impl Runner {
         let old_library = learn_library(&self.settings, &self.secrets);
         let stats_off = self.settings.content.stats && !s.content.stats;
         self.settings = s;
+        // 清除后还没用过：设备号按新设置（设备名）重新派生
+        if self.cleared {
+            self.reset_fresh_state();
+        }
         if moved {
             self.info_written = None;
         }
@@ -1269,11 +1351,15 @@ impl Runner {
                 | Op::PurgeDevice
                 | Op::RefreshUsage
                 | Op::ImportLink
+                | Op::ClearConfig
         );
         // 统计中再点刷新：不算冲突，回「进行中」
         let busy = self.syncing || (self.usage_busy && op != Op::RefreshUsage);
         if busy && mutating {
             return Err(BUSY_MSG.into());
+        }
+        if mutating && op != Op::ClearConfig {
+            self.cleared = false;
         }
         match op {
             Op::ConfirmMassDelete => self.cmd_confirm_mass_delete(),
@@ -1297,6 +1383,7 @@ impl Runner {
             Op::ExportLink => self.cmd_export_link(args),
             Op::ImportLink => self.cmd_import_link(args),
             Op::InspectLink => self.cmd_inspect_link(args),
+            Op::ClearConfig => self.cmd_clear_config(args),
         }
     }
 }

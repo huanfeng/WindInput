@@ -46,6 +46,11 @@ pub const LINK_IMPORT_ADOPT_FAILED: &str = "配置已导入，但读取同步设
 /// 导入进行中宿主拒绝改配置的命令与改设置：排在导入后面的旧设置会把新密码丢掉。
 pub const LINK_IMPORT_BUSY: &str = "正在导入配置文本，请稍后";
 
+/// 清除同步配置进行中，宿主拒绝其他命令与改设置：排在清除后面的旧设置会把配置写回来。
+pub const CLEAR_BUSY: &str = "正在清除同步配置，请稍后";
+/// 宿主等 `clear_config` 回执超时：同步进程可能仍在清除（如等钥匙串授权），结束后宿主再按磁盘采用。界面整串比对后提示刷新。
+pub const CLEAR_UNKNOWN: &str = "清除仍在进行，结果未知，请稍后刷新同步状态";
+
 /// 导入进行中仍可执行的命令（只读）。
 pub fn allowed_while_importing(op: Op) -> bool {
     matches!(
@@ -138,7 +143,21 @@ impl Default for SyncSettings {
     }
 }
 
+/// 存储地址的规范写法：去掉首尾空白与末尾的 `/`。同一存储位置只有一种写法，存储指纹才不会因多一个斜杠而变。
+pub fn normalize_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
 impl SyncSettings {
+    /// 写盘前规范化存储地址（见 [`normalize_url`]）。
+    pub fn normalize(&mut self) {
+        match &mut self.backend {
+            Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
+            Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
+            None => {}
+        }
+    }
+
     /// 写盘 / 下发前的校验。未启用时只检查已填的部分，允许半成品先存下来。
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=MAX_INTERVAL_MIN).contains(&self.interval_min) {
@@ -313,6 +332,11 @@ pub enum Op {
     /// `bad_passphrase` / `too_new`；能解析但过不了设置校验时为 `invalid_settings`（同时带 backend，
     /// 地址里内嵌的账号密码遮成 `***@`）。
     InspectLink,
+    /// 清除本机同步配置：`{confirm: true}`，回 `{ok: true}`。删掉同步设置文件、存储密码与同步密钥、
+    /// 同步状态目录（设备号、文件清单、组与身份等；学习数据基线保留），回到从未配置的样子；不动本机用户数据与远端。
+    /// 机密删不掉时什么都不删、回错误。宿主等回执超时回 [`CLEAR_UNKNOWN`]。
+    /// 同步进行中回「正在同步」、导入配置文本进行中回 [`LINK_IMPORT_BUSY`]，都不清。
+    ClearConfig,
 }
 
 impl Op {

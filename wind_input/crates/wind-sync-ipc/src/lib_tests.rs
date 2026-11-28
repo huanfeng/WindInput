@@ -250,10 +250,17 @@ fn group_ops_wire_names() {
         ("export_link", Op::ExportLink),
         ("import_link", Op::ImportLink),
         ("inspect_link", Op::InspectLink),
+        ("clear_config", Op::ClearConfig),
     ] {
         assert_eq!(Op::parse(name), Some(op), "{name}");
         assert_eq!(serde_json::to_value(op).unwrap(), json!(name));
     }
+}
+
+/// 清除配置会改写设置与机密，导入配置文本进行中不得放行。
+#[test]
+fn clear_config_is_not_allowed_while_importing() {
+    assert!(!allowed_while_importing(Op::ClearConfig));
 }
 
 #[test]
@@ -442,4 +449,22 @@ fn status_view_fields_and_omission() {
     assert_eq!(v["usage"]["total"], 9);
     assert_eq!(v["usage_busy"], true);
     assert_eq!(v["usage_error"], "断网");
+}
+
+/// 存储地址末尾的斜杠在写盘前去掉，多少个都一样；其余字段不动。
+#[test]
+fn normalize_strips_trailing_slashes_from_storage_urls() {
+    let mut s = webdav(" https://dav.example.com/dav// ");
+    s.normalize();
+    assert_eq!(s, webdav("https://dav.example.com/dav"));
+    let with_endpoint = |e: &str| {
+        let mut s = s3();
+        if let Some(Backend::S3 { endpoint, .. }) = &mut s.backend {
+            *endpoint = e.into();
+        }
+        s
+    };
+    let mut s = with_endpoint("https://h:9000/");
+    s.normalize();
+    assert_eq!(s, with_endpoint("https://h:9000"));
 }

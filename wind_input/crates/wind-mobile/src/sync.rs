@@ -32,10 +32,10 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
 /// 导入超时：Runner 可能仍在导入，稍后会把结果写进设置与状态。
 pub use wind_sync_ipc::LINK_IMPORT_UNKNOWN as IMPORT_UNKNOWN;
-/// 配置文本相关的错误原文（整串比对用），绑定层只能经本 crate 拿核心，在此再导出。
+/// 配置文本与清除配置相关的错误原文（整串比对用），绑定层只能经本 crate 拿核心，在此再导出。
 pub use wind_sync_ipc::{
-    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
-    LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
+    CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
+    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
 };
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,12 +55,23 @@ struct Shared {
     pending: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
     settings_file: PathBuf,
     settings: Mutex<SyncSettings>,
-    /// 进行中的导入命令号：回执到达时（哪怕门面已等超时）重读设置文件。
-    imports: Mutex<std::collections::HashSet<u64>>,
+    /// 进行中的导入 / 清除配置命令：回执到达时（哪怕门面已等超时）重读设置文件；期间拒绝改设置。
+    exclusive: Mutex<HashMap<u64, Op>>,
+}
+
+/// 导入或清除进行中时拒绝 `op` 的原因；`None` 为放行。导入期间只放行只读命令，清除期间一律拒绝。
+fn busy_reason(exclusive: &HashMap<u64, Op>, op: Option<Op>) -> Option<&'static str> {
+    if exclusive.values().any(|o| *o == Op::ClearConfig) {
+        Some(wind_sync_ipc::CLEAR_BUSY)
+    } else if !exclusive.is_empty() && !op.is_some_and(wind_sync_ipc::allowed_while_importing) {
+        Some(wind_sync_ipc::LINK_IMPORT_BUSY)
+    } else {
+        None
+    }
 }
 
 impl Shared {
-    /// 导入命令结束：设置文件可能已由 Runner 改写，不论成败都以磁盘为准。
+    /// 导入 / 清除命令结束：设置文件可能已由 Runner 改写或删除，不论成败都以磁盘为准。
     fn after_import(&self, r: Result<Value, String>) -> Result<Value, String> {
         match wind_sync_ipc::load_settings_file(&self.settings_file) {
             Ok(s) => {
@@ -185,7 +196,7 @@ impl CoreLink for InProcLink {
                     Some(e) => Err(e),
                     None => Ok(result.unwrap_or_default()),
                 };
-                if lock(&self.shared.imports).remove(&id) {
+                if lock(&self.shared.exclusive).remove(&id).is_some() {
                     r = self.shared.after_import(r);
                 }
                 if let Some(tx) = lock(&self.shared.pending).remove(&id) {
@@ -244,7 +255,7 @@ impl MobileSync {
             pending: Mutex::default(),
             settings_file: settings_file.clone(),
             settings: Mutex::new(settings.clone()),
-            imports: Mutex::default(),
+            exclusive: Mutex::default(),
         });
         let link = Arc::new(InProcLink {
             core,
@@ -298,10 +309,13 @@ impl MobileSync {
         let v: Value =
             serde_json::from_str(json_str).map_err(|e| format!("同步设置格式不对: {e}"))?;
         let raw = v.get("settings").unwrap_or(&v);
-        let s: SyncSettings =
+        let mut s: SyncSettings =
             serde_json::from_value(raw.clone()).map_err(|e| format!("同步设置格式不对: {e}"))?;
-        if !lock(&self.shared.imports).is_empty() {
-            return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+        s.normalize();
+        // 查标志到写盘、下发都在这把锁里：之间插不进导入或清除，下发也排在它们的命令之前
+        let exclusive = lock(&self.shared.exclusive);
+        if let Some(why) = busy_reason(&exclusive, None) {
+            return Err(why.into());
         }
         s.validate()?;
         wind_sync_ipc::save_settings_file(&self.shared.settings_file, &s)?;
@@ -309,6 +323,7 @@ impl MobileSync {
         self.tx
             .send(Input::Core(ToSync::Settings(s)))
             .map_err(|_| CLOSED.to_string())?;
+        drop(exclusive);
         Ok(json!({ "ok": true }).to_string())
     }
 
@@ -336,9 +351,10 @@ impl MobileSync {
 
     /// 同桌面 `sync.command`：`op` 为 `sync_now` / `test_connection` / `create_key` / `import_key` /
     /// `export_key` / `reset_remote` / `set_secret` / `confirm_mass_delete` / `list_devices` /
-    /// `remove_device` / `export_link` / `import_link` / `inspect_link` 与设备组、身份类命令，`args_json` 为参数对象
-    /// （空串当无参数）。阻塞到有回执（最多 60 秒，`import_link` 180 秒，超时回 [`IMPORT_UNKNOWN`]
-    /// 而非失败），宿主应在后台线程调用。回执 JSON 可能含同步密钥
+    /// `remove_device` / `export_link` / `import_link` / `inspect_link` / `clear_config` 与设备组、身份类命令，
+    /// `args_json` 为参数对象（空串当无参数）。阻塞到有回执（最多 60 秒，`import_link` 180 秒），超时回「等待同步
+    /// 回应超时」；导入、清除超时分别回 [`IMPORT_UNKNOWN`]、[`CLEAR_UNKNOWN`] 而非失败，回执到达前期间仍互斥。
+    /// 宿主应在后台线程调用。回执 JSON 可能含同步密钥
     /// （`create_key` / `export_key` / `reset_remote` / `export_link`），不要记日志。
     pub fn command(&self, op: &str, args_json: &str) -> Result<String, String> {
         let op = Op::parse(op).ok_or_else(|| format!("未知的同步命令: {op}"))?;
@@ -352,16 +368,16 @@ impl MobileSync {
 
     fn send_command(&self, op: Op, args: Value) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        // 导入：回执到达时由链路重读设置文件（超时后迟到的回执也一样）
+        // 导入 / 清除：回执到达时由链路重读设置文件（超时后迟到的回执也一样）
         let import = op == Op::ImportLink;
         {
-            // 判定与登记在同一把锁里：两个并发导入不会都放行
-            let mut imports = lock(&self.shared.imports);
-            if !imports.is_empty() && !wind_sync_ipc::allowed_while_importing(op) {
-                return Err(wind_sync_ipc::LINK_IMPORT_BUSY.into());
+            // 判定与登记在同一把锁里：两个并发导入 / 清除不会都放行
+            let mut exclusive = lock(&self.shared.exclusive);
+            if let Some(why) = busy_reason(&exclusive, Some(op)) {
+                return Err(why.into());
             }
-            if import {
-                imports.insert(id);
+            if import || op == Op::ClearConfig {
+                exclusive.insert(id, op);
             }
         }
         let (tx, rx) = mpsc::channel();
@@ -373,7 +389,7 @@ impl MobileSync {
             .is_err()
         {
             lock(&self.shared.pending).remove(&id);
-            lock(&self.shared.imports).remove(&id);
+            lock(&self.shared.exclusive).remove(&id);
             return Err(CLOSED.into());
         }
         let timeout = if import {
@@ -385,10 +401,10 @@ impl MobileSync {
             Ok(r) => r,
             Err(_) => {
                 lock(&self.shared.pending).remove(&id);
-                Err(if import {
-                    IMPORT_UNKNOWN
-                } else {
-                    "等待同步回应超时"
+                Err(match op {
+                    Op::ImportLink => IMPORT_UNKNOWN,
+                    Op::ClearConfig => wind_sync_ipc::CLEAR_UNKNOWN,
+                    _ => "等待同步回应超时",
                 }
                 .into())
             }

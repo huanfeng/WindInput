@@ -251,6 +251,8 @@ mod keychain {
     };
 
     const SERVICE: &str = "com.windinput.sync";
+    /// `errSecItemNotFound`
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
     /// 内容存 Keychain 通用密码项；`path` 文件里只有条目名。
     pub struct KeychainSecretStore {
@@ -295,9 +297,14 @@ mod keychain {
             write_atomic(&self.path, name.as_bytes(), true)
         }
 
+        /// 条目已不在算成功；其余错误（钥匙串锁定、拒绝授权）上报并保留条目名文件，免得条目成了找不到的孤儿。
         fn delete(&self) -> io::Result<()> {
             if let Some(name) = self.entry()? {
-                let _ = delete_generic_password(SERVICE, &name);
+                match delete_generic_password(SERVICE, &name) {
+                    Ok(()) => {}
+                    Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => {}
+                    Err(e) => return Err(err(e)),
+                }
             }
             remove_opt(&self.path)
         }

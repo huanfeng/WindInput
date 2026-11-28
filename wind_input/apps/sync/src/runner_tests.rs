@@ -1120,6 +1120,27 @@ fn startup_keeps_password_when_backend_unchanged() {
     assert_eq!(r.secrets.password.as_deref(), Some("pw"));
 }
 
+/// 地址只差末尾斜杠：仍是同一存储位置，凭据保留、已加入的结论不作废。
+#[test]
+fn trailing_slash_in_storage_url_is_the_same_location() {
+    let d = tempfile::tempdir().unwrap();
+    let (r, _rx) = runner_at(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        Some(Dek::generate()),
+        "pc",
+        "http://127.0.0.1/x/",
+        "http://127.0.0.1/x",
+    );
+    assert_eq!(r.secrets.password.as_deref(), Some("pw"));
+    assert!(r.joined());
+    let mut slash = s3("a");
+    if let Target::S3 { endpoint, .. } = &mut slash {
+        endpoint.push('/');
+    }
+    assert_eq!(library_id(Some(&slash)), library_id(Some(&s3("a"))));
+}
+
 /// 旧版没有指纹的凭据按「对不上」处理。
 #[test]
 fn startup_drops_password_without_fingerprint() {
@@ -2479,4 +2500,252 @@ fn list_devices_marks_removable() {
         b.command(Op::RemoveDevice, &json!({"dev": "pc", "confirm": true}))
             .is_err()
     );
+}
+
+/// 已同步过一轮的设备：建库、确认身份、上传一个用户文件。
+fn synced_runner(dir: &std::path::Path, mem: &MemBackend) -> (Runner, Receiver<Input>) {
+    let (mut r, rx) = runner_with(dir, Box::new(MemFactory(mem.clone())), None, "old-pc");
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    std::fs::write(dir.join("user").join("config.toml"), "a = 1\n").unwrap();
+    wind_sync_ipc::save_settings_file(&r.cfg.settings_file, &r.settings).unwrap();
+    round(&mut r, &rx);
+    assert!(!r.state.files.is_empty(), "前提：已同步过");
+    (r, rx)
+}
+
+/// 清除配置要显式确认：误调不得删掉密码与密钥。
+#[test]
+fn clear_config_requires_confirm() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    for args in [Value::Null, json!({}), json!({"confirm": false})] {
+        assert!(r.command(Op::ClearConfig, &args).is_err(), "{args}");
+    }
+    assert!(r.ready() && r.cfg.settings_file.exists());
+}
+
+/// 清除后回到从未配置：设置、机密、状态目录全删，状态里不再有密钥与密码；本机用户文件与远端都不动，
+/// 进程退出时也不把旧设备号写回去。
+#[test]
+fn clear_config_returns_to_unconfigured_and_keeps_user_data() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = synced_runner(d.path(), &mem);
+    let remote_before = mem.list("").unwrap().len();
+    let state_dir = d.path().join("state");
+    assert!(statefile::path(&state_dir).exists());
+
+    assert_eq!(
+        r.command(Op::ClearConfig, &json!({"confirm": true}))
+            .unwrap(),
+        json!({"ok": true})
+    );
+
+    let st = r.status();
+    assert_eq!(st.phase, "not_configured");
+    assert!(!st.has_secret && !st.joined && !st.needs_identity);
+    assert_eq!(r.settings, SyncSettings::default());
+    assert_eq!(Secrets::load(&*r.cfg.secrets).unwrap(), Secrets::default());
+    assert!(r.state.files.is_empty() && !r.state.identity_confirmed);
+    let left: Vec<String> = std::fs::read_dir(&state_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["learn"], "只留学习数据基线");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("user").join("config.toml")).unwrap(),
+        "a = 1\n"
+    );
+    assert_eq!(mem.list("").unwrap().len(), remote_before, "远端不动");
+
+    drop(rx);
+    r.save_state();
+    assert!(
+        !statefile::path(&state_dir).exists(),
+        "未再配置前不落盘设备号"
+    );
+}
+
+/// 清除后再配置：设备号按新设置重新派生，用上之后才落盘。
+#[test]
+fn device_id_is_regenerated_after_clear() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    assert_eq!(r.state.device, "old-pc");
+    let key = r.command(Op::ExportKey, &Value::Null).unwrap()["key"].clone();
+    r.command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap();
+    r.on_settings(SyncSettings {
+        enabled: true,
+        backend: Some(test_target(TEST_URL)),
+        device_name: "new-pc".into(),
+        ..Default::default()
+    });
+    assert_eq!(r.state.device, "new-pc");
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap_err(); // 密码已清
+    r.command(Op::SetSecret, &json!({"password": "pw"}))
+        .unwrap();
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert!(r.status().needs_identity, "旧号已不记得，要重新确认身份");
+    assert!(statefile::path(&d.path().join("state")).exists());
+}
+
+/// 同步进行中拒绝清除：工作线程结束时会把旧状态写回来。
+#[test]
+fn clear_config_is_refused_while_syncing() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    r.syncing = true;
+    assert_eq!(
+        r.command(Op::ClearConfig, &json!({"confirm": true})),
+        Err(BUSY_MSG.to_string())
+    );
+    assert!(r.ready());
+}
+
+/// 机密存储删除失败的包装：读写照常。
+struct FailingDelete(FileSecretStore);
+
+impl SecretStore for FailingDelete {
+    fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.read()
+    }
+    fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write(bytes)
+    }
+    fn delete(&self) -> std::io::Result<()> {
+        Err(std::io::Error::other("钥匙串已锁定"))
+    }
+}
+
+/// 机密删不掉（钥匙串锁定、拒绝授权）：回错误且什么都不删，否则记着 Keychain 条目名的文件被删、条目成孤儿。
+#[test]
+fn clear_config_touches_nothing_when_secrets_cannot_be_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    let state_dir = d.path().join("state");
+    r.cfg.secrets = Box::new(FailingDelete(FileSecretStore::new(
+        state_dir.join(crate::secrets::FILE_NAME),
+    )));
+    let e = r
+        .command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap_err();
+    assert!(e.contains("钥匙串已锁定"), "{e}");
+    assert!(state_dir.join(crate::secrets::FILE_NAME).exists());
+    assert!(statefile::path(&state_dir).exists());
+    assert!(r.cfg.settings_file.exists());
+    assert!(r.ready() && r.state.identity_confirmed, "内存也不动");
+}
+
+/// 清除保留学习数据基线：重新加入同一个库沿用它，不把已计入他机合计的本地学习数据当新设备再传一遍。
+#[test]
+fn clear_config_keeps_learn_baseline_for_rejoin() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = synced_runner(d.path(), &MemBackend::new());
+    let state_dir = d.path().join("state");
+    let lib = learn_library(&r.settings, &r.secrets).unwrap();
+    assert!(learn_round::has_state(&state_dir, &lib), "前提：已有基线");
+    let key = r.command(Op::ExportKey, &Value::Null).unwrap()["key"].clone();
+    r.command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap();
+    assert!(learn_round::has_state(&state_dir, &lib));
+
+    r.on_settings(SyncSettings {
+        enabled: true,
+        backend: Some(test_target(TEST_URL)),
+        ..Default::default()
+    });
+    r.command(Op::SetSecret, &json!({"password": "pw"}))
+        .unwrap();
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert_eq!(
+        learn_library(&r.settings, &r.secrets).as_deref(),
+        Some(lib.as_str())
+    );
+    assert_eq!(
+        learn_round::import_joined(&state_dir, &lib),
+        None,
+        "沿用原基线"
+    );
+}
+
+/// 落盘按旧算法记的指纹（地址 `saved_url` 原样），再以 `url` 启动。
+fn runner_with_legacy_fingerprint(dir: &std::path::Path, saved_url: &str, url: &str) -> Runner {
+    let (r, _rx) = runner_at(
+        dir,
+        Box::new(MemFactory(MemBackend::new())),
+        Some(Dek::generate()),
+        "pc",
+        saved_url,
+        saved_url,
+    );
+    drop(r);
+    let store = FileSecretStore::new(dir.join("state").join(crate::secrets::FILE_NAME));
+    let mut s = Secrets::load(&store).unwrap();
+    let legacy = format!("webdav\n{saved_url}\nu");
+    s.backend_id = Some(legacy.clone());
+    s.dek_backend_id = Some(legacy);
+    s.save(&store).unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    Runner::new(
+        Config {
+            userdata_dir: dir.join("user"),
+            secrets: Box::new(store),
+            state_dir: dir.join("state"),
+            settings: SyncSettings {
+                enabled: true,
+                backend: Some(test_target(url)),
+                ..Default::default()
+            },
+            link: Arc::new(FakeCore::default()),
+            factory: Box::new(MemFactory(MemBackend::new())),
+            timing: Timing::default(),
+            watch: false,
+            class: DeviceClass::Desktop,
+            portable: false,
+            device_hint: DeviceHint::default(),
+            settings_file: dir.join("state").join(wind_sync_ipc::SETTINGS_FILE),
+            on_demand: false,
+        },
+        tx,
+    )
+}
+
+/// 测试包按旧算法（地址原样）记的指纹、地址末尾带 `/`：启动时认作同一位置，密码与已加入都保留，并改写成新指纹。
+/// 宿主已把地址规范化（停用期间升级、再启用）后才启动也一样。
+#[test]
+fn legacy_fingerprint_with_trailing_slash_is_migrated() {
+    let saved_url = "http://127.0.0.1/x/";
+    for url in [saved_url, "http://127.0.0.1/x"] {
+        let d = tempfile::tempdir().unwrap();
+        let r = runner_with_legacy_fingerprint(d.path(), saved_url, url);
+        assert_eq!(r.secrets.password.as_deref(), Some("pw"), "{url}");
+        assert!(r.joined(), "{url}");
+        let store = FileSecretStore::new(d.path().join("state").join(crate::secrets::FILE_NAME));
+        let saved = Secrets::load(&store).unwrap();
+        assert_eq!(
+            saved.backend_id,
+            backend_fingerprint(Some(&test_target(url)))
+        );
+        assert_eq!(saved.dek_backend_id, library_id(Some(&test_target(url))));
+    }
+}
+
+/// S3：旧库标识带前缀，规范化后的端点也认得出旧写法。
+#[test]
+fn legacy_s3_fingerprint_is_migrated_after_normalization() {
+    let mut t = s3("/p/");
+    let mut secrets = Secrets {
+        backend_id: Some("s3\nhttps://s3.example/\nb\nk".into()),
+        dek_backend_id: Some("s3\nhttps://s3.example/\nb\nk\np".into()),
+        ..Default::default()
+    };
+    assert!(migrate_fingerprints(&mut secrets, Some(&t)));
+    assert_eq!(secrets.backend_id, backend_fingerprint(Some(&t)));
+    assert_eq!(secrets.dek_backend_id, library_id(Some(&t)));
+    // 别的位置不认
+    if let Target::S3 { endpoint, .. } = &mut t {
+        *endpoint = "https://other.example".into();
+    }
+    assert!(!migrate_fingerprints(&mut secrets.clone(), Some(&t)));
 }
