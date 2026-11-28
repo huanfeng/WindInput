@@ -25,7 +25,8 @@ pub const TIGHT_GC_MIN_AGE_SECS: u64 = 3600;
 
 /// 下一轮是否先做紧回收：上一轮因空间已满失败，或用量达到配额的九成。
 pub fn needs_tight_gc(acct: Option<&AccountStatus>, quota_hit: bool) -> bool {
-    quota_hit || acct.is_some_and(|a| a.quota > 0 && a.used * 10 >= a.quota * 9)
+    quota_hit
+        || acct.is_some_and(|a| a.quota > 0 && u128::from(a.used) * 10 >= u128::from(a.quota) * 9)
 }
 
 /// 是否只拉取：账号状态已知且不是 `active`（只读、已清除、未开通）。

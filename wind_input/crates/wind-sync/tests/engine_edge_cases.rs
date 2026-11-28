@@ -652,6 +652,9 @@ fn needs_tight_gc_thresholds() {
     assert!(!needs_tight_gc(Some(&acct(0, 0)), false));
     assert!(!needs_tight_gc(None, false));
     assert!(needs_tight_gc(None, true));
+    // 大配额不溢出
+    assert!(!needs_tight_gc(Some(&acct(0, u64::MAX)), false));
+    assert!(needs_tight_gc(Some(&acct(u64::MAX, u64::MAX)), false));
 }
 
 #[test]
