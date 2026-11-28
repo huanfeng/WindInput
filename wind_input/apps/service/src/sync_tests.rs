@@ -1987,6 +1987,48 @@ fn login_hold_released_on_error_timeout_or_failure() {
     assert!(lock(&host.inner).login_hold.is_none());
 }
 
+/// 还在等授权时改设置不放保活；登录成功后改设置才放。
+#[test]
+fn settings_keep_login_hold_while_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let mut stub = start_login(&host);
+    stub.send(FromSync::Status(login_status("waiting")));
+    wait_for(|| lock(&host.inner).status.login.is_some());
+    host.rpc("sync.setSettings", &json!({ "settings": webdav(false) }))
+        .unwrap();
+    assert!(matches!(stub.next(), ToSync::Settings(_)));
+    assert_eq!(lock(&host.inner).holds, 1, "等授权时不放");
+    assert!(lock(&host.inner).sup.wanted());
+
+    stub.send(FromSync::Status(login_status("ok")));
+    wait_for(|| {
+        lock(&host.inner)
+            .status
+            .login
+            .as_ref()
+            .is_some_and(|l| l.state == "ok")
+    });
+    host.rpc("sync.setSettings", &json!({ "settings": webdav(false) }))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(lock(&host.inner).holds, 0, "登录完成后改设置放掉");
+}
+
+/// 登录转为成功时保活重新计时：令牌在同步进程里等设置切过去，不能按登录开始的时刻过期。
+#[test]
+fn login_hold_restarts_when_login_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let mut stub = start_login(&host);
+    lock(&host.inner).login_hold = Some(Instant::now() - Duration::from_secs(9 * 60));
+    stub.send(FromSync::Status(login_status("ok")));
+    wait_for(|| lock(&host.inner).status.login.is_some());
+    host.expire_login_hold(Instant::now() + Duration::from_secs(2 * 60));
+    assert_eq!(lock(&host.inner).holds, 1, "从成功时刻重新计时");
+    host.expire_login_hold(Instant::now() + LOGIN_HOLD_MAX + Duration::from_secs(1));
+    assert_eq!(lock(&host.inner).holds, 0);
+}
+
 /// 链路换代（同步进程退出）放掉保活。
 #[test]
 fn login_hold_released_when_link_closes() {

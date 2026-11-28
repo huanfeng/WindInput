@@ -655,6 +655,11 @@ impl SyncHost {
                         if error(&s) && !error(&inner.status) {
                             self.release_login_hold_locked(&mut inner);
                         }
+                        // 登录刚成功：令牌留在同步进程里等设置切过去，保活从此刻重新计时
+                        let ok = |st: &Status| st.login.as_ref().is_some_and(|l| l.state == "ok");
+                        if ok(&s) && !ok(&inner.status) && inner.login_hold.is_some() {
+                            inner.login_hold = Some(self.now());
+                        }
                         inner.status = s;
                         to_save = self.identity_changed(&mut inner);
                         true
@@ -851,8 +856,14 @@ impl SyncHost {
             if let Some(l) = &inner.link {
                 let _ = l.tx.send(ToSync::Settings(s));
             }
-            // 设置已下发（登录结果在同步进程里随之写进机密或留待下次）：登录保活到此为止
-            if inner.login_hold.take().is_some() {
+            // 设置已下发（登录结果在同步进程里随之写进机密或留待下次）：登录保活到此为止；
+            // 还在等授权时不放，否则同步进程被收回、登录随之中断
+            let waiting = inner
+                .status
+                .login
+                .as_ref()
+                .is_some_and(|l| l.state == "waiting");
+            if !waiting && inner.login_hold.take().is_some() {
                 inner.holds = inner.holds.saturating_sub(1);
             }
             self.reconcile(&mut inner, Instant::now(), true);
