@@ -3038,6 +3038,37 @@ impl Coordinator {
             .to_string()
     }
 
+    /// 上屏「已转换前缀 + 剩余原码」并结束本次编码：回车与空码数字键（`overflow.number_key`）共用。
+    ///
+    /// 记账、上屏历史、英文造词、清缓冲、收候选窗都在这里；返回要上屏的文本（已过简繁转换）。
+    /// 不补英文空格（回车是终结性动作）。
+    pub(crate) fn commit_raw_code(&self, state: &mut State) -> String {
+        let prefix = self.take_committed(state);
+        // 上屏的是用户所打的形态：Shift+字母的大写存在影子串里，缓冲恒小写。
+        let raw_code = self.raw_code_to_commit(state);
+        // 上屏剩余拼音原码：prefix(committed) 段已在选词时记过，此处只记 input_buffer 避免重复。
+        self.record_commit(
+            &raw_code,
+            raw_code.len() as u32,
+            -1,
+            wind_store::stats::CommitSource::RawInput,
+        );
+        let raw_text = format!("{}{}", prefix, raw_code);
+        let text = self.maybe_convert(state, &raw_text);
+        // 原码类上屏也进上屏历史（`;` 重复上屏取得到）。记转换前形态（与选词
+        // 出口一致）：重复上屏时会再过一次简繁转换。原码不是词库词，不记词频。
+        self.push_commit_history(&raw_text);
+        // 英文方案上屏原码：英文自动造词的信号（回车是英文里最常用的「上屏原文」）。
+        if prefix.is_empty() && self.engine_mgr.active_is_english() {
+            self.learn_english_raw(&self.engine_mgr.active_schema_id(), &raw_code);
+        }
+        state.input_buffer.clear();
+        state.input_buffer_cased.clear();
+        state.candidates.clear();
+        self.notify_ui_hide();
+        text
+    }
+
     /// 回车键是否配置为「清空编码」（`input.enter_behavior = "clear"`）。
     ///
     /// 回车有五条独立处理路径（主输入 / 临拼 / 临英 / 混输 / 特殊模式），共用此判据；各自内联

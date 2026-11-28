@@ -3780,10 +3780,11 @@ impl Coordinator {
     /// 数字键超出当前页候选范围时的处理（对齐 Go handleOverflowNumberKey）。
     /// 依 `keys.overflow.number_key`：ignore 吞键 / commit 上屏高亮候选 /
     /// commit_and_input 上屏高亮候选并追加数字字符 / clear_and_input 清空输入并上屏数字。
-    /// 无候选或无有效高亮时一律吞键；联想态例外，见函数体。
+    /// 无有效高亮时吞键；联想态例外，见函数体。无候选但编码缓冲非空（空码）时没有候选可顶，
+    /// 「上屏」类取值改上屏原码，口径同回车，见 [`Self::overflow_number_key_on_empty_code`]。
     pub(crate) fn handle_overflow_number_key(&self, state: &mut State, num: usize) -> KeyAction {
         if state.candidates.is_empty() {
-            return KeyAction::Consumed;
+            return self.overflow_number_key_on_empty_code(state, num);
         }
         // 联想态：没有「码」可言，`0` / 超出联想条数的数字键就是用户要打的数字。收掉联想、只出该
         // 数字，不看 `keys.overflow.number_key`（`commit` 会把猜的首项一并上屏，`ignore` 会吞键）。
@@ -3812,16 +3813,43 @@ impl Coordinator {
                 Self::append_to_insert_text(act, &digit)
             }
             // 清空输入并上屏该数字：已打的码（含已转换前缀）与候选一并丢弃，不顶高亮候选。
-            "clear_and_input" => {
-                self.reset_pinyin_composition(state);
-                self.notify_ui_hide();
-                let digit = self.overflow_digit_text(state, num);
-                self.record_commit(&digit, 0, -1, wind_store::stats::CommitSource::Punctuation);
-                Self::commit_action(digit, true)
-            }
+            "clear_and_input" => self.clear_and_input_digit(state, num),
             // "ignore" 及未知值：吞键无效（保留组合，不上屏）
             _ => KeyAction::Consumed,
         }
+    }
+
+    /// 空码（缓冲非空、候选为空）时数字键按 `keys.overflow.number_key` 处理。
+    /// 没有候选可顶：`commit` 上屏原码（同回车）、`commit_and_input` 原码后追加数字、
+    /// `clear_and_input` 清空只出数字、`ignore` 及未知值吞键。缓冲为空（含已转换前缀的尾声）
+    /// 与联想态一律吞键，维持原行为。
+    fn overflow_number_key_on_empty_code(&self, state: &mut State, num: usize) -> KeyAction {
+        if state.input_buffer.is_empty() || state.assoc_active() {
+            return KeyAction::Consumed;
+        }
+        let behavior = self.rt().config.keys.overflow.number_key.clone();
+        match behavior.as_str() {
+            "commit" => {
+                let text = self.commit_raw_code(state);
+                Self::commit_action(text, true)
+            }
+            "commit_and_input" => {
+                let mut text = self.commit_raw_code(state);
+                text.push_str(&self.overflow_digit_text(state, num));
+                Self::commit_action(text, true)
+            }
+            "clear_and_input" => self.clear_and_input_digit(state, num),
+            _ => KeyAction::Consumed,
+        }
+    }
+
+    /// 清空输入并上屏该数字：已打的码（含已转换前缀）与候选一并丢弃。
+    fn clear_and_input_digit(&self, state: &mut State, num: usize) -> KeyAction {
+        self.reset_pinyin_composition(state);
+        self.notify_ui_hide();
+        let digit = self.overflow_digit_text(state, num);
+        self.record_commit(&digit, 0, -1, wind_store::stats::CommitSource::Punctuation);
+        Self::commit_action(digit, true)
     }
 
     /// 数字键越界时要补出的那个数字（`num` 1-based，10 = `0`）。
