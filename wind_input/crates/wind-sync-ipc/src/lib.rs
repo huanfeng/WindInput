@@ -383,7 +383,7 @@ pub enum Op {
     /// 同步进行中回「正在同步」、导入配置文本进行中回 [`LINK_IMPORT_BUSY`]，都不清。
     ClearConfig,
     /// 登录清风账号（官方同步）：`{method: "browser" | "device" | "app", expect_account?}`，
-    /// 进度与结果见 [`Status::login`]。
+    /// 回执带这次登录的 `id`，进度与结果见 [`Status::login`]（`id` 相同的那份）。
     LoginStart,
     /// 安卓回跳：`{url}`，只在 `app` 方式的登录里有效。
     LoginCallback,
@@ -525,6 +525,8 @@ pub struct OfficialStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LoginStatus {
+    /// 这次登录的编号，与 `login_start` 回执的 `id` 相同；界面只认与自己发起的那次相同的状态。
+    pub id: u64,
     /// `waiting` / `ok` / `error`。
     pub state: String,
     /// `browser` / `device` / `app`。

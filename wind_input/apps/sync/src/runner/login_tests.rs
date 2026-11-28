@@ -253,6 +253,38 @@ fn device_login_reports_code() {
     assert_eq!(r.pending_login.as_ref().unwrap().account_id, "u1");
 }
 
+/// 回执与状态带同一个登录编号，每次登录换新编号；成功、失败、取消都沿用这次的编号。
+#[test]
+fn login_status_carries_reply_id() {
+    let fake = FakeCloud::start();
+    fake.login_pending_polls(0);
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = runner_with(d.path(), &fake, None, Secrets::default());
+    let v1 = r
+        .command(Op::LoginStart, &json!({ "method": "device" }))
+        .unwrap();
+    let id1 = v1["id"].as_u64().unwrap();
+    assert_eq!(login_state(&r).id, id1);
+    wait_login(&mut r, &rx);
+    assert_eq!(
+        (login_state(&r).state.as_str(), login_state(&r).id),
+        ("ok", id1)
+    );
+
+    let v2 = r
+        .command(Op::LoginStart, &json!({ "method": "browser" }))
+        .unwrap();
+    let id2 = v2["id"].as_u64().unwrap();
+    assert_ne!(id1, id2);
+    assert_eq!(login_state(&r).id, id2);
+    r.command(Op::LoginCancel, &Value::Null).unwrap();
+    assert_eq!(
+        (login_state(&r).state.as_str(), login_state(&r).id),
+        ("error", id2)
+    );
+    wait_login(&mut r, &rx);
+}
+
 /// 设备码轮询的等待能被取消立刻打断。
 #[test]
 fn device_login_cancel_is_prompt() {

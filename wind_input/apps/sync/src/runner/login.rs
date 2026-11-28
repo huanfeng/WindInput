@@ -179,6 +179,7 @@ impl Runner {
     fn login_error(&mut self, method: &str, e: &str) {
         log!("登录失败: {e}");
         self.login = Some(LoginStatus {
+            id: self.login_seq,
             state: "error".into(),
             method: method.into(),
             error: e.into(),
@@ -216,7 +217,6 @@ impl Runner {
         callback: Option<mpsc::Sender<String>>,
         run: impl FnOnce(&Stop) -> Result<TokenGrant, LoginError> + Send + 'static,
     ) -> Result<(), String> {
-        self.login_seq += 1;
         let id = self.login_seq;
         let (tx, api, st) = (self.tx.clone(), self.cfg.api_base.clone(), stop.clone());
         std::thread::Builder::new()
@@ -244,6 +244,7 @@ impl Runner {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         self.cancel_login_session();
+        self.login_seq += 1;
         match self.login_start(&method, expect) {
             Ok(v) => Ok(v),
             Err(e) => {
@@ -263,7 +264,9 @@ impl Runner {
         let stop = Arc::new(Stop::default());
         let now = now_unix() as i64;
         let timeout = LOGIN_TIMEOUT.as_secs() as i64;
+        let id = self.login_seq;
         let waiting = |url: &str, expires_at: i64| LoginStatus {
+            id,
             state: "waiting".into(),
             method: method.into(),
             url: url.into(),
@@ -282,11 +285,12 @@ impl Runner {
                     oauth::exchange_code(&meta, &code, &pkce, &redirect)
                 })?;
                 self.login = Some(waiting(&url, now + timeout));
-                json!({ "url": url })
+                json!({ "id": id, "url": url })
             }
             "device" => {
                 let dc = oauth::start_device(&meta, &label).map_err(|e| e.to_string())?;
                 let reply = json!({
+                    "id": id,
                     "user_code": dc.user_code,
                     "verification_uri": dc.verification_uri,
                     "expires_in": dc.expires_in,
@@ -311,7 +315,7 @@ impl Runner {
                     oauth::exchange_code(&meta, &code, &pkce, APP_REDIRECT)
                 })?;
                 self.login = Some(waiting(&url, now + timeout));
-                json!({ "url": url })
+                json!({ "id": id, "url": url })
             }
         };
         log!("开始登录（{method}）");
@@ -378,6 +382,7 @@ impl Runner {
         }
         log!("登录成功：账号 {}", grant.account_id);
         self.login = Some(LoginStatus {
+            id: d.id,
             state: "ok".into(),
             method,
             account_id: grant.account_id.clone(),

@@ -600,6 +600,7 @@ fn status_view_carries_official_and_login() {
         checked_at: 42,
     };
     let login = LoginStatus {
+        id: 3,
         state: "waiting".into(),
         method: "device".into(),
         user_code: "ABCD-EFGH".into(),
@@ -617,6 +618,7 @@ fn status_view_carries_official_and_login() {
     assert_eq!(v["login"], serde_json::to_value(&login).unwrap());
     assert_eq!(v["official"]["state"], "read_only");
     assert_eq!(v["login"]["user_code"], "ABCD-EFGH");
+    assert_eq!(v["login"]["id"], 3);
     roundtrip(FromSync::Status(st));
 }
 
