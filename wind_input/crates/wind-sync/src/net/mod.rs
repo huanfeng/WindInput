@@ -1,4 +1,4 @@
-//! 真实后端（feature `net`）：WebDAV 与 S3，共用一个同步 HTTP 客户端（ureq 2 + rustls）。
+//! 真实后端（feature `net`）：WebDAV、S3 与官方同步，共用一个同步 HTTP 客户端（ureq 2 + rustls）。
 //!
 //! 超时：连接 15 秒、整体 60 秒。不跟随重定向（重定向多半是 URL 写错或 http→https，
 //! 当作错误报出来比悄悄把 PUT 变成 GET 好）。环境代理默认读取（`ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`，
@@ -9,6 +9,7 @@
 //! 证书：默认按 webpki-roots 内置的根证书校验（不读系统证书库）；`skip_cert_verify` 打开时不校验服务器证书
 //! （自建服务用自签名证书时由用户显式打开），握手签名照常校验。证书校验失败报 `Fatal`，不当作临时故障反复重试。
 
+pub mod official;
 mod s3;
 mod webdav;
 

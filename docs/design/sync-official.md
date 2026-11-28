@@ -66,3 +66,38 @@
 - **设置端**：同步向导第一步「类型选择」加「官方同步」。选中后登录（浏览器授权，旁边有「用验证码登录」）→ 远端有库则粘贴同步密钥加入，无库则创建 → 确认身份。存储卡显示账号掩码、「已用 / 总容量」、到期日期，只读与满额时显示原因；「账号中心」按钮打开 `usage` 返回的 `manage_url`。
 - **安卓**：同样的向导步骤。
 - 状态里的 `quota`、到期、删除日期都从 `usage` 取，客户端不写死套餐数值。
+
+## 7. 接口细节
+
+客户端与服务端须一致的细节。改了任一侧，回头同步另一侧。
+
+### 7.1 存储
+
+- **键**：`Backend` 收到的完整键原样传，客户端不增不减；服务端返回的键与传入的逐字相同。官方后端从不写、也不列 `.wind-sync-probe`。
+- **list**：`GET /v1/sync/list?prefix=&after=` → `{"objects":[{key, size, modified}], "next": "<键或空串>"}`。`prefix` 须以 `windinput-sync/v1/` 开头，不符时客户端本地报 `Fatal`、不发请求；`next` 非空时原样作下一页的 `after`，单页条数由服务端定。
+- **stat**：`GET /v1/sync/stat?key=` → `{key, size, modified}`；不存在回 404、`code = not_found`，客户端返回 `Ok(None)`。
+- **delete**：`POST /v1/sync/delete`，一次一个键 `{"keys":[key]}`；键不存在也算成功。
+- **签名**：`POST /v1/sync/sign`，请求 `{"items":[…]}`，项为 `{op:"get", key}` 或 `{op:"put", key, size, md5}`（`size` 为密文长度，`md5` 为密文 MD5 的带填充标准 base64）；响应 `{"items":[{url, method, headers, expires_at}]}`，顺序与请求一致，每批 ≤ 100 项。
+  - put 的 `headers` 总带 `Content-MD5`（也可能带 `Content-Length`）；直传时除 `Content-Length`（HTTP 库按正文长度自带）外原样带上，客户端不自己再加。get 的 `headers` 可能为空，同样原样带。
+  - 客户端按 `(操作, 键[, md5])` 缓存签名，`expires_at` 前 30 秒视为失效；直传失败的签名不再复用。
+  - 空间已满、账号只读在**签名阶段**就回 403（`quota_exceeded` / `read_only`），整批失败；只含 get 的批次在只读期照常放行。
+- **直传**：存储回 403 时清缓存、重签一次，仍 403 归 `Transient`（不归 `Auth`）；get 回 404 即不存在；400 / 408 / 429 / 5xx 归 `Transient`；其余归 `Fatal`。
+- **usage**：`GET /v1/sync/usage` → `{used, quota, state, expires_at, purge_at, manage_url}`；`state` 取 `active` / `read_only` / `purged` / `none`（未开通、从未试用）。
+- **时间字段**（`expires_at` / `purge_at` / `modified`）：服务端给 RFC 3339 UTC 字符串（`Z` 结尾），客户端也接受 unix 秒整数；可能为 `null`。
+- 带正文的业务请求一律 `Content-Type: application/json`。
+
+### 7.2 业务接口的错误
+
+`/v1/sync/*` 与 `/v1/account/me` 的错误体为嵌套形态 `{"error":{"code","message",…}}`，`used` / `quota` / `retry_after` 在 `error` 对象里（OAuth 端点的平铺形态另行解析，不混用）。客户端先按 `code`，认不出的再按状态码：
+
+| 条件 | 客户端 |
+|---|---|
+| `unauthorized`，或状态码 401 | `Auth`，文案「登录已失效，请重新登录」 |
+| `quota_exceeded` / `read_only` | `Quota(Full)` / `Quota(ReadOnly)` |
+| `rate_limited`，或状态码 429 | 先取 error 对象里的 `retry_after`（秒），没有再取 `Retry-After` 头；不超过 10 秒则等这么久再试一次，更长、没给或再次被限流归 `Transient`，交给退避 |
+| `not_found` | stat 返回 `Ok(None)`，delete 视为成功 |
+| `invalid_key` / `too_large` / `bad_request` | `Fatal` |
+| 其余：5xx 或体不是上述 JSON | `Transient` |
+| 其余 4xx（如 `forbidden`、`bad_content_type`） | `Fatal` |
+
+所有 `/v1/sync/*` 端点（sign / list / stat / delete / usage）都可能回 `rate_limited`。

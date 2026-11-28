@@ -31,6 +31,8 @@ percent-encoding = { version = "2", optional = true }
 url = { version = "2", optional = true }
 # 与 ureq 同一份 rustls（同 ring 特性）：只为「跳过证书验证」构造 ClientConfig
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# 官方同步签名申报里的 Content-MD5
+md-5 = { version = "0.10", optional = true }
 
 [features]
 net = [
@@ -40,7 +42,10 @@ net = [
     "dep:percent-encoding",
     "dep:url",
     "dep:rustls",
+    "dep:md-5",
 ]
+# 官方同步的测试用假服务端（`net::official::fake`）
+fake-cloud = ["net"]
 
 [lints]
 workspace = true

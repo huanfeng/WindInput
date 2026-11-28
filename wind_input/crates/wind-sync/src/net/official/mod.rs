@@ -1,0 +1,601 @@
+//! 官方同步后端（设计 `docs/design/sync-official.md`）。
+//!
+//! 业务接口（`/v1/sync/*`）带设备令牌；对象读写先向 `/v1/sync/sign` 申报，再按返回的
+//! `{url, method, headers}` 直接传输。签名按 `(操作, 键[, md5])` 缓存，`prepare` 一次签一批。
+//! 两层错误分开映射：业务接口按错误码（`api_error`），直传按存储的 HTTP 状态码。
+//! 错误文本与日志里不带签名 URL 和令牌。
+
+#[cfg(any(test, feature = "fake-cloud"))]
+pub mod fake;
+
+use super::{host_of, map_transport, new_agent, parse_iso_date, read_body};
+use crate::backend::{
+    AccountState, AccountStatus, Backend, BackendError, ObjMeta, PlannedOp, ProviderUsage,
+    QuotaReason, RELOGIN,
+};
+use crate::manifest;
+use base64::Engine;
+use md5::{Digest, Md5};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_API: &str = "https://api.windinput.com";
+
+/// 每批签名的最多项数。
+pub const SIGN_BATCH: usize = 100;
+
+/// 签名 URL 在 `expires_at` 前这么多秒即视为失效。
+const EXPIRY_MARGIN_SECS: u64 = 30;
+
+/// `retry_after` 不超过这个秒数才原地等一次再试；更长的交给退避。
+const MAX_INLINE_WAIT_SECS: u64 = 10;
+
+const RATE_LIMITED: &str = "请求过于频繁，稍后重试";
+
+/// API 根地址：`WIND_SYNC_API` 优先（测试用），否则 [`DEFAULT_API`]。
+pub fn api_base() -> String {
+    api_base_from(std::env::var("WIND_SYNC_API").ok().as_deref())
+}
+
+fn api_base_from(env: Option<&str>) -> String {
+    match env.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => v.trim_end_matches('/').to_string(),
+        None => DEFAULT_API.to_string(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OfficialConfig {
+    pub api_base: String,
+    /// 设备令牌（机密，不进日志与错误文案）。
+    pub token: String,
+    pub proxy_from_env: bool,
+}
+
+/// 业务接口的错误体（嵌套形态 `{"error":{"code","message",…}}`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ApiError {
+    /// 解析不了的体为 `None`。
+    pub code: Option<String>,
+    pub message: String,
+    /// 先取 error 对象里的 `retry_after`，没有再取 `Retry-After` 头。
+    pub retry_after: Option<u64>,
+}
+
+pub(crate) fn api_error(status: u16, body: &[u8], retry_after_header: Option<&str>) -> ApiError {
+    let err = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").filter(|e| e.is_object()).cloned());
+    let code = err
+        .as_ref()
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let message = err
+        .as_ref()
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .map_or_else(|| format!("HTTP {status}"), str::to_string);
+    let retry_after = err
+        .as_ref()
+        .and_then(|e| e.get("retry_after"))
+        .and_then(Value::as_u64)
+        .or_else(|| retry_after_header.and_then(|h| h.trim().parse().ok()));
+    ApiError {
+        code,
+        message,
+        retry_after,
+    }
+}
+
+/// 时间字段：unix 秒整数或 RFC 3339（`Z` 结尾）字符串；`null` / 其它为 `None`。
+pub(crate) fn parse_time(v: &Value) -> Option<u64> {
+    match v {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => parse_iso_date(s),
+        _ => None,
+    }
+}
+
+/// 业务接口失败的分类结果。
+enum ApiFail {
+    /// 可原地等这么多秒再试一次。
+    RateLimited(Option<u64>),
+    Err(BackendError),
+}
+
+/// 业务接口错误 → 分类：先按错误码，认不出的码按状态码兜底。
+fn classify_api(status: u16, e: &ApiError, what: &str) -> ApiFail {
+    let msg = || format!("{what}: {}", e.message);
+    let err = match e.code.as_deref() {
+        Some("unauthorized") => BackendError::Auth(RELOGIN.into()),
+        Some("quota_exceeded") => BackendError::Quota(QuotaReason::Full),
+        Some("read_only") => BackendError::Quota(QuotaReason::ReadOnly),
+        Some("rate_limited") => return ApiFail::RateLimited(e.retry_after),
+        Some("not_found") => BackendError::NotFound(msg()),
+        Some("invalid_key" | "too_large" | "bad_request") => BackendError::Fatal(msg()),
+        _ => match status {
+            401 => BackendError::Auth(RELOGIN.into()),
+            429 => return ApiFail::RateLimited(e.retry_after),
+            500..=599 => BackendError::Transient(msg()),
+            _ if e.code.is_none() => BackendError::Transient(msg()),
+            _ => BackendError::Fatal(msg()),
+        },
+    };
+    ApiFail::Err(err)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Op {
+    Get,
+    Put,
+}
+
+/// 签名缓存的键：put 带 md5（同键不同内容要另签）。
+type CacheKey = (Op, String, Option<String>);
+
+/// 一项签名的结果。
+#[derive(Debug, Clone)]
+struct Signed {
+    url: String,
+    method: String,
+    headers: Vec<(String, String)>,
+    expires_at: Option<u64>,
+}
+
+/// 一项待签名的申报。
+struct Item {
+    op: Op,
+    key: String,
+    /// put 才有：(size, md5)
+    put: Option<(u64, String)>,
+}
+
+impl Item {
+    fn get(key: &str) -> Self {
+        Item {
+            op: Op::Get,
+            key: key.to_string(),
+            put: None,
+        }
+    }
+    fn put(key: &str, bytes: &[u8]) -> Self {
+        Item {
+            op: Op::Put,
+            key: key.to_string(),
+            put: Some((bytes.len() as u64, md5_b64(bytes))),
+        }
+    }
+    fn cache_key(&self) -> CacheKey {
+        (
+            self.op,
+            self.key.clone(),
+            self.put.as_ref().map(|p| p.1.clone()),
+        )
+    }
+    fn to_json(&self) -> Value {
+        match &self.put {
+            None => json!({"op": "get", "key": self.key}),
+            Some((size, md5)) => json!({"op": "put", "key": self.key, "size": size, "md5": md5}),
+        }
+    }
+}
+
+/// 上传字节的 MD5，带填充的标准 base64。
+fn md5_b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(Md5::digest(bytes))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// 直传失败的分类。
+enum XferFail {
+    /// 存储回 403：URL 过期或签名不符，重签一次。
+    Forbidden,
+    NotFound,
+    Err(BackendError),
+}
+
+pub struct OfficialBackend {
+    api: String,
+    token: String,
+    agent: ureq::Agent,
+    cache: Mutex<HashMap<CacheKey, Signed>>,
+}
+
+impl OfficialBackend {
+    pub fn new(cfg: &OfficialConfig) -> Self {
+        let api = cfg.api_base.trim().trim_end_matches('/').to_string();
+        Self {
+            agent: new_agent(cfg.proxy_from_env, false, &host_of(&api)),
+            api,
+            token: cfg.token.clone(),
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<CacheKey, Signed>> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 发一次业务请求；限流时 `retry_after` 不超过上限就等一次再试。
+    fn call_api(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        what: &str,
+    ) -> Result<Vec<u8>, BackendError> {
+        for attempt in 0..2 {
+            let mut req = self
+                .agent
+                .request(method, &format!("{}{path}", self.api))
+                .set("Authorization", &format!("Bearer {}", self.token))
+                .set("Accept", "application/json");
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            let r = match body {
+                Some(b) => req
+                    .set("Content-Type", "application/json")
+                    .send_string(&b.to_string()),
+                None => req.call(),
+            };
+            let (status, resp) = match r {
+                Ok(resp) if (200..300).contains(&resp.status()) => {
+                    return read_body(resp, what);
+                }
+                Ok(resp) => (resp.status(), resp),
+                Err(ureq::Error::Status(code, resp)) => (code, resp),
+                Err(ureq::Error::Transport(t)) => return Err(map_transport(&t, what)),
+            };
+            let header = resp.header("Retry-After").map(str::to_string);
+            let body = read_body(resp, what)?;
+            let e = api_error(status, &body, header.as_deref());
+            match classify_api(status, &e, what) {
+                ApiFail::Err(err) => return Err(err),
+                ApiFail::RateLimited(Some(secs))
+                    if attempt == 0 && secs <= MAX_INLINE_WAIT_SECS =>
+                {
+                    std::thread::sleep(Duration::from_secs(secs));
+                }
+                ApiFail::RateLimited(_) => {
+                    return Err(BackendError::Transient(format!("{what}: {RATE_LIMITED}")));
+                }
+            }
+        }
+        Err(BackendError::Transient(format!("{what}: {RATE_LIMITED}")))
+    }
+
+    fn call_json(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        what: &str,
+    ) -> Result<Value, BackendError> {
+        let bytes = self.call_api(method, path, query, body, what)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|e| BackendError::Transient(format!("{what}: 响应解析失败: {e}")))
+    }
+
+    /// 签一批（≤ [`SIGN_BATCH`]）并写入缓存。
+    fn sign(&self, items: &[Item]) -> Result<Vec<Signed>, BackendError> {
+        let what = "官方同步 签名";
+        let body = json!({"items": items.iter().map(Item::to_json).collect::<Vec<_>>()});
+        let v = self.call_json("POST", "/v1/sync/sign", &[], Some(&body), what)?;
+        let arr = v
+            .get("items")
+            .and_then(Value::as_array)
+            .filter(|a| a.len() == items.len())
+            .ok_or_else(|| BackendError::Fatal(format!("{what}: 响应项数不符")))?;
+        let mut out = Vec::with_capacity(arr.len());
+        let mut cache = self.cache();
+        for (it, s) in items.iter().zip(arr) {
+            let signed = parse_signed(s)
+                .ok_or_else(|| BackendError::Fatal(format!("{what}: 响应缺少 url / method")))?;
+            cache.insert(it.cache_key(), signed.clone());
+            out.push(signed);
+        }
+        Ok(out)
+    }
+
+    /// 缓存里未失效的签名，没有就单独签一次。
+    fn signed(&self, item: &Item) -> Result<Signed, BackendError> {
+        let ck = item.cache_key();
+        if let Some(s) = self.cache().get(&ck).filter(|s| fresh(s, now_secs())) {
+            return Ok(s.clone());
+        }
+        self.sign(std::slice::from_ref(item))?
+            .pop()
+            .ok_or_else(|| BackendError::Fatal("官方同步 签名: 响应为空".into()))
+    }
+
+    /// 按签名结果直传。
+    fn transfer(&self, s: &Signed, body: Option<&[u8]>, what: &str) -> Result<Vec<u8>, XferFail> {
+        let mut req = self.agent.request(&s.method, &s.url);
+        for (k, v) in &s.headers {
+            // 正文长度由 ureq 按实际字节自带，避免重复头
+            if !k.eq_ignore_ascii_case("content-length") {
+                req = req.set(k, v);
+            }
+        }
+        let r = match body {
+            Some(b) => req.send_bytes(b),
+            None => req.call(),
+        };
+        let code = match r {
+            Ok(resp) if (200..300).contains(&resp.status()) => {
+                return read_body(resp, what).map_err(XferFail::Err);
+            }
+            Ok(resp) => resp.status(),
+            Err(ureq::Error::Status(code, _)) => code,
+            Err(ureq::Error::Transport(t)) => return Err(XferFail::Err(map_transport(&t, what))),
+        };
+        let msg = format!("{what}: HTTP {code}");
+        Err(match code {
+            403 => XferFail::Forbidden,
+            404 => XferFail::NotFound,
+            400 | 408 | 429 | 500..=599 => XferFail::Err(BackendError::Transient(msg)),
+            _ => XferFail::Err(BackendError::Fatal(msg)),
+        })
+    }
+
+    /// 签名 + 直传；存储回 403 时清缓存重签一次，仍 403 归 `Transient`。404 返回 `Ok(None)`。
+    fn signed_transfer(
+        &self,
+        item: &Item,
+        body: Option<&[u8]>,
+        what: &str,
+    ) -> Result<Option<Vec<u8>>, BackendError> {
+        let ck = item.cache_key();
+        for _ in 0..2 {
+            let s = self.signed(item)?;
+            let r = self.transfer(&s, body, what);
+            if r.is_err() {
+                // 失败过的签名不再复用
+                self.cache().remove(&ck);
+            }
+            match r {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(XferFail::NotFound) => return Ok(None),
+                Err(XferFail::Err(e)) => return Err(e),
+                Err(XferFail::Forbidden) => {}
+            }
+        }
+        Err(BackendError::Transient(format!(
+            "{what}: 存储拒绝访问（签名失效）"
+        )))
+    }
+
+    fn fetch_usage(&self) -> Result<AccountStatus, BackendError> {
+        let what = "官方同步 用量";
+        let v = self.call_json("GET", "/v1/sync/usage", &[], None, what)?;
+        let num = |k: &str| v.get(k).and_then(Value::as_u64);
+        let (Some(used), Some(quota)) = (num("used"), num("quota")) else {
+            return Err(BackendError::Fatal(format!(
+                "{what}: 响应缺少 used / quota"
+            )));
+        };
+        let state = match v.get("state").and_then(Value::as_str).unwrap_or("") {
+            "active" => AccountState::Active,
+            "read_only" => AccountState::ReadOnly,
+            "none" => AccountState::NotActivated,
+            other => AccountState::Other(other.to_string()),
+        };
+        Ok(AccountStatus {
+            used,
+            quota,
+            state,
+            expires_at: v.get("expires_at").and_then(parse_time),
+            purge_at: v.get("purge_at").and_then(parse_time),
+            manage_url: v
+                .get("manage_url")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+}
+
+fn fresh(s: &Signed, now: u64) -> bool {
+    s.expires_at
+        .is_none_or(|t| now.saturating_add(EXPIRY_MARGIN_SECS) < t)
+}
+
+fn parse_signed(v: &Value) -> Option<Signed> {
+    let url = v.get("url")?.as_str()?.to_string();
+    let method = v.get("method")?.as_str()?.to_ascii_uppercase();
+    let headers = v
+        .get("headers")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| match v {
+                    Value::String(s) => Some((k.clone(), s.clone())),
+                    Value::Number(n) => Some((k.clone(), n.to_string())),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Signed {
+        url,
+        method,
+        headers,
+        expires_at: v.get("expires_at").and_then(parse_time),
+    })
+}
+
+fn obj_meta(key: &str, v: &Value) -> ObjMeta {
+    ObjMeta {
+        key: key.to_string(),
+        size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
+        modified: v.get("modified").and_then(parse_time),
+    }
+}
+
+impl Backend for OfficialBackend {
+    fn list(&self, prefix: &str) -> Result<Vec<ObjMeta>, BackendError> {
+        let root = format!("{}/", manifest::ROOT);
+        if !prefix.starts_with(&root) {
+            return Err(BackendError::Fatal(format!(
+                "官方同步 list: 前缀须以 {root} 开头"
+            )));
+        }
+        let what = "官方同步 list";
+        let mut out = Vec::new();
+        let mut after = String::new();
+        loop {
+            let mut q = vec![("prefix", prefix)];
+            if !after.is_empty() {
+                q.push(("after", after.as_str()));
+            }
+            let v = self.call_json("GET", "/v1/sync/list", &q, None, what)?;
+            let objs = v
+                .get("objects")
+                .and_then(Value::as_array)
+                .ok_or_else(|| BackendError::Fatal(format!("{what}: 响应缺少 objects")))?;
+            for o in objs {
+                if let Some(key) = o.get("key").and_then(Value::as_str) {
+                    out.push(obj_meta(key, o));
+                }
+            }
+            let next = v.get("next").and_then(Value::as_str).unwrap_or("");
+            if next.is_empty() {
+                break;
+            }
+            if next == after {
+                return Err(BackendError::Fatal(format!("{what}: 翻页游标未前进")));
+            }
+            after = next.to_string();
+        }
+        Ok(out)
+    }
+
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BackendError> {
+        self.signed_transfer(&Item::get(key), None, &format!("官方同步 下载 {key}"))
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        let what = format!("官方同步 上传 {key}");
+        match self.signed_transfer(&Item::put(key, bytes), Some(bytes), &what)? {
+            Some(_) => Ok(()),
+            None => Err(BackendError::Fatal(format!("{what}: HTTP 404"))),
+        }
+    }
+
+    fn delete(&self, key: &str) -> Result<(), BackendError> {
+        let body = json!({"keys": [key]});
+        match self.call_api(
+            "POST",
+            "/v1/sync/delete",
+            &[],
+            Some(&body),
+            &format!("官方同步 删除 {key}"),
+        ) {
+            Ok(_) | Err(BackendError::NotFound(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn stat(&self, key: &str) -> Result<Option<ObjMeta>, BackendError> {
+        let what = format!("官方同步 stat {key}");
+        match self.call_json("GET", "/v1/sync/stat", &[("key", key)], None, &what) {
+            Ok(v) => Ok(Some(obj_meta(key, &v))),
+            Err(BackendError::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 不写探测对象：取一次用量、列一次元数据，只读期也能通过。
+    fn test_connection(&self) -> Result<(), BackendError> {
+        self.fetch_usage()?;
+        self.list(&manifest::meta_key()).map(|_| ())
+    }
+
+    fn usage(&self) -> Result<Option<ProviderUsage>, BackendError> {
+        let a = self.fetch_usage()?;
+        Ok(Some(ProviderUsage {
+            used: a.used,
+            available: Some(a.quota.saturating_sub(a.used)),
+            quota: Some(a.quota),
+        }))
+    }
+
+    fn prepare(&self, ops: &[PlannedOp<'_>]) -> Result<(), BackendError> {
+        let now = now_secs();
+        let mut seen = std::collections::HashSet::new();
+        let pending: Vec<Item> = {
+            let cache = self.cache();
+            ops.iter()
+                .map(|o| match o {
+                    PlannedOp::Get(k) => Item::get(k),
+                    PlannedOp::Put { key, bytes } => Item::put(key, bytes),
+                })
+                .filter(|it| {
+                    let ck = it.cache_key();
+                    !cache.get(&ck).is_some_and(|s| fresh(s, now)) && seen.insert(ck)
+                })
+                .collect()
+        };
+        for chunk in pending.chunks(SIGN_BATCH) {
+            self.sign(chunk)?;
+        }
+        Ok(())
+    }
+
+    fn account(&self) -> Result<Option<AccountStatus>, BackendError> {
+        self.fetch_usage().map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_base_env_override() {
+        assert_eq!(api_base_from(None), DEFAULT_API);
+        assert_eq!(api_base_from(Some("  ")), DEFAULT_API);
+        assert_eq!(
+            api_base_from(Some("http://127.0.0.1:8080/")),
+            "http://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn api_error_nested_body() {
+        let e = api_error(
+            429,
+            br#"{"error":{"code":"rate_limited","message":"slow","retry_after":3}}"#,
+            Some("9"),
+        );
+        assert_eq!(e.code.as_deref(), Some("rate_limited"));
+        assert_eq!(e.message, "slow");
+        assert_eq!(e.retry_after, Some(3));
+        let e = api_error(429, br#"{"error":{"code":"rate_limited"}}"#, Some("9"));
+        assert_eq!(e.retry_after, Some(9));
+        // 平铺形态不认
+        let e = api_error(400, br#"{"error":"invalid_grant"}"#, None);
+        assert_eq!(e.code, None);
+        let e = api_error(502, b"<html>", None);
+        assert_eq!((e.code, e.retry_after), (None, None));
+    }
+
+    #[test]
+    fn time_fields() {
+        assert_eq!(parse_time(&json!(784111777)), Some(784111777));
+        assert_eq!(parse_time(&json!("1994-11-06T08:49:37Z")), Some(784111777));
+        assert_eq!(parse_time(&Value::Null), None);
+        assert_eq!(parse_time(&json!("garbage")), None);
+    }
+}
