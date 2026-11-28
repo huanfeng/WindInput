@@ -17,11 +17,33 @@ pub enum BackendError {
     /// 远端格式不认识等：不重试。
     #[error("fatal: {0}")]
     Fatal(String),
+    /// 云端空间已满或账号只读；扩容或续费后自动恢复，按最长间隔退避。
+    #[error("{0}")]
+    Quota(QuotaReason),
 }
+
+/// 配额类失败的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaReason {
+    Full,
+    ReadOnly,
+}
+
+impl std::fmt::Display for QuotaReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            QuotaReason::Full => "云端空间已满",
+            QuotaReason::ReadOnly => "官方同步已到期，云端数据只读",
+        })
+    }
+}
+
+/// 登录失效时 `Auth` 的固定文案；界面据此整串比对并引导重新登录。
+pub use wind_sync_ipc::RELOGIN;
 
 impl BackendError {
     pub fn retryable(&self) -> bool {
-        matches!(self, BackendError::Transient(_))
+        matches!(self, BackendError::Transient(_) | BackendError::Quota(_))
     }
 }
 
@@ -42,6 +64,34 @@ pub struct ProviderUsage {
     pub available: Option<u64>,
     /// 总容量；只有能给出账户配额的服务（官方同步服务）才填。
     pub quota: Option<u64>,
+}
+
+/// 即将发生的一批请求（供需要预先签名的后端批量准备）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlannedOp<'a> {
+    Get(&'a str),
+    Put { key: &'a str, bytes: &'a [u8] },
+}
+
+/// 官方同步账号的状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountState {
+    Active,
+    ReadOnly,
+    /// 未开通（服务端 `none`）。
+    NotActivated,
+    Other(String),
+}
+
+/// 官方同步账号的用量与状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountStatus {
+    pub used: u64,
+    pub quota: u64,
+    pub state: AccountState,
+    pub expires_at: Option<u64>,
+    pub purge_at: Option<u64>,
+    pub manage_url: String,
 }
 
 /// 键为 `/` 分隔的相对路径。删除不存在的键视为成功。
@@ -73,6 +123,16 @@ pub trait Backend {
     fn usage(&self) -> Result<Option<ProviderUsage>, BackendError> {
         Ok(None)
     }
+
+    /// 即将进行的一批请求；需要预先签名的后端借此批量准备，其余后端无需处理。
+    fn prepare(&self, _ops: &[PlannedOp<'_>]) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// 账号状态；不是账号型后端返回 `Ok(None)`。
+    fn account(&self) -> Result<Option<AccountStatus>, BackendError> {
+        Ok(None)
+    }
 }
 
 #[derive(Default)]
@@ -86,6 +146,7 @@ struct MemInner {
     fail_put: Option<(u64, BackendError)>,
     fail_all: Option<BackendError>,
     provider: Option<ProviderUsage>,
+    account: Option<AccountStatus>,
 }
 
 /// 各方法的调用计数。
@@ -98,6 +159,10 @@ pub struct Calls {
     pub stat: u64,
     /// 每次 `list` 的前缀，按调用顺序。
     pub list_prefixes: Vec<String>,
+    /// 每次 `prepare` 的内容（元素为 `get <键>` / `put <键>`），按调用顺序。
+    pub prepare_batches: Vec<Vec<String>>,
+    /// get / put / delete 的调用顺序（`get <键>` / `put <键>` / `delete <键>`）。
+    pub ops: Vec<String>,
 }
 
 /// 内存后端；`clone` 共享同一份存储（模拟多台设备连同一个远端）。
@@ -128,6 +193,10 @@ impl MemBackend {
     /// `usage()` 的返回值。
     pub fn set_provider_usage(&self, u: Option<ProviderUsage>) {
         self.g().provider = u;
+    }
+    /// `account()` 的返回值。
+    pub fn set_account(&self, a: Option<AccountStatus>) {
+        self.g().account = a;
     }
     /// 方法调用计数快照。
     pub fn calls(&self) -> Calls {
@@ -179,6 +248,7 @@ impl Backend for MemBackend {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BackendError> {
         let mut g = self.g();
         g.calls.get += 1;
+        g.calls.ops.push(format!("get {key}"));
         if let Some(e) = &g.fail_all {
             return Err(e.clone());
         }
@@ -199,6 +269,7 @@ impl Backend for MemBackend {
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BackendError> {
         let mut g = self.g();
         g.calls.put += 1;
+        g.calls.ops.push(format!("put {key}"));
         if let Some(e) = &g.fail_all {
             return Err(e.clone());
         }
@@ -216,6 +287,7 @@ impl Backend for MemBackend {
     fn delete(&self, key: &str) -> Result<(), BackendError> {
         let mut g = self.g();
         g.calls.delete += 1;
+        g.calls.ops.push(format!("delete {key}"));
         if let Some(e) = &g.fail_all {
             return Err(e.clone());
         }
@@ -228,6 +300,28 @@ impl Backend for MemBackend {
             return Err(e.clone());
         }
         Ok(g.provider)
+    }
+    fn prepare(&self, ops: &[PlannedOp<'_>]) -> Result<(), BackendError> {
+        let mut g = self.g();
+        g.calls.prepare_batches.push(
+            ops.iter()
+                .map(|o| match o {
+                    PlannedOp::Get(k) => format!("get {k}"),
+                    PlannedOp::Put { key, .. } => format!("put {key}"),
+                })
+                .collect(),
+        );
+        if let Some(e) = &g.fail_all {
+            return Err(e.clone());
+        }
+        Ok(())
+    }
+    fn account(&self) -> Result<Option<AccountStatus>, BackendError> {
+        let g = self.g();
+        if let Some(e) = &g.fail_all {
+            return Err(e.clone());
+        }
+        Ok(g.account.clone())
     }
 }
 

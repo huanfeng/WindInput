@@ -4,7 +4,7 @@
 //! 「两边结果相同」（领养）或再次得到同样的合并结果，blob 内容寻址、重复上传被跳过，
 //! 清单只在全部 blob 就位后才写。
 
-use crate::backend::{Backend, ObjMeta};
+use crate::backend::{Backend, BackendError, ObjMeta, PlannedOp, QuotaReason};
 use crate::crypto::{self, Dek, FilesKey, ObjKind, content_hash};
 use crate::error::SyncError;
 use crate::local::{LocalError, LocalStore, NsLocal, under_skip};
@@ -27,6 +27,8 @@ pub const MAX_FILE_BYTES: u64 = 64 << 20;
 const BLOB_REFRESH_SECS: u64 = 86400;
 /// 待传 blob 数不超过它时逐个 stat 判存在，超过则一次 list。
 const STAT_THRESHOLD: usize = 32;
+/// 每批预先签名（`Backend::prepare`）的上限，也是内存里同时持有的密文份数上限。
+pub const SIGN_BATCH: usize = 100;
 /// 条目继承的 `absorbed` 上限（超出丢最旧）。
 const ABSORBED_CAP: usize = 64;
 
@@ -162,9 +164,16 @@ pub fn sync_once(
     match run(backend, &mut mapped, state, dek, ctx) {
         Ok(r) => {
             state.retry.record_success();
+            state.quota_hit = false;
             Ok(localize_report(r, &ctx.ns))
         }
         Err(e) => {
+            if matches!(
+                e,
+                SyncError::Backend(BackendError::Quota(QuotaReason::Full))
+            ) {
+                state.quota_hit = true;
+            }
             state.retry.record_failure(&e, ctx.now);
             Err(e)
         }
@@ -395,6 +404,41 @@ fn run(
         absorbed: Vec::new(),
         exec: false,
     };
+    // 预先告知后端要取哪些 blob（需要签名的后端借此批量准备）
+    {
+        let mut hs: BTreeSet<&str> = BTreeSet::new();
+        for (path, action) in &plan {
+            match action {
+                Action::Download(r) | Action::ConflictCopy(r) => {
+                    hs.insert(&r.hash);
+                }
+                Action::Merge(r) => {
+                    hs.insert(&r.hash);
+                    hs.extend(state.files.get(path).and_then(Entry::value));
+                }
+                Action::Multi(cands) => {
+                    let live = cands.iter().filter(|c| !c.deleted);
+                    let mut any = false;
+                    for c in live {
+                        hs.insert(&c.hash);
+                        any = true;
+                    }
+                    if any {
+                        hs.extend(state.files.get(path).and_then(Entry::value));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let keys: Vec<String> = hs
+            .into_iter()
+            .map(|h| manifest::blob_key(&crypto::blob_id(dek, h)))
+            .collect();
+        if !keys.is_empty() {
+            let ops: Vec<PlannedOp> = keys.iter().map(|k| PlannedOp::Get(k)).collect();
+            backend.prepare(&ops)?;
+        }
+    }
     let mut outs: Vec<Out> = Vec::new();
     // 范围外的冲突副本：只写本地，不进状态与清单
     let mut untracked: Vec<(String, Vec<u8>)> = Vec::new();
@@ -766,13 +810,29 @@ fn run(
         } else {
             None
         };
+        let mut todo: Vec<(String, String, &[u8])> = Vec::new();
         for (key, id, bytes) in items {
             let skip = match &fresh {
                 Some(set) => set.contains(&key),
                 None => backend.stat(&key)?.is_some_and(|m| is_fresh(&m)),
             };
             if !skip {
-                backend.put(&key, &crypto::seal(dek, ObjKind::Blob, &id, bytes))?;
+                todo.push((key, id, bytes));
+            }
+        }
+        // 分块密封：内存里同时最多 SIGN_BATCH 份密文，每块先预签名再逐个上传。
+        for chunk in todo.chunks(SIGN_BATCH) {
+            let sealed: Vec<(&str, Vec<u8>)> = chunk
+                .iter()
+                .map(|(key, id, bytes)| (key.as_str(), crypto::seal(dek, ObjKind::Blob, id, bytes)))
+                .collect();
+            let ops: Vec<PlannedOp> = sealed
+                .iter()
+                .map(|(key, bytes)| PlannedOp::Put { key, bytes })
+                .collect();
+            backend.prepare(&ops)?;
+            for (key, bytes) in &sealed {
+                backend.put(key, bytes)?;
             }
         }
     }

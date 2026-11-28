@@ -351,3 +351,89 @@ fn reset_skips_traversal_keys() {
     assert!(b.raw_get("windinput-sync/v1/../keep").is_some());
     assert!(b.raw_get("windinput-sync/v1/blobs/ok").is_none());
 }
+
+// ───────── 9. 批量签名钩子与配额 ─────────
+
+#[test]
+fn prepare_precedes_blob_uploads_in_batches() {
+    let (b, mut d) = setup(1);
+    for i in 0..150 {
+        d[0].local
+            .set(&format!("themes/t{i}.json"), &format!("{i}"));
+    }
+    b.reset_calls();
+    d[0].ok(&b);
+    let calls = b.calls();
+    let puts: Vec<&Vec<String>> = calls
+        .prepare_batches
+        .iter()
+        .filter(|v| v.iter().all(|s| s.starts_with("put ")))
+        .collect();
+    let sizes: Vec<usize> = puts.iter().map(|v| v.len()).collect();
+    assert_eq!(sizes, [100, 50]);
+    // 每批的键都在随后被 put，且批次在这些 put 之前
+    let mut at = 0;
+    for batch in puts {
+        for k in batch {
+            let p = calls.ops[at..].iter().position(|o| o == k);
+            assert!(p.is_some(), "{k} 未在批次之后被 put");
+        }
+        at += batch.len();
+    }
+    assert_eq!(
+        calls.ops.iter().filter(|o| o.contains("/blobs/")).count(),
+        150
+    );
+}
+
+#[test]
+fn prepare_lists_blobs_to_download() {
+    let (b, mut d) = setup(2);
+    for i in 0..3 {
+        d[0].local
+            .set(&format!("themes/t{i}.json"), &format!("{i}"));
+    }
+    d[0].ok(&b);
+    b.reset_calls();
+    d[1].ok(&b);
+    let calls = b.calls();
+    assert_eq!(
+        calls.prepare_batches.len(),
+        1,
+        "{:?}",
+        calls.prepare_batches
+    );
+    let mut want: Vec<String> = b
+        .keys(&manifest::blobs_prefix())
+        .into_iter()
+        .map(|k| format!("get {k}"))
+        .collect();
+    let mut got = calls.prepare_batches[0].clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got, want);
+}
+
+#[test]
+fn quota_full_sets_flag_and_success_clears_it() {
+    use wind_sync::backend::QuotaReason;
+    let (b, mut d) = setup(1);
+    d[0].local.set("themes/a.json", "a");
+    b.fail_put_nth(1, BackendError::Quota(QuotaReason::Full));
+    assert!(d[0].sync(&b).is_err());
+    assert!(d[0].state.quota_hit);
+    assert_eq!(d[0].state.retry.next_at, T0 + 1800);
+    d[0].ok(&b);
+    assert!(!d[0].state.quota_hit);
+}
+
+#[test]
+fn quota_read_only_does_not_set_flag() {
+    use wind_sync::backend::QuotaReason;
+    let (b, mut d) = setup(1);
+    d[0].local.set("themes/a.json", "a");
+    b.fail_put_nth(1, BackendError::Quota(QuotaReason::ReadOnly));
+    assert!(d[0].sync(&b).is_err());
+    assert!(!d[0].state.quota_hit);
+}

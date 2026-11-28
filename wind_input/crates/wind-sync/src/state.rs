@@ -1,5 +1,6 @@
 //! 本机同步状态（可序列化；持久化由 S4 负责）与重试退避。
 
+use crate::backend::BackendError;
 use crate::error::SyncError;
 use crate::manifest::{Entry, Manifest};
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,9 @@ impl RetryState {
     pub fn record_failure(&mut self, err: &SyncError, now: u64) {
         self.failures = self.failures.saturating_add(1);
         self.last_error = Some(err.to_string());
-        if err.retryable() {
+        if matches!(err, SyncError::Backend(BackendError::Quota(_))) {
+            self.next_at = now + BACKOFF_MAX_SECS;
+        } else if err.retryable() {
             self.next_at = now + backoff_secs(self.failures);
         } else {
             self.halted = Some(err.to_string());
@@ -121,6 +124,9 @@ pub struct SyncState {
     /// 设备号的来源；换库重建状态时沿用。
     #[serde(default)]
     pub id_source: IdSource,
+    /// 上一轮因云端空间已满失败；下一轮开始先做紧回收。
+    #[serde(default)]
+    pub quota_hit: bool,
 }
 
 impl SyncState {
@@ -142,6 +148,7 @@ impl SyncState {
             identity_confirmed: false,
             retired_ids: Vec::new(),
             id_source: IdSource::Unknown,
+            quota_hit: false,
         }
     }
 }
@@ -149,7 +156,6 @@ impl SyncState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::BackendError;
 
     #[test]
     fn backoff_doubles_and_caps() {
@@ -175,6 +181,18 @@ mod tests {
         assert!(r.due(0));
         r.record_success();
         assert_eq!(r, RetryState::default());
+    }
+
+    #[test]
+    fn quota_failure_waits_max_backoff() {
+        use crate::backend::QuotaReason;
+        let mut r = RetryState::default();
+        r.record_failure(
+            &SyncError::Backend(BackendError::Quota(QuotaReason::Full)),
+            100,
+        );
+        assert_eq!(r.next_at, 100 + BACKOFF_MAX_SECS);
+        assert!(r.halted.is_none());
     }
 
     #[test]

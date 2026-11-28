@@ -45,6 +45,12 @@ pub const LINK_ERR_BROKEN: &str = "配置文本不完整或已损坏，请重新
 pub const LINK_ERR_NEED_PASSPHRASE: &str = "这段配置文本设了口令，请输入口令";
 pub const LINK_ERR_BAD_PASSPHRASE: &str = "口令不对";
 pub const LINK_ERR_TOO_NEW: &str = "配置文本来自更新版本的清风输入法，请先升级本机";
+/// 官方同步令牌失效时 `Auth` 的固定文案；界面整串比对后引导重新登录。
+pub const RELOGIN: &str = "登录已失效，请重新登录";
+/// 配置文本属于另一个账号（官方同步）。
+pub const LINK_ERR_OTHER_ACCOUNT: &str = "配置文本属于另一个账号";
+/// 导入官方同步的配置文本前需要先登录对应账号。
+pub const LINK_NEED_LOGIN: &str = "请先登录配置文本里的清风账号";
 /// 宿主等 `import_link` 回执超时：同步进程可能仍在导入，结束后会改写设置与状态。不是失败，界面整串比对后提示刷新。
 pub const LINK_IMPORT_UNKNOWN: &str = "导入仍在进行，结果未知，请稍后刷新同步状态";
 /// 导入已成功但宿主读不出设置文件：错误为 `"{LINK_IMPORT_ADOPT_FAILED}：<原因>"`。
