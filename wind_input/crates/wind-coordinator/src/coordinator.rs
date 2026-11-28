@@ -6209,7 +6209,7 @@ impl Coordinator {
     /// 「该告警没告警」，这边漏一臂是「该让位却夺了键」。那边的次选键与以词定字键在这里不单独问：
     /// 它们都是 [`Self::session_action_for`] 的派生，第一问已拦下；哪天改成独立取表就得补问。
     ///
-    /// 音节分隔符与数字选词（`VK_1..=VK_9` 臂）不走 `session_actions`，也要显式问，否则往
+    /// 音节分隔符与数字选词（`VK_1..=VK_9` 臂，仅无 Shift；Shift+数字是 `#` `!` 等符号）不走 `session_actions`，也要显式问，否则往
     /// `buffer_symbol_chars` 加 `'` 会让 `xi'an` 没有候选、加数字会废掉选词。分隔符尤其要问：
     /// `manual_separator_key` 的 `auto` 档挑中 `'` 的条件恰好是前两问的补集，必撞。
     ///
@@ -6243,7 +6243,8 @@ impl Coordinator {
         if self.manual_separator_key(key_code) || self.english_phrase_separator_key(key_code) {
             return false;
         }
-        if (keymap::VK_0..=keymap::VK_9).contains(&key_code) {
+        // 仅无 Shift 的数字键是选词键；Shift+数字产出的是 `#` `!` 等字符，按字符走闸门。
+        if !shift && (keymap::VK_0..=keymap::VK_9).contains(&key_code) {
             return false;
         }
         // 最后一问：这个键此刻真的空转吗（见文档「唯一例外」）。
