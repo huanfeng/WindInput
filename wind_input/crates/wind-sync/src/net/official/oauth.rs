@@ -23,6 +23,10 @@ const DEFAULT_INTERVAL: u64 = 5;
 /// `slow_down` 时间隔加这么多秒。
 const SLOW_DOWN_STEP: u64 = 5;
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// 设备码轮询单次令牌请求的超时。
+const POLL_TIMEOUT: Duration = Duration::from_secs(15);
+/// 轮询遇网络错误或服务端故障时间隔翻倍，最多到这么多秒。
+const BACKOFF_MAX_INTERVAL: u64 = 60;
 const WHAT: &str = "官方同步 登录";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -260,9 +264,11 @@ fn map_oauth_error(error: &str, description: Option<&str>) -> LoginError {
     }
 }
 
-/// OAuth 端点的失败：平铺错误体，或已归类的登录错误。
+/// OAuth 端点的失败：4xx 平铺错误体、网络或服务端故障（可再试）、其它已归类的登录错误。
 enum FormFail {
     OAuth(String, Option<String>),
+    /// 网络错误、5xx、响应不是 JSON。
+    Retryable(LoginError),
     Login(LoginError),
 }
 
@@ -270,34 +276,44 @@ impl FormFail {
     fn into_login(self) -> LoginError {
         match self {
             FormFail::OAuth(e, d) => map_oauth_error(&e, d.as_deref()),
-            FormFail::Login(e) => e,
+            FormFail::Retryable(e) | FormFail::Login(e) => e,
         }
     }
 }
 
 /// 向 OAuth 端点 POST 表单（`application/x-www-form-urlencoded`）。
-fn post_form(url: &str, pairs: &[(&str, &str)]) -> Result<Value, FormFail> {
-    let r = agent(url)
+fn post_form(
+    url: &str,
+    pairs: &[(&str, &str)],
+    timeout: Option<Duration>,
+) -> Result<Value, FormFail> {
+    let mut req = agent(url)
         .post(url)
         .set("Content-Type", "application/x-www-form-urlencoded")
-        .set("Accept", "application/json")
-        .send_string(&form(pairs));
-    match r {
-        Ok(resp) => parse_json_body(resp).map_err(FormFail::Login),
+        .set("Accept", "application/json");
+    if let Some(t) = timeout {
+        req = req.timeout(t);
+    }
+    match req.send_string(&form(pairs)) {
+        Ok(resp) => parse_json_body(resp).map_err(FormFail::Retryable),
         Err(ureq::Error::Status(code, resp)) => {
             let v = resp
                 .into_string()
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-            match v.as_ref().and_then(|v| str_field(v, "error")) {
-                Some(e) => Err(FormFail::OAuth(
-                    e,
-                    v.as_ref().and_then(|v| str_field(v, "error_description")),
-                )),
+            let error = v.as_ref().and_then(|v| str_field(v, "error"));
+            let description = v.as_ref().and_then(|v| str_field(v, "error_description"));
+            match error {
+                Some(e) if code < 500 => Err(FormFail::OAuth(e, description)),
+                Some(e) => Err(FormFail::Retryable(map_oauth_error(
+                    &e,
+                    description.as_deref(),
+                ))),
+                None if code >= 500 => Err(FormFail::Retryable(server(&format!("HTTP {code}")))),
                 None => Err(FormFail::Login(server(&format!("HTTP {code}")))),
             }
         }
-        Err(ureq::Error::Transport(t)) => Err(FormFail::Login(network(&t))),
+        Err(ureq::Error::Transport(t)) => Err(FormFail::Retryable(network(&t))),
     }
 }
 
@@ -342,6 +358,7 @@ pub fn exchange_code(
             ("client_id", CLIENT_ID),
             ("code_verifier", &p.verifier),
         ],
+        None,
     )
     .map_err(FormFail::into_login)?;
     token_grant(&v)
@@ -377,6 +394,7 @@ pub fn start_device(m: &OAuthMeta, d: &DeviceLabel) -> Result<DeviceCode, LoginE
             ("device_name", &d.name),
             ("platform", d.platform),
         ],
+        None,
     )
     .map_err(FormFail::into_login)?;
     let field = |k: &str| str_field(&v, k).ok_or_else(|| server(&format!("设备码响应缺少 {k}")));
@@ -396,7 +414,8 @@ pub fn start_device(m: &OAuthMeta, d: &DeviceLabel) -> Result<DeviceCode, LoginE
     })
 }
 
-/// 按 `interval` 轮询令牌端点，每次请求前先等；`slow_down` 时间隔加 5 秒，累计等待超过 `expires_in` 即过期。
+/// 按 `interval` 轮询令牌端点，每次请求前先等；`slow_down` 时间隔加 5 秒；网络错误、5xx、非 JSON 响应时
+/// 间隔翻倍（上限 60 秒）继续；累计等待达到 `expires_in` 即过期。
 pub fn poll_device(
     m: &OAuthMeta,
     dc: &DeviceCode,
@@ -424,11 +443,19 @@ pub fn poll_device(
                 ("device_code", &dc.device_code),
                 ("client_id", CLIENT_ID),
             ],
+            Some(POLL_TIMEOUT),
         );
         match r {
             Ok(v) => return token_grant(&v),
             Err(FormFail::OAuth(e, _)) if e == "authorization_pending" => {}
             Err(FormFail::OAuth(e, _)) if e == "slow_down" => interval += SLOW_DOWN_STEP,
+            // 瞬断或服务端故障：过期前放慢继续轮询
+            Err(FormFail::Retryable(_)) => {
+                interval = interval
+                    .saturating_mul(2)
+                    .min(BACKOFF_MAX_INTERVAL)
+                    .max(interval);
+            }
             Err(f) => return Err(f.into_login()),
         }
     }

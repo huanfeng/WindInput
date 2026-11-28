@@ -192,6 +192,30 @@ fn device_flow_pending_then_slow_down() {
 }
 
 #[test]
+fn device_flow_retries_server_failure() {
+    let fake = FakeCloud::start();
+    let meta = oauth::discover(&fake.base()).unwrap();
+    let dc = oauth::start_device(&meta, &label()).unwrap();
+    fake.fail_next(502, "<html>bad gateway</html>");
+    let waits = RefCell::new(Vec::new());
+    let r = oauth::poll_device(&meta, &dc, &|| false, &|d| {
+        waits.borrow_mut().push(d.as_secs())
+    });
+    assert_eq!(r.unwrap().account_id, "u1");
+    // 502 之后间隔翻倍
+    assert_eq!(waits.into_inner(), [5, 10]);
+}
+
+#[test]
+fn device_flow_expires_locally() {
+    let fake = FakeCloud::start();
+    fake.login_pending_polls(u32::MAX);
+    let (r, waits) = device_poll(&fake);
+    assert_eq!(r, Err(LoginError::Expired));
+    assert_eq!(waits.iter().sum::<u64>(), 600);
+}
+
+#[test]
 fn device_flow_errors() {
     for (code, want) in [
         ("access_denied", LoginError::Denied),
@@ -250,5 +274,34 @@ fn revoke_marks_token() {
     assert_eq!(
         b.list("windinput-sync/v1/").unwrap_err(),
         BackendError::Auth(RELOGIN.into())
+    );
+}
+
+/// 一个不发数据的连接不能卡住取消。
+#[test]
+fn loopback_idle_connection_does_not_block_cancel() {
+    let lb = Loopback::bind().unwrap();
+    let addr = lb
+        .redirect_uri()
+        .trim_start_matches("http://")
+        .trim_end_matches("/callback")
+        .to_string();
+    let _idle = std::net::TcpStream::connect(&addr).unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    let f2 = flag.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        f2.store(true, Ordering::SeqCst);
+    });
+    let t0 = Instant::now();
+    let r = lb.wait("s", Instant::now() + Duration::from_secs(60), &|| {
+        flag.load(Ordering::SeqCst)
+    });
+    assert_eq!(r, Err(LoginError::Cancelled));
+    // 读请求头期间也查取消标志，不必等单连接时限
+    assert!(
+        t0.elapsed() < Duration::from_millis(900),
+        "{:?}",
+        t0.elapsed()
     );
 }

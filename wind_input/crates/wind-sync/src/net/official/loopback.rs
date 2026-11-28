@@ -1,6 +1,6 @@
 //! 桌面浏览器授权的回环监听：`127.0.0.1` 随机端口上等 `/callback`（设计 `sync-official.md` §2）。
 //!
-//! 非阻塞 accept，每 200 ms 看一次取消标志与截止时间；一次处理一个连接。非回调路径回 404、
+//! 非阻塞 accept，每 200 ms 看一次取消标志与截止时间；一次处理一个连接，单连接读请求头最多 2 秒。非回调路径回 404、
 //! `state` 不符或缺 `code` 回错误页，都继续等；只有 `state` 相符的回调才结束等待。
 
 use super::oauth::{Callback, LoginError, bad_state, classify_callback};
@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 /// 等待浏览器回调的总时长。
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(200);
-/// 单个连接读请求头 / 写响应的超时：空连接（浏览器预连接）不能卡住取消。
-const IO_TIMEOUT: Duration = Duration::from_secs(1);
+/// 单个连接读完请求头的总时限（不超过整体截止）：空连接、滴流连接不能卡住取消与超时。
+const CONN_TIMEOUT: Duration = Duration::from_secs(2);
+/// 写响应的超时。
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_HEAD: usize = 8 * 1024;
 
 pub struct Loopback {
@@ -50,7 +52,8 @@ impl Loopback {
             }
             match self.listener.accept() {
                 Ok((conn, _)) => {
-                    if let Some(r) = handle(conn, state) {
+                    let until = deadline.min(now + CONN_TIMEOUT);
+                    if let Some(r) = handle(conn, state, until, cancelled) {
                         return r;
                     }
                 }
@@ -63,14 +66,18 @@ impl Loopback {
 }
 
 /// 处理一个连接；回调结束等待时返回 `Some`。
-fn handle(mut conn: TcpStream, state: &str) -> Option<Result<String, LoginError>> {
-    let ok = conn.set_nonblocking(false).is_ok()
-        && conn.set_read_timeout(Some(IO_TIMEOUT)).is_ok()
-        && conn.set_write_timeout(Some(IO_TIMEOUT)).is_ok();
+fn handle(
+    mut conn: TcpStream,
+    state: &str,
+    until: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Result<String, LoginError>> {
+    let ok =
+        conn.set_nonblocking(false).is_ok() && conn.set_write_timeout(Some(WRITE_TIMEOUT)).is_ok();
     if !ok {
         return None;
     }
-    let target = read_target(&mut conn)?;
+    let target = read_target(&mut conn, until, cancelled)?;
     let path = target.split(['?', '#']).next().unwrap_or("");
     if path != "/callback" {
         respond(&mut conn, 404, "页面不存在");
@@ -96,17 +103,32 @@ fn handle(mut conn: TcpStream, state: &str) -> Option<Result<String, LoginError>
     }
 }
 
-/// 读请求头，取 `GET` 请求的目标；读不全、超时或不是 GET 为 `None`。
-fn read_target(conn: &mut TcpStream) -> Option<String> {
+/// 读请求头，取 `GET` 请求的目标；读不全、过了 `until`、被取消或不是 GET 为 `None`。
+/// 每次最多阻塞 200 ms，期间查取消标志。
+fn read_target(
+    conn: &mut TcpStream,
+    until: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<String> {
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        if head.len() >= MAX_HEAD {
+        let now = Instant::now();
+        if head.len() >= MAX_HEAD || now >= until || cancelled() {
             return None;
         }
+        conn.set_read_timeout(Some(POLL.min(until - now))).ok()?;
         match conn.read(&mut buf) {
-            Ok(0) | Err(_) => return None,
+            Ok(0) => return None,
             Ok(n) => head.extend_from_slice(&buf[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return None,
         }
     }
     let line = std::str::from_utf8(&head).ok()?.lines().next()?;

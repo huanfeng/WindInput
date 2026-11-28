@@ -531,6 +531,13 @@ fn redirect_ok(uri: &str) -> bool {
         && port.parse::<u16>().is_ok()
 }
 
+/// RFC 7636：43–128 个 unreserved 字符。
+fn challenge_ok(c: &str) -> bool {
+    (43..=128).contains(&c.len())
+        && c.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+}
+
 fn s256(verifier: &str) -> String {
     use base64::Engine;
     use sha2::Digest;
@@ -551,7 +558,7 @@ fn authorize(g: &mut State, req: &Req) -> Resp {
     let valid = get("response_type") == "code"
         && get("client_id") == super::oauth::CLIENT_ID
         && redirect_ok(get("redirect_uri"))
-        && !get("code_challenge").is_empty()
+        && challenge_ok(get("code_challenge"))
         && get("code_challenge_method") == "S256"
         && !state.is_empty()
         && state.len() <= 256
@@ -803,6 +810,15 @@ fn object(g: &mut State, req: &Req, key: &str) -> Resp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn challenge_shape() {
+        assert!(super::challenge_ok(&"a".repeat(43)));
+        assert!(super::challenge_ok(&"-._~Az9".repeat(19)[..128]));
+        assert!(!super::challenge_ok(&"a".repeat(42)));
+        assert!(!super::challenge_ok(&"a".repeat(129)));
+        assert!(!super::challenge_ok(&format!("{}+", "a".repeat(43))));
+    }
+
     #[test]
     fn rfc3339_format() {
         assert_eq!(super::rfc3339(784111777), "1994-11-06T08:49:37Z");
