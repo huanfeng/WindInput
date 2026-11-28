@@ -85,7 +85,7 @@ impl std::fmt::Debug for LoginDone {
     }
 }
 
-/// 后台尽力吊销令牌，失败只记日志。
+/// 后台尽力吊销令牌，失败只记日志。尽力而为：进程若随即退出，请求可能来不及发出。
 pub(super) fn revoke_in_background(api: &str, token: String) {
     let api = api.to_string();
     let spawned = std::thread::Builder::new()
@@ -338,11 +338,8 @@ impl Runner {
             }
             _ => None,
         };
-        let other = session
-            .expect_account
-            .as_ref()
-            .or(current.as_ref())
-            .is_some_and(|want| *want != grant.account_id);
+        let differs = |want: Option<&String>| want.is_some_and(|w| *w != grant.account_id);
+        let other = differs(session.expect_account.as_ref()) || differs(current.as_ref());
         if other {
             revoke_in_background(&self.cfg.api_base, grant.access_token);
             return self.login_error(&method, &LoginError::OtherAccount.to_string());
@@ -409,14 +406,23 @@ impl Runner {
     pub(super) fn revoke_for_clear(&mut self) {
         self.cancel_login_session();
         self.login = None;
-        let api = self.cfg.api_base.clone();
-        if let Some(p) = self.pending_login.take() {
-            revoke_now(&api, &p.token);
-        }
+        let mut tokens: Vec<String> = self
+            .pending_login
+            .take()
+            .map(|p| p.token)
+            .into_iter()
+            .collect();
         if let (Some(id), Some(token)) = (&self.secrets.backend_id, &self.secrets.password)
             && id.starts_with("official\n")
         {
-            revoke_now(&api, token);
+            tokens.push(token.clone());
         }
+        // 并行发出，主循环最多等一个吊销超时
+        let api = self.cfg.api_base.as_str();
+        std::thread::scope(|s| {
+            for t in &tokens {
+                s.spawn(move || revoke_now(api, t));
+            }
+        });
     }
 }

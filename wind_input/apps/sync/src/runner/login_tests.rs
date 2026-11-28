@@ -386,6 +386,28 @@ fn expect_account_mismatch_refused() {
     wait_until(|| fake.revoked().len() == 1);
 }
 
+/// 当前是 u1、期望 u2、登录成 u2：期望虽相符，当前设置属于另一账号，照样拒绝。
+#[test]
+fn expect_matches_but_current_is_other_account_refused() {
+    let fake = FakeCloud::start();
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = official_runner(d.path(), &fake);
+    let before = stored(d.path());
+    fake.set_account("u2", "bob@example.com");
+    let v = r
+        .command(
+            Op::LoginStart,
+            &json!({ "method": "browser", "expect_account": "u2" }),
+        )
+        .unwrap();
+    browse(v["url"].as_str().unwrap());
+    wait_login(&mut r, &rx);
+    assert_eq!(login_state(&r).error, wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT);
+    assert!(r.pending_login.is_none());
+    wait_until(|| fake.revoked().iter().any(|t| t.starts_with("token-")));
+    assert_eq!(stored(d.path()), before);
+}
+
 #[test]
 fn cancel_releases_port_and_drops_pending() {
     let fake = FakeCloud::start();
