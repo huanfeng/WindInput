@@ -446,6 +446,22 @@ const MAX_COMPLETION_CANDIDATES: usize = 1000;
 /// `tests/pinyin_abbrev_recall_latency.rs`。
 const ABBREV_INDEX_LIMIT: usize = 64;
 
+/// 两字母简拼键（`zd`）的取码上限。键越短码越多（真实词库 `zd` 下 300+ 个码，「震荡」按权重排
+/// 第 69），沿用 [`ABBREV_INDEX_LIMIT`] 会把低频词在召回层整条切掉。两字母键的变体数最多 9
+/// （`ll` 的 3×3），成本仍在 `lll` 最坏形状之内；三字母及以上键的码数骤降，保持原上限。
+/// 只用于整串击键的 step 5 / 5b；前缀回退（step 6.2）每个切点都会取码，放宽会挤掉它按切点
+/// 分配的配额，仍用 [`ABBREV_INDEX_LIMIT`]。
+const ABBREV_INDEX_LIMIT_SHORT: usize = 512;
+
+/// 按简拼键长取 `search_abbrev` 的取码上限。
+fn abbrev_index_limit(key: &str) -> usize {
+    if key.len() <= 2 {
+        ABBREV_INDEX_LIMIT_SHORT
+    } else {
+        ABBREV_INDEX_LIMIT
+    }
+}
+
 /// 混合整句的质量闸门：路径平均每字 log_prob 低于此值就不插入候选。
 ///
 /// 混合整句的简拼段歧义极大，靠 unigram 常常选错；没有闸门时错误整句会占据首选。
@@ -3811,7 +3827,7 @@ impl Engine for PinyinEngine {
                 // 精确键为 0、不罚。不罚会让模糊解压过精确解：简拼层内仍按 weight 降序，折扣是
                 // 层内唯一区分精确键与变体键的机制（混合路径见
                 // `fuzzy_mixed_abbrev_is_penalized_and_marked`）。
-                for abbr_code in dict.search_abbrev(&key, ABBREV_INDEX_LIMIT) {
+                for abbr_code in dict.search_abbrev(&key, abbrev_index_limit(&key)) {
                     // 用 search_with_boundary 而非 search：拼音引擎直接持有 CachedDict、
                     // 不经 SystemDictLayer，用 search() 会把边界丢在这里。
                     for h in dict.search_with_boundary(&abbr_code) {
@@ -3871,7 +3887,7 @@ impl Engine for PinyinEngine {
             timer.mark("a5keys");
             for key in &keys {
                 // 与 step5 共用 `ABBREV_INDEX_LIMIT`（见其文档）。
-                for abbr_code in dict.search_abbrev(key, ABBREV_INDEX_LIMIT) {
+                for abbr_code in dict.search_abbrev(key, abbrev_index_limit(key)) {
                     for h in dict.search_with_boundary(&abbr_code) {
                         // 无边界信息 → 判据不存在 → 不参与（不是放行，见 syllables_from_boundary）。
                         let Some(syls) =
