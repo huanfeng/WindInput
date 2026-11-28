@@ -19,7 +19,7 @@
   - 安卓：Custom Tab 打开授权页，回跳 `com.windinput.ime:/oauth/callback`。
   - 请求带设备名与平台，授权页据此显示。
 - **设备码（兜底）**：浏览器打不开、回环被拦或用户主动选择时使用。界面显示 `user_code` 与 `verification_uri`，同步进程按 `interval` 轮询，`slow_down` 时加 5 秒，过期提示重新获取。
-- 退出登录 / 清除同步配置：先 `DELETE /v1/oauth/token` 吊销本机令牌（失败不阻塞），再删本地令牌。
+- 退出登录 / 清除同步配置：先 `DELETE /v1/oauth/token` 吊销本机令牌（失败不阻塞），再删本地令牌。存储换出官方账号、导入配置文本替换了令牌时，被换下的令牌同样在后台吊销。
 - 授权被拒的错误：`device_limit`（设备数已满，提示到账号中心移除旧设备）、`access_denied`（用户取消）。
 
 ## 3. 存储操作
@@ -36,7 +36,7 @@
 | get | 同上申报 `{op:"get", key}`；存储回 404 即不存在 |
 | usage | `GET /v1/sync/usage` → `{used, quota, state, expires_at, purge_at, manage_url}`，填 `ProviderUsage{used, available: quota-used, quota}` |
 
-- **批量签名**：`Backend` 增加可选的 `prepare(&[PlannedOp])`（默认空实现）。引擎在上传 blob 前、拉取 blob 前调用；官方后端一次签一批（每批 ≤ 100）并缓存 URL，put / get 先查缓存。存储回 403（URL 过期或签名不符）时重签一次，仍 403 归 `Transient`。
+- **批量签名**：`Backend` 增加可选的 `wants_prepare()`（默认否）与 `prepare(&[PlannedOp])`（默认空实现），官方后端两者都实现。引擎在拉取缓存未命中的设备清单前、动作循环推进到尚未预签的 blob 时（每次只签接下来一批，免得大批下载中途签名过期）、每批上传 blob 前调用；只有 `wants_prepare` 的后端才按批密封上传，其余逐份密封。官方后端一次签一批（每批 ≤ 100）并缓存 URL，put / get 先查缓存。存储回 403（URL 过期或签名不符）时重签一次，仍 403 归 `Transient`。
 - `md5` 为上传字节（密文）的 MD5，上传时也带 `Content-MD5` 头。
 
 ## 4. 错误
@@ -48,7 +48,7 @@
 | `unauthorized` | `BackendError::Auth`：停在错误态，提示「登录已失效，请重新登录」 |
 | `quota_exceeded` | `BackendError::Quota`（新增）：可重试，退避直接取上限（30 分钟）；状态写「云端空间已满」 |
 | `read_only` | `BackendError::Quota`：状态写「官方同步已到期，云端数据只读」并带删除日期 |
-| `rate_limited` | `Transient`，按 `retry_after` |
+| `rate_limited` | `retry_after` 不超过 10 秒则原地等一次再试，其余归 `Transient` 走常规退避（见 §7.2） |
 | `invalid_key` / `too_large` / `bad_request` | `Fatal`（客户端单文件上限 64 MiB，服务端按此留余量，正常不会出现） |
 
 扩容或续费后，下一次重试自动恢复，不需要用户操作。
