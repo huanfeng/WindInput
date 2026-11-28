@@ -330,8 +330,15 @@ impl MobileSync {
 
     /// 同桌面 `sync.status`（[`wind_sync_ipc::status_view`]）。
     pub fn status(&self) -> String {
-        let enabled = lock(&self.shared.settings).enabled;
-        let st = lock(&self.shared.status).clone();
+        let (enabled, unknown) = {
+            let s = lock(&self.shared.settings);
+            (s.enabled, s.backend_unknown())
+        };
+        let mut st = lock(&self.shared.status).clone();
+        // 同桌面：未知存储类型一律不算已加入
+        if unknown {
+            st.joined = false;
+        }
         let running = lock(&self.handle).is_some();
         let phase = if !enabled {
             "disabled"

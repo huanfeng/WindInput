@@ -2783,6 +2783,7 @@ fn unknown_backend_is_inert_until_reconfigured_or_cleared() {
         (Op::RefreshUsage, Value::Null),
         (Op::ExportLink, Value::Null),
         (Op::SetSecret, json!({"password": "x"})),
+        (Op::SetSecret, json!({"password": null})),
     ] {
         assert_eq!(
             r.command(op, &args),

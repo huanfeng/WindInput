@@ -77,11 +77,12 @@ impl Runner {
     }
 
     pub(super) fn cmd_set_secret(&mut self, args: &Value) -> Result<Value, String> {
+        // 未知存储类型：存和清都不做，凭据留给更新版本
+        if self.settings.backend_unknown() {
+            return Err(wind_sync_ipc::BACKEND_UNKNOWN.into());
+        }
         match args.get("password") {
             Some(Value::String(p)) => {
-                if self.settings.backend_unknown() {
-                    return Err(wind_sync_ipc::BACKEND_UNKNOWN.into());
-                }
                 self.secrets.password = Some(p.clone());
                 self.secrets.backend_id = backend_fingerprint(self.settings.backend.as_ref());
             }

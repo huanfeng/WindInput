@@ -1641,3 +1641,38 @@ fn unknown_backend_file_is_kept_until_reconfigured() {
         .unwrap();
     assert_eq!(load_settings(&f), webdav(true));
 }
+
+/// 降级打开：快照里记着更新版本时的 joined=true，未启用不拉同步进程，状态也不能报已加入。
+#[test]
+fn unknown_backend_overrides_joined_from_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state/sync");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("settings.toml"),
+        "enabled = false\n[backend]\ntype = \"official\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        state.join("last_status.json"),
+        r#"{"has_secret":true,"joined":true,"device":"pc-1"}"#,
+    )
+    .unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let v = host.rpc("sync.status", &Value::Null).unwrap();
+    assert_eq!(v["joined"], false, "{v}");
+    assert_eq!(v["has_secret"], true);
+    assert_eq!(v["device"], "pc-1");
+
+    // 对照：认识的存储照常沿用快照
+    std::fs::write(
+        state.join("settings.toml"),
+        "enabled = false\n[backend]\ntype = \"webdav\"\nurl = \"https://dav.example.com\"\nuser = \"u\"\n",
+    )
+    .unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert_eq!(
+        host.rpc("sync.status", &Value::Null).unwrap()["joined"],
+        true
+    );
+}
