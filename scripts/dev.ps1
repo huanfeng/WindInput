@@ -82,8 +82,8 @@ param(
     [Parameter(Position = 0, ValueFromRemainingArguments)] [string[]]$Commands = @(),
     # 目标架构。缺省 x64, 行为与产物路径与从前逐字节一致; arm64 = Windows on ARM
     # (cargo --target aarch64-pc-windows-msvc, 产物落 build[_dev]_arm64\, 不与 x64 的 build\ 混放)。
-    # arm64 目前只开放 m2/m3/m4/dm2/dm3/dm4 与 k/l (见 Dispatch 的闸门); TSF、全构建、打包、
-    # 部署、远程转发待 S1 (wind_tsf ARM64 + ARM64X 转发器) 合入后统一接线。
+    # arm64 开放 1/d1、m1..m4/dm1..dm4 与 k/l (见 Dispatch 的闸门); 打包、部署、sign 暂不支持。
+    # TSF 产出 ARM64X 转发器 + arm64/x64/x86 三份实现 (见 Build-TsfAll)。
     [ValidateSet("x64", "arm64")] [string]$Arch = "x64"
 )
 
@@ -279,28 +279,43 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
 # ---------- 校验: PE 头的机器类型 ----------
 # x86/x64 共用同一个输出文件名, 改名一旦失手就会把 x64 当 x86 交付, 而 32 位宿主加载它
 # 只是静默失败 (无日志无报错)。故构建后按 PE 头实测一次, 把「产物架构」变成硬判据。
-# platform: "Win32"(x86) / "x64"(缺省) / "ARM64"。
-# TODO(S1 转发器): ARM64X 的判据是「Machine = 0xAA64 且带 CHPE/ARM64X 元数据」, 只在转发器相关
-#   阶段才需要区分; 本函数目前对 ARM64 只看 COFF Machine == 0xAA64。
+# platform: "Win32"(x86) / "x64"(缺省) / "ARM64" / "ARM64X"。
+# ARM64X = COFF Machine 为 0xAA64 且节表里有 .a64xrm (link /machine:arm64x 生成的 ARM64X 重定位
+# 节; dumpbin /headers 显示 "AA64 machine (ARM64) (ARM64X)" 的依据)。纯 ARM64 DLL 没有这个节,
+# 所以它能把「忘了 arm64x 链成普通 ARM64」的转发器拦下 (那样 x64 进程会加载失败)。
 function Test-PeArch ([string]$path, [string]$platform) {
     if (-not (Test-Path $path)) { return $false }
-    $want = switch ($platform) { "Win32" { 0x14c } "ARM64" { 0xAA64 } default { 0x8664 } }
+    $want = switch ($platform) { "Win32" { 0x14c } { $_ -in "ARM64", "ARM64X" } { 0xAA64 } default { 0x8664 } }
     $fs = [IO.File]::OpenRead($path)
     try {
         $br = New-Object IO.BinaryReader($fs)
         $fs.Position = 0x3C
-        $fs.Position = $br.ReadInt32()                            # e_lfanew → PE 签名
+        $peOff = $br.ReadInt32()
+        $fs.Position = $peOff                                     # e_lfanew → PE 签名
         if ($br.ReadUInt32() -ne 0x00004550) { return $false }    # 'PE\0\0'
-        return ($br.ReadUInt16() -eq $want)                       # COFF Machine
+        if ($br.ReadUInt16() -ne $want) { return $false }         # COFF Machine
+        if ($platform -ne "ARM64X") { return $true }
+        $nSec = $br.ReadUInt16()
+        $fs.Position = $peOff + 20
+        $optSize = $br.ReadUInt16()
+        $fs.Position = $peOff + 24 + $optSize                     # 节表
+        for ($i = 0; $i -lt $nSec; $i++) {
+            $name = [Text.Encoding]::ASCII.GetString($br.ReadBytes(8)).TrimEnd([char]0)
+            if ($name -eq ".a64xrm") { return $true }
+            $fs.Position += 32                                    # 节头共 40 字节, 名字已读 8
+        }
+        return $false
     } catch { return $false }
     finally { $fs.Dispose() }
 }
 
 # ---------- 构建: C++ TSF DLL (x64 + x86; CMake/MSVC) ----------
-# TODO(S1 接线点): ARM64 的 wind_tsf (含 x64/ARM64 双份与 ARM64X 转发器) 由 feat/arm64-tsf 分支改
-#   CMake 与本函数; 合并后在此按 $Arch 选平台 (-A ARM64), 输出名/校验用 Test-PeArch "ARM64"。
 # CMakeLists 把 DLL 写死输出到 ..\build[_dev], x86/x64 同名 wind_tsf.dll。
 # 故先编 x86 → 改名 _x86, 再编 x64 (保留无后缀名), 避免互相覆盖。
+#
+# -Arch arm64 (Windows on ARM 包): 产物集合 = x86 + x64 实现(改名 wind_tsf_x64) + ARM64 实现
+# (wind_tsf_arm64) + ARM64X 纯转发器(wind_tsf, 注册它), 全部落 $outdir (经 WIND_TSF_OUTPUT_DIR 改道,
+# 不碰 x64 的 build[_dev]\)。x64 实现的构建方式与 x64 包完全一致, 只是出来后改名。
 function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
     if (-not $outdir) { $outdir = Out-For $profile }
     New-Item -ItemType Directory -Path $outdir -Force | Out-Null
@@ -314,27 +329,40 @@ function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
     $vMaj = if ($vp.Count -ge 1) { $vp[0] } else { "0" }
     $vMin = if ($vp.Count -ge 2) { $vp[1] } else { "0" }
     $vPat = if ($vp.Count -ge 3) { $vp[2] } else { "0" }
-    Say "`n[tsf] CMake 交叉构建 x64 + x86 ($profile, VS2022/MSVC)..."
-    # arch: cmake -A 平台名 / 产物后缀
+    $arm = ($Arch -eq "arm64")
+    $archDesc = if ($arm) { "ARM64 + ARM64X 转发器 + x64 + x86" } else { "x64 + x86" }
+    Say "`n[tsf] CMake 构建 $archDesc ($profile, VS2022/MSVC)..."
+    # arch: cmake -A 平台名 / 产物后缀 / CMake 直接产出的文件名 / 额外 cmake 参数 / PE 判据
     $arches = @(
-        @{ A = "Win32"; Sfx = "_x86" },   # 先 x86 → 改名
-        @{ A = "x64";   Sfx = "" }        # 后 x64 → 保留无后缀
+        @{ A = "Win32"; Sfx = "_x86"; Pe = "Win32"; Extra = @() },   # 先 x86 → 改名
+        @{ A = "x64";   Sfx = $(if ($arm) { "_x64" } else { "" }); Pe = "x64"; Extra = @() }   # 后 x64 → x64 包保留无后缀
     )
+    if ($arm) {
+        # ARM64 实现的目标名已自带 _arm64, 无需改名; 转发器 wind_tsf[_dev].dll 与它同批产出。
+        $arches += @{ A = "ARM64"; Sfx = "_arm64"; Pe = "ARM64"; Native = $true
+            Extra = @("-DWIND_TSF_ARM64_FORWARDER=ON", "-DWIND_TSF_FORWARDER_OUTPUT_DIR=$outdir") }
+    }
     foreach ($a in $arches) {
-        $bin = "$CacheDir\tsf-cmake\$($a.A)$suffix"
+        # ARM64 模式的 cmake 缓存与 x64 包分开: 前者带 WIND_TSF_OUTPUT_DIR, 共用缓存会互相串输出目录。
+        $bin = "$CacheDir\tsf-cmake\$(if ($arm) { 'a64-' })$($a.A)$suffix"
         New-Item -ItemType Directory -Path $bin -Force | Out-Null
+        $outArgs = @(if ($arm) { "-DWIND_TSF_OUTPUT_DIR=$outdir" })   # @() 防单元素被展开成字符串
+        $extraArgs = @($a.Extra)
         cmake -S $TsfDir -B $bin -G "Visual Studio 17 2022" -A $a.A `
             "-DWIND_DEV_VARIANT=$dvFlag" `
             "-DAPP_VERSION_STR=$Version" `
             "-DAPP_VERSION_MAJOR=$vMaj" "-DAPP_VERSION_MINOR=$vMin" "-DAPP_VERSION_PATCH=$vPat" `
+            @outArgs @extraArgs `
             | Out-Null
         if ($LASTEXITCODE -ne 0) { ErrMsg "TSF $($a.A) CMake 配置失败!"; return $false }
         # CMakeLists 输出到 $outdir\wind_tsf$suffix.dll; x86 需改名加 _x86。
         # 构建前必须先删这个文件: 两个架构共用它, MSBuild 的增量判据也看它。x86 这轮若
         # 撞见上一轮 x64 留下的同名文件比输入新, 会判定「已最新」而跳过链接, 下面的改名
         # 就把那个 x64 产物当成 x86 交付 (实测踩中)。删掉输出即强制重新链接, 不重编 .obj。
-        $produced = "$outdir\wind_tsf$suffix.dll"
+        # ARM64 实现的目标名自带 _arm64, 它自己的输出与转发器输出各删各的。
+        $produced = if ($a.Native) { "$outdir\wind_tsf$($a.Sfx)$suffix.dll" } else { "$outdir\wind_tsf$suffix.dll" }
         Remove-Item $produced -Force -ErrorAction SilentlyContinue
+        if ($a.Native) { Remove-Item "$outdir\wind_tsf$suffix.dll" -Force -ErrorAction SilentlyContinue }
         # MSBuild 的编译警告走 stdout, 整条 | Out-Null 会连警告一起吞掉 (C++ 侧等于零编译期
         # 信号)。故只丢进度噪音, 保留 warning/error 行原样打出。Select-String 不改 $LASTEXITCODE
         # (它由最后一个原生命令 cmake 设定), 下面的失败判定照常成立。
@@ -347,8 +375,11 @@ function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
         if ((Test-Path $produced) -and ($produced -ne $final)) {
             Move-Item $produced $final -Force
         }
-        if (-not (Test-PeArch $final $a.A)) {
-            ErrMsg "TSF 产物架构不符: $(Split-Path $final -Leaf) 不是 $($a.A)!"; return $false
+        if (-not (Test-PeArch $final $a.Pe)) {
+            ErrMsg "TSF 产物架构不符: $(Split-Path $final -Leaf) 不是 $($a.Pe)!"; return $false
+        }
+        if ($a.Native -and -not (Test-PeArch "$outdir\wind_tsf$suffix.dll" "ARM64X")) {
+            ErrMsg "TSF 转发器 wind_tsf$suffix.dll 不是 ARM64X PE!"; return $false
         }
     }
     # 清理 CMake 顺带产出的导入库/导出表, 保持 outdir == 安装内容
@@ -964,7 +995,7 @@ function Invoke-BuildStagesParallel ([string]$profile, [string]$outdir) {
         foreach ($s in $stages) {
             $log = Join-Path $env:TEMP "wind-par-$($s.Name)-$PID.log"
             $proc = Start-Process -FilePath $pwshPath -PassThru -NoNewWindow `
-                -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, $s.Cmd) `
+                -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, $s.Cmd) + $(if ($Arch -ne "x64") { @('-Arch', $Arch) } else { @() })) `
                 -RedirectStandardOutput $log -RedirectStandardError "$log.err"
             $jobs += @{ Proc = $proc; Log = $log; Name = $s.Name }
         }
@@ -2525,7 +2556,6 @@ function Test-RemoteCommand ([string]$cmd) {
     # 临时强制本机: `$env:WIND_NO_REMOTE = "1"` (编译机关机 / 不在内网 / 要和远程做对照)。
     # 这同时是防递归哨兵 —— remote-build.ps1 回落本机时会设上它再回调本脚本, 两边必须同判据。
     if ($env:WIND_NO_REMOTE) { return $false }
-    if ($Arch -ne "x64") { return $false }   # remote-build.ps1 尚不转发 -Arch (待 S1 合入后接线), 先本机跑
     if (-not $WIND_REMOTE_HOST) { return $false }   # 未配置 → 一律本机, 行为与从前一致
     $list = if ($null -ne $WIND_REMOTE_COMMANDS) { $WIND_REMOTE_COMMANDS } else { $RemoteCommands }
     if ($list -notcontains $cmd) { return $false }
@@ -2543,10 +2573,10 @@ function Test-RemoteCommand ([string]$cmd) {
 }
 
 function Dispatch ([string]$cmd, [string]$arg) {
-    # ARM64 闸门: 只放行 Rust 侧单模块构建与 check/clippy。全构建/TSF/打包/部署都按 x64 布局
-    # 写死, 在 arm64 下跑会把错架构产物混进交付目录, 宁可硬拒。接线点见 Build-TsfAll 的 TODO。
-    if ($Arch -eq "arm64" -and $cmd -notin @("m2", "m3", "m4", "dm2", "dm3", "dm4", "k", "check", "l", "clippy")) {
-        ErrMsg "-Arch arm64 目前只支持 m2/m3/m4/dm2/dm3/dm4 与 k/l (收到 '$cmd'); TSF/全构建/打包/部署待 S1 接线。"
+    # ARM64 闸门: 只放行构建 (全构建 / 单模块含 TSF) 与 check/clippy, 产物落 build[_dev]_arm64\。
+    # 打包 / 部署 / 发布中转都按 x64 布局写死, 在 arm64 下跑会把错架构产物混进交付目录, 宁可硬拒。
+    if ($Arch -eq "arm64" -and $cmd -notin @("1", "release", "d1", "dev", "m1", "m2", "m3", "m4", "dm1", "dm2", "dm3", "dm4", "k", "check", "l", "clippy")) {
+        ErrMsg "-Arch arm64 目前只支持 1/d1/m1..m4/dm1..dm4 与 k/l (收到 '$cmd'); 打包/部署尚未接线。"
         return 1
     }
     # 远程转发闸门。未配置时 Test-RemoteCommand 恒 false, 直落下方本机分支; remote-build.ps1
@@ -2566,7 +2596,8 @@ function Dispatch ([string]$cmd, [string]$arg) {
             Gray "[remote] $cmd → 远程执行 $fwd (编译), 回传后本机执行 $pack (打包)"
         }
 
-        & "$ScriptDir\remote-build.ps1" -Command $fwd | Out-Host
+        $archArgs = if ($Arch -ne "x64") { @("-Arch", $Arch) } else { @() }   # x64 保持原调用形态
+        & "$ScriptDir\remote-build.ps1" -Command $fwd @archArgs | Out-Host
         $rc = $LASTEXITCODE
 
         # 编译在远程、签名在本机。
@@ -2746,6 +2777,11 @@ if ($allCmds | Where-Object { $_.Trim().ToLower() -eq 'sign' }) {
         Gray "只想签已有产物则直接调用: .\scripts\sign.ps1 build   (或 build_dev)"
         exit 1
     }
+}
+
+if ($Arch -ne "x64" -and $script:SignRequested) {
+    ErrMsg "-Arch $Arch 暂不支持 sign (ARM64X 转发器的签名流程未验证)。"
+    exit 1
 }
 
 # 无参数 → 交互菜单
