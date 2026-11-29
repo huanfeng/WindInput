@@ -95,3 +95,22 @@ x64 的字段**不变**（`exeUrl` / `sha256` / `size`），新增可选的 `exe
 | ARM64 | ARM64 | 只取 `exes.arm64`；缺失 = 本版没有 ARM64 包，视为无更新，**不退到 x64 包** |
 | ARM64 | x64（仿真） | 有 `exes.arm64` 取之（迁到原生包），没有则取顶层 x64 |
 | x64 / x86 | 任意 | 顶层 x64，不看 `exes` |
+
+## CI 与发布（S4）
+
+ARM64 与 x64 **同版同发**：`release.yml` 新增 `build-windows-arm64` job，是 `publish` 的硬依赖（任一平台失败都不建草稿）。
+
+| 环节 | 做法 |
+|---|---|
+| runner | `windows-2022`（x64）+ 原生 MSVC 交叉编 ARM64（`dev.ps1 -Arch arm64`），与编译机同一条路径；镜像带 `VC.Tools.ARM64` / `ARM64EC` 与 LLVM clang。`windows-11-arm`（对 public 仓免费）镜像清单里未见 x64/x86 交叉工具，ARM64 包的 TSF 要同时产 x64/x86 实现，**未实测不用** |
+| 产物 | artifact `dist-windows-arm64`（Setup/Portable `-arm64` + .sha256，进 Release）；`stage-windows-arm64`（`WindInput-Stage-<版本>-arm64.zip`，只给签名段） |
+| 构建内校验 | `Do-Full` 在 ARM64 下跑 `pe_tool.py check-package`：转发器必须 ARM64X、三份实现各是各的架构、其余 exe/dll 全 ARM64 |
+| 签名 | CI 上必然未签名（同 x64）。`sign-draft` 在编译机同一次会话里处理两个架构；`dev.ps1 -Arch arm64 sign 8s/9s` 已放开。`sign.ps1` 无需改：它对根层所有 exe/dll 按指纹签名，signtool 能签 ARM64 PE（含 ARM64X）——**ARM64X 签后是否完好用 `pe_tool.py snapshot / verify-signed` 校验**（只允许校验和与证书变化），任何一个字节差异即失败 |
+| 升级清单 | 打包产出 `latest[-dev]-arm64.json` 片段；R2 同步（`release-published.yml`）用 `scripts/merge_update_manifest.py` 以 `exes.arm64` 并入 x64 的 `latest.json`，顶层 x64 字段不动（脚本带单测）。ARM64 安装包先传、json 后传。dev 清单本地合并：`python scripts/merge_update_manifest.py --base dist/latest-dev.json --fragment dist/latest-dev-arm64.json -o dist/latest-dev.json` |
+| 校验和 | 每个包带同名 `.sha256`（与 x64 同格式）；ARM64 便携包不进 R2（x64 的也不进） |
+| winget | 同一 `PackageIdentifier` / 版本下 x64 + arm64 两个 installer。`release-published.yml` 的 komac job 在 Release 有 `-arm64` 安装包时一并提交，并先 `--dry-run` 断言两个架构条目都在；首次入库 / 补交用 `winget-manifest.sh`（有资产则自动写 arm64 条目，`WINGET_REQUIRE_ARM64=1` 强制） |
+| Scoop | `windinput-np.json` 增 `architecture.arm64` 与 `autoupdate.architecture.arm64`；`hash` 在首个含 ARM64 的版本发布前是全 0 占位，**不要在那之前把源稿拷进桶**。Scoop 在 ARM64 机器上取 `arm64`，没有则退回 `64bit`（仿真） |
+
+脚本自测：`python3 -m unittest discover -s scripts/tests -p 'test_*.py'`（`ci.yml` 与 ARM64 job 都跑）。
+
+**未能在本机验证**：真实 CI 运行（windows-2022 上 ARM64 全构建、`check-package` 对真实产物的文件名约定是否有遗漏的 DLL）；signtool 对真实 ARM64X 转发器的签名结果（`pe_tool` 的判据只在合成 PE 上测过）；komac 2.16.0 对 `-arm64` 文件名的架构判定与 `--dry-run --output` 行为；Scoop 桶侧 `update-installer-manifest.yml` 是否处理 `arm64`；ARM64 机器上的安装 / 升级 / 注册行为。

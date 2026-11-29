@@ -426,7 +426,7 @@ $env:WIND_REMOTE_SLOT = "off"    # 关掉槽位，与主树共用目录（串台
   `PE32+ Aarch64`。**未验证**：任何 ARM64 上的运行；编译机
   `dev.ps1 -Arch arm64` 的打包 / 部署 / sign。
 
-编译机原生 MSVC 构建 ARM64 包：`ARCH=arm64 dev.sh dm1|dm2|dm3|dm4|d1`（或 Windows 上 `dev.ps1 -Arch arm64 <cmd>`，`remote-build.ps1 -Arch arm64` 同），产物落 `build[_dev]_arm64/`；TSF 一次出 ARM64X 转发器 `wind_tsf` + `wind_tsf_arm64` / `wind_tsf_x64` / `wind_tsf_x86` 三份实现，构建后按 PE 头校验（ARM64X 看 `.a64xrm` 节）。`8` / `9` 在编译机上出**未签名**的 `-arm64` 安装包 / 便携包（文件名与升级元数据约定见 [docs/design/windows-arm64.md](docs/design/windows-arm64.md)）；部署 / 发布中转 / sign 仍拒绝。
+编译机原生 MSVC 构建 ARM64 包：`ARCH=arm64 dev.sh dm1|dm2|dm3|dm4|d1`（或 Windows 上 `dev.ps1 -Arch arm64 <cmd>`，`remote-build.ps1 -Arch arm64` 同），产物落 `build[_dev]_arm64/`；TSF 一次出 ARM64X 转发器 `wind_tsf` + `wind_tsf_arm64` / `wind_tsf_x64` / `wind_tsf_x86` 三份实现，构建后按 PE 头校验（ARM64X 看 `.a64xrm` 节）。`8` / `9` 在编译机上出**未签名**的 `-arm64` 安装包 / 便携包（文件名与升级元数据约定见 [docs/design/windows-arm64.md](docs/design/windows-arm64.md)）；部署仍拒绝；`stage` / `unstage` / `sign` 已放开（仅 Windows 上的 `dev.ps1 -Arch arm64`，`ARCH=arm64 dev.sh` 仍拒；发版流程见「版本 / 发布」一节）。
 
 #### 邻仓 wind-setting：交叉 + wine（`sk` / `st` / `sg`）
 
@@ -507,6 +507,10 @@ cargo test -p wind-rpc --test wind_setting_assets
 - Linux 包（`.deb`，amd64 + arm64；另有试验性 `.rpm`，x86_64 + aarch64，设计见 [docs/design/linux-rpm.md](docs/design/linux-rpm.md)）由 `release.yml` 并行调 `linux-build.yml` 构建，与 Windows/macOS **同为硬依赖**（任一平台失败都不建草稿；rpm 不在其内，缺了只告警）；
   想先单独发 Linux：手动触发 `release-linux.yml`（可填 tag 挂到该 tag 的 Release）。设计与取舍见
   [docs/design/linux-port.md](docs/design/linux-port.md) §9；本机出包 `scripts/linux/package-deb.sh`（rpm：随后 `package-rpm.sh`），核对 `scripts/linux/verify-deb.sh` / `verify-rpm.sh`。
+- Windows ARM64 是独立的 `-arm64` 正式包（`WindInput-Setup-<版本>-arm64.exe` / `WindInput-Portable-<版本>-arm64.zip`），与 x64 同版同发：
+  `release.yml` 的 `build-windows-arm64`（windows-2022 + MSVC 交叉）是 `publish` 的硬依赖，`sign-draft` 同一次会话里签两个架构，
+  升级清单以 `exes.arm64` 并入 `latest.json`（`scripts/merge_update_manifest.py`），签名后用 `scripts/pe_tool.py` 校验 ARM64X 转发器未被破坏。
+  流程、检查点与未验证项见 [docs/design/windows-arm64.md](docs/design/windows-arm64.md) 的「CI 与发布」与 release-from-linux.md 的「ARM64 包」；脚本自测 `python3 -m unittest discover -s scripts/tests -p 'test_*.py'`。
 - 包管理器（winget `WindInput.WindInput` / Scoop `windinput-np`，在自有桶 huanfeng/scoop-bucket，Nonportable 待收录）只是调用标准安装包，
   清单开关绑定 wind-installer 的提权、退出码与 ARP 键名；契约与上架步骤见
   [docs/design/package-managers.md](docs/design/package-managers.md)。

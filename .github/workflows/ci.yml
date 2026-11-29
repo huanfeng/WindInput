@@ -29,6 +29,10 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      # 发布脚本自测(PE 架构 / 签名完整性工具、升级清单合并、包管理器清单),纯 Python 标准库,几百毫秒
+      - name: 发布脚本单测
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+
       # 统一 MSVC 工具链:clang-19(C++ TSF 需 clang≥19)+ lld-19 + llvm-19;
       # cargo-xwin 交叉编 Rust、clang 交叉编 C++ TSF,均经 MSVC SDK(无需 mingw)。
       - name: 安装 clang-19/lld-19/llvm-19

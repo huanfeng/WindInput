@@ -82,7 +82,7 @@ param(
     [Parameter(Position = 0, ValueFromRemainingArguments)] [string[]]$Commands = @(),
     # 目标架构。缺省 x64, 行为与产物路径与从前逐字节一致; arm64 = Windows on ARM
     # (cargo --target aarch64-pc-windows-msvc, 产物落 build[_dev]_arm64\, 不与 x64 的 build\ 混放)。
-    # arm64 开放 1/d1、m1..m4/dm1..dm4 与 k/l (见 Dispatch 的闸门); 打包、部署、sign 暂不支持。
+    # arm64 开放 1/d1、m1..m4/dm1..dm4、k/l、8/9 打包、stage/unstage 与 sign (见 Dispatch 的闸门); 部署暂不支持。
     # TSF 产出 ARM64X 转发器 + arm64/x64/x86 三份实现 (见 Build-TsfAll)。
     [ValidateSet("x64", "arm64")] [string]$Arch = "x64"
 )
@@ -1071,6 +1071,17 @@ function Invoke-SignArtifacts ([string[]]$targets, [string]$what) {
     $existing = @($targets | Where-Object { Test-Path $_ })
     if ($existing.Count -eq 0) { return $true }
 
+    # ARM64 包: 目录目标签名前后各过一次 pe_tool —— 签名只许改校验和与证书, 转发器的 ARM64X 结构
+    # (.a64xrm 节 / 动态重定位) 一个字节都不能动 (见 pe_tool.py 头部)。signtool verify 看不出这种破坏。
+    $snaps = @{}
+    if ($Arch -eq "arm64") {
+        foreach ($t in @($existing | Where-Object { Test-Path $_ -PathType Container })) {
+            $snap = Join-Path ([System.IO.Path]::GetTempPath()) ("pe-snap-" + [guid]::NewGuid().ToString("N") + ".json")
+            if (-not (Invoke-PeTool @("snapshot", $t, "-o", $snap))) { ErrMsg "ARM64 签名前快照失败: $t"; return $false }
+            $snaps[$t] = $snap
+        }
+    }
+
     $global:LASTEXITCODE = 0
     try {
         & $ps1 @existing
@@ -1080,7 +1091,22 @@ function Invoke-SignArtifacts ([string[]]$targets, [string]$what) {
     }
     # sign.ps1 未配置/会话不可用时退 0 (警告后跳过); 只有真正签失败才非 0。
     if ($LASTEXITCODE -ne 0) { ErrMsg "签名 $what 失败 (见上方 signtool 输出)"; return $false }
+    foreach ($t in $snaps.Keys) {
+        # --allow-unsigned: 会话不可用被跳过时没有证书可查, 未签名由 verify-sign / release 脚本把关; 这里只管「没被破坏」。
+        $ok = Invoke-PeTool @("verify-signed", $t, $snaps[$t], "--allow-unsigned")
+        Remove-Item $snaps[$t] -Force -ErrorAction SilentlyContinue
+        if (-not $ok) { ErrMsg "ARM64 签名后完整性校验未通过 ($t): 签名改动了证书之外的内容"; return $false }
+    }
     return $true
+}
+
+# 调用 scripts\pe_tool.py (PE 架构 / 签名完整性)。没有 Python 3 时返回 $false 并说明。
+function Invoke-PeTool ([string[]]$toolArgs) {
+    $py = @(Find-Python3)
+    if ($py.Count -eq 0) { ErrMsg "需要 Python 3 运行 scripts\pe_tool.py (ARM64 包的架构 / 签名完整性校验)"; return $false }
+    $rest = @(); if ($py.Count -gt 1) { $rest = $py[1..($py.Count - 1)] }
+    & $py[0] @rest (Join-Path $ScriptDir "pe_tool.py") @toolArgs | Out-Host
+    return ($LASTEXITCODE -eq 0)
 }
 
 function Do-Full ([string]$profile = "release") {
@@ -1101,6 +1127,8 @@ function Do-Full ([string]$profile = "release") {
     }
     if (-not (Do-GenData     $outdir))          { return $false }   # data/
     if (-not (Verify-DistData $outdir))         { return $false }   # 硬门禁
+    # ARM64 包: 按文件名约定整目录核一遍架构 (转发器 ARM64X / 三份实现 / 其余全 ARM64)。
+    if ($Arch -eq "arm64" -and -not (Invoke-PeTool @("check-package", $outdir))) { ErrMsg "ARM64 产物架构校验未通过"; return $false }
     # 签 outdir 根层的 exe/dll。放在这里而不是各 Build-* 里: 并行构建时四路各签各的会
     # 同时去抢同一张虚拟智能卡, 而 signtool 对卡的访问不是并发安全的。收口到一处串行签。
     if (-not (Invoke-SignArtifacts @($outdir) "$profile 产物")) { return $false }
@@ -2060,6 +2088,9 @@ function New-UpdateManifest ([string]$profile, [string]$setupPath) {
         Say "升级元数据片段 (arm64): $out"
         Gray "  channel=$channel  version=$Version  size=$($item.Length)"
         Gray "  sha256=$sha"
+        $x64Json = $jsonName -replace '-arm64\.json$', '.json'
+        Gray "  并入 x64 清单 (不动顶层字段): python scripts\merge_update_manifest.py --base dist\$x64Json --fragment dist\$jsonName -o dist\$x64Json"
+        Gray "  上传顺序: 先 $($item.Name), 确认可访问后再 $x64Json (json 是开关)"
         return
     }
 
@@ -2306,7 +2337,7 @@ function Do-Stage ([string]$profile = "release") {
     }
 
     $base  = if ($profile -eq "dev") { "WindInputDev" } else { "WindInput" }
-    $zip   = Join-Path $DistDir "$base-Stage-$Version.zip"
+    $zip   = Join-Path $DistDir "$base-Stage-$Version$PkgArchSuffix.zip"
     $stage = Join-Path $DistDir ".stage-pack"
 
     Say "`n========== 打包中转产物 ($profile) → $zip =========="
@@ -2330,6 +2361,7 @@ function Do-Stage ([string]$profile = "release") {
     $manifest = [ordered]@{
         version   = $Version
         profile   = $profile
+        arch      = $Arch
         createdAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         installer = ($missing.Count -eq 0)
     }
@@ -2373,6 +2405,15 @@ function Do-Unstage ([string]$zipPath) {
         Remove-Item $tmp -Recurse -Force; return $false
     }
 
+    # 架构硬校验: 缺 arch 字段的旧中转包一律是 x64。ARM64 与 x64 的 build 目录不同, 还原错了会把
+    # 另一个架构的产物打进包, 文件名与内容对不上且无任何报错。
+    $stageArch = if ($m.arch) { $m.arch } else { "x64" }
+    if ($stageArch -ne $Arch) {
+        ErrMsg "架构不一致: 中转产物 $stageArch, 本次 -Arch $Arch"
+        Gray "  ARM64 中转包要用 dev.ps1 -Arch arm64 unstage <zip> 还原"
+        Remove-Item $tmp -Recurse -Force; return $false
+    }
+
     $profile = if ($m.profile) { $m.profile } else { "release" }
     $outdir  = Out-For $profile
 
@@ -2398,8 +2439,9 @@ function Do-Unstage ([string]$zipPath) {
 
     Remove-Item $tmp -Recurse -Force
     Say "`n还原完成。下一步 (需先建立签名会话):"
-    Gray "  .\scripts\dev.ps1 sign 8s      出签名安装包 (6 个 PE + 卸载器 + 外壳, 8 次配额)"
-    Gray "  .\scripts\dev.ps1 sign 9s      出签名便携包 (PE 已签, 0 次配额)"
+    $ap = if ($Arch -eq "arm64") { "-Arch arm64 " } else { "" }
+    Gray "  .\scripts\dev.ps1 ${ap}sign 8s      出签名安装包 (PE + 卸载器 + 外壳)"
+    Gray "  .\scripts\dev.ps1 ${ap}sign 9s      出签名便携包 (PE 已签, 0 次配额)"
     Gray "  .\scripts\dev.ps1 verify-sign  验签 dist\"
     return $true
 }
@@ -2615,12 +2657,13 @@ function Test-RemoteCommand ([string]$cmd) {
 }
 
 function Dispatch ([string]$cmd, [string]$arg) {
-    # ARM64 闸门: 放行构建 (全构建 / 单模块含 TSF)、check/clippy 与未签名的打包 (安装包 8 / 便携包 9,
-    # 产物带 -arm64 后缀), 产物落 build[_dev]_arm64\。部署 / 发布中转 / 签名仍按 x64 布局写死,
-    # 在 arm64 下跑会把错架构产物混进交付目录, 宁可硬拒。
+    # ARM64 闸门: 放行构建 (全构建 / 单模块含 TSF)、check/clippy、打包 (安装包 8 / 便携包 9, 产物带
+    # -arm64 后缀)、发布中转 stage/unstage 与签名, 产物落 build[_dev]_arm64\。部署仍按 x64 布局写死,
+    # 在 arm64 下跑会把错架构产物混进安装目录, 宁可硬拒。
     if ($Arch -eq "arm64" -and $cmd -notin @("1", "release", "d1", "dev", "m1", "m2", "m3", "m4", "dm1", "dm2", "dm3", "dm4", "k", "check", "l", "clippy",
-            "8", "installer", "8s", "d8", "installer-dev", "d8s", "9", "portable-zip", "9s", "d9", "portable-zip-dev", "d9s")) {
-        ErrMsg "-Arch arm64 目前只支持 1/d1/m1..m4/dm1..dm4、k/l 与 8/9 打包 (收到 '$cmd'); 部署/发布中转尚未接线。"
+            "8", "installer", "8s", "d8", "installer-dev", "d8s", "9", "portable-zip", "9s", "d9", "portable-zip-dev", "d9s",
+            "stage", "dstage", "unstage", "sign-status", "signst", "verify-sign", "vsign")) {
+        ErrMsg "-Arch arm64 目前只支持 1/d1/m1..m4/dm1..dm4、k/l、8/9 打包、stage/unstage 与签名 (收到 '$cmd'); 部署尚未接线。"
         return 1
     }
     # 远程转发闸门。未配置时 Test-RemoteCommand 恒 false, 直落下方本机分支; remote-build.ps1
@@ -2821,11 +2864,6 @@ if ($allCmds | Where-Object { $_.Trim().ToLower() -eq 'sign' }) {
         Gray "只想签已有产物则直接调用: .\scripts\sign.ps1 build   (或 build_dev)"
         exit 1
     }
-}
-
-if ($Arch -ne "x64" -and $script:SignRequested) {
-    ErrMsg "-Arch $Arch 暂不支持 sign (ARM64X 转发器的签名流程未验证)。"
-    exit 1
 }
 
 # 无参数 → 交互菜单

@@ -11,6 +11,10 @@
         "64bit": {
             "url": "https://dl.windinput.com/WindInput-Setup-0.126.0.exe",
             "hash": "b4e9f6080d8d09a575ae9bf8f405d8ff2ea3743b1d0b5f2400f0d13f9a81e494"
+        },
+        "arm64": {
+            "url": "https://dl.windinput.com/WindInput-Setup-0.126.0-arm64.exe",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
         }
     },
     "installer": {
@@ -34,6 +38,9 @@
         "architecture": {
             "64bit": {
                 "url": "https://dl.windinput.com/WindInput-Setup-$version.exe"
+            },
+            "arm64": {
+                "url": "https://dl.windinput.com/WindInput-Setup-$version-arm64.exe"
             }
         },
         "hash": {
