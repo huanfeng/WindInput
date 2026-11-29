@@ -3410,6 +3410,7 @@ BOOL CKeyEventSink::_SendAsyncCommitTriggerKey()
         WIND_LOG_WARN_FMT(L"_SendAsyncCommitTriggerKey: SendInput sent %u of 2\n", sent);
         return FALSE;
     }
+    _lastAsyncTriggerTick = GetTickCount64();
     return TRUE;
 }
 
@@ -3434,8 +3435,19 @@ BOOL CKeyEventSink::QueueAsyncCommitViaSyntheticKey(const std::wstring& text, BO
         WIND_LOG_WARN(L"QueueAsyncCommitViaSyntheticKey: pending queue full, dropping all pending commits\n");
         _DropPendingAsyncCommits();
     }
+    const size_t pendingBefore = _pendingAsyncCommits.size();
     _pendingAsyncCommits.push_back(PendingAsyncCommit{text, replacingHeld, pairCommit, moveLeft});
 
+    // 队列里已有待提交时不再注入：前一个触发键处理完会链式注入下一个，保证「提交 → 收尾 → 下一条提交」
+    // 的次序（`ime.pair` 嵌套靠它），判据见 PairCommitPolicy.h。
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG since = _lastAsyncTriggerTick == 0 ? ~0ULL : now - _lastAsyncTriggerTick;
+    if (!wind::paircommit::ShouldInjectTrigger(pendingBefore, since))
+    {
+        WIND_LOG_DEBUG_FMT(L"QueueAsyncCommitViaSyntheticKey: queued behind pending, textLen=%zu, pending=%zu\n",
+                           text.length(), _pendingAsyncCommits.size());
+        return TRUE;
+    }
     if (!_SendAsyncCommitTriggerKey())
     {
         WIND_LOG_WARN_FMT(L"QueueAsyncCommitViaSyntheticKey: trigger key injection failed, textLen=%zu\n",

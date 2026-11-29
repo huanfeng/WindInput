@@ -23,6 +23,20 @@ inline bool DecodePairViaComp(const std::uint8_t* data, std::size_t len, bool cu
         return current;
     return data[0] != 0;
 }
+
+// 合成提交键（队列化异步提交的触发键）发出后，多久还没送达就算丢了。
+inline constexpr std::uint64_t kTriggerStaleMs = 300;
+
+// 入队一条待提交时，要不要再注入一个触发键。
+//
+// 队列里已有待提交、且前一个触发键刚发出：不注入。前一条处理完会按队列链式再注入下一个；
+// 这里抢先注入，第二个触发键就排在第一条的收尾（配对上屏的左移）之前——两次提交连发，
+// 两次左移都落在两次提交之后，`ime.pair` 嵌套时光标停在两对之间。
+// 触发键超时仍没到（宿主失焦丢了）才补一个，免得队列卡到上限。
+inline bool ShouldInjectTrigger(std::size_t pendingBefore, std::uint64_t msSinceLastTrigger)
+{
+    return pendingBefore == 0 || msSinceLastTrigger >= kTriggerStaleMs;
+}
 } // namespace wind::paircommit
 
 #endif // WIND_PAIR_COMMIT_POLICY_H

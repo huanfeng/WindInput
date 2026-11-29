@@ -674,6 +674,8 @@ private:
     // 上限只是防御性上界，避免目标窗口已经失焦、触发键永远送不达时无限增长。
     static constexpr size_t MAX_PENDING_ASYNC_COMMITS = 16;
     std::deque<PendingAsyncCommit> _pendingAsyncCommits;
+    // 上一次注入提交触发键的时刻（GetTickCount64）；0 = 从未注入。判据见 PairCommitPolicy.h。
+    ULONGLONG _lastAsyncTriggerTick = 0;
 
     // OnTestKeyDown/OnKeyDown 最前面调用：命中触发键就弹出队首、返回 TRUE。
     BOOL _TryConsumeAsyncCommitTrigger(WPARAM wParam, PendingAsyncCommit& out);
