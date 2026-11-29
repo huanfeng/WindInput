@@ -10065,6 +10065,32 @@ fn completion_fills_after_shadow_empties_the_list() {
     let _ = std::fs::remove_file(&store_path);
 }
 
+/// 引擎层有精确候选、但全是生僻字时，检索范围（常用）滤光后仍应补全。
+///
+/// `bhk` 在极点词库里只有生僻字「屮」，更长编码有常用字。引擎层看到的不是空码，不会备
+/// `completion_hints`；协调器过滤后列表为空，补全池也为空，于是整屏无候选。
+#[test]
+fn completion_fills_when_scope_filter_removes_all_exact() {
+    if !has_schemas() {
+        eprintln!("跳过：缺少 schema");
+        return;
+    }
+    let mut cfg = config_with("wubi86");
+    cfg.schema.codetable.single_code_input = true;
+    cfg.schema.codetable.single_code_complete = true;
+    cfg.input.filter_mode = "general".into();
+    let coord = Coordinator::new_headless(cfg, Some(&data_dir()));
+
+    for ch in ['b', 'h', 'k'] {
+        press_letter(&coord, ch);
+    }
+    let texts = coord.debug_all_candidate_texts();
+    assert!(
+        !texts.is_empty(),
+        "bhk 的精确候选只有生僻字「屮」，被「常用」滤掉后应补出更长编码的候选，而非空屏"
+    );
+}
+
 // ===== 双拼下的全拼降级输入（schema.pinyin.shuangpin.allow_full_pinyin）=====
 //
 // 转换逻辑由 `wind-engine` 的 `full_pinyin_*` 单测覆盖；下面三条验用户入口：配置有没有传到

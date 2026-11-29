@@ -416,8 +416,9 @@ fn single_code_complete_hint_absent_without_longer_code() {
 }
 
 #[test]
-fn exact_match_suppresses_completion_hint() {
-    // 有 "ab" 精确项 → 不是空码，不该备补全（否则协调器侧判空虽拦得住，但白查一次前缀）。
+fn exact_match_still_prepares_completion_pool() {
+    // 有 "ab" 精确项也要备补全池：精确候选可能全是生僻字，检索范围（常用）在协调器才滤，
+    // 滤光后要靠这个池补全。池里不含精确码本身；采不采纳由协调器按终判列表是否为空决定。
     let e = engine_opts(
         &[("ab", "甲", 100), ("abc", "你", 90)],
         CommitOptions {
@@ -428,7 +429,12 @@ fn exact_match_suppresses_completion_hint() {
     );
     let r = e.convert("ab", 50).unwrap();
     assert_eq!(r.candidates.len(), 1);
-    assert!(r.completion_hints.is_empty(), "有精确候选时不备补全");
+    let hints: Vec<&str> = r.completion_hints.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        hints,
+        vec!["你"],
+        "有精确候选时仍备补全池，且不含精确码本身"
+    );
 }
 
 #[test]

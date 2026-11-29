@@ -1591,9 +1591,10 @@ impl Coordinator {
             // 这里只承载引擎差异：码表用 is_exact_code 分档、拼音用 is_prefix 分层。
             let codetable_mode = self.engine_mgr.is_codetable();
             let exact_only = codetable_mode && ct.single_code_input;
-            // 空码补全的短语侧取数闸门：此处 `candidates.is_empty()` 已是「码表候选 + 精确短语」之和
-            // （码表引擎不再抢先塞补全候选），判得准。不设码长闸门，与引擎侧 `completion_hints` 同口径。
-            let complete_fallback = exact_only && ct.single_code_complete && candidates.is_empty();
+            // 空码补全的短语侧取数闸门：与引擎侧 `completion_hints` 同口径，不设码长闸门，也不看此刻
+            // 列表空不空——检索范围等过滤在后面才做，此刻有候选不等于终判有候选。采不采纳在
+            // 「空码补全收口」按最终列表裁决。
+            let complete_fallback = exact_only && ct.single_code_complete;
             // `input.phrase.prefix_match` 关闭前缀列举，只留精确码短语。空码补全兜底不受它管。
             let prefix_match = self.rt().config.input.phrase.prefix_match;
             let prefix_hits = if (prefix_match && !exact_only) || complete_fallback {

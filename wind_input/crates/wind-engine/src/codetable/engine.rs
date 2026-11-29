@@ -861,9 +861,12 @@ impl Engine for CodeTableEngine {
                 c.is_exact_code = c.code == input;
                 candidates.push(c);
             }
-        } else if self.opts.single_code_complete && candidates.is_empty() && has_longer {
+        } else if self.opts.single_code_complete && has_longer {
             // 空码补全：从更长编码备一小池候选（8 条，够协调器过滤后仍有得选）。不设码长闸门：
             // 码表可以收超码长词条，满码乃至超码长空码时照样有后续可提示，判据只剩「有更长后继」。
+            //
+            // 不看 `candidates` 是否为空：精确候选可能全是生僻字，检索范围（常用）在协调器才滤，
+            // 引擎层的「有」不等于最终屏幕上的「有」。池子无条件备下，该不该用由协调器按终判。
             //
             // 只备货、不入列：补全该不该出要按最终屏幕列表判（协调器还要叠短语），见
             // `ConvertResult::completion_hints`。备池而非择一：择一要在 shadow / 检索范围过滤之后。
