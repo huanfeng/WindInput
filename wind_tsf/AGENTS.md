@@ -89,12 +89,14 @@ x64 / x86 包形态不变（x64 仍是单个 `wind_tsf.dll`）。
   现有产物名不匹配该规则，x64 / x86 行为不变。图标源仍取实现 DLL（转发器无资源）。
 - 测试：`tests/forwarder_path_test.cpp`（纯 C++17，g++ 可跑）。
 
+**转发器的搜索路径**（Win11 ARM 实测，详见 `../docs/design/windows-arm64.md`）：转发目标由加载器按标准搜索路径解析，
+COM 激活 / regsvr32 / `LoadLibraryEx(LOAD_WITH_ALTERED_SEARCH_PATH 或 SEARCH_DLL_LOAD_DIR)` 都能找到同目录的实现，
+纯 `LoadLibrary` 且宿主不在该目录时转发失败。转发器是纯转发、无法加固（放代码会让经典 x64 宿主加载不了），
+所以**直接加载转发器的代码必须用上述两种 flag**；探针见 `tests/win/forwarder_load_probe.c`。
+
 **未验证项**：
-1. 转发导出（`Dll… = wind_tsf_arm64.Dll…`）解析实现 DLL 时的搜索路径是否就是转发器所在目录
-   （系统目录部署形态下尤其要看）；
-2. `System32\IME\<app>\` 的位置筛选对转发器是否仍适用，加固宿主（开始菜单 / 搜索）里 COM 激活是否成功；
-3. ARM64X 转发器与实现 DLL 的签名要求（是否都需签名、签名后 ARM64X 头是否完好）；
-4. ARM64 实现 DLL 本身尚未在真机上跑过（仅 clang aarch64 语法检查）。
+1. `System32\IME\<app>\` 的位置筛选对转发器是否仍适用，加固宿主（开始菜单 / 搜索）里 COM 激活是否成功；
+2. ARM64X 转发器与实现 DLL 的签名要求（是否都需签名、签名后 ARM64X 头是否完好）。
 
 ## IPC Communication
 
