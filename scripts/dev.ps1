@@ -148,6 +148,9 @@ if ($Arch -eq "arm64") {
     $BuildDir        = "$ProductRoot\build_arm64"
     $BuildDevDir     = "$ProductRoot\build_dev_arm64"
 }
+# ARM64 包的产物名后缀: 安装包 WindInput-Setup-<版本>-arm64.exe / 便携包 WindInput-Portable-<版本>-arm64.zip。
+# x64 包无后缀 (名字不变)。下游 (升级元数据 / CI / winget / Scoop) 靠它区分两个包。
+$PkgArchSuffix = if ($Arch -eq "arm64") { "-arm64" } else { "" }
 $CacheDir      = "$ProductRoot\.cache"        # 外部下载/生成 (不入库)
 $DistDir       = "$ProductRoot\dist"          # 安装包输出目录 (gitignore)
 
@@ -383,7 +386,7 @@ function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
         }
     }
     # 清理 CMake 顺带产出的导入库/导出表, 保持 outdir == 安装内容
-    Get-ChildItem -Path $outdir -Include "*.lib", "*.exp" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -Path "$outdir\*" -Include "*.lib", "*.exp" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     $dlls = (Get-ChildItem -Path $outdir -Filter "wind_tsf*.dll" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join " "
     Gray "已构建: $dlls"
     return $true
@@ -1921,6 +1924,7 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
         $settingExe = "wind_setting_dev.exe"
         $procs = '["wind_setting_dev", "wind_portable", "wind_input_dev", "wind_input_ext_dev", "wind_input_sync_dev"]'
         $acl   = '["wind_tsf_dev.dll", "wind_tsf_x86_dev.dll"]'
+        $companions = '["wind_tsf_arm64_dev.dll", "wind_tsf_x64_dev.dll"]'
         $clsid = "{99C2DEB0-5C57-45A2-9C63-FB54B34FD90A}"; $prof = "{99C2DEB1-5C57-45A2-9C63-FB54B34FD90A}"
         $dllX64 = "wind_tsf_dev.dll"; $dllX86 = "wind_tsf_x86_dev.dll"; $outName = "WindInputDev-Setup"
     } else {
@@ -1929,8 +1933,15 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
         $settingExe = "wind_setting.exe"
         $procs = '["wind_setting", "wind_portable", "wind_input", "wind_input_ext", "wind_input_sync"]'
         $acl   = '["wind_tsf.dll", "wind_tsf_x86.dll"]'
+        $companions = '["wind_tsf_arm64.dll", "wind_tsf_x64.dll"]'
         $clsid = "{99C2EE30-5C57-45A2-9C63-FB54B34FD90A}"; $prof = "{99C2EE31-5C57-45A2-9C63-FB54B34FD90A}"
         $dllX64 = "wind_tsf.dll"; $dllX86 = "wind_tsf_x86.dll"; $outName = "WindInput-Setup"
+    }
+    # ARM64 包: wind_tsf[_dev].dll 是 ARM64X 转发器, 实现 DLL (arm64 / x64) 作为伴随 DLL 随它部署;
+    # 它们也要进 acl_dlls (授权 + 卸载时删安装目录副本)。x64 包不写 dll_companions, 清单与从前一致。
+    $isArm = ($Arch -eq "arm64")
+    if ($isArm) {
+        $acl = $acl.TrimEnd(']') + ", " + $companions.TrimStart('[')
     }
     # 设置程序为可选模块: ../wind-setting 不存在时 Build-Setting 会跳过, build/ 里就没有产物。
     # 此时必须置空 setting_exe, 否则安装器会为不存在的文件建开始菜单快捷方式。
@@ -1942,7 +1953,9 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
     $launcherExe = "wind_portable.exe"
     if (-not (Test-Path (Join-Path $outdir $launcherExe))) { $launcherExe = "" }
     $srcFwd  = $outdir.Replace('\', '/')
+    # ARM64 的包先落 dist\arm64\ (与 x64 包同名, 不能直接落 dist\ 互相覆盖), 打完再改名搬出来。
     $distFwd = $DistDir.Replace('\', '/')
+    $outDirFwd = if ($isArm) { "$distFwd/arm64" } else { $distFwd }
     $logoFwd = (Join-Path $assetsDir "logo.png").Replace('\', '/')
     $iconFwd = (Join-Path $assetsDir "installer.ico").Replace('\', '/')
 
@@ -1983,12 +1996,13 @@ acl_dlls          = $acl
         dll_x86       = "`"$dllX86`""
         system_subdir = "`"IME/$id`""
     }
+    if ($isArm) { $imeKeys['dll_companions'] = $companions }
     $pkgSec = @"
 [package]
 compression = "zstd"
 source_dir  = "$srcFwd"
 output_name = "$outName"
-output_dir  = "$distFwd"
+output_dir  = "$outDirFwd"
 logo        = "$logoFwd"
 icon        = "$iconFwd"
 "@
@@ -2018,6 +2032,7 @@ function New-UpdateManifest ([string]$profile, [string]$setupPath) {
     $channel  = if ($isDev) { "dev" } else { "stable" }
     $base     = if ($isDev) { "WindInputDev" } else { "WindInput" }
     $jsonName = if ($isDev) { "latest-dev.json" } else { "latest.json" }
+    $isArm    = ($Arch -eq "arm64")
 
     $item = Get-Item $setupPath
     $sha  = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLower()
@@ -2026,6 +2041,27 @@ function New-UpdateManifest ([string]$profile, [string]$setupPath) {
     $shaFile = "$setupPath.sha256"
     [System.IO.File]::WriteAllText($shaFile, "$sha  $($item.Name)`n",
         (New-Object System.Text.UTF8Encoding($false)))
+
+    # ARM64 包只产出 latest.json 里的 exes.arm64 片段 (latest[-dev]-arm64.json), 由发布流程并入
+    # x64 的 latest.json; 顶层 exeUrl/sha256/size 始终是 x64 包, 不能被它覆盖。格式见
+    # docs/design/windows-arm64.md 的「升级元数据」一节。
+    if ($isArm) {
+        $jsonName = $jsonName -replace '\.json$', '-arm64.json'
+        $manifest = [ordered]@{
+            version = $Version
+            channel = $channel
+            exes    = [ordered]@{
+                arm64 = [ordered]@{ url = "$CdnBase/$($item.Name)"; sha256 = $sha; size = $item.Length }
+            }
+        }
+        $out = Join-Path $DistDir $jsonName
+        [System.IO.File]::WriteAllText($out, ($manifest | ConvertTo-Json -Depth 4),
+            (New-Object System.Text.UTF8Encoding($false)))
+        Say "升级元数据片段 (arm64): $out"
+        Gray "  channel=$channel  version=$Version  size=$($item.Length)"
+        Gray "  sha256=$sha"
+        return
+    }
 
     $manifest = [ordered]@{
         version         = $Version
@@ -2071,7 +2107,7 @@ function Do-PortableZip ([string]$profile = "release", [bool]$skipBuild = $false
 
     $base  = if ($profile -eq "dev") { "WindInputDev" } else { "WindInput" }
     $name  = "$base-$Version"                       # zip 内顶层目录, 避免解压散落
-    $zip   = Join-Path $DistDir "$base-Portable-$Version.zip"
+    $zip   = Join-Path $DistDir "$base-Portable-$Version$PkgArchSuffix.zip"
     $stage = Join-Path $DistDir ".portable-stage"
 
     Say "`n========== 打包便携版 ($profile) → $zip =========="
@@ -2152,7 +2188,7 @@ function Do-Installer ([string]$profile = "release", [bool]$skipBuild = $false) 
 
     # 3. 生成变体 app.toml → dist\ (在 source 之外)
     New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
-    $cfgName = if ($profile -eq "dev") { "WindInputDev.app.toml" } else { "WindInput.app.toml" }
+    $cfgName = "$(if ($profile -eq 'dev') { 'WindInputDev' } else { 'WindInput' })$(if ($Arch -eq 'arm64') { '.arm64' }).app.toml"
     $cfg = Join-Path $DistDir $cfgName
     New-InstallerConfig $profile $outdir $cfg $assetsDir
 
@@ -2210,7 +2246,13 @@ function Do-Installer ([string]$profile = "release", [bool]$skipBuild = $false) 
         Remove-Item $uninstExe -Force -ErrorAction SilentlyContinue
     }
 
-    $setup = Join-Path $DistDir "$(if($profile -eq 'dev'){'WindInputDev-Setup'}else{'WindInput-Setup'})-$Version.exe"
+    $setupBase = "$(if($profile -eq 'dev'){'WindInputDev-Setup'}else{'WindInput-Setup'})-$Version"
+    $setup = Join-Path $DistDir "$setupBase$PkgArchSuffix.exe"
+    if ($Arch -eq "arm64") {
+        # packer 的输出名固定为 <output_name>-<版本>.exe; 搬到 dist\ 并带上 -arm64 后缀。
+        $packed = Join-Path $DistDir "arm64\$setupBase.exe"
+        if (Test-Path $packed) { Move-Item $packed $setup -Force }
+    }
     if (Test-Path $setup) {
         $sz = [math]::Round((Get-Item $setup).Length / 1MB, 1)
         Say "`n安装包已生成: $setup (${sz}MB)"
@@ -2573,10 +2615,12 @@ function Test-RemoteCommand ([string]$cmd) {
 }
 
 function Dispatch ([string]$cmd, [string]$arg) {
-    # ARM64 闸门: 只放行构建 (全构建 / 单模块含 TSF) 与 check/clippy, 产物落 build[_dev]_arm64\。
-    # 打包 / 部署 / 发布中转都按 x64 布局写死, 在 arm64 下跑会把错架构产物混进交付目录, 宁可硬拒。
-    if ($Arch -eq "arm64" -and $cmd -notin @("1", "release", "d1", "dev", "m1", "m2", "m3", "m4", "dm1", "dm2", "dm3", "dm4", "k", "check", "l", "clippy")) {
-        ErrMsg "-Arch arm64 目前只支持 1/d1/m1..m4/dm1..dm4 与 k/l (收到 '$cmd'); 打包/部署尚未接线。"
+    # ARM64 闸门: 放行构建 (全构建 / 单模块含 TSF)、check/clippy 与未签名的打包 (安装包 8 / 便携包 9,
+    # 产物带 -arm64 后缀), 产物落 build[_dev]_arm64\。部署 / 发布中转 / 签名仍按 x64 布局写死,
+    # 在 arm64 下跑会把错架构产物混进交付目录, 宁可硬拒。
+    if ($Arch -eq "arm64" -and $cmd -notin @("1", "release", "d1", "dev", "m1", "m2", "m3", "m4", "dm1", "dm2", "dm3", "dm4", "k", "check", "l", "clippy",
+            "8", "installer", "8s", "d8", "installer-dev", "d8s", "9", "portable-zip", "9s", "d9", "portable-zip-dev", "d9s")) {
+        ErrMsg "-Arch arm64 目前只支持 1/d1/m1..m4/dm1..dm4、k/l 与 8/9 打包 (收到 '$cmd'); 部署/发布中转尚未接线。"
         return 1
     }
     # 远程转发闸门。未配置时 Test-RemoteCommand 恒 false, 直落下方本机分支; remote-build.ps1

@@ -2057,10 +2057,10 @@ dispatch() {
     # build[_dev]_arm64/); 打包 / 部署 / 中转仍是 x64 布局, 在 arm64 下拒绝。
     if [ "$ARCH" = arm64 ]; then
         case "$1" in
-            1|release|d1|dev|m[1-4]|dm[1-4])
+            1|release|d1|dev|m[1-4]|dm[1-4]|8|installer|pack|8s|installer-skip|d8|d8s|9|portable-zip|9s|portable-zip-skip|d9|d9s)
                 rbuild_is_forwarded "$1" || { err "ARCH=arm64 下 '$1' 只能走编译机 (WIND_BUILD_LOCAL 不适用); 本机 ARM64 交叉用 ak / ab。"; return 1; } ;;
-            8|installer|pack|8s|installer-skip|9|portable-zip|9s|portable-zip-skip|stage|dstage|p1|pd1|pm[12]|pdm[12]|instbins|gd|gen-data)
-                err "ARCH=arm64 下不支持 '$1'（打包/部署链路仍是 x64）；ARM64 用 1/d1/m1..m4 构建，或 ak / ab 交叉检查。"; return 1 ;;
+            stage|dstage|p1|pd1|pm[12]|pdm[12]|instbins|gd|gen-data)
+                err "ARCH=arm64 下不支持 '$1'（部署/发布中转链路仍是 x64）；ARM64 用 1/d1/m1..m4 构建、8/9 打未签名包，或 ak / ab 交叉检查。"; return 1 ;;
         esac
     fi
     # 构建类命令一律推到 Windows 编译机 —— 拦在 case 之前, 菜单与命令行直调因此共用
