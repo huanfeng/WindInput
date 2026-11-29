@@ -339,6 +339,13 @@ if(WIND_TSF_TESTS)
     endif()
     add_test(NAME ctrl_space_policy COMMAND ctrl_space_policy_test)
 
+    add_executable(forward_only_gate_policy_test tests/forward_only_gate_policy_test.cpp)
+    target_include_directories(forward_only_gate_policy_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    if(MSVC)
+        target_compile_options(forward_only_gate_policy_test PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME forward_only_gate_policy COMMAND forward_only_gate_policy_test)
+
     add_executable(window_title_policy_test tests/window_title_policy_test.cpp)
     target_include_directories(window_title_policy_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
     if(MSVC)

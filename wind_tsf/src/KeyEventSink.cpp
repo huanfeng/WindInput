@@ -2,6 +2,7 @@
 #include "DeferredCompositionPolicy.h"
 #include "CtrlAltCleanupPolicy.h"
 #include "CandidateHotkeyPolicy.h"
+#include "ForwardOnlyGatePolicy.h"
 #include "HoldReplayPolicy.h"
 #include "NumberKeyPolicy.h"
 #include "PairCommitPolicy.h"
@@ -568,16 +569,15 @@ STDAPI CKeyEventSink::OnTestKeyDown(ITfContext* pContext, WPARAM wParam, LPARAM 
         // 闸门只对 FORWARD_ONLY 生效，别扩到真动作热键（如 shift+space）：严格宿主（EverEdit）
         // 不吃就不再调 OnKeyDown，热键永远送不到。FORWARD_ONLY 由服务端标（action 为空，见 hotkey.rs）。
         BOOL shouldEatHotkey = TRUE;
-        if (!(modifiers & (KEYMOD_CTRL | KEYMOD_ALT))
-            && pHotkeyMgr->IsKeyDownForwardOnlyHotkey(normalizedKeyHash))
+        if (pHotkeyMgr->IsKeyDownForwardOnlyHotkey(normalizedKeyHash))
         {
             BOOL hasComp = _pTextService->HasActiveComposition();
             BOOL hasSession = hasComp || _hasCandidates;
-            if (!hasSession)
+            shouldEatHotkey = wind::forwardonly::ShouldEat(TRUE, hasSession) ? TRUE : FALSE;
+            if (!shouldEatHotkey)
             {
                 WIND_LOG_DEBUG_FMT(L"OnTestKeyDown hotkey skipped (forward-only, no input session): vk=0x%02X, hash=0x%08X\n",
                     (uint32_t)wParam, normalizedKeyHash);
-                shouldEatHotkey = FALSE;
             }
         }
 
