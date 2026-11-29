@@ -231,6 +231,11 @@ comment = "Beyond Compare：组合起点之后的矩形恒为窗口左上角的�
 stale_probe_guard = true
 
 [[apps]]
+process = "acad.exe"
+comment = "AutoCAD：表格/文字在位编辑器会丢弃直写的半角 ASCII 却报成功，配对括号改用按键注入上屏"
+pair_via_comp = true
+
+[[apps]]
 process = "Code.exe"
 comment = "VS Code：同 QQNT 的组合起点交替上报"
 composition_start_pair_guard = true

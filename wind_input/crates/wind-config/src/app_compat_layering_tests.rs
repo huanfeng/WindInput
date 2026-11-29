@@ -320,6 +320,16 @@ fn shipped_system_compat_configures_word_and_scopes_explorer_to_desktop() {
         None,
         "只给微信开"
     );
+    assert_eq!(
+        c.get_rule("acad.exe").and_then(|r| r.pair_via_comp),
+        Some(true),
+        "AutoCAD 在位编辑器丢直写的半角括号，出厂走按键注入"
+    );
+    assert_eq!(
+        c.get_rule("notepad.exe").and_then(|r| r.pair_via_comp),
+        None,
+        "只给 AutoCAD 开"
+    );
     // 出厂按窗口类名给 Chromium / Firefox 内核换零宽空格占位（含所有 Electron 应用），
     // 其余（WPS 等靠空格撑光标矩形）保持空格。
     let placeholder = |process: &str, class: &str| {
