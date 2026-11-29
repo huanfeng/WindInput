@@ -1126,12 +1126,10 @@ fn z_three_paths_coexist() {
     let _ = std::fs::remove_dir_all(&ov);
 }
 
-/// 方案表里显式写的 `z = "special:<id>"`：出厂 `zz*` 短语不能让它让位。
-///
-/// special 没有夺取回路，让位一次就再也进不去，绑定形同虚设；用户亲手写下这一行，就是声明
-/// 这个字母归功能，`zz*` 由他自己腾挪（对照 `z_three_paths_coexist`：有夺取回路的目标仍让位共存）。
+/// `z = "special:<id>"` 与临拼同走夺取回路：首键 z 让位（`zz*` 照常可打），继续打字母才以残余码
+/// 进特殊方案；退格退到夺取边界还原成正常码表输入。
 #[test]
-fn explicit_special_binding_beats_zz_phrases() {
+fn special_binding_hijacks_after_z_and_keeps_zz_phrases() {
     if !has_schemas() {
         return;
     }
@@ -1148,11 +1146,30 @@ fn explicit_special_binding_beats_zz_phrases() {
     );
     coord.debug_install_phrases(zz_system_phrases());
 
+    // ① 首键 z 让位，不进模式。
     coord.handle_key_event(&key(VK_Z));
+    assert_eq!(coord.debug_active_mode(), None, "首键 z 应让位给 zz* 短语");
+    // ② 继续打字母：破了活码前缀，夺取进 special，残余码为 `n`。
+    coord.handle_key_event(&key('N' as u32));
     assert_eq!(
         coord.debug_active_mode(),
         Some("special"),
-        "方案表显式绑定 special 的 z 不应因 zz* 短语让位"
+        "`zn` 破了活码前缀，应夺取进 special"
+    );
+    // ③ 退格退回夺取边界：还原成正常码表输入（缓冲 `z`）。
+    coord.handle_key_event(&key(0x08));
+    assert_eq!(coord.debug_active_mode(), None, "退格应撤销夺取");
+    coord.handle_key_event(&key(0x1B)); // ESC 清空
+
+    // ④ `zzbd` 仍走正常码表输入，精确命中系统短语。
+    for vk in [VK_Z, VK_Z, 'B' as u32, 'D' as u32] {
+        coord.handle_key_event(&key(vk));
+    }
+    assert_eq!(coord.debug_active_mode(), None, "zzbd 不应被夺取");
+    let texts = coord.debug_all_candidate_texts();
+    assert!(
+        texts.first().map(String::as_str) == Some("、"),
+        "`zzbd` 应精确命中系统标点短语并居首，实际: {texts:?}"
     );
     let _ = std::fs::remove_dir_all(&ov);
 }

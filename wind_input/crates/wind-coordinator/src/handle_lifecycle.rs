@@ -324,12 +324,17 @@ impl Coordinator {
         // `NotBound` 分支吞键兜底。
         // 用户在方案 `[key_actions]` 里亲手写的绑定：不再按「活码前缀」让位。写这一行就是声明这个
         // 字母归功能，其下的短语 / 编码（如出厂 `zz*`）由用户自己腾挪，我们无从检测、也不该替他否决。
-        // 例外是有夺取回路的目标（临拼 / 临英 / mix）：它们让位后打 `z…` 仍会被夺取进模式，出厂
-        // `zz*` 与功能能共存，保持原仲裁。其余目标（special 等）让位一次就再也进不去，形同虚设。
+        // 例外是有夺取回路的目标（临拼 / 临英 / mix / special / 生僻字 / 反查）：它们让位后打 `z…` 仍会被夺取进模式，
+        // 出厂 `zz*` 与功能能共存，保持原仲裁。其余目标让位一次就再也进不去，形同虚设。
         // 只认方案表里的显式条目：`z_key_action` 兜底与全局层绑定仍按原仲裁。
         let has_hijack_path = matches!(
             action,
-            BoundAction::TempPinyin | BoundAction::TempEnglish | BoundAction::Mix(_)
+            BoundAction::TempPinyin
+                | BoundAction::TempEnglish
+                | BoundAction::Mix(_)
+                | BoundAction::Special(_)
+                | BoundAction::RareChar
+                | BoundAction::Reverse
         );
         let explicit = use_schema_layer
             && from_schema

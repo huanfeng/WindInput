@@ -88,14 +88,16 @@ impl Coordinator {
     /// | `mix:<id>` | 字母+数字+符号 | 收自由输入，算式与日期恰恰要数字和运算符 |
     /// | `rare_char` | 仅字母 | 收当前方案的编码，数字仍该是选词键 |
     /// | `reverse` | 仅字母 | 同生僻字 |
+    /// | `special:<id>` | 仅字母 | 残余码当作该特殊方案的编码（拆分 / 自定义码表类）；数字仍该是选词键 |
     fn z_fallback_accepts(action: &wind_config::BoundAction, ch: char) -> bool {
         use wind_config::BoundAction as BA;
         match action {
             BA::TempPinyin => ch.is_ascii_alphabetic(),
             BA::RareChar => ch.is_ascii_alphabetic(),
             BA::Reverse => ch.is_ascii_alphabetic(),
+            BA::Special(_) => ch.is_ascii_alphabetic(),
             BA::TempEnglish | BA::Mix(_) => ch.is_ascii_graphic(),
-            // special 不走夺取（见本函数文档），其余动词与夺取无关。
+            // 其余动词与夺取无关。
             _ => false,
         }
     }
@@ -106,7 +108,8 @@ impl Coordinator {
     /// 混输引擎排除（避免 `zhang` 丢首字母）。
     ///
     /// 必须有这条回路：出厂 `zz*` 短语让首键 z 恒被活码判据让位，不夺取的话 z 绑的模式永远
-    /// 进不去。快符类刻意排除（残余码在符号表里多半查不到，且它要的是进入即浏览整表）。
+    /// 进不去。special 也走夺取：首键 z 让位（`zz*` 照常可打），继续打字母就以残余码进入该特殊方案；
+    /// 代价是「进入即浏览整表」（`show_all_on_enter`）只在非夺取的首键进入时有，夺取路径给不了那一下。
     /// 这里刻意不查 `z_key_repeat`：让位只维持一个按键，继续打字母就说明不是要重复上屏；
     /// 改成互斥的话开了 repeat 的方案上 z 一条进入通路都不剩。
     /// 见 `docs/design/schema-key-actions.md` §4.2。
@@ -203,7 +206,25 @@ impl Coordinator {
                 state.scope_relaxed = false;
                 "reverse"
             }
-            // 快符类不走夺取（残余码在符号表里查不到，且它要的是「进入即浏览」）；
+            // 字段与 `enter_special_mode` 同一组；门卫同首键进入点（方案存在、可加载），没过不夺取、不吞键。
+            wind_config::BoundAction::Special(id) => {
+                let idx = self.special_mode_idx(id)?;
+                let schema = self.special_schema(idx)?;
+                if !self.engine_mgr.ensure_schema(&schema) {
+                    return None;
+                }
+                state.active = Some(ModeKind::Special(idx));
+                state.special_id = idx;
+                state.overlay_spec = self
+                    .engine_mgr
+                    .overlay_modes()
+                    .get(idx as usize)
+                    .map(|e| e.spec.clone());
+                state.special_buffer = residual.clone();
+                state.special_cursor = state.special_buffer.len();
+                state.special_prefix = "z".to_string();
+                "special"
+            }
             // None 表示本方案没给 z 绑任何东西。
             _ => return None,
         };
@@ -221,7 +242,7 @@ impl Coordinator {
             Some(ModeKind::Mix(_)) => self.update_mix_candidates(state),
             // 返回值是「全码唯一自动上屏」的请求。残余码 = `buffer[1..] + ch`，让位期间缓冲
             // 可沿 `zz*` 活码一路长到全码（`zzbd` + 字母 = 4 码），故必须接住。
-            Some(ModeKind::RareChar) => {
+            Some(ModeKind::RareChar | ModeKind::Special(_)) => {
                 if let Some(cand) = self.update_special_candidates(state) {
                     return Some(self.special_auto_commit(state, cand));
                 }
@@ -229,13 +250,7 @@ impl Coordinator {
             // 反查模式不自动上屏（通配查询没有「全码唯一」一说）。
             Some(ModeKind::Reverse) => self.update_reverse_candidates(state),
             None
-            | Some(
-                ModeKind::Url
-                | ModeKind::Email
-                | ModeKind::Unicode
-                | ModeKind::Special(_)
-                | ModeKind::AuxCode,
-            ) => {}
+            | Some(ModeKind::Url | ModeKind::Email | ModeKind::Unicode | ModeKind::AuxCode) => {}
         }
         let display = state.preedit.clone();
         self.notify_ui_update(state);
