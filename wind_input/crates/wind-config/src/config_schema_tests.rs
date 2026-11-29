@@ -350,6 +350,8 @@ const ABSENT_FROM_DATA_CONFIG: &[&str] = &[
     "ui.comment.assign.mode",
     // 扩展列表：同上，出厂为空数组，条目随用户安装的扩展增减。
     "extensions.list",
+    // 快捷加词占位组合：默认值随平台（Windows false，macOS true），写进预置层会盖掉平台默认。
+    "input.caret.add_word_via_composition",
 ];
 
 /// `data/config.toml` 必须显式列出注册表里的每一个键（豁免名单除外）。

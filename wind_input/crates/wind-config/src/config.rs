@@ -3586,8 +3586,10 @@ impl Default for CaretPlacementConfig {
     fn default() -> Self {
         // 加词出厂为 false、其余为 true，是逐个取值而非笔误：加词弹预览窗，对坐标精度不敏感，
         // 「保住选中文字」优先；另三个弹候选列表，错位代价更大。理由见本结构体文档。
+        // macOS 例外：Electron 等宿主看不出输入法吃过回车，无组合时会把回车交给网页（快捷加词
+        // 确认变成发送消息），所以 mac 出厂为 true；mac 上选中文字被占位替换可以接受。
         Self {
-            add_word_via_composition: false,
+            add_word_via_composition: cfg!(target_os = "macos"),
             temp_pinyin_via_composition: true,
             special_via_composition: true,
             rare_char_via_composition: true,

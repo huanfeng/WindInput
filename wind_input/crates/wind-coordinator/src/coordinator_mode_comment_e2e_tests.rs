@@ -282,7 +282,7 @@ fn caret_switches_are_read_in_the_factory_config() {
     // 出厂加词是 false（见 `CaretPlacementConfig::default`）：加词弹的是预览窗，对坐标精度不敏感，
     // 回退链够用，「保住用户选中的字」赢过「坐标最准」。改回 true 会红在本行。
     assert!(
-        !Config::default().input.caret.add_word_via_composition,
+        Config::default().input.caret.add_word_via_composition == cfg!(target_os = "macos"),
         "出厂加词开关变了，请重新审视 t123 的取舍与本组测试的前提"
     );
 
