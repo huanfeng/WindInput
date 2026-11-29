@@ -5130,9 +5130,14 @@ impl Coordinator {
                     return; // 等锁期间已被别的线程建好，且无别的活要干
                 }
                 debug!("后台建成词库索引 {} 用时 {:?}", sid, t0.elapsed());
-                // 重渲染当前这屏候选把编码段补上，否则要等下一次按键。
-                let s = c.state.lock().unwrap_or_else(|e| e.into_inner());
+                // 当前这屏要补上：编码段靠重渲染；而依赖索引的短语（`dict.rev` 等）在索引没就绪时整条
+                // 求值为空、已被候选管线丢掉，只重渲染补不回来，主输入路要重建候选。
+                // 结局（自动上屏等）丢弃：此刻没有按键，候选留在屏上由用户自己选。
+                let mut s = c.state.lock().unwrap_or_else(|e| e.into_inner());
                 if !s.input_buffer.is_empty() {
+                    if s.active.is_none() {
+                        c.update_candidates(&mut s);
+                    }
                     c.notify_ui_update(&s);
                 }
             });

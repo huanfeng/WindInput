@@ -10091,6 +10091,49 @@ fn completion_fills_when_scope_filter_removes_all_exact() {
     );
 }
 
+/// 冷启动后第一次打含 `dict.rev` 的 `$SS` 短语：反查索引没建好时元素全空、整条短语被丢；
+/// 索引在后台建好后必须自己重建候选补上，不能要用户把码清掉再打一遍。
+#[test]
+fn phrase_with_dict_rev_appears_after_cold_index_build() {
+    if !has_schemas() {
+        eprintln!("跳过：缺少 schema");
+        return;
+    }
+    let store_path = std::env::temp_dir().join("wind_phrase_dict_rev_cold.redb");
+    let _ = std::fs::remove_file(&store_path);
+    let store = std::sync::Arc::new(wind_store::Store::open(&store_path).unwrap());
+    store
+        .add_phrase(
+            "rvt",
+            r#"$SS("反查", "{dict.rev("好", 1, min_len=2, format="${char}：${code_all:_}")}")"#,
+            0,
+            100,
+        )
+        .unwrap();
+    let mut cfg = config_with("wubi86");
+    cfg.schema.primary_codetable = "wubi86".into();
+    let coord = Coordinator::new_headless_with_store(cfg, Some(&data_dir()), store);
+
+    for ch in ['r', 'v', 't'] {
+        press_letter(&coord, ch);
+    }
+    // 索引在后台线程里建；等它，期间不再按任何键。
+    let mut texts = Vec::new();
+    for _ in 0..100 {
+        texts = coord.debug_all_candidate_texts();
+        if texts.iter().any(|t| t == "反查") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        texts.iter().any(|t| t == "反查"),
+        "索引建好后 rvt 的 dict.rev 短语应自行补出，实际: {:?}",
+        &texts[..texts.len().min(6)]
+    );
+    let _ = std::fs::remove_file(&store_path);
+}
+
 // ===== 双拼下的全拼降级输入（schema.pinyin.shuangpin.allow_full_pinyin）=====
 //
 // 转换逻辑由 `wind-engine` 的 `full_pinyin_*` 单测覆盖；下面三条验用户入口：配置有没有传到
