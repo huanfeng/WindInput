@@ -1174,6 +1174,50 @@ fn special_binding_hijacks_after_z_and_keeps_zz_phrases() {
     let _ = std::fs::remove_dir_all(&ov);
 }
 
+/// `z = "special:<id>"` 且特殊方案开了 `show_all_on_enter`：z 让位那一帧（没有重复上屏）显示整表，
+/// 打第二个字母整表消失、照常夺取。
+#[test]
+fn special_show_all_appears_in_z_yield_frame() {
+    if !has_schemas() {
+        return;
+    }
+    // 目标取码表方案（整表枚举是码表引擎的能力）：wubi86 自己既是正常输入方案也是 special 目标。
+    let ov = make_override("zbrowse", "wubi86", "z = \"special:wubi86\"");
+    let mut body = std::fs::read_to_string(ov.join("wubi86.toml")).unwrap();
+    body.push_str("[overlay]\nkind = \"special\"\nshow_all_on_enter = true\n");
+    std::fs::write(ov.join("wubi86.toml"), body).unwrap();
+    let coord = Coordinator::new_headless_with_override(
+        cfg_for("wubi86"),
+        Some(&data_dir()),
+        Some(ov.clone()),
+    );
+    coord.debug_install_phrases(zz_system_phrases());
+
+    coord.handle_key_event(&key(VK_Z));
+    assert_eq!(coord.debug_active_mode(), None, "首键 z 仍让位");
+    assert!(
+        !coord.debug_all_candidate_texts().is_empty(),
+        "让位帧应显示特殊方案的整表（show_all_on_enter）"
+    );
+
+    // 整表可选：空格上屏首项，按纯文本上屏。
+    let first = coord.debug_all_candidate_texts()[0].clone();
+    let act = coord.handle_key_event(&key(0x20));
+    assert!(
+        matches!(&act, wind_bridge::handler::KeyAction::InsertText { text, .. } if *text == first),
+        "空格应上屏整表首项 {first:?}，实际: {act:?}"
+    );
+
+    coord.handle_key_event(&key(VK_Z));
+    coord.handle_key_event(&key('N' as u32));
+    assert_eq!(
+        coord.debug_active_mode(),
+        Some("special"),
+        "第二个字母照常夺取"
+    );
+    let _ = std::fs::remove_dir_all(&ov);
+}
+
 /// 精确码短语不受 `min_prefix` 约束（`lookup` 无门槛），故码就是 `z` 的短语必须照常让位。
 ///
 /// 把修复的边界钉死：改的是前缀枚举那一条，不是把短语判据整个放宽。
