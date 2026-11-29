@@ -1286,6 +1286,109 @@ fn special_show_all_puts_repeat_first_only_when_z_key_repeat_on() {
     }
 }
 
+/// 带 show_all 的 special 目标覆盖：wubi86 既是活跃方案又是目标。
+fn browse_override(tag: &str) -> PathBuf {
+    let ov = make_override(tag, "wubi86", "z = \"special:wubi86\"");
+    let mut body = std::fs::read_to_string(ov.join("wubi86.toml")).unwrap();
+    body.push_str("[overlay]\nkind = \"special\"\nshow_all_on_enter = true\n");
+    std::fs::write(ov.join("wubi86.toml"), body).unwrap();
+    ov
+}
+
+/// 审查发现 3：码就是 `z` 的精确短语必须出，不能被 z 首键进整表抢走。
+#[test]
+fn z_exact_phrase_beats_browse_entry() {
+    if !has_schemas() {
+        return;
+    }
+    let ov = browse_override("zexact_browse");
+    let coord = Coordinator::new_headless_with_override(
+        cfg_for("wubi86"),
+        Some(&data_dir()),
+        Some(ov.clone()),
+    );
+    coord.debug_install_phrases(vec![seed("z", "◎")]);
+    coord.handle_key_event(&key(VK_Z));
+    assert_eq!(
+        coord.debug_active_mode(),
+        None,
+        "z 有精确码短语，不应进特殊模式"
+    );
+    assert!(
+        coord.debug_all_candidate_texts().iter().any(|t| t == "◎"),
+        "精确码短语应能出"
+    );
+    let _ = std::fs::remove_dir_all(&ov);
+}
+
+/// 审查发现 2：热键直达 special 不继承别的模式遗留的夺取回退登记，退格不该跳回正常码表。
+#[test]
+fn hotkey_entered_special_ignores_stale_rewind() {
+    if !has_schemas() {
+        return;
+    }
+    // z 绑临拼（夺取后留下 rewind），special 目标 wubi86 用热键直达。
+    let ov = make_override("zstale", "wubi86", "z = \"temp_pinyin\"");
+    let mut body = std::fs::read_to_string(ov.join("wubi86.toml")).unwrap();
+    body.push_str("[overlay]\nkind = \"special\"\nshow_all_on_enter = false\n");
+    std::fs::write(ov.join("wubi86.toml"), body).unwrap();
+    let coord = Coordinator::new_headless_with_override(
+        cfg_for("wubi86"),
+        Some(&data_dir()),
+        Some(ov.clone()),
+    );
+    coord.debug_install_phrases(zz_system_phrases());
+    // z n：夺取进临拼，留下 rewind。
+    coord.handle_key_event(&key(VK_Z));
+    coord.handle_key_event(&key('N' as u32));
+    assert_eq!(coord.debug_active_mode(), Some("temp_pinyin"));
+    // 直达 special（模拟热键进入，key_code=0）。
+    assert!(coord.debug_enter_special("wubi86", 0));
+    assert_eq!(coord.debug_active_mode(), Some("special"));
+    coord.handle_key_event(&key('N' as u32));
+    coord.handle_key_event(&key(0x08)); // 退格：只应删掉 n
+    // 删空缓冲后 special 自己退出；关键是别被当成撤销夺取、把正常码表的 `z` 塞回缓冲。
+    assert_eq!(
+        coord.debug_input_buffer(),
+        "",
+        "退格不该被当成撤销夺取跳回正常码表（缓冲被塞回 z）"
+    );
+    let _ = std::fs::remove_dir_all(&ov);
+}
+
+/// 审查发现 1：活跃方案是拼音时，`z` 绑开了 show_all 的 special 目标，special 里打的字母不能被
+/// 「z… 是活码前缀」踢回正常输入（拼音里该判据几乎恒真）。
+#[test]
+fn z_lead_flag_is_codetable_only() {
+    if !has_schemas() {
+        return;
+    }
+    let ov = make_override("zpinyin_lead", "pinyin", "z = \"special:wubi86\"");
+    std::fs::write(
+        ov.join("wubi86.toml"),
+        "[overlay]\nkind = \"special\"\nshow_all_on_enter = true\n",
+    )
+    .unwrap();
+    let coord = Coordinator::new_headless_with_override(
+        cfg_for("pinyin"),
+        Some(&data_dir()),
+        Some(ov.clone()),
+    );
+    coord.handle_key_event(&key(VK_Z));
+    assert_eq!(
+        coord.debug_active_mode(),
+        Some("special"),
+        "拼音下 z 绑 special 应进模式"
+    );
+    coord.handle_key_event(&key('G' as u32));
+    assert_eq!(
+        coord.debug_active_mode(),
+        Some("special"),
+        "special 里打的第一个字母不应被踢回正常输入"
+    );
+    let _ = std::fs::remove_dir_all(&ov);
+}
+
 /// 精确码短语不受 `min_prefix` 约束（`lookup` 无门槛），故码就是 `z` 的短语必须照常让位。
 ///
 /// 把修复的边界钉死：改的是前缀枚举那一条，不是把短语判据整个放宽。

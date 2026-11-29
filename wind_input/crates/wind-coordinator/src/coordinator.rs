@@ -5139,7 +5139,9 @@ impl Coordinator {
                 // 结局（自动上屏等）丢弃：此刻没有按键，候选留在屏上由用户自己选。
                 let mut s = c.state.lock().unwrap_or_else(|e| e.into_inner());
                 if !s.input_buffer.is_empty() {
-                    if s.active.is_none() {
+                    // 用户已翻页 / 挪过高亮 / 展开网格时不重建：重建会把这些复位，空格就上屏首选了。
+                    let untouched = !s.paged && s.selected_index == 0 && s.grid_top.is_none();
+                    if s.active.is_none() && untouched {
                         c.update_candidates(&mut s);
                     }
                     c.notify_ui_update(&s);

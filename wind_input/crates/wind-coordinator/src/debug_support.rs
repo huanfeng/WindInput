@@ -174,6 +174,16 @@ impl Coordinator {
             wind_phrase::PhraseLayer::from_records(records);
     }
 
+    /// 直接进入指定特殊方案（仅测试用；模拟热键直达：`key_code = 0`，不经 `try_activate_mode`）。
+    pub fn debug_enter_special(&self, id: &str, key_code: u32) -> bool {
+        let Some(idx) = self.special_mode_idx(id) else {
+            return false;
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.enter_special_mode(&mut state, idx, key_code);
+        true
+    }
+
     /// 当前激活的 overlay 模式类别名；`None` = 普通输入。仅供测试断言。
     pub fn debug_active_mode(&self) -> Option<&'static str> {
         match self.state.lock().unwrap_or_else(|e| e.into_inner()).active {

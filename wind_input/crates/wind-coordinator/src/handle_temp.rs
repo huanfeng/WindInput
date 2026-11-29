@@ -66,8 +66,9 @@ impl Coordinator {
         // 代价是依赖瞬时状态的纯模板短语（如 `{dict.rev(clip())}`）在这里判为不存在；
         // 当前调用方的前缀下都还有别的短语撑着，不影响判定。
         let host = wind_phrase::PhraseHost::empty();
-        // 短语作用域取活跃方案：本判据只在普通输入态被调用，那时与 `effective_data_schema`
-        // 恒等。若日后在 overlay 语境里调用，要改成传 state 走 `phrase_spec_of`。
+        // 短语作用域取活跃方案：本判据在普通输入态与 `z` 首键进 special 的退回判断里调用（后者问的就是
+        // 「退回正常输入后这个码是不是活的」，恰好该按活跃方案判）。若日后在别的 overlay 语境里调用，
+        // 要改成传 state 走 `phrase_spec_of`。
         let spec = self
             .engine_mgr
             .behavior_for(&self.engine_mgr.active_schema_id())
@@ -77,6 +78,38 @@ impl Coordinator {
         // 存在性判据用 `1`：只问「有没有以 code 开头的短语」，与显示门槛无关（见函数文档）。
         !phrases.lookup(code, &recent, &host, &scope).is_empty()
             || !phrases.lookup_prefix(code, &recent, 1, &scope).is_empty()
+    }
+
+    /// 码表或短语层有没有**恰好等于** `code` 的条目（不含前缀）。
+    ///
+    /// 与 [`Self::has_code_prefix`] 的区别：`z` 本身是一简码 / 精确码短语时，按 z 必须出这个字，
+    /// 不能被「进特殊模式」抢走；而只有 `zz*` 这类更长的码时，z 可以进模式、再在第二个字母处退回。
+    pub(crate) fn has_exact_code(&self, code: &str) -> bool {
+        if code.is_empty() {
+            return false;
+        }
+        if self
+            .engine_mgr
+            .convert(code, 8)
+            .candidates
+            .iter()
+            .any(|c| c.is_exact_code || c.code == code)
+        {
+            return true;
+        }
+        let phrases = self.phrases.read().unwrap_or_else(|e| e.into_inner());
+        if phrases.is_empty() {
+            return false;
+        }
+        let recent = self.recent_commits_snapshot();
+        let host = wind_phrase::PhraseHost::empty();
+        let spec = self
+            .engine_mgr
+            .behavior_for(&self.engine_mgr.active_schema_id())
+            .phrases
+            .clone();
+        let scope = crate::schema_scope::phrase_scope(&spec);
+        !phrases.lookup(code, &recent, &host, &scope).is_empty()
     }
 
     /// 目标模式能否接住这个残余字符：夺取的前提是残余码在目标里有意义。
@@ -223,6 +256,7 @@ impl Coordinator {
                 state.special_buffer = residual.clone();
                 state.special_cursor = state.special_buffer.len();
                 state.special_prefix = "z".to_string();
+                state.special_z_lead = false; // 夺取进来的缓冲非空，不走「空缓冲退回正常输入」
                 "special"
             }
             // None 表示本方案没给 z 绑任何东西。

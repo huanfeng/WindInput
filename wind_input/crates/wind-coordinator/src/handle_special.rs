@@ -98,6 +98,9 @@ impl Coordinator {
     ) -> KeyAction {
         state.input_buffer.clear();
         state.candidates.clear();
+        // 别的模式（如 z 夺取进的临拼）遗留的回退登记：热键直达 special 时不会经 `try_activate_mode`
+        // 清它，留着的话 `can_rewind` 会把 special 里的退格误判成「撤销夺取」。
+        state.rewind = None;
         state.active = Some(ModeKind::Special(idx));
         state.special_id = idx;
         // `[overlay]` 段快照：布局与进入即展示都取它，见 `State::overlay_spec`。
@@ -113,7 +116,14 @@ impl Coordinator {
             .map(|c| c.to_string())
             .unwrap_or_default();
         // z 首键进入且开了「进入即浏览」：登记，好让 `zz*` 短语在第二个字母处退回正常输入。
-        state.special_z_lead = key_code == keymap::VK_Z && self.special_mode_show_all(state);
+        // 只在活跃方案是码表时置位：拼音 / 混输里 `has_code_prefix("zX")` 几乎恒真，会把 special 里打的
+        // 第一个字母全踢回正常输入（夺取回路同样限定码表，见 `try_z_fallback`）。
+        state.special_z_lead = key_code == keymap::VK_Z
+            && matches!(
+                self.engine_mgr.current_engine_type(),
+                Some(wind_engine::EngineType::CodeTable)
+            )
+            && self.special_mode_show_all(state);
         self.update_special_candidates(state);
         self.notify_ui_update(state);
         let display = state.preedit.clone();
@@ -132,6 +142,7 @@ impl Coordinator {
     pub(crate) fn enter_rare_char_mode(&self, state: &mut State, key_code: u32) -> KeyAction {
         state.input_buffer.clear();
         state.candidates.clear();
+        state.rewind = None; // 理由同 `enter_special_mode`
         state.active = Some(ModeKind::RareChar);
         state.special_id = 0;
         state.overlay_spec = None;

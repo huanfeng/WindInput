@@ -326,7 +326,7 @@ impl Coordinator {
         // 字母归功能，其下的短语 / 编码（如出厂 `zz*`）由用户自己腾挪，我们无从检测、也不该替他否决。
         // 例外是有夺取回路的目标（临拼 / 临英 / mix / special / 生僻字 / 反查）：它们让位后打 `z…` 仍会被夺取进模式，
         // 出厂 `zz*` 与功能能共存，保持原仲裁。其余目标让位一次就再也进不去，形同虚设。
-        // 只认方案表里的显式条目：`z_key_action` 兜底与全局层绑定仍按原仲裁。
+        // 只认方案表里的显式条目：全局层绑定仍按原仲裁（`z_key_action` 兜底只受下面 `z_browse` 影响）。
         let has_hijack_path = matches!(
             action,
             BoundAction::TempPinyin
@@ -342,7 +342,9 @@ impl Coordinator {
         let z_browse = key_code == keymap::VK_Z
             && use_schema_layer
             && from_schema
-            && self.special_browses_on_enter(&action);
+            && self.special_browses_on_enter(&action)
+            // `z` 自己是一简码 / 精确码短语时，按 z 必须出它，不能被整表抢走（郑码、二笔这类 z 是活码）。
+            && !self.has_exact_code("z");
         let explicit = z_browse
             || (use_schema_layer
                 && from_schema
@@ -991,6 +993,7 @@ impl Coordinator {
     pub(crate) fn reset_exclusive_modes(&self, state: &mut State) {
         let dirty = state.active.is_some();
         state.active = None;
+        state.special_z_lead = false;
         state.temp_english_buffer.clear();
         state.temp_english_cursor = 0;
         state.temp_english_prefix.clear();

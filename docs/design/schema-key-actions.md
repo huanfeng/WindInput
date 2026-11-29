@@ -225,7 +225,7 @@ z 现在的三重裁决（`handle_lifecycle.rs:207`）里，只有第 ① 条是
 | `temp_pinyin` | ✅ 原有 | 拼音（`znihao` → `nihao`） |
 | `temp_english` | ✅ 新增 | 英文原文（`zabc` → `abc`） |
 | `mix:<id>` | ✅ 新增 | 自由输入（日期/计算/拼音/英文各自试） |
-| `special:<id>` | ✅ 2026-11-29 补上（原「刻意排除」作废） | 快符表的编码是作者设计的短码，`ab` 落进去多半查不到；且它常开 `show_all_on_enter`，价值在「进入即浏览整表」，夺取路径给不了那一下 |
+| `special:<id>` | ✅ 2026-11-29 补上（原「刻意排除」作废） | 仅字母；原先的顾虑（残余码在符号表里多半查不到、`show_all_on_enter` 的「进入即浏览」夺取路径给不了）见下文补记：开了该选项的特殊方案改走首键直接进模式 |
 
 配套改的两处（**必须与夺取目标一一对应**）：`active_hijack_buffer` 与 `rewind_hijack` 的
 模式枚举。那边认得、这边漏了，回退会走 `reset_exclusive_modes` 兜底——状态清得掉，但
@@ -259,7 +259,8 @@ z 现在的三重裁决（`handle_lifecycle.rs:207`）里，只有第 ① 条是
 > 每页数、命令标记都随特殊方案；`State::special_z_lead` 记下这次进入，模式里空缓冲时第二个字母若让
 > `z…` 成为活码前缀（`zz*`），`special_back_to_normal` 退回正常码表输入，`zzbd` 照常命中。
 > （曾试过把整表注入让位帧：它是主路径的一帧，版式 / 每页数 / 命令标记都不随特殊方案，已弃。）
-> 没开 `show_all_on_enter` 的仍走「首键让位 + 夺取」。开了 `z_key_repeat` 且有上屏历史时，重复上屏
+> 没开 `show_all_on_enter` 的仍走「首键让位 + 夺取」。z 自己是一简码 / 精确码短语（郑码、二笔）、或活跃方案
+> 不是码表（拼音 / 混输）时，首键直接进模式不适用（`has_exact_code("z")` 与 `special_z_lead` 的引擎门禁）。开了 `z_key_repeat` 且有上屏历史时，重复上屏
 > 排整表第 1 位（`update_special_candidates` 空缓冲帧，形态同重复上屏项：纯文本上屏、不记词频、
 > 不给调位）；不想被它占位就关 `z_key_repeat`，整表原样，快符的位置语义不受影响。
 > 仅接受字母（数字仍是选词键）。`active_hijack_buffer` / `rewind_hijack` 已同步补上 `Special`。
