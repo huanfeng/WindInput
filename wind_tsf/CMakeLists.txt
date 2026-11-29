@@ -13,11 +13,20 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # Debug variant option: builds with separate CLSID/pipe names for coexistence
 option(WIND_DEV_VARIANT "Build debug variant with separate CLSID/pipe names" OFF)
 
+# Windows on ARM: `-A ARM64` 产出 ARM64 实现 DLL wind_tsf_arm64[_dev].dll(架构段在前、变体段在后)。
+# 它不能直接注册: ARM64 与 x64 进程共用一份 64 位 InprocServer32, 注册的是 ARM64X 纯转发器
+# wind_tsf[_dev].dll (见 forwarder/CMakeLists.txt)。x64 / x86 的目标名与产物不受影响。
+if(MSVC_CXX_ARCHITECTURE_ID STREQUAL "ARM64")
+    set(WIND_TSF_ARCH_SUFFIX "_arm64")
+else()
+    set(WIND_TSF_ARCH_SUFFIX "")
+endif()
+
 if(WIND_DEV_VARIANT)
     add_definitions(-DWIND_DEV_VARIANT)
-    set(TSF_TARGET_NAME "wind_tsf_dev")
+    set(TSF_TARGET_NAME "wind_tsf${WIND_TSF_ARCH_SUFFIX}_dev")
 else()
-    set(TSF_TARGET_NAME "wind_tsf")
+    set(TSF_TARGET_NAME "wind_tsf${WIND_TSF_ARCH_SUFFIX}")
 endif()
 
 # 版本信息（由构建脚本通过 -D 传入，默认为开发版本）
@@ -48,6 +57,11 @@ if(WIND_DEV_VARIANT)
     set(TSF_OUTPUT_DIR ${CMAKE_SOURCE_DIR}/../build_dev)
 else()
     set(TSF_OUTPUT_DIR ${CMAKE_SOURCE_DIR}/../build)
+endif()
+# ARM64 包把三份实现 + 转发器装进 build[_dev]_arm64/, 不能落进 x64 的 build[_dev]/(会覆盖其 wind_tsf.dll)。
+# 构建脚本经该变量改道; 缺省不传, x64 / x86 行为不变。
+if(WIND_TSF_OUTPUT_DIR)
+    set(TSF_OUTPUT_DIR "${WIND_TSF_OUTPUT_DIR}")
 endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${TSF_OUTPUT_DIR})
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${TSF_OUTPUT_DIR})
@@ -119,6 +133,15 @@ configure_file(
     @ONLY
 )
 target_sources(${TSF_TARGET_NAME} PRIVATE ${CMAKE_BINARY_DIR}/${TSF_TARGET_NAME}.def)
+
+# ── ARM64X 纯转发器(仅 ARM64 配置、显式开启; 默认 OFF, 不影响任何现有目标)──────────
+option(WIND_TSF_ARM64_FORWARDER "Build the Arm64X pure forwarder (ARM64 only)" OFF)
+if(WIND_TSF_ARM64_FORWARDER)
+    if(NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "ARM64")
+        message(FATAL_ERROR "WIND_TSF_ARM64_FORWARDER 只能配合 -A ARM64 使用")
+    endif()
+    add_subdirectory(forwarder)
+endif()
 
 # ── 单元测试（默认 OFF，不影响 DLL 构建）───────────────────────────────────
 #
@@ -366,4 +389,11 @@ if(WIND_TSF_TESTS)
         target_compile_options(input_sequence_char_test PRIVATE /utf-8 /W4)
     endif()
     add_test(NAME input_sequence_char COMMAND input_sequence_char_test)
+
+    add_executable(forwarder_path_test tests/forwarder_path_test.cpp)
+    target_include_directories(forwarder_path_test PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    if(MSVC)
+        target_compile_options(forwarder_path_test PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME forwarder_path COMMAND forwarder_path_test)
 endif()

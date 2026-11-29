@@ -55,11 +55,13 @@ BUILD_ROOT="$WIND_BUILD_ROOT"              # 编译机上的仓根，形如 X:/p
 包**。发版是 Windows + macOS 两套产物，缺一不可 —— 「发布包静默少组件」是踩过的坑
 （macOS pkg 曾整版缺设置 app，全程无报错）。
 
-签名只覆盖 **Windows 的 4 个资产**：
+签名只覆盖 **Windows 的 8 个资产**（x64 4 个 + ARM64 4 个）：
 
 ```
 WindInput-Setup-<版本>.exe          + .sha256
 WindInput-Portable-<版本>.zip       + .sha256
+WindInput-Setup-<版本>-arm64.exe    + .sha256     ← ARM64 独立包，见 windows-arm64.md
+WindInput-Portable-<版本>-arm64.zip + .sha256
 ```
 
 macOS 的 `.pkg` 由 CI 直接传进 Release，**不经过本流程**。
@@ -194,7 +196,8 @@ gh run watch <runId>           # 或轮询 gh run view <runId>
 | artifact | 内容 | 用途 |
 |---|---|---|
 | `stage-windows` | `WindInput-Stage-<版本>.zip`（`build/` 散件 + 安装器三件套） | **签名段要用这个** |
-| `dist-windows` | CI 自己打的未签名 Setup/Portable | 不用，会被签名版覆盖 |
+| `stage-windows-arm64` | `WindInput-Stage-<版本>-arm64.zip`（`build_arm64/` 散件，stage.json 带 `arch`） | **ARM64 签名段要用这个**，见下面「ARM64 包」 |
+| `dist-windows` / `dist-windows-arm64` | CI 自己打的未签名 Setup/Portable | 不用，会被签名版覆盖 |
 | `dist-macos` | `.pkg` + `.sha256` | CI 直传 Release，不经本流程 |
 
 ⚠️ **artifact 保留期 14 天**，过期只能重跑 CI。
@@ -383,6 +386,32 @@ for p in sorted(pathlib.Path("解包目录").rglob("*")):
 
 ⚠️ 它只证明「证书表非空」，证明不了签名有效、也看不出有无时间戳 —— 那两样仍要在
 Windows 侧 `signtool verify /pa /v`（见第 7 节）。两者互补，别拿这个替代那个。
+
+### ARM64 包（`-arm64`，与 x64 同一次会话里做）
+
+`release.sh sign-draft` / `release.ps1 sign-draft` 已自动带上 ARM64；手工做时在 x64 的 `verify-sign` **之前**加：
+
+```powershell
+.\scripts\dev.ps1 -Arch arm64 unstage ".\dist\WindInput-Stage-$V-arm64.zip"   # 还原到 build_arm64\；stage.json 的 arch 必须是 arm64
+.\scripts\dev.ps1 -Arch arm64 sign 8s    # 签 PE → 打包 → 签外壳 → 出 latest-arm64.json 片段
+.\scripts\dev.ps1 -Arch arm64 sign 9s
+```
+
+ARM64 专有的检查点（脚本已自动判，手工做时要自己看）：
+
+1. `sign 8s` 签 build_arm64 前后 `pe_tool.py` 各跑一次：签名前记指纹、签名后核对 **只有校验和与证书变了**。
+   不过就是转发器 `wind_tsf.dll` 的 ARM64X 结构（`.a64xrm` 节、动态重定位）被动了 —— x64 宿主会静默加载失败，
+   `signtool verify` 与证书表非空**都看不出来**，所以这一步不可省。
+2. 云签名**多耗一份配额**：ARM64 的 PE、卸载器、Setup.exe 与 x64 的是不同文件，不共享签名（`sign 9s` 对已签 PE 仍按指纹跳过）。
+3. 便携包内部要再核一遍：`python3 scripts/pe_tool.py check-package <解压后的顶层目录> --require-signed`
+   （架构按文件名约定：`wind_tsf.dll` ARM64X、`wind_tsf_arm64` ARM64、`wind_tsf_x64` x64、`wind_tsf_x86` x86、其余 ARM64；
+   `release.sh` 的 `verify_portable_contents` 对 `*-arm64.zip` 自动做，`release.ps1` 同）。
+4. 时间戳验证对两个便携包都做（`remote_verify_timestamps` 遍历两个 zip）。
+5. 来源标记 `dist/.origin-<版本>.json` 多记 `armSetupSha256`：`upload` 恢复路径据此决定要不要带 ARM64 的 4 个资产，
+   并核对 dist/ 里那份 ARM64 安装包仍是本次签出来的。
+
+⚠️ **签名后 ARM64X 转发器是否仍能被 x64 / ARM64 宿主正常加载，只有真机能证**（`pe_tool` 只证明字节没被动）。
+发版前在 ARM64 靶机上装一次签名版、用 x64 宿主（如 32/64 位记事本）打字验证。
 
 ---
 

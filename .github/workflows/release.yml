@@ -9,11 +9,14 @@ name: Release
 #   prep           → 定版本号。各平台的产物文件名都带版本,必须同源一次算出;各自算会在
 #                    手动触发时因 sha 截取口径漂移而产出对不上号的几套文件名。
 #   build-windows  → windows-2022 原生 MSVC,产 Setup.exe + Portable.zip
+#   build-windows-arm64 → 同一台 windows-2022 x64 runner 上用原生 MSVC 交叉编 ARM64(dev.ps1 -Arch arm64),
+#                    产 WindInput-Setup-<版本>-arm64.exe + Portable-<版本>-arm64.zip。ARM64 是独立的 -arm64 正式包,
+#                    与 x64 同版同发、同为硬依赖。为什么不用 windows-11-arm 见该 job 注释。
 #   build-macos    → macos-26,产通用二进制(arm64+x86_64) .pkg
 #   build-linux    → 调 linux-build.yml:ubuntu-22.04 / 22.04-arm 原生 runner 各产一个 .deb,另在 Fedora 容器里打 .rpm(试验性,失败只告警)。
 #                    与 Windows / macOS 同等对待:**任一平台失败都不建草稿**,三平台同版同发。
 #                    想先单独发 Linux 包 / 补包:release-linux.yml(手动触发,填本 tag)。
-#   publish        → 汇总三个平台的 artifact,建**一个**草稿 Release
+#   publish        → 汇总各平台的 artifact,建**一个**草稿 Release
 #
 # ⚠️ 创建 Release 必须收口到单个 job。softprops/action-gh-release 是「先查是否存在、
 #   不存在则创建」,两个 build job 各自调它就是标准的 TOCTOU —— 并发下会建出两个草稿,
@@ -173,6 +176,115 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # ───────────────────────── Windows ARM64 ─────────────────────────
+  # ARM64 单独成包(不做 x64+ARM64 通用包),设计见 docs/design/windows-arm64.md。
+  #
+  # runner 选择:windows-2022(x64)+ 原生 MSVC 交叉编 ARM64,而不是 windows-11-arm 原生 runner。
+  #   · 与编译机(x64 + MSVC,dev.ps1 -Arch arm64 的验证环境)同一条路径,已实测能出完整 ARM64 包;
+  #   · windows-2022 镜像明确带 VC.Tools.ARM64 / VC.Tools.ARM64EC(ARM64X 转发器必需)与 LLVM clang(ring 在
+  #     aarch64-windows 上强制用 clang),并与 x64 job 共用镜像与缓存口径;
+  #   · windows-11-arm 对本仓(public)免费可用,但其镜像清单里没有列出 x64/x86 目标的 C++ 交叉工具,
+  #     而 ARM64 包的 TSF 需要同时产 x64 / x86 实现 DLL,未经实测不冒这个险。要改用它先在分支上跑通。
+  #   原生 ARM64 机器上的冒烟(注册转发器、x64 宿主经转发器加载)CI 做不了,靠发版前的靶机验证。
+  build-windows-arm64:
+    name: Windows ARM64 安装包
+    needs: prep
+    runs-on: windows-2022
+    env:
+      BUILD_VERSION: ${{ needs.prep.outputs.version }}
+    steps:
+      - name: 检出 WindInput
+        uses: actions/checkout@v7
+        with:
+          path: WindInput
+      - name: 检出 wind-installer
+        uses: actions/checkout@v7
+        with:
+          repository: huanfeng/wind-installer
+          path: wind-installer
+      - name: 检出 wind-portable
+        uses: actions/checkout@v7
+        with:
+          repository: huanfeng/wind-portable
+          path: wind-portable
+      - name: 检出 wind-ui-rust (wind-setting 的 path 依赖)
+        uses: actions/checkout@v7
+        with:
+          repository: huanfeng/wind-ui-rust
+          path: wind-ui-rust
+      - name: 检出 wind-setting
+        uses: actions/checkout@v7
+        with:
+          repository: huanfeng/wind-setting
+          path: wind-setting
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # ARM64 与 x64 的 target 目录不同,缓存键单独加后缀避免互相覆盖
+          key: arm64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            WindInput/wind_input
+            wind-installer
+            wind-portable
+            wind-ui-rust
+            wind-setting
+
+      - name: 写入 docs/VERSION
+        shell: bash
+        working-directory: WindInput
+        run: printf '%s' "$BUILD_VERSION" > docs/VERSION
+
+      # 脚本自测(PE 工具 / 升级清单合并),先于耗时的构建,挂了早停
+      - name: 脚本单测
+        shell: pwsh
+        working-directory: WindInput
+        run: python -m unittest discover -s scripts/tests -p "test_*.py"
+
+      # -Arch arm64 8 = 全构建(产物落 build_arm64\,内含 PE 架构校验:转发器 ARM64X、三份实现、其余 ARM64)
+      #                + 打包 → dist\WindInput-Setup-<版本>-arm64.exe(+ .sha256 + latest-arm64.json 片段)
+      - name: 构建并打包 ARM64 安装程序
+        shell: pwsh
+        working-directory: WindInput
+        run: .\scripts\dev.ps1 -Arch arm64 8
+
+      - name: 打包 ARM64 便携版压缩包
+        shell: pwsh
+        working-directory: WindInput
+        run: .\scripts\dev.ps1 -Arch arm64 9s
+
+      # 与 x64 同理:中转的是打包之前的散件,签名夹在打包中间。文件名带 -arm64,stage.json 带 arch,
+      # unstage 时按 -Arch 硬校验,防止把 ARM64 散件还原进 x64 的 build\。
+      - name: 打包 ARM64 发布中转产物
+        shell: pwsh
+        working-directory: WindInput
+        run: .\scripts\dev.ps1 -Arch arm64 stage
+
+      - name: 上传 Windows ARM64 产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows-arm64
+          path: |
+            WindInput/dist/WindInput-Setup-*-arm64.exe
+            WindInput/dist/WindInput-Setup-*-arm64.exe.sha256
+            WindInput/dist/WindInput-Portable-*-arm64.zip
+            WindInput/dist/WindInput-Portable-*-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      # 单列 artifact,理由同 stage-windows(不能混进 dist-*,否则会出现在 Release 下载列表)
+      - name: 上传 ARM64 中转产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: stage-windows-arm64
+          path: WindInput/dist/WindInput-Stage-*-arm64.zip
+          if-no-files-found: error
+          retention-days: 14
+
   # ───────────────────────── macOS ─────────────────────────
   build-macos:
     name: macOS 安装包
@@ -310,7 +422,7 @@ jobs:
     # 草稿照样只带 Windows / macOS,全靠人记得核对。依赖它之后,Linux 失败 → 不建草稿 →
     # 「Re-run failed jobs」会连同 publish 一起跑**第一次**,不存在覆盖已签名产物 / 人工改过
     # 的正文的问题(那只在 publish 已经成功过之后重跑才会发生)。
-    needs: [prep, build-windows, build-macos, build-linux]
+    needs: [prep, build-windows, build-windows-arm64, build-macos, build-linux]
     if: github.ref_type == 'tag'
     # 与 release-linux.yml 的 attach 共用一个组(先查后建 Release 是 TOCTOU)
     concurrency:
@@ -330,6 +442,11 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: dist-windows
+          path: dist
+      - name: 下载 Windows ARM64 产物
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-windows-arm64
           path: dist
       - name: 下载 macOS 产物
         uses: actions/download-artifact@v8
@@ -351,6 +468,12 @@ jobs:
           for pat in "WindInput-Setup-*.exe" "WindInput-Portable-*.zip" "*.pkg"; do
             # shellcheck disable=SC2086
             ls dist/$pat >/dev/null 2>&1 || { echo "缺产物: $pat" >&2; exit 1; }
+          done
+          # ARM64 是独立的 -arm64 正式包,与 x64 同版同发:精确文件名核对(上面的通配会把 -arm64 也算进去,
+          # x64 缺失时会被 arm64 的同名模式掩盖)
+          for f in "WindInput-Setup-${BUILD_VERSION}.exe" "WindInput-Portable-${BUILD_VERSION}.zip" \
+                   "WindInput-Setup-${BUILD_VERSION}-arm64.exe" "WindInput-Portable-${BUILD_VERSION}-arm64.zip"; do
+            [ -f "dist/$f" ] && [ -f "dist/$f.sha256" ] || { echo "缺产物或校验文件: $f" >&2; exit 1; }
           done
           # Linux 两个架构都要(release-published 也是两个都在才同步 R2,只来一个等于没发)
           for a in amd64 arm64; do
@@ -397,8 +520,9 @@ jobs:
             echo ">"
             echo "> 发布前请在开发机上执行(需先建立签名会话):"
             echo "> \`.\\scripts\\release.ps1 sign-draft\`"
-            echo "> 它会拉本次 CI 的中转产物, 在本机签名并【重新打包】(签名夹在打包中间,"
-            echo "> 对成品补签只签得到外壳, 包内 6 个 PE 仍是全裸的), 覆盖本页 4 个资产,"
+            echo "> 它会拉本次 CI 的中转产物(x64 与 ARM64 各一份), 在本机签名并【重新打包】(签名夹在打包中间,"
+            echo "> 对成品补签只签得到外壳, 包内的 PE 仍是全裸的), 覆盖本页 8 个 Windows 资产"
+            echo "> (x64 / ARM64 的 Setup、Portable 及各自 .sha256),"
             echo "> 最后自动删掉这段提示。"
             echo ">"
             echo "> 为什么 CI 签不了:docs/design/code-signing.md 第 3 节。"

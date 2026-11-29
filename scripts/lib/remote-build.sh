@@ -143,16 +143,26 @@ rbuild_canon_cmd() {
 #    不以 d 开头, 但 Do-GenData 默认就往 build_dev\ 写 —— 照搬「d 开头 = dev」的规律曾让
 #    远程 gen-data 静默失效: 去编译机的 build\ 取产物, 把上一次全构建留下的【旧】build\
 #    整个盖回本机, 全程 exit 0 且日志照打「完成」。
+# ARCH=arm64 时 dev.ps1 -Arch arm64 写 build[_dev]_arm64/ (不与 x64 的 build[_dev]/ 混放)。
 rbuild_outdir_name() {
+    local sfx=""
+    [ "${ARCH:-x64}" = arm64 ] && sfx="_arm64"
     case "$1" in
-        d*|gd) echo build_dev ;;
-        *)     echo build ;;
+        d*|gd) echo "build_dev$sfx" ;;
+        *)     echo "build$sfx" ;;
     esac
 }
 
 # 命令 → 只回传这几个文件 (空 = 整目录回传)。
 # dm2 只需 1 个 exe (20 MB), 没必要连 data/ 22 MB 一起拉。
 rbuild_artifacts_for() {
+    # ARM64 包的 TSF = 转发器 + arm64 / x64 / x86 三份实现 (见 wind_tsf/AGENTS.md)。
+    if [ "${ARCH:-x64}" = arm64 ]; then
+        case "$1" in
+            m1)  echo "wind_tsf.dll wind_tsf_arm64.dll wind_tsf_x64.dll wind_tsf_x86.dll"; return ;;
+            dm1) echo "wind_tsf_dev.dll wind_tsf_arm64_dev.dll wind_tsf_x64_dev.dll wind_tsf_x86_dev.dll"; return ;;
+        esac
+    fi
     case "$1" in
         m1)     echo "wind_tsf.dll wind_tsf_x86.dll" ;;
         dm1)    echo "wind_tsf_dev.dll wind_tsf_x86_dev.dll" ;;
@@ -326,7 +336,7 @@ rbuild_unlock() {
 #   .cache/      词库下载缓存, 编译机自行下载即可 (它已有一份)
 #   .claude/ 等  AI 工具的会话历史与运行时状态 —— 与编译无关, 却占几千文件
 #   *.local*     两机配置不同, 传过去会让编译机拿本机的部署目标办事
-RBUILD_EXCLUDE_DIRS="target build build_dev build_mac build_debug dist .git node_modules .cache .claude .remember .omc .omx .vscode .idea"
+RBUILD_EXCLUDE_DIRS="target build build_dev build_arm64 build_dev_arm64 build_mac build_debug dist .git node_modules .cache .claude .remember .omc .omx .vscode .idea"
 RBUILD_EXCLUDE_FILES="*.log *.pdb *.local *.local.ps1"
 
 # 同步一棵树到编译机。$1=本地路径 $2=远端路径 $3=标签
@@ -537,7 +547,8 @@ rbuild_run() {
 }
 
 _rbuild_run_body() {
-    local cmd="$1" outName localOut sib s rc
+    local cmd="$1" outName localOut sib s rc archArg=""
+    [ "${ARCH:-x64}" = arm64 ] && archArg=" -Arch arm64"
     outName="$(rbuild_outdir_name "$cmd")"
     localOut="$PRODUCT_ROOT/$outName"
 
@@ -560,7 +571,7 @@ _rbuild_run_body() {
     rbuild_ps "\$env:WIND_NO_REMOTE='1'; \$LASTEXITCODE=0; \
 if (-not (Test-Path '$WIND_BUILD_ROOT/scripts/dev.ps1')) { [Console]::Error.WriteLine('编译机上找不到 scripts/dev.ps1 —— 源码同步没生效?'); exit 66 }; \
 Set-Location -LiteralPath '$WIND_BUILD_ROOT' -EA Stop; \
-& '$WIND_BUILD_ROOT/scripts/dev.ps1' $cmd; exit \$LASTEXITCODE"
+& '$WIND_BUILD_ROOT/scripts/dev.ps1' $cmd${archArg}; exit \$LASTEXITCODE"
     rc=$?
     [ "$rc" -eq 66 ] && { err "\n编译机上没有 $WIND_BUILD_ROOT/scripts/dev.ps1"; return 1; }
     [ "$rc" -eq 0 ] || { err "\n编译机上 'dev.ps1 $cmd' 失败 (退出码 $rc)"; return "$rc"; }

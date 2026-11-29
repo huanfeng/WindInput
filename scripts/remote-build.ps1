@@ -55,7 +55,10 @@ param(
     # 东西, 没必要排在一次长构建后面等二十分钟。凡是会写 target\ 或 build\ 的命令都别加。
     [switch]$NoLock,
     # 先删除编译机上的整个仓库目录再全量同步。⚠️ 连 target\ 一起删, 下次要全量重编 (~9 分钟)
-    [switch]$Clean
+    [switch]$Clean,
+    # 目标架构, 原样转给编译机上的 dev.ps1 -Arch。arm64 的产物在编译机的 build[_dev]_arm64\,
+    # 回传到本机同名目录, 不与 x64 的 build[_dev]\ 混放。-Raw 不受影响。
+    [ValidateSet("x64", "arm64")] [string]$Arch = "x64"
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,7 +113,7 @@ if (-not (Test-RemoteReady)) {
             Push-Location "$ProductRoot\wind_input"
             try { Invoke-Expression $Raw } finally { Pop-Location }
         } else {
-            & "$ScriptDir\dev.ps1" $Command
+            if ($Arch -ne "x64") { & "$ScriptDir\dev.ps1" $Command -Arch $Arch } else { & "$ScriptDir\dev.ps1" $Command }
         }
         $rc = $LASTEXITCODE
     } finally { $env:WIND_NO_REMOTE = $prevNoRemote }
@@ -286,7 +289,7 @@ if (Test-Path -LiteralPath '$LockFile') {
 #                ⚠️ 这里【必须】用通配而不是逐个列举: 原先写死 deploy/build 两个名字,
 #                   新增 sign.local.ps1 时就漏了, 它被同步到了编译机 (实测发现)。
 #                   注释一直写的是 *.local.ps1, 是实现没跟上。
-$ExcludeDirs  = @("target", "build", "build_dev", "build_mac", "build_debug", "dist", ".git",
+$ExcludeDirs  = @("target", "build", "build_dev", "build_arm64", "build_dev_arm64", "build_mac", "build_debug", "dist", ".git",
                   "node_modules", ".cache", ".claude", ".remember", ".omc", ".omx", ".vscode", ".idea")
 $ExcludeFiles = @("*.log", "*.pdb", "*.local.ps1")
 
@@ -422,6 +425,12 @@ $ArtifactMap = @{
 # 「改了没生效」成因, 而且没有任何提示。
 $SubdirMap = @{ 'gd' = 'data'; 'gen-data' = 'data' }
 
+# ARM64 包的 TSF = ARM64X 转发器 + arm64 / x64 / x86 三份实现, 文件集与 x64 不同。
+if ($Arch -eq 'arm64') {
+    $ArtifactMap['m1']  = @('wind_tsf.dll', 'wind_tsf_arm64.dll', 'wind_tsf_x64.dll', 'wind_tsf_x86.dll')
+    $ArtifactMap['dm1'] = @('wind_tsf_dev.dll', 'wind_tsf_arm64_dev.dll', 'wind_tsf_x64_dev.dll', 'wind_tsf_x86_dev.dll')
+}
+
 # 只做校验、不产出任何 build[_dev]\ 内容的命令。不登记的话会落到下面的「全构建」整目录回传
 # 分支, 把编译机的 build\ 拉回来盖掉本机产物 —— 一次远程 test 就能让本机的 exe 悄悄变成编译
 # 机上不知哪一版, 而这几个命令恰恰是用得最频繁的。dev.ps1 转发时不传 -NoFetch, 拦不住。
@@ -494,7 +503,8 @@ function Test-RemoteDataReady ([string]$cmdText) {
 # 本机】, 且全程 exit 0、日志照打「✓ 完成」。唯一破绽是产出路径与回传路径两行对不上。
 # ★ 判据必须与 dev.ps1 的实际写入目录对齐, 不能与命令的拼写规律对齐。
 function Get-OutDirFor ([string]$cmd) {
-    if ($cmd -match '^d' -or $cmd -in @('gd', 'gen-data')) { "build_dev" } else { "build" }
+    $sfx = if ($Arch -eq 'arm64') { "_arm64" } else { "" }
+    if ($cmd -match '^d' -or $cmd -in @('gd', 'gen-data')) { "build_dev$sfx" } else { "build$sfx" }
 }
 
 # 命令 → 真正需要的伴生仓。dm1/dm2 (最常用) 和细粒度 cargo 完全用不到它们, 每次都同步
@@ -582,9 +592,10 @@ if ($isRaw) {
     $inner = "Set-Location -LiteralPath '$RRoot\wind_input'; & { $Raw } 6>&1; exit `$LASTEXITCODE"
 } else {
     Say "[2/3] 在编译机上执行 dev.ps1 $Command ..."
+    $archArg = if ($Arch -ne 'x64') { " -Arch $Arch" } else { "" }
     # 编译机是专用机器, 没有「别把机器压卡」的顾虑, 于是让全构建的四步并行 (见 dev.ps1 的
     # Invoke-BuildStagesParallel)。开关只在这里注入 —— 本机直接跑 dev.ps1 时行为不变。
-    $inner = "`$env:WIND_PARALLEL_BUILD='1'; & '$RRoot\scripts\dev.ps1' $Command 6>&1; exit `$LASTEXITCODE"
+    $inner = "`$env:WIND_PARALLEL_BUILD='1'; & '$RRoot\scripts\dev.ps1' $Command$archArg 6>&1; exit `$LASTEXITCODE"
 }
 $tExec = [System.Diagnostics.Stopwatch]::StartNew()
 if (-not (Invoke-RemotePs $inner)) {

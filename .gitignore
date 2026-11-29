@@ -1,6 +1,8 @@
 target/
 build_dev/
 build/
+build_dev_arm64/
+build_arm64/
 build_mac/
 dist/
 temp/

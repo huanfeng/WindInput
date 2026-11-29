@@ -79,7 +79,12 @@
 param(
     # 支持连续命令: .\dev.ps1 d1 pd1 (前者失败则后者不执行)
     # repl 命令后接数据路径: .\dev.ps1 r build_dev/data
-    [Parameter(Position = 0, ValueFromRemainingArguments)] [string[]]$Commands = @()
+    [Parameter(Position = 0, ValueFromRemainingArguments)] [string[]]$Commands = @(),
+    # 目标架构。缺省 x64, 行为与产物路径与从前逐字节一致; arm64 = Windows on ARM
+    # (cargo --target aarch64-pc-windows-msvc, 产物落 build[_dev]_arm64\, 不与 x64 的 build\ 混放)。
+    # arm64 开放 1/d1、m1..m4/dm1..dm4、k/l、8/9 打包、stage/unstage 与 sign (见 Dispatch 的闸门); 部署暂不支持。
+    # TSF 产出 ARM64X 转发器 + arm64/x64/x86 三份实现 (见 Build-TsfAll)。
+    [ValidateSet("x64", "arm64")] [string]$Arch = "x64"
 )
 
 $ErrorActionPreference = "Stop"
@@ -131,6 +136,21 @@ $PortableDir   = Join-Path $SiblingRoot "wind-portable"  # 绿色版启动器 (�
 $Version       = (Get-Content "$ProductRoot\docs\VERSION" -Raw).Trim()
 $BuildDir      = "$ProductRoot\build"
 $BuildDevDir = "$ProductRoot\build_dev"
+# ---------- 目标架构 ----------
+# x64: 不传 --target (host 即 x86_64-pc-windows-msvc), 产物在 target\<profile>\, 与旧行为一致。
+# arm64: 显式 --target, 产物在 target\aarch64-pc-windows-msvc\<profile>\; 输出目录另开
+#        build[_dev]_arm64\, 避免把 ARM64 PE 混进 x64 的安装目录布局。
+$CargoTargetArgs = @()
+$TargetSub       = ""
+if ($Arch -eq "arm64") {
+    $CargoTargetArgs = @("--target", "aarch64-pc-windows-msvc")
+    $TargetSub       = "aarch64-pc-windows-msvc\"
+    $BuildDir        = "$ProductRoot\build_arm64"
+    $BuildDevDir     = "$ProductRoot\build_dev_arm64"
+}
+# ARM64 包的产物名后缀: 安装包 WindInput-Setup-<版本>-arm64.exe / 便携包 WindInput-Portable-<版本>-arm64.zip。
+# x64 包无后缀 (名字不变)。下游 (升级元数据 / CI / winget / Scoop) 靠它区分两个包。
+$PkgArchSuffix = if ($Arch -eq "arm64") { "-arm64" } else { "" }
 $CacheDir      = "$ProductRoot\.cache"        # 外部下载/生成 (不入库)
 $DistDir       = "$ProductRoot\dist"          # 安装包输出目录 (gitignore)
 
@@ -229,21 +249,27 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
     Say "`n[core] 构建 wind_input ($prof)..."
     Push-Location $ProjectRoot
     try {
-        cargo build --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host
+        cargo build @CargoTargetArgs --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_input 构建失败!"; return $false }
     } finally { Pop-Location }
-    $src = Join-Path (Get-CargoTargetDir $ProjectRoot) "$prof\wind_input.exe"
+    if ($Arch -eq "arm64") {
+        $tdir = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof"
+        foreach ($n in "wind_input", "wind_input_ext", "wind_input_sync") {
+            if (-not (Test-PeArch "$tdir\$n.exe" "ARM64")) { ErrMsg "$n.exe 不是 ARM64 PE (机器类型不符)"; return $false }
+        }
+    }
+    $src = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof\wind_input.exe"
     if (-not (Test-Path $src)) { ErrMsg "未找到产物: $src"; return $false }
     Copy-Item $src "$outdir\wind_input$suffix.exe" -Force
     $sz = [math]::Round((Get-Item "$outdir\wind_input$suffix.exe").Length / 1MB, 1)
     Gray "已构建: wind_input$suffix.exe (${sz}MB)"
     # 扩展宿主：核心按 exe 同目录找它，名字随变体带后缀（同名会被另一变体的部署按进程名停掉）。
-    $hostExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$prof\wind_input_ext.exe"
+    $hostExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof\wind_input_ext.exe"
     if (-not (Test-Path $hostExe)) { ErrMsg "未找到产物: $hostExe"; return $false }
     Copy-Item $hostExe "$outdir\wind_input_ext$suffix.exe" -Force
     Gray "已构建: wind_input_ext$suffix.exe"
     # 同步进程：同上，核心按 exe 同目录找它，名字随变体带后缀。
-    $syncExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$prof\wind_input_sync.exe"
+    $syncExe = Join-Path (Get-CargoTargetDir $ProjectRoot) "$TargetSub$prof\wind_input_sync.exe"
     if (-not (Test-Path $syncExe)) { ErrMsg "未找到产物: $syncExe"; return $false }
     Copy-Item $syncExe "$outdir\wind_input_sync$suffix.exe" -Force
     Gray "已构建: wind_input_sync$suffix.exe"
@@ -256,16 +282,32 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
 # ---------- 校验: PE 头的机器类型 ----------
 # x86/x64 共用同一个输出文件名, 改名一旦失手就会把 x64 当 x86 交付, 而 32 位宿主加载它
 # 只是静默失败 (无日志无报错)。故构建后按 PE 头实测一次, 把「产物架构」变成硬判据。
+# platform: "Win32"(x86) / "x64"(缺省) / "ARM64" / "ARM64X"。
+# ARM64X = COFF Machine 为 0xAA64 且节表里有 .a64xrm (link /machine:arm64x 生成的 ARM64X 重定位
+# 节; dumpbin /headers 显示 "AA64 machine (ARM64) (ARM64X)" 的依据)。纯 ARM64 DLL 没有这个节,
+# 所以它能把「忘了 arm64x 链成普通 ARM64」的转发器拦下 (那样 x64 进程会加载失败)。
 function Test-PeArch ([string]$path, [string]$platform) {
     if (-not (Test-Path $path)) { return $false }
-    $want = if ($platform -eq "Win32") { 0x14c } else { 0x8664 }
+    $want = switch ($platform) { "Win32" { 0x14c } { $_ -in "ARM64", "ARM64X" } { 0xAA64 } default { 0x8664 } }
     $fs = [IO.File]::OpenRead($path)
     try {
         $br = New-Object IO.BinaryReader($fs)
         $fs.Position = 0x3C
-        $fs.Position = $br.ReadInt32()                            # e_lfanew → PE 签名
+        $peOff = $br.ReadInt32()
+        $fs.Position = $peOff                                     # e_lfanew → PE 签名
         if ($br.ReadUInt32() -ne 0x00004550) { return $false }    # 'PE\0\0'
-        return ($br.ReadUInt16() -eq $want)                       # COFF Machine
+        if ($br.ReadUInt16() -ne $want) { return $false }         # COFF Machine
+        if ($platform -ne "ARM64X") { return $true }
+        $nSec = $br.ReadUInt16()
+        $fs.Position = $peOff + 20
+        $optSize = $br.ReadUInt16()
+        $fs.Position = $peOff + 24 + $optSize                     # 节表
+        for ($i = 0; $i -lt $nSec; $i++) {
+            $name = [Text.Encoding]::ASCII.GetString($br.ReadBytes(8)).TrimEnd([char]0)
+            if ($name -eq ".a64xrm") { return $true }
+            $fs.Position += 32                                    # 节头共 40 字节, 名字已读 8
+        }
+        return $false
     } catch { return $false }
     finally { $fs.Dispose() }
 }
@@ -273,6 +315,10 @@ function Test-PeArch ([string]$path, [string]$platform) {
 # ---------- 构建: C++ TSF DLL (x64 + x86; CMake/MSVC) ----------
 # CMakeLists 把 DLL 写死输出到 ..\build[_dev], x86/x64 同名 wind_tsf.dll。
 # 故先编 x86 → 改名 _x86, 再编 x64 (保留无后缀名), 避免互相覆盖。
+#
+# -Arch arm64 (Windows on ARM 包): 产物集合 = x86 + x64 实现(改名 wind_tsf_x64) + ARM64 实现
+# (wind_tsf_arm64) + ARM64X 纯转发器(wind_tsf, 注册它), 全部落 $outdir (经 WIND_TSF_OUTPUT_DIR 改道,
+# 不碰 x64 的 build[_dev]\)。x64 实现的构建方式与 x64 包完全一致, 只是出来后改名。
 function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
     if (-not $outdir) { $outdir = Out-For $profile }
     New-Item -ItemType Directory -Path $outdir -Force | Out-Null
@@ -286,27 +332,40 @@ function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
     $vMaj = if ($vp.Count -ge 1) { $vp[0] } else { "0" }
     $vMin = if ($vp.Count -ge 2) { $vp[1] } else { "0" }
     $vPat = if ($vp.Count -ge 3) { $vp[2] } else { "0" }
-    Say "`n[tsf] CMake 交叉构建 x64 + x86 ($profile, VS2022/MSVC)..."
-    # arch: cmake -A 平台名 / 产物后缀
+    $arm = ($Arch -eq "arm64")
+    $archDesc = if ($arm) { "ARM64 + ARM64X 转发器 + x64 + x86" } else { "x64 + x86" }
+    Say "`n[tsf] CMake 构建 $archDesc ($profile, VS2022/MSVC)..."
+    # arch: cmake -A 平台名 / 产物后缀 / CMake 直接产出的文件名 / 额外 cmake 参数 / PE 判据
     $arches = @(
-        @{ A = "Win32"; Sfx = "_x86" },   # 先 x86 → 改名
-        @{ A = "x64";   Sfx = "" }        # 后 x64 → 保留无后缀
+        @{ A = "Win32"; Sfx = "_x86"; Pe = "Win32"; Extra = @() },   # 先 x86 → 改名
+        @{ A = "x64";   Sfx = $(if ($arm) { "_x64" } else { "" }); Pe = "x64"; Extra = @() }   # 后 x64 → x64 包保留无后缀
     )
+    if ($arm) {
+        # ARM64 实现的目标名已自带 _arm64, 无需改名; 转发器 wind_tsf[_dev].dll 与它同批产出。
+        $arches += @{ A = "ARM64"; Sfx = "_arm64"; Pe = "ARM64"; Native = $true
+            Extra = @("-DWIND_TSF_ARM64_FORWARDER=ON", "-DWIND_TSF_FORWARDER_OUTPUT_DIR=$outdir") }
+    }
     foreach ($a in $arches) {
-        $bin = "$CacheDir\tsf-cmake\$($a.A)$suffix"
+        # ARM64 模式的 cmake 缓存与 x64 包分开: 前者带 WIND_TSF_OUTPUT_DIR, 共用缓存会互相串输出目录。
+        $bin = "$CacheDir\tsf-cmake\$(if ($arm) { 'a64-' })$($a.A)$suffix"
         New-Item -ItemType Directory -Path $bin -Force | Out-Null
+        $outArgs = @(if ($arm) { "-DWIND_TSF_OUTPUT_DIR=$outdir" })   # @() 防单元素被展开成字符串
+        $extraArgs = @($a.Extra)
         cmake -S $TsfDir -B $bin -G "Visual Studio 17 2022" -A $a.A `
             "-DWIND_DEV_VARIANT=$dvFlag" `
             "-DAPP_VERSION_STR=$Version" `
             "-DAPP_VERSION_MAJOR=$vMaj" "-DAPP_VERSION_MINOR=$vMin" "-DAPP_VERSION_PATCH=$vPat" `
+            @outArgs @extraArgs `
             | Out-Null
         if ($LASTEXITCODE -ne 0) { ErrMsg "TSF $($a.A) CMake 配置失败!"; return $false }
         # CMakeLists 输出到 $outdir\wind_tsf$suffix.dll; x86 需改名加 _x86。
         # 构建前必须先删这个文件: 两个架构共用它, MSBuild 的增量判据也看它。x86 这轮若
         # 撞见上一轮 x64 留下的同名文件比输入新, 会判定「已最新」而跳过链接, 下面的改名
         # 就把那个 x64 产物当成 x86 交付 (实测踩中)。删掉输出即强制重新链接, 不重编 .obj。
-        $produced = "$outdir\wind_tsf$suffix.dll"
+        # ARM64 实现的目标名自带 _arm64, 它自己的输出与转发器输出各删各的。
+        $produced = if ($a.Native) { "$outdir\wind_tsf$($a.Sfx)$suffix.dll" } else { "$outdir\wind_tsf$suffix.dll" }
         Remove-Item $produced -Force -ErrorAction SilentlyContinue
+        if ($a.Native) { Remove-Item "$outdir\wind_tsf$suffix.dll" -Force -ErrorAction SilentlyContinue }
         # MSBuild 的编译警告走 stdout, 整条 | Out-Null 会连警告一起吞掉 (C++ 侧等于零编译期
         # 信号)。故只丢进度噪音, 保留 warning/error 行原样打出。Select-String 不改 $LASTEXITCODE
         # (它由最后一个原生命令 cmake 设定), 下面的失败判定照常成立。
@@ -319,12 +378,15 @@ function Build-TsfAll ([string]$profile = "release", [string]$outdir = $null) {
         if ((Test-Path $produced) -and ($produced -ne $final)) {
             Move-Item $produced $final -Force
         }
-        if (-not (Test-PeArch $final $a.A)) {
-            ErrMsg "TSF 产物架构不符: $(Split-Path $final -Leaf) 不是 $($a.A)!"; return $false
+        if (-not (Test-PeArch $final $a.Pe)) {
+            ErrMsg "TSF 产物架构不符: $(Split-Path $final -Leaf) 不是 $($a.Pe)!"; return $false
+        }
+        if ($a.Native -and -not (Test-PeArch "$outdir\wind_tsf$suffix.dll" "ARM64X")) {
+            ErrMsg "TSF 转发器 wind_tsf$suffix.dll 不是 ARM64X PE!"; return $false
         }
     }
     # 清理 CMake 顺带产出的导入库/导出表, 保持 outdir == 安装内容
-    Get-ChildItem -Path $outdir -Include "*.lib", "*.exp" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -Path "$outdir\*" -Include "*.lib", "*.exp" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     $dlls = (Get-ChildItem -Path $outdir -Filter "wind_tsf*.dll" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join " "
     Gray "已构建: $dlls"
     return $true
@@ -342,11 +404,12 @@ function Build-Setting ([string]$profile = "release", [string]$outdir = $null) {
     $env:WIND_APP_VERSION = $Version   # 版本注入: docs/VERSION → wind-setting (与主仓统一)
     Push-Location $SettingDir
     try {
-        if ($profile -eq "dev") { cargo build } else { cargo build --release }
+        if ($profile -eq "dev") { cargo build @CargoTargetArgs } else { cargo build @CargoTargetArgs --release }
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_setting 构建失败!"; return $false }
     } finally { Pop-Location }
-    $exe = Join-Path (Get-CargoTargetDir $SettingDir) "$targetDir\wind_setting.exe"
+    $exe = Join-Path (Get-CargoTargetDir $SettingDir) "$TargetSub$targetDir\wind_setting.exe"
     if (-not (Test-Path $exe)) { ErrMsg "未找到产物: $exe"; return $false }
+    if ($Arch -eq "arm64" -and -not (Test-PeArch $exe "ARM64")) { ErrMsg "wind_setting.exe 不是 ARM64 PE"; return $false }
     Copy-Item $exe "$outdir\wind_setting$suffix.exe" -Force
     $sz = [math]::Round((Get-Item "$outdir\wind_setting$suffix.exe").Length / 1MB, 1)
     Gray "已构建: wind_setting$suffix.exe (${sz}MB)"
@@ -363,11 +426,12 @@ function Build-Portable ([string]$profile = "release", [string]$outdir = $null) 
     $env:WIND_APP_VERSION = $Version   # 版本注入: docs/VERSION → wind-portable (与主仓统一)
     Push-Location $PortableDir
     try {
-        cargo build --release
+        cargo build @CargoTargetArgs --release
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_portable 构建失败!"; return $false }
     } finally { Pop-Location }
-    $exe = Join-Path (Get-CargoTargetDir $PortableDir) "release\wind_portable.exe"
+    $exe = Join-Path (Get-CargoTargetDir $PortableDir) "${TargetSub}release\wind_portable.exe"
     if (-not (Test-Path $exe)) { ErrMsg "未找到产物: $exe"; return $false }
+    if ($Arch -eq "arm64" -and -not (Test-PeArch $exe "ARM64")) { ErrMsg "wind_portable.exe 不是 ARM64 PE"; return $false }
     Copy-Item $exe "$outdir\wind_portable.exe" -Force
     $sz = [math]::Round((Get-Item "$outdir\wind_portable.exe").Length / 1MB, 1)
     Gray "已构建: wind_portable.exe (${sz}MB)"
@@ -375,7 +439,7 @@ function Build-Portable ([string]$profile = "release", [string]$outdir = $null) 
 }
 
 # ---------- 代码质量 ----------
-function Do-Check  { Say "`n正在运行 cargo check (全工作区)...";  Push-Location $ProjectRoot; try { cargo check --workspace }  finally { Pop-Location } }
+function Do-Check  { Say "`n正在运行 cargo check (全工作区, $Arch)...";  Push-Location $ProjectRoot; try { cargo check @CargoTargetArgs --workspace }  finally { Pop-Location } }
 # -Deny 把警告升为错误(CI 走这条)。本地 `dev.ps1 l` 不带, 迭代中途的 warning 不该中断。
 # --all-targets 不可省: 不带它连测试代码都不检查, 而测试里同样会长出警告。
 # --keep-going 同样不可省, 且必须与 scripts/dev.sh 的 do_clippy 保持一致:
@@ -390,8 +454,8 @@ function Do-Clippy {
     Say "`n正在运行 cargo clippy (全工作区含测试)..."
     Push-Location $ProjectRoot
     try {
-        if ($Deny) { cargo clippy --keep-going --workspace --all-targets -- -D warnings }
-        else { cargo clippy --keep-going --workspace --all-targets }
+        if ($Deny) { cargo clippy @CargoTargetArgs --keep-going --workspace --all-targets -- -D warnings }
+        else { cargo clippy @CargoTargetArgs --keep-going --workspace --all-targets }
     } finally { Pop-Location }
 }
 function Do-Test   { Say "`n正在运行 cargo test (全工作区)...";   Push-Location $ProjectRoot; try { cargo test --workspace }   finally { Pop-Location } }
@@ -934,7 +998,7 @@ function Invoke-BuildStagesParallel ([string]$profile, [string]$outdir) {
         foreach ($s in $stages) {
             $log = Join-Path $env:TEMP "wind-par-$($s.Name)-$PID.log"
             $proc = Start-Process -FilePath $pwshPath -PassThru -NoNewWindow `
-                -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, $s.Cmd) `
+                -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, $s.Cmd) + $(if ($Arch -ne "x64") { @('-Arch', $Arch) } else { @() })) `
                 -RedirectStandardOutput $log -RedirectStandardError "$log.err"
             $jobs += @{ Proc = $proc; Log = $log; Name = $s.Name }
         }
@@ -1007,6 +1071,17 @@ function Invoke-SignArtifacts ([string[]]$targets, [string]$what) {
     $existing = @($targets | Where-Object { Test-Path $_ })
     if ($existing.Count -eq 0) { return $true }
 
+    # ARM64 包: 目录目标签名前后各过一次 pe_tool —— 签名只许改校验和与证书, 转发器的 ARM64X 结构
+    # (.a64xrm 节 / 动态重定位) 一个字节都不能动 (见 pe_tool.py 头部)。signtool verify 看不出这种破坏。
+    $snaps = @{}
+    if ($Arch -eq "arm64") {
+        foreach ($t in @($existing | Where-Object { Test-Path $_ -PathType Container })) {
+            $snap = Join-Path ([System.IO.Path]::GetTempPath()) ("pe-snap-" + [guid]::NewGuid().ToString("N") + ".json")
+            if (-not (Invoke-PeTool @("snapshot", $t, "-o", $snap))) { ErrMsg "ARM64 签名前快照失败: $t"; return $false }
+            $snaps[$t] = $snap
+        }
+    }
+
     $global:LASTEXITCODE = 0
     try {
         & $ps1 @existing
@@ -1016,7 +1091,22 @@ function Invoke-SignArtifacts ([string[]]$targets, [string]$what) {
     }
     # sign.ps1 未配置/会话不可用时退 0 (警告后跳过); 只有真正签失败才非 0。
     if ($LASTEXITCODE -ne 0) { ErrMsg "签名 $what 失败 (见上方 signtool 输出)"; return $false }
+    foreach ($t in $snaps.Keys) {
+        # --allow-unsigned: 会话不可用被跳过时没有证书可查, 未签名由 verify-sign / release 脚本把关; 这里只管「没被破坏」。
+        $ok = Invoke-PeTool @("verify-signed", $t, $snaps[$t], "--allow-unsigned")
+        Remove-Item $snaps[$t] -Force -ErrorAction SilentlyContinue
+        if (-not $ok) { ErrMsg "ARM64 签名后完整性校验未通过 ($t): 签名改动了证书之外的内容"; return $false }
+    }
     return $true
+}
+
+# 调用 scripts\pe_tool.py (PE 架构 / 签名完整性)。没有 Python 3 时返回 $false 并说明。
+function Invoke-PeTool ([string[]]$toolArgs) {
+    $py = @(Find-Python3)
+    if ($py.Count -eq 0) { ErrMsg "需要 Python 3 运行 scripts\pe_tool.py (ARM64 包的架构 / 签名完整性校验)"; return $false }
+    $rest = @(); if ($py.Count -gt 1) { $rest = $py[1..($py.Count - 1)] }
+    & $py[0] @rest (Join-Path $ScriptDir "pe_tool.py") @toolArgs | Out-Host
+    return ($LASTEXITCODE -eq 0)
 }
 
 function Do-Full ([string]$profile = "release") {
@@ -1037,6 +1127,8 @@ function Do-Full ([string]$profile = "release") {
     }
     if (-not (Do-GenData     $outdir))          { return $false }   # data/
     if (-not (Verify-DistData $outdir))         { return $false }   # 硬门禁
+    # ARM64 包: 按文件名约定整目录核一遍架构 (转发器 ARM64X / 三份实现 / 其余全 ARM64)。
+    if ($Arch -eq "arm64" -and -not (Invoke-PeTool @("check-package", $outdir))) { ErrMsg "ARM64 产物架构校验未通过"; return $false }
     # 签 outdir 根层的 exe/dll。放在这里而不是各 Build-* 里: 并行构建时四路各签各的会
     # 同时去抢同一张虚拟智能卡, 而 signtool 对卡的访问不是并发安全的。收口到一处串行签。
     if (-not (Invoke-SignArtifacts @($outdir) "$profile 产物")) { return $false }
@@ -1860,6 +1952,7 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
         $settingExe = "wind_setting_dev.exe"
         $procs = '["wind_setting_dev", "wind_portable", "wind_input_dev", "wind_input_ext_dev", "wind_input_sync_dev"]'
         $acl   = '["wind_tsf_dev.dll", "wind_tsf_x86_dev.dll"]'
+        $companions = '["wind_tsf_arm64_dev.dll", "wind_tsf_x64_dev.dll"]'
         $clsid = "{99C2DEB0-5C57-45A2-9C63-FB54B34FD90A}"; $prof = "{99C2DEB1-5C57-45A2-9C63-FB54B34FD90A}"
         $dllX64 = "wind_tsf_dev.dll"; $dllX86 = "wind_tsf_x86_dev.dll"; $outName = "WindInputDev-Setup"
     } else {
@@ -1868,8 +1961,15 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
         $settingExe = "wind_setting.exe"
         $procs = '["wind_setting", "wind_portable", "wind_input", "wind_input_ext", "wind_input_sync"]'
         $acl   = '["wind_tsf.dll", "wind_tsf_x86.dll"]'
+        $companions = '["wind_tsf_arm64.dll", "wind_tsf_x64.dll"]'
         $clsid = "{99C2EE30-5C57-45A2-9C63-FB54B34FD90A}"; $prof = "{99C2EE31-5C57-45A2-9C63-FB54B34FD90A}"
         $dllX64 = "wind_tsf.dll"; $dllX86 = "wind_tsf_x86.dll"; $outName = "WindInput-Setup"
+    }
+    # ARM64 包: wind_tsf[_dev].dll 是 ARM64X 转发器, 实现 DLL (arm64 / x64) 作为伴随 DLL 随它部署;
+    # 它们也要进 acl_dlls (授权 + 卸载时删安装目录副本)。x64 包不写 dll_companions, 清单与从前一致。
+    $isArm = ($Arch -eq "arm64")
+    if ($isArm) {
+        $acl = $acl.TrimEnd(']') + ", " + $companions.TrimStart('[')
     }
     # 设置程序为可选模块: ../wind-setting 不存在时 Build-Setting 会跳过, build/ 里就没有产物。
     # 此时必须置空 setting_exe, 否则安装器会为不存在的文件建开始菜单快捷方式。
@@ -1881,7 +1981,9 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
     $launcherExe = "wind_portable.exe"
     if (-not (Test-Path (Join-Path $outdir $launcherExe))) { $launcherExe = "" }
     $srcFwd  = $outdir.Replace('\', '/')
+    # ARM64 的包先落 dist\arm64\ (与 x64 包同名, 不能直接落 dist\ 互相覆盖), 打完再改名搬出来。
     $distFwd = $DistDir.Replace('\', '/')
+    $outDirFwd = if ($isArm) { "$distFwd/arm64" } else { $distFwd }
     $logoFwd = (Join-Path $assetsDir "logo.png").Replace('\', '/')
     $iconFwd = (Join-Path $assetsDir "installer.ico").Replace('\', '/')
 
@@ -1922,12 +2024,13 @@ acl_dlls          = $acl
         dll_x86       = "`"$dllX86`""
         system_subdir = "`"IME/$id`""
     }
+    if ($isArm) { $imeKeys['dll_companions'] = $companions }
     $pkgSec = @"
 [package]
 compression = "zstd"
 source_dir  = "$srcFwd"
 output_name = "$outName"
-output_dir  = "$distFwd"
+output_dir  = "$outDirFwd"
 logo        = "$logoFwd"
 icon        = "$iconFwd"
 "@
@@ -1957,6 +2060,7 @@ function New-UpdateManifest ([string]$profile, [string]$setupPath) {
     $channel  = if ($isDev) { "dev" } else { "stable" }
     $base     = if ($isDev) { "WindInputDev" } else { "WindInput" }
     $jsonName = if ($isDev) { "latest-dev.json" } else { "latest.json" }
+    $isArm    = ($Arch -eq "arm64")
 
     $item = Get-Item $setupPath
     $sha  = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLower()
@@ -1965,6 +2069,30 @@ function New-UpdateManifest ([string]$profile, [string]$setupPath) {
     $shaFile = "$setupPath.sha256"
     [System.IO.File]::WriteAllText($shaFile, "$sha  $($item.Name)`n",
         (New-Object System.Text.UTF8Encoding($false)))
+
+    # ARM64 包只产出 latest.json 里的 exes.arm64 片段 (latest[-dev]-arm64.json), 由发布流程并入
+    # x64 的 latest.json; 顶层 exeUrl/sha256/size 始终是 x64 包, 不能被它覆盖。格式见
+    # docs/design/windows-arm64.md 的「升级元数据」一节。
+    if ($isArm) {
+        $jsonName = $jsonName -replace '\.json$', '-arm64.json'
+        $manifest = [ordered]@{
+            version = $Version
+            channel = $channel
+            exes    = [ordered]@{
+                arm64 = [ordered]@{ url = "$CdnBase/$($item.Name)"; sha256 = $sha; size = $item.Length }
+            }
+        }
+        $out = Join-Path $DistDir $jsonName
+        [System.IO.File]::WriteAllText($out, ($manifest | ConvertTo-Json -Depth 4),
+            (New-Object System.Text.UTF8Encoding($false)))
+        Say "升级元数据片段 (arm64): $out"
+        Gray "  channel=$channel  version=$Version  size=$($item.Length)"
+        Gray "  sha256=$sha"
+        $x64Json = $jsonName -replace '-arm64\.json$', '.json'
+        Gray "  并入 x64 清单 (不动顶层字段): python scripts\merge_update_manifest.py --base dist\$x64Json --fragment dist\$jsonName -o dist\$x64Json"
+        Gray "  上传顺序: 先 $($item.Name), 确认可访问后再 $x64Json (json 是开关)"
+        return
+    }
 
     $manifest = [ordered]@{
         version         = $Version
@@ -2010,7 +2138,7 @@ function Do-PortableZip ([string]$profile = "release", [bool]$skipBuild = $false
 
     $base  = if ($profile -eq "dev") { "WindInputDev" } else { "WindInput" }
     $name  = "$base-$Version"                       # zip 内顶层目录, 避免解压散落
-    $zip   = Join-Path $DistDir "$base-Portable-$Version.zip"
+    $zip   = Join-Path $DistDir "$base-Portable-$Version$PkgArchSuffix.zip"
     $stage = Join-Path $DistDir ".portable-stage"
 
     Say "`n========== 打包便携版 ($profile) → $zip =========="
@@ -2091,7 +2219,7 @@ function Do-Installer ([string]$profile = "release", [bool]$skipBuild = $false) 
 
     # 3. 生成变体 app.toml → dist\ (在 source 之外)
     New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
-    $cfgName = if ($profile -eq "dev") { "WindInputDev.app.toml" } else { "WindInput.app.toml" }
+    $cfgName = "$(if ($profile -eq 'dev') { 'WindInputDev' } else { 'WindInput' })$(if ($Arch -eq 'arm64') { '.arm64' }).app.toml"
     $cfg = Join-Path $DistDir $cfgName
     New-InstallerConfig $profile $outdir $cfg $assetsDir
 
@@ -2149,7 +2277,13 @@ function Do-Installer ([string]$profile = "release", [bool]$skipBuild = $false) 
         Remove-Item $uninstExe -Force -ErrorAction SilentlyContinue
     }
 
-    $setup = Join-Path $DistDir "$(if($profile -eq 'dev'){'WindInputDev-Setup'}else{'WindInput-Setup'})-$Version.exe"
+    $setupBase = "$(if($profile -eq 'dev'){'WindInputDev-Setup'}else{'WindInput-Setup'})-$Version"
+    $setup = Join-Path $DistDir "$setupBase$PkgArchSuffix.exe"
+    if ($Arch -eq "arm64") {
+        # packer 的输出名固定为 <output_name>-<版本>.exe; 搬到 dist\ 并带上 -arm64 后缀。
+        $packed = Join-Path $DistDir "arm64\$setupBase.exe"
+        if (Test-Path $packed) { Move-Item $packed $setup -Force }
+    }
     if (Test-Path $setup) {
         $sz = [math]::Round((Get-Item $setup).Length / 1MB, 1)
         Say "`n安装包已生成: $setup (${sz}MB)"
@@ -2203,7 +2337,7 @@ function Do-Stage ([string]$profile = "release") {
     }
 
     $base  = if ($profile -eq "dev") { "WindInputDev" } else { "WindInput" }
-    $zip   = Join-Path $DistDir "$base-Stage-$Version.zip"
+    $zip   = Join-Path $DistDir "$base-Stage-$Version$PkgArchSuffix.zip"
     $stage = Join-Path $DistDir ".stage-pack"
 
     Say "`n========== 打包中转产物 ($profile) → $zip =========="
@@ -2227,6 +2361,7 @@ function Do-Stage ([string]$profile = "release") {
     $manifest = [ordered]@{
         version   = $Version
         profile   = $profile
+        arch      = $Arch
         createdAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         installer = ($missing.Count -eq 0)
     }
@@ -2270,6 +2405,15 @@ function Do-Unstage ([string]$zipPath) {
         Remove-Item $tmp -Recurse -Force; return $false
     }
 
+    # 架构硬校验: 缺 arch 字段的旧中转包一律是 x64。ARM64 与 x64 的 build 目录不同, 还原错了会把
+    # 另一个架构的产物打进包, 文件名与内容对不上且无任何报错。
+    $stageArch = if ($m.arch) { $m.arch } else { "x64" }
+    if ($stageArch -ne $Arch) {
+        ErrMsg "架构不一致: 中转产物 $stageArch, 本次 -Arch $Arch"
+        Gray "  ARM64 中转包要用 dev.ps1 -Arch arm64 unstage <zip> 还原"
+        Remove-Item $tmp -Recurse -Force; return $false
+    }
+
     $profile = if ($m.profile) { $m.profile } else { "release" }
     $outdir  = Out-For $profile
 
@@ -2295,8 +2439,9 @@ function Do-Unstage ([string]$zipPath) {
 
     Remove-Item $tmp -Recurse -Force
     Say "`n还原完成。下一步 (需先建立签名会话):"
-    Gray "  .\scripts\dev.ps1 sign 8s      出签名安装包 (6 个 PE + 卸载器 + 外壳, 8 次配额)"
-    Gray "  .\scripts\dev.ps1 sign 9s      出签名便携包 (PE 已签, 0 次配额)"
+    $ap = if ($Arch -eq "arm64") { "-Arch arm64 " } else { "" }
+    Gray "  .\scripts\dev.ps1 ${ap}sign 8s      出签名安装包 (PE + 卸载器 + 外壳)"
+    Gray "  .\scripts\dev.ps1 ${ap}sign 9s      出签名便携包 (PE 已签, 0 次配额)"
     Gray "  .\scripts\dev.ps1 verify-sign  验签 dist\"
     return $true
 }
@@ -2512,6 +2657,15 @@ function Test-RemoteCommand ([string]$cmd) {
 }
 
 function Dispatch ([string]$cmd, [string]$arg) {
+    # ARM64 闸门: 放行构建 (全构建 / 单模块含 TSF)、check/clippy、打包 (安装包 8 / 便携包 9, 产物带
+    # -arm64 后缀)、发布中转 stage/unstage 与签名, 产物落 build[_dev]_arm64\。部署仍按 x64 布局写死,
+    # 在 arm64 下跑会把错架构产物混进安装目录, 宁可硬拒。
+    if ($Arch -eq "arm64" -and $cmd -notin @("1", "release", "d1", "dev", "m1", "m2", "m3", "m4", "dm1", "dm2", "dm3", "dm4", "k", "check", "l", "clippy",
+            "8", "installer", "8s", "d8", "installer-dev", "d8s", "9", "portable-zip", "9s", "d9", "portable-zip-dev", "d9s",
+            "stage", "dstage", "unstage", "sign-status", "signst", "verify-sign", "vsign")) {
+        ErrMsg "-Arch arm64 目前只支持 1/d1/m1..m4/dm1..dm4、k/l、8/9 打包、stage/unstage 与签名 (收到 '$cmd'); 部署尚未接线。"
+        return 1
+    }
     # 远程转发闸门。未配置时 Test-RemoteCommand 恒 false, 直落下方本机分支; remote-build.ps1
     # 不入库, 新 worktree 里没有它时同样自动降级为本机构建, 不报错。
     if ((Test-RemoteCommand $cmd) -and (Test-Path "$ScriptDir\remote-build.ps1")) {
@@ -2529,7 +2683,8 @@ function Dispatch ([string]$cmd, [string]$arg) {
             Gray "[remote] $cmd → 远程执行 $fwd (编译), 回传后本机执行 $pack (打包)"
         }
 
-        & "$ScriptDir\remote-build.ps1" -Command $fwd | Out-Host
+        $archArgs = if ($Arch -ne "x64") { @("-Arch", $Arch) } else { @() }   # x64 保持原调用形态
+        & "$ScriptDir\remote-build.ps1" -Command $fwd @archArgs | Out-Host
         $rc = $LASTEXITCODE
 
         # 编译在远程、签名在本机。

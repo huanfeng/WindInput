@@ -38,6 +38,9 @@
 #   pm1/pm2      push 单模块 (tsf/核心, release)
 #   pdm1/pdm2    push 单模块 (dev)
 #   k=check  l=clippy  t=test  f=fmt  fmt-check  ci(=fmt+clippy+test)  hooks(=激活pre-commit)  clean
+#   ak / ab / abr  ARM64 (Windows on ARM) 交叉: 检查 / 构建核心+设置+便携 exe (dev / release)
+#                → .cache/arm64-cross/<profile>/ 并校验 PE=AArch64; 也可 ARCH=arm64 配 k/l/sk 用。
+#                前置: clang-19 (ring 在 ARM64 Windows 上强制用 clang); 本机验证用, 不可发版
 #   wk           wasm32 检查 (wind-scene / wind-scene-wasm；k 也会跑)
 #   sk=setting-check  st=setting-test  sg=setting-regen   邻仓 ../wind-setting
 #     (交叉到 Windows 目标; st/sg 经 wine 执行。sg = 重生成检入的 capability 快照与 mockdata)
@@ -84,8 +87,8 @@ PRODUCT_ROOT="$(dirname "$SCRIPT_DIR")"
 PROJECT_ROOT="$PRODUCT_ROOT/wind_input"
 # C++ TSF 核心层（clang/MSVC 交叉编译，见 wind_tsf/Makefile）
 TSF_DIR="$PRODUCT_ROOT/wind_tsf"
-SETTING_DIR="$(cd "$PRODUCT_ROOT/.." && pwd)/wind-setting"
-PORTABLE_DIR="$(cd "$PRODUCT_ROOT/.." && pwd)/wind-portable"
+SETTING_DIR="${WIND_SETTING_DIR:-$(cd "$PRODUCT_ROOT/.." && pwd)/wind-setting}"
+PORTABLE_DIR="${WIND_PORTABLE_DIR:-$(cd "$PRODUCT_ROOT/.." && pwd)/wind-portable}"
 # wind-installer: 通用安装器生成器（兄弟仓库, app.toml 驱动）。默认值与覆盖用的环境变量
 # 都与 pack-installer.sh 的 WIND_INSTALLER_DIR 保持一致, 免得两个脚本各找各的安装器。
 INSTALLER_DIR="${WIND_INSTALLER_DIR:-$(cd "$PRODUCT_ROOT/.." && pwd)/wind-installer}"
@@ -125,7 +128,14 @@ REMOTE_DIR=""   # 由 resolve_remote_dir 按 profile 填充
 
 # Rust 交叉编译目标:MSVC(经 cargo-xwin 在 Linux 上交叉编,tier-1 目标)。
 # C++ TSF DLL 也走 MSVC(clang + xwin SDK,见 wind_tsf/Makefile),整链统一。
-TARGET="x86_64-pc-windows-msvc"
+# ARCH=arm64 → aarch64-pc-windows-msvc（Windows on ARM）；缺省 x64，行为与产物路径不变。
+# ARM64 构建不进 build[_dev]/、不走编译机转发，只用于本机交叉 check/链接验证（ak/ab）。
+ARCH="${ARCH:-x64}"
+case "$ARCH" in
+    x64|x86_64|amd64) ARCH=x64;   TARGET="x86_64-pc-windows-msvc" ;;
+    arm64|aarch64)    ARCH=arm64; TARGET="aarch64-pc-windows-msvc" ;;
+    *) printf '[ERROR] 未知 ARCH=%s（可选 x64 | arm64）\n' "$ARCH" >&2; exit 1 ;;
+esac
 
 # ---------- 颜色 ----------
 if [ -t 1 ]; then
@@ -161,11 +171,34 @@ fsize() { ls -lh "$1" 2>/dev/null | awk '{print $5}'; }
 [ -f "$SCRIPT_DIR/build.local" ] && . "$SCRIPT_DIR/build.local"
 . "$SCRIPT_DIR/lib/remote-build.sh"
 
+# ARM64 交叉的额外环境（仅 ARCH=arm64 调用，x64 路径不经过这里）。
+# ① xwin 要 splat aarch64 的 CRT/SDK。
+# ② ring 0.17 在 aarch64-windows 上【强制】用 `clang`（其 build.rs 的 FIXME，clang-cl 也不算数），
+#    而 cargo-xwin 给的 CFLAGS 含 clang-cl 风格的 `/imsvc <dir>`，gnu 模式的 clang 把它当输入
+#    文件而报 "no such file or directory: '/imsvc'"；cargo-xwin 会覆盖我们预设的 CFLAGS_*，
+#    所以只能在 PATH 最前放一个叫 clang 的包装，把 `/imsvc` 改成 gnu 模式认的 `-isystem`。
+#    包装只放在专用目录里，不动 $XWIN_BIN/clang（x64 与 pack-installer 共用那份软链）。
+#    依赖链: wind-sync → ureq → rustls → ring（主仓 wind_sync_host、邻仓 wind-setting 都有）。
+setup_arm64_env() {
+    export XWIN_ARCH="${XWIN_ARCH_ARM64:-x86_64,aarch64}"
+    local shim_dir="$XWIN_BIN/arm64-shim" real
+    real="$(command -v "clang-$WIND_LLVM_VER")" \
+        || { err "未找到 clang-$WIND_LLVM_VER（ring 在 ARM64 Windows 上强制用 clang）"; return 1; }
+    mkdir -p "$shim_dir"
+    printf '#!/bin/bash\nargs=()\nfor a in "$@"; do [ "$a" = "/imsvc" ] && a="-isystem"; args+=("$a"); done\nexec "%s" "${args[@]}"\n' \
+        "$real" > "$shim_dir/clang.tmp.$$" && chmod +x "$shim_dir/clang.tmp.$$" \
+        && mv -f "$shim_dir/clang.tmp.$$" "$shim_dir/clang"
+    case ":$PATH:" in *":$shim_dir:"*) ;; *) export PATH="$shim_dir:$PATH";; esac
+}
+
 # 统一 MSVC 构建入口:确保工具链就绪,并注入 +crt-static(静态链 MSVC 运行时,
 # 产物自包含,无需目标机装 VC++ 运行库)。RUSTFLAGS 仅作用于此次 cargo-xwin 调用,
 # 不污染本机 host 工具(gen_unigram 等 cargo run)的构建。
 cargo_xwin() {
     setup_xwin_env || return 1
+    if [ "$ARCH" = arm64 ]; then
+        setup_arm64_env || return 1
+    fi
     RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" cargo xwin "$@"
 }
 
@@ -284,6 +317,52 @@ build_portable() {
     [ -f "$src" ] || { err "未找到产物: $src"; return 1; }
     cp -f "$src" "$outdir/wind_portable.exe"
     gray "已构建: wind_portable.exe ($(fsize "$outdir/wind_portable.exe"))"
+}
+
+# ---------- ARM64 交叉（Windows on ARM；ak / ab）----------
+# 只在本机交叉验证「编不编得过 / 链得出 PE32+ AArch64」，产物落 .cache/arm64-cross/<profile>/，
+# 不进 build[_dev]/，也不经编译机。发版用的 ARM64 产物由原生 MSVC（编译机/CI）出。
+ARM64_OUT_DIR="$CACHE_DIR/arm64-cross"
+
+use_arm64() { ARCH=arm64; TARGET="aarch64-pc-windows-msvc"; }
+
+# 读 PE 的 Machine 字段（0x8664=x64, 0xAA64=ARM64, 0x14c=x86）
+pe_machine() {
+    local f="$1" off
+    off=$(od -An -tu4 -j60 -N4 "$f" 2>/dev/null | tr -d ' ') || return 1
+    [ -n "$off" ] || return 1
+    od -An -tx2 -j$((off + 4)) -N2 "$f" 2>/dev/null | tr -d ' '
+}
+
+# 校验产物都是 ARM64 PE：任一不是则失败
+verify_pe_arm64() {
+    local f m rc=0
+    for f in "$@"; do
+        m="$(pe_machine "$f")"
+        if [ "$m" = "aa64" ]; then gray "  PE aa64 (ARM64)  $(basename "$f")"
+        else err "  PE 机器类型 '$m' 不是 aa64: $f"; rc=1; fi
+    done
+    return $rc
+}
+
+do_arm64_check() {
+    use_arm64
+    do_check
+}
+
+do_arm64_build() {
+    use_arm64
+    local profile="${1:-dev}" out
+    out="$ARM64_OUT_DIR/$profile"
+    rm -rf "$out"; mkdir -p "$out"
+    build_core "$profile" "$out" || return 1
+    build_setting "$profile" "$out" || return 1
+    build_portable "$profile" "$out" || return 1
+    local exes=()
+    while IFS= read -r f; do exes+=("$f"); done < <(find "$out" -maxdepth 1 -name '*.exe' | sort)
+    say "\n[arm64] 校验 PE 机器类型 ($out)"
+    verify_pe_arm64 "${exes[@]}" || return 1
+    say "ARM64 构建完成: $out"
 }
 
 do_check() {
@@ -1950,6 +2029,7 @@ show_menu() {
     echo  "    p1   push 全部 (release)        pd1   push 全部 (dev)"
     echo  "    pm1/pm2  push 模块(tsf/核心)    pdm1/pdm2 (dev)"
     printf '\n%b  代码质量:%b\n' "$C_YELLOW" "$C_RESET"
+    echo  "    ak=ARM64 check  ab/abr=ARM64 交叉构建 (dev/release → .cache/arm64-cross/)"
     echo  "    k=check(含 wk)  wk=wasm32 检查  l=clippy  t=test  f=fmt  ci=fmt+clippy+test"
     printf '\n%b  远程数据 / 实测:%b\n' "$C_YELLOW" "$C_RESET"
     echo  "    r=repl(本机)  dl=pull-data  pc=pull-config  pl=pull-log(pla=全部)"
@@ -1973,6 +2053,16 @@ pause() { printf '\n'; read -e -r -p "按回车继续..." _; }
 DISPATCH_UNKNOWN=0
 dispatch() {
     DISPATCH_UNKNOWN=0
+    # ARCH=arm64: 全构建 / 单模块 (含 TSF) 只能转发到编译机 (dev.ps1 -Arch arm64, 产物回传
+    # build[_dev]_arm64/); 打包 / 部署 / 中转仍是 x64 布局, 在 arm64 下拒绝。
+    if [ "$ARCH" = arm64 ]; then
+        case "$1" in
+            1|release|d1|dev|m[1-4]|dm[1-4]|8|installer|pack|8s|installer-skip|d8|d8s|9|portable-zip|9s|portable-zip-skip|d9|d9s)
+                rbuild_is_forwarded "$1" || { err "ARCH=arm64 下 '$1' 只能走编译机 (WIND_BUILD_LOCAL 不适用); 本机 ARM64 交叉用 ak / ab。"; return 1; } ;;
+            stage|dstage|p1|pd1|pm[12]|pdm[12]|instbins|gd|gen-data)
+                err "ARCH=arm64 下不支持 '$1'（部署/发布中转链路仍是 x64）；ARM64 用 1/d1/m1..m4 构建、8/9 打未签名包，或 ak / ab 交叉检查。"; return 1 ;;
+        esac
+    fi
     # 构建类命令一律推到 Windows 编译机 —— 拦在 case 之前, 菜单与命令行直调因此共用
     # 同一条转发路径, 不会漏掉其中一条。分类与理由见 lib/remote-build.sh。
     if rbuild_is_forwarded "$1"; then
@@ -2002,6 +2092,9 @@ dispatch() {
         pdm1)             do_push_module dev tsf ;;
         pdm2)             do_push_module dev core ;;
         k|check)          do_check ;;
+        ak|arm64-check)   do_arm64_check ;;
+        ab)               do_arm64_build dev ;;
+        abr)              do_arm64_build release ;;
         wk|wasm-check)    do_wasm_check ;;
         l|clippy)         do_clippy ;;
         t|test)           do_test ;;

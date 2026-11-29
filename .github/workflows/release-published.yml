@@ -6,6 +6,10 @@ name: Release Published
 #   3. winget       向 microsoft/winget-pkgs 提交新版本清单(`winget install windinput`)
 #   4. scoop        通知 huanfeng/scoop-bucket 把 windinput-np 升到新版(`scoop install huanfeng/windinput-np`)
 #
+# Windows 另有 ARM64 的 -arm64 包(与 x64 同版同发):安装包同步到 R2,并以 exes.arm64 并入 latest.json
+# (x64 顶层字段不变,合并由 scripts/merge_update_manifest.py 做并有单测;设计见 docs/design/windows-arm64.md)。
+# ARM64 同样按「有则同步」:补同步老 Release 时它不存在,不该拖垮 x64 那半。便携包不进 R2(x64 的也没有)。
+#
 # 两平台各一套元数据:latest.json(exeUrl,Windows)与 latest-mac.json(pkgUrl,macOS)。
 # 键名故意不同,好让「客户端读到另一平台的元数据」在解析阶段就被拒 —— 客户端侧对应实现见
 # wind-setting 的 src/update/mod.rs::Artifact。macOS 产物按「有则同步」处理:补同步老 Release
@@ -107,6 +111,15 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # 只取合并脚本:老 tag(补同步)里没有它,所以固定从 main 取;它不含任何版本相关状态。
+      - name: 检出升级清单合并脚本
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          sparse-checkout: scripts/merge_update_manifest.py
+          sparse-checkout-cone-mode: false
+
       - name: Setup Node
         if: steps.gate.outputs.skip != 'true'
         uses: actions/setup-node@v7
@@ -133,6 +146,17 @@ jobs:
             --pattern "WindInput-Setup-${VERSION}.exe" --dir ./dl
           gh release download "$TAG" --repo "${{ github.repository }}" \
             --pattern "WindInput-Setup-${VERSION}.exe.sha256" --dir ./dl
+          # ARM64 安装包同样「有则同步」:安装包与 sidecar 缺一不可,缺一个整组不推(宁可没有也不推半套)。
+          if gh release download "$TAG" --repo "${{ github.repository }}" \
+               --pattern "WindInput-Setup-${VERSION}-arm64.exe" --dir ./dl 2>/dev/null \
+             && gh release download "$TAG" --repo "${{ github.repository }}" \
+               --pattern "WindInput-Setup-${VERSION}-arm64.exe.sha256" --dir ./dl 2>/dev/null; then
+            echo "arm64=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f ./dl/WindInput-Setup-*-arm64.exe*
+            echo "::warning::该 Release 没有完整的 Windows ARM64 安装包(exe + sha256),latest.json 不带 exes.arm64。"
+            echo "arm64=false" >> "$GITHUB_OUTPUT"
+          fi
           # macOS 包按「有则同步」处理:workflow_dispatch 补同步老 Release 时它并不存在,
           # 那种情况下缺 mac 产物是正常的,不该让整条 Windows 同步跟着失败。
           if gh release download "$TAG" --repo "${{ github.repository }}" \
@@ -209,6 +233,16 @@ jobs:
             --file "./dl/WindInput-Setup-${VERSION}.exe.sha256" \
             --content-type "text/plain; charset=utf-8"
 
+      # ARM64 安装包:同样先传包后传 json(下面 latest.json 步骤才会引用它)。
+      - name: ARM64 - 上传安装包
+        if: steps.gate.outputs.skip != 'true' && steps.dl.outputs.arm64 == 'true'
+        run: |
+          F="WindInput-Setup-${VERSION}-arm64.exe"
+          wrangler r2 object put --remote "$R2_BUCKET/$F" --file "./dl/$F" \
+            --content-type "application/octet-stream"
+          wrangler r2 object put --remote "$R2_BUCKET/$F.sha256" --file "./dl/$F.sha256" \
+            --content-type "text/plain; charset=utf-8"
+
       - name: 上传发布说明到 R2
         if: steps.gate.outputs.skip != 'true'
         run: |
@@ -244,6 +278,14 @@ jobs:
             '{version: $version, tag: $tag, channel: "stable", exeUrl: $exeUrl,
               sha256: $sha256, size: $size, releaseNotesUrl: $releaseNotesUrl,
               publishedAt: $publishedAt}' > latest.json
+          # ARM64:以 exes.arm64 并入,顶层 x64 字段原样不动。脚本会校验 sidecar 与实际哈希一致、
+          # 版本 / 渠道与 base 一致,不满足就非 0 退出 → 本步失败、latest.json 不会被改写。
+          if [ "${{ steps.dl.outputs.arm64 }}" = "true" ]; then
+            python3 scripts/merge_update_manifest.py --base latest.json \
+              --arm64-exe "./dl/WindInput-Setup-${VERSION}-arm64.exe" \
+              --arm64-url "${R2_BASE_URL}/WindInput-Setup-${VERSION}-arm64.exe" \
+              -o latest.json
+          fi
           cat latest.json
           wrangler r2 object put --remote "$R2_BUCKET/latest.json" \
             --file latest.json \
@@ -375,6 +417,11 @@ jobs:
           check "${R2_BASE_URL}/WindInput-Setup-${VERSION}.exe.sha256" ""
           check "${R2_BASE_URL}/WindInput-${VERSION}-Release.md" ""
           check "${R2_BASE_URL}/latest.json" ""
+          if [ "${{ steps.dl.outputs.arm64 }}" = "true" ]; then
+            F="WindInput-Setup-${VERSION}-arm64.exe"
+            check "${R2_BASE_URL}/$F" "$(stat -c %s "./dl/$F")"
+            check "${R2_BASE_URL}/$F.sha256" ""
+          fi
           if [ "${{ steps.dl.outputs.mac }}" = "true" ]; then
             EXPECTED_PKG_SIZE=$(stat -c %s "./dl/WindInput-${VERSION}-macOS.pkg")
             check "${R2_BASE_URL}/WindInput-${VERSION}-macOS.pkg" "$EXPECTED_PKG_SIZE"
@@ -418,6 +465,9 @@ jobs:
             echo "清理 Windows 旧版本: $PREV_VERSION"
             wrangler r2 object delete --remote "$R2_BUCKET/WindInput-Setup-${PREV_VERSION}.exe" || true
             wrangler r2 object delete --remote "$R2_BUCKET/WindInput-Setup-${PREV_VERSION}.exe.sha256" || true
+            # ARM64 旧包(旧版没发过 ARM64 时是删不存在的对象,|| true 吞掉)
+            wrangler r2 object delete --remote "$R2_BUCKET/WindInput-Setup-${PREV_VERSION}-arm64.exe" || true
+            wrangler r2 object delete --remote "$R2_BUCKET/WindInput-Setup-${PREV_VERSION}-arm64.exe.sha256" || true
             # 发布说明各平台共用同一份。mac / Linux 元数据还指着它时不能删 ——
             # 各平台版本可能不同步(比如某次只发了 Windows),删了对方用户的「更新说明」就 404。
             if [ "$MAC_CUR" = "$PREV_VERSION" ] || [ "$LINUX_CUR" = "$PREV_VERSION" ]; then
@@ -490,12 +540,17 @@ jobs:
       # 直接跑 komac 而不用 winget-releaser:后者只认 GitHub Release 资产的 URL。
       # komac 下载这个地址算哈希,以库里上一版为模板生成清单,向 microsoft/winget-pkgs 提 PR
       # (从 token 所属账号的 fork 发出,没有 fork 会自动建)。
+      # 同一 PackageIdentifier、同一版本下 x64 + arm64 两个 installer 条目:Release 上有 -arm64 安装包就把它的
+      # 网关地址一并交给 komac(winget 在 ARM64 机器上优先选 arm64 条目,x64 机器只认 x64)。
+      # 文件名里的 -arm64 是 komac 判架构的依据(ARM64 包的安装器 stub 目前仍是 x64 PE,不能靠 PE 头)。
+      # 提交前先 --dry-run 出清单并断言两个架构条目都在,没有就中止,不向 winget-pkgs 提半套 PR。
       - name: 提交到 winget-pkgs
         if: steps.gate.outputs.skip != 'true'
         env:
           KOMAC_VERSION: 2.16.0
           KOMAC_SHA256: 7d2707fa6210f2789a3702de49fbd150b736dbf426ee0b9bc8e098736f9fd82d
           GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.gate.outputs.version }}
         run: |
           set -euo pipefail
@@ -503,11 +558,29 @@ jobs:
           curl -fsSL -o "$F" "https://github.com/russellbanks/Komac/releases/download/v${KOMAC_VERSION}/$F"
           echo "${KOMAC_SHA256}  $F" | sha256sum -c -
           tar -xzf "$F" komac
-          ./komac update WindInput.WindInput \
-            --version "$VERSION" \
-            --urls "https://dl.windinput.com/WindInput-Setup-${VERSION}.exe" \
-            --release-notes-url "https://github.com/${{ github.repository }}/releases/tag/${TAG}" \
-            --submit
+          URLS=("https://dl.windinput.com/WindInput-Setup-${VERSION}.exe")
+          if gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '.assets[].name' \
+               | grep -Fxq "WindInput-Setup-${VERSION}-arm64.exe"; then
+            URLS+=("https://dl.windinput.com/WindInput-Setup-${VERSION}-arm64.exe")
+            WANT_ARM64=1
+          else
+            echo "::notice::该 Release 没有 ARM64 安装包,winget 清单只含 x64。"
+            WANT_ARM64=0
+          fi
+          COMMON=(update WindInput.WindInput --version "$VERSION" --urls "${URLS[@]}"
+                  --release-notes-url "https://github.com/${{ github.repository }}/releases/tag/${TAG}")
+          if [ "$WANT_ARM64" = 1 ]; then
+            rm -rf manifest-out
+            ./komac "${COMMON[@]}" --dry-run --output manifest-out
+            YAML="$(find manifest-out -name '*.installer.yaml' | head -1)"
+            [ -n "$YAML" ] || { echo "ERROR: komac 没有产出 installer 清单" >&2; exit 1; }
+            cat "$YAML"
+            for A in x64 arm64; do
+              grep -Eq "^- Architecture: $A$|^  Architecture: $A$" "$YAML" \
+                || { echo "ERROR: 生成的 installer 清单缺少 Architecture: $A 条目,中止提交" >&2; exit 1; }
+            done
+          fi
+          ./komac "${COMMON[@]}" --submit
 
   # 自有桶 huanfeng/scoop-bucket 的 Excavator 定时任务已被 GitHub 以长期无活动停用,不能指望它按
   # checkver 自动跟进,故由这里主动通知。对端 update-installer-manifest.yml 只改 version/url/hash:

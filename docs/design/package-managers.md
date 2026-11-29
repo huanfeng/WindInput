@@ -11,6 +11,18 @@
 | 跟进新版 | `release-published.yml` 的 `winget` job（komac，以库里上一版为模板） | `release-published.yml` 的 `scoop` job 发 dispatch，桶内 `update-installer-manifest.yml` 按清单的 `autoupdate` 模板改 version/url/hash（桶的 Excavator 已停用）；Nonportable 由其机器人按 `checkver` 跟进 |
 | 下载地址 | `dl.windinput.com`（旧版由网关回落 GitHub） | 同左 |
 
+## ARM64 包
+
+ARM64 是独立的 `WindInput-Setup-<版本>-arm64.exe`（ARP / 应用 id 与 x64 相同，原地升级 x64 安装），见 [windows-arm64.md](windows-arm64.md)。
+
+- winget：同一 `PackageIdentifier` / 版本的 installer.yaml 里 x64、arm64 两个条目；`winget-manifest.sh` 在 Release 有 `-arm64` 资产时自动写入。
+  CI（komac）提交前 `--dry-run` 断言两个架构都在，缺则中止。
+- Scoop：`architecture.arm64` + `autoupdate.architecture.arm64`，哈希同样走 `$url.sha256`。源稿里的 arm64 `hash` 是全 0 占位，
+  首个含 ARM64 的版本发布并由桶自动升版后才有真值；`scoop` job 只发 `app` + `version`，桶侧按 autoupdate 模板为两个架构各算哈希。
+  ⚠️ 桶仓的 `update-installer-manifest.yml` 是否覆盖 `arm64` 要在桶里确认（本仓看不到）。
+- **发版后触发**：正式版发布（Release 点 Publish）即自动触发 `release-published.yml` 的 winget / scoop job（预发布不进）。
+  漏了手动补：`gh workflow run release-published.yml -f tag=v<版本>`（只补 R2 加 `-f r2_only=true`）。
+
 ## 与安装器的契约（wind-installer）
 
 清单里的每个开关都对应 wind-installer 的一条既有行为，改那边要回来对这里：

@@ -566,7 +566,8 @@ PY
 # ⚠️ 这是必须做的一步: verify-sign 只扫 dist\ 顶层、验不到 zip 内部 —— 而 Authenticode
 #    只认 PE, zip 本身签不了, 所以「Setup.exe 验过了」推不出「便携包里那 5 个也签了」。
 verify_portable_contents() {
-    local zip="$1" tmp n=0 bad=0 f
+    local zip="$1" tmp n=0 bad=0 f arm=0
+    case "$zip" in *-arm64.zip) arm=1 ;; esac
     command -v unzip >/dev/null 2>&1 || { warn "  ⚠️ 没有 unzip, 跳过便携包内部验签"; return 0; }
     tmp="$(mktemp -d)"
     if ! unzip -q "$zip" -d "$tmp"; then
@@ -580,10 +581,20 @@ verify_portable_contents() {
             err  "      ✗ 证书表为空 (裸的): ${f#"$tmp"/}"; bad=$((bad + 1))
         fi
     done < <(find "$tmp" -type f \( -iname '*.exe' -o -iname '*.dll' \) -print0)
-    rm -rf "$tmp"
-    if [ "$n" = 0 ]; then err "  ✗ 便携包里一个 PE 都没有 —— 包是空的?"; return 1; fi
-    [ "$bad" != 0 ] && { err "  ✗ 便携包内有 $bad 个 PE 没有签名"; return 1; }
+    if [ "$n" = 0 ]; then err "  ✗ 便携包里一个 PE 都没有 —— 包是空的?"; rm -rf "$tmp"; return 1; fi
+    [ "$bad" != 0 ] && { err "  ✗ 便携包内有 $bad 个 PE 没有签名"; rm -rf "$tmp"; return 1; }
     say "  ✓ 便携包内 $n 个 PE 均带签名"
+    # ARM64 包: 签名之外还要核架构 —— 转发器必须仍是 ARM64X(.a64xrm 在)、三份实现各是各的架构。
+    # 证书表非空证明不了这个: ARM64X 被破坏后签名照样挂得上去。
+    if [ "$arm" = 1 ]; then
+        local top; top="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -1)"
+        if python3 "$SCRIPT_DIR/pe_tool.py" check-package "${top:-$tmp}" --require-signed; then
+            say "  ✓ ARM64 便携包 PE 架构符合约定(转发器 ARM64X)"
+        else
+            err "  ✗ ARM64 便携包 PE 架构 / 签名校验未通过"; rm -rf "$tmp"; return 1
+        fi
+    fi
+    rm -rf "$tmp"
     return 0
 }
 
@@ -611,15 +622,25 @@ $old | Move-Item -Destination $a -Force
 # ⚠️ 为什么必须【重新打包】而不能对 CI 的成品补签外壳: 签名夹在打包中间 —— PE 要在封进
 #    压缩块之前签。补签只签得到外壳, 包内 6 个 PE 仍是全裸的, 而 signtool verify 验
 #    Setup.exe 照样通过, 从外面完全看不出来。
+#
+# $2 = 1 时同一次会话里接着处理 ARM64 包(中转产物已传到编译机 dist\): 还原到 build_arm64\、签名、打包。
+# 退出码 15/16/17 = ARM64 的 unstage / sign 8s / sign 9s; 18 = ARM64 PE 架构 / 签名完整性校验。
 remote_sign() {
-    local v="$1" ps
+    local v="$1" arm="${2:-0}" ps armps=""
+    if [ "$arm" = 1 ]; then
+        armps='.\scripts\dev.ps1 -Arch arm64 unstage ".\dist\WindInput-Stage-@@V@@-arm64.zip"; if ($LASTEXITCODE) { exit 15 }
+.\scripts\dev.ps1 -Arch arm64 sign 8s;                                    if ($LASTEXITCODE) { exit 16 }
+.\scripts\dev.ps1 -Arch arm64 sign 9s;                                    if ($LASTEXITCODE) { exit 17 }
+'
+    fi
     ps='$ErrorActionPreference = "Stop"
 Set-Location "@@ROOT@@"
 .\scripts\dev.ps1 unstage ".\dist\WindInput-Stage-@@V@@.zip"; if ($LASTEXITCODE) { exit 11 }
 .\scripts\dev.ps1 sign 8s;                                    if ($LASTEXITCODE) { exit 12 }
 .\scripts\dev.ps1 sign 9s;                                    if ($LASTEXITCODE) { exit 13 }
-.\scripts\dev.ps1 verify-sign;                                if ($LASTEXITCODE) { exit 14 }
+@@ARM@@.\scripts\dev.ps1 verify-sign;                                if ($LASTEXITCODE) { exit 14 }
 exit 0'
+    ps="${ps//@@ARM@@/$armps}"
     ps="${ps//@@ROOT@@/$WIND_BUILD_ROOT}"
     ps="${ps//@@V@@/$v}"
     rbuild_ps "$ps" 2>&1 | tr -d '\r'
@@ -637,7 +658,8 @@ $st = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filt
 if (-not $st) { Write-Output "没找到 signtool.exe"; exit 21 }
 $tmp = Join-Path $env:TEMP "wind-verify-portable"
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-Expand-Archive "@@ROOT@@/dist/WindInput-Portable-@@V@@.zip" $tmp -Force
+$zips = @("@@ROOT@@/dist/WindInput-Portable-@@V@@.zip", "@@ROOT@@/dist/WindInput-Portable-@@V@@-arm64.zip") | Where-Object { Test-Path $_ }
+foreach ($z in $zips) { Expand-Archive $z (Join-Path $tmp ([IO.Path]::GetFileNameWithoutExtension($z))) -Force }
 $bad = 0; $n = 0
 Get-ChildItem $tmp -Recurse -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | ForEach-Object {
     $n++
@@ -671,14 +693,30 @@ exit 0'
 
 origin_mark_path() { printf '%s/.origin-%s.json\n' "$DIST_DIR" "$1"; }
 
+# $3 = 1 时同时记 ARM64 安装包的 sha256(armSetupSha256): 有这个字段 = 本次出过 ARM64 包。
 write_origin_mark() {
-    python3 - "$(origin_mark_path "$1")" "$2" "$DIST_DIR/WindInput-Setup-$1.exe" <<'PY'
+    python3 - "$(origin_mark_path "$1")" "$2" "$DIST_DIR/WindInput-Setup-$1.exe" "${3:-0}" "$DIST_DIR/WindInput-Setup-$1-arm64.exe" <<'PY'
 import datetime, hashlib, json, sys
-out, run, setup = sys.argv[1], sys.argv[2], sys.argv[3]
-json.dump({"run": run,
-           "setupSha256": hashlib.sha256(open(setup, "rb").read()).hexdigest(),
-           "signedAt": datetime.datetime.now().astimezone().isoformat(timespec="seconds")},
-          open(out, "w"), ensure_ascii=False, indent=2)
+out, run, setup, arm, armsetup = sys.argv[1:6]
+mark = {"run": run,
+        "setupSha256": hashlib.sha256(open(setup, "rb").read()).hexdigest(),
+        "signedAt": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+if arm == "1":
+    mark["armSetupSha256"] = hashlib.sha256(open(armsetup, "rb").read()).hexdigest()
+json.dump(mark, open(out, "w"), ensure_ascii=False, indent=2)
+PY
+}
+
+# 来源标记里有 armSetupSha256 = 这一轮签出了 ARM64 包(release_assets / do_upload 据此带上 ARM64 的 4 个资产)
+arm64_marked() {
+    local f; f="$(origin_mark_path "$1")"
+    [ -f "$f" ] || return 1
+    python3 - "$f" <<'PY'
+import json, sys
+try:
+    sys.exit(0 if json.load(open(sys.argv[1])).get("armSetupSha256") else 1)
+except Exception:
+    sys.exit(1)
 PY
 }
 
@@ -687,19 +725,23 @@ PY
 origin_mark_matches() {
     local f; f="$(origin_mark_path "$1")"
     [ -f "$f" ] || return 1
-    python3 - "$f" "$2" "$DIST_DIR/WindInput-Setup-$1.exe" <<'PY'
-import hashlib, json, sys
-f, run, setup = sys.argv[1], sys.argv[2], sys.argv[3]
+    python3 - "$f" "$2" "$DIST_DIR/WindInput-Setup-$1.exe" "$DIST_DIR/WindInput-Setup-$1-arm64.exe" <<'PY'
+import hashlib, json, os, sys
+f, run, setup, armsetup = sys.argv[1:5]
 try:
     m = json.load(open(f))
     h = hashlib.sha256(open(setup, "rb").read()).hexdigest()
+    ok = str(m.get("run")) == run and h == m.get("setupSha256")
+    # 标记里记了 ARM64 包: 它必须还在、且还是那一份(同版本重发时 ARM64 的旧包同样会同名残留)
+    if ok and m.get("armSetupSha256"):
+        ok = os.path.exists(armsetup) and hashlib.sha256(open(armsetup, "rb").read()).hexdigest() == m["armSetupSha256"]
 except Exception:
     sys.exit(1)
-sys.exit(0 if str(m.get("run")) == run and h == m.get("setupSha256") else 1)
+sys.exit(0 if ok else 1)
 PY
 }
 
-# 本地 dist/ 里本版本的 4 个待传资产
+# 本地 dist/ 里本版本的待传资产(x64 4 个; 来源标记记了 ARM64 则再加 4 个)
 release_assets() {
     local v="$1"
     printf '%s\n' \
@@ -707,6 +749,14 @@ release_assets() {
         "$DIST_DIR/WindInput-Setup-$v.exe.sha256" \
         "$DIST_DIR/WindInput-Portable-$v.zip" \
         "$DIST_DIR/WindInput-Portable-$v.zip.sha256"
+    # ARM64 的 4 个资产: 来源标记里记了 ARM64 就必须齐(见 arm64_marked), 旧版本没有则不含
+    if arm64_marked "$v"; then
+        printf '%s\n' \
+            "$DIST_DIR/WindInput-Setup-$v-arm64.exe" \
+            "$DIST_DIR/WindInput-Setup-$v-arm64.exe.sha256" \
+            "$DIST_DIR/WindInput-Portable-$v-arm64.zip" \
+            "$DIST_DIR/WindInput-Portable-$v-arm64.zip.sha256"
+    fi
 }
 
 # 只覆盖草稿 Release。覆盖【已发布】的会让已下载用户的 sha256 对不上, 且
@@ -727,7 +777,7 @@ require_draft_release() {
 }
 
 do_sign_draft() {
-    local v="$1" tag="v$1" run tmp stagezip a rc
+    local v="$1" tag="v$1" run tmp stagezip armzip a rc
     require_gh || return 1
     rbuild_require_ready "sign-draft" || return 1
 
@@ -768,16 +818,31 @@ do_sign_draft() {
     [ -n "$stagezip" ] || { err "  ✗ 下载结果里没有中转产物包"; rm -rf "$tmp"; return 1; }
     say "  ✓ $(basename "$stagezip")  ($(fsize "$stagezip"))"
 
+    # ARM64 中转产物(独立 artifact)。新版 release.yml 的 build-windows-arm64 是 publish 的硬依赖,
+    # 所以新 run 必有; 缺失只可能是 ARM64 流水线加入之前的旧 run 或 artifact 已过期。缺了不拦 x64,
+    # 但要大声说, 免得发出一个悄悄少了 ARM64 的 Release。
+    armzip=""
+    local tmparm; tmparm="$(mktemp -d)"
+    if gh run download "$run" --name stage-windows-arm64 --dir "$tmparm" -R "$GH_REPO" 2>/dev/null; then
+        armzip="$(find "$tmparm" -maxdepth 1 -name 'WindInput-Stage-*-arm64.zip' | head -1)"
+    fi
+    if [ -n "$armzip" ]; then
+        say "  ✓ $(basename "$armzip")  ($(fsize "$armzip"))"
+    else
+        warn "  ⚠️ 本次 CI 没有 ARM64 中转产物 (stage-windows-arm64) —— 只会签 x64, Release 将【没有】ARM64 包。"
+        warn "     新版 release.yml 的 run 不该出现这种情况; 旧 run / 过期时才会缺。"
+    fi
+
     # 整个「传上去 → 签 → 传回来」期间持有编译机锁, 免得并发的 dev.sh 1 把 build\ 冲掉。
     # 锁文件与 remote-build.ps1 共用, 所以 Windows 那侧的构建也会一起排队。
     rbuild_trap_on
-    if ! rbuild_lock; then rbuild_trap_off; rm -rf "$tmp"; return 1; fi
+    if ! rbuild_lock; then rbuild_trap_off; rm -rf "$tmp" "$tmparm"; return 1; fi
 
-    _sign_body "$v" "$stagezip" "$run"; rc=$?
+    _sign_body "$v" "$stagezip" "$run" "$armzip"; rc=$?
 
     rbuild_cleanup
     rbuild_trap_off
-    rm -rf "$tmp"
+    rm -rf "$tmp" "$tmparm"
     [ "$rc" = 0 ] || return "$rc"
 
     # ---------- 上传 ----------
@@ -785,7 +850,8 @@ do_sign_draft() {
 }
 
 _sign_body() {
-    local v="$1" stagezip="$2" run="$3" out rc
+    local v="$1" stagezip="$2" run="$3" armzip="${4:-}" out rc arm=0
+    [ -n "$armzip" ] && arm=1
 
     # ---------- 2. 清场 ----------
     cyan "\n[3/8] 归档编译机 dist\\ 里的同名旧包"
@@ -809,6 +875,9 @@ _sign_body() {
         err "  ✗ 同步 docs/VERSION 失败"; rm -f "$vf"; return 1
     fi
     rm -f "$vf"
+    if [ "$arm" = 1 ] && ! rbuild_scp "$armzip" "$WIND_BUILD_REMOTE:$WIND_BUILD_ROOT/dist/" "ARM64 中转产物"; then
+        err "  ✗ 上传 ARM64 中转产物失败"; return 1
+    fi
     say "  ✓ 中转产物已就位, 编译机 docs/VERSION = $v"
     gray "  ⚠️ 编译机的 docs/VERSION 被改成了 $v; 下次 dev.sh 构建同步回本机占位版本时,"
     gray "     dev.ps1 的 Sync-VersionStamp 会触发一次 cargo clean + 全量重编 (约 9 分钟)。"
@@ -826,13 +895,16 @@ _sign_body() {
     gray "      共 8 次配额, 不是 7 次。"
     gray "    · sign 9s 应报「0 个已签, 5 个跳过」—— 按签名者指纹识别为已签, 不重复扣配额。"
     printf '%b  %s%b\n' "$C_GRAY" "$(printf '─%.0s' $(seq 1 60))" "$C_RESET"
-    remote_sign "$v"; rc=$?
+    [ "$arm" = 1 ] && gray "  同一次会话里接着处理 ARM64 包 (-Arch arm64): unstage → sign 8s → sign 9s, 随后统一 verify-sign。"
+    remote_sign "$v" "$arm"; rc=$?
     printf '%b  %s%b\n' "$C_GRAY" "$(printf '─%.0s' $(seq 1 60))" "$C_RESET"
     case "$rc" in
         0)  say "  ✓ 签名与验签通过" ;;
         11) err "  ✗ unstage 失败 (多半是版本硬校验没过: 中转产物的版本与 $v 不符)"; return 1 ;;
         12) err "  ✗ sign 8s 失败 —— 会话过期? 去编译机桌面重新登录后重跑本步"; return 1 ;;
         13) err "  ✗ sign 9s 失败"; return 1 ;;
+        15|16|17) err "  ✗ ARM64 包签名段失败 (退出码 $rc: 15=unstage 16=sign 8s 17=sign 9s)。"
+            err "     16 多半是 ARM64X 完整性校验没过(签名动了转发器的 .a64xrm / 重定位) —— 看上方 pe_tool 输出, 别硬发。"; return 1 ;;
         14) err "  ✗ verify-sign 未通过。⚠️ 它扫 dist\\ 顶层且不递归 —— 历史遗留的未签名旧包"
             err "     会把退出码拖成 1, 先确认报错指的是本次产物再下结论。"; return 1 ;;
         *)  err "  ✗ 编译机返回 $rc"; return 1 ;;
@@ -849,10 +921,15 @@ _sign_body() {
     say "  ✓ 便携包内每个 PE 都有时间戳"
 
     # ---------- 6. 回传 ----------
-    cyan "\n[7/8] 回传 4 个签名资产"
-    local pat ok=1
-    for pat in "WindInput-Setup-$v.exe" "WindInput-Setup-$v.exe.sha256" \
-               "WindInput-Portable-$v.zip" "WindInput-Portable-$v.zip.sha256"; do
+    cyan "\n[7/8] 回传签名资产"
+    local pat ok=1 pats
+    pats=("WindInput-Setup-$v.exe" "WindInput-Setup-$v.exe.sha256" \
+          "WindInput-Portable-$v.zip" "WindInput-Portable-$v.zip.sha256")
+    if [ "$arm" = 1 ]; then
+        pats+=("WindInput-Setup-$v-arm64.exe" "WindInput-Setup-$v-arm64.exe.sha256" \
+               "WindInput-Portable-$v-arm64.zip" "WindInput-Portable-$v-arm64.zip.sha256")
+    fi
+    for pat in "${pats[@]}"; do
         if rbuild_scp "$WIND_BUILD_REMOTE:$WIND_BUILD_ROOT/dist/$pat" "$DIST_DIR/" "$pat"; then
             gray "  ✓ $pat  ($(fsize "$DIST_DIR/$pat"))"
         else
@@ -869,10 +946,18 @@ _sign_body() {
         err "  ✗ Setup.exe 的证书表是空的 —— 拿回来的是未签名版, 不能上传"; return 1
     fi
     verify_portable_contents "$DIST_DIR/WindInput-Portable-$v.zip" || return 1
+    if [ "$arm" = 1 ]; then
+        if pe_has_signature "$DIST_DIR/WindInput-Setup-$v-arm64.exe"; then
+            say "  ✓ ARM64 Setup.exe 带签名"
+        else
+            err "  ✗ ARM64 Setup.exe 的证书表是空的 —— 不能上传"; return 1
+        fi
+        verify_portable_contents "$DIST_DIR/WindInput-Portable-$v-arm64.zip" || return 1
+    fi
 
     # 落来源标记 —— 必须是在验签全过之后, 它等于「这批产物是 run $run 签出来的」的凭据。
     # 下一次重发同版本号时, 跳过重签与上传前的把关都认它。
-    write_origin_mark "$v" "$run"
+    write_origin_mark "$v" "$run" "$arm"
     gray "  已记来源: run $run → $(origin_mark_path "$v")"
     return 0
 }
@@ -937,8 +1022,17 @@ do_upload() {
     fi
     verify_portable_contents "$DIST_DIR/WindInput-Portable-$v.zip" || return 1
 
+    if arm64_marked "$v"; then
+        pe_has_signature "$DIST_DIR/WindInput-Setup-$v-arm64.exe" \
+            || { err "  ✗ ARM64 Setup.exe 的证书表是空的 —— 未签名产物, 拒绝上传。"; return 1; }
+        say "  ✓ ARM64 Setup.exe 带签名"
+        verify_portable_contents "$DIST_DIR/WindInput-Portable-$v-arm64.zip" || return 1
+    else
+        warn "  ⚠️ 来源标记里没有 ARM64 包 —— 本次上传【不含】ARM64 资产。"
+    fi
+
     printf '\n'
-    confirm "覆盖 $tag 的这 4 个资产?" y || { gray "已取消 (签名产物留在 dist/)。"; return 0; }
+    confirm "覆盖 $tag 的这些 Windows 资产?" y || { gray "已取消 (签名产物留在 dist/)。"; return 0; }
 
     local args=()
     while IFS= read -r a; do args+=("$a"); done < <(release_assets "$v")
@@ -946,7 +1040,7 @@ do_upload() {
         err "\n  ✗ 上传失败。签名产物已在 dist/, 修好网络后重跑本命令即可 —— 别回去重签。"
         return 1
     fi
-    say "  ✓ 4 个资产已上传"
+    say "  ✓ ${#args[@]} 个资产已上传"
 
     # ---------- 摘掉未签名横幅 ----------
     cyan "\n摘掉正文里的未签名横幅"
@@ -998,7 +1092,9 @@ do_upload() {
     gray "  上传成功不等于挂上去的就是签名版。"
     local d f r l bad=0
     d="$(mktemp -d)"
-    for f in "WindInput-Setup-$v.exe" "WindInput-Portable-$v.zip"; do
+    local e2e=("WindInput-Setup-$v.exe" "WindInput-Portable-$v.zip")
+    arm64_marked "$v" && e2e+=("WindInput-Setup-$v-arm64.exe" "WindInput-Portable-$v-arm64.zip")
+    for f in "${e2e[@]}"; do
         if ! gh release download "$tag" --pattern "$f" --dir "$d" -R "$GH_REPO" >/dev/null 2>&1; then
             err "  ✗ 下载失败: $f"; bad=1; continue
         fi

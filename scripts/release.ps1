@@ -756,7 +756,7 @@ function Sync-LocalVersionFile ([string]$newVersion) {
 #   2. dev.ps1 unstage 还原(内含版本号硬校验)
 #   3. dev.ps1 sign 8s / sign 9s —— 签名并【重新打包】
 #   4. verify-sign 硬校验后才上传
-#   5. 带进度地覆盖草稿里的 4 个资产 (见下面 Send-ReleaseAssets)
+#   5. 带进度地覆盖草稿里的 Windows 资产 (x64 4 个 + ARM64 4 个, 见下面 Send-ReleaseAssets)
 #   6. 删掉正文的未签名横幅
 #
 # ⚠️ 第 3 步为什么必须重新打包、不能对 CI 的成品补签外壳:签名夹在打包中间 ——
@@ -1323,19 +1323,80 @@ function Invoke-SignDraft ([string]$tagName) {
         & $devPs1 sign 9s | Out-Host
         if ($LASTEXITCODE -ne 0) { ErrMsg "出便携包失败"; return 1 }
 
+        # ---------- 5b. ARM64 包: 同样的 unstage → 签名并重新打包 ----------
+        # ARM64 是独立的 -arm64 正式包, 与 x64 同版同发。中转产物是另一个 artifact (stage-windows-arm64),
+        # 还原到 build_arm64\ (与 x64 的 build\ 分开), 打出 dist\WindInput-Setup-<版本>-arm64.exe 等 4 个资产。
+        # 旧 run (ARM64 流水线加入之前) 没有这个 artifact: 只告警并跳过, 不拦 x64 的签名上传。
+        $armStaged = $false
+        $tmpArm = Join-Path $distDir ".stage-download-arm64"
+        if (Test-Path $tmpArm) { Remove-Item $tmpArm -Recurse -Force }
+        New-Item -ItemType Directory -Path $tmpArm -Force | Out-Null
+        Write-Host ""
+        Say "拉取 ARM64 中转产物 (run $runId) ..."
+        & gh run download $runId --name stage-windows-arm64 --dir $tmpArm | Out-Host
+        $armZip = Get-ChildItem (Join-Path $tmpArm "WindInput-Stage-*-arm64.zip") -ErrorAction SilentlyContinue |
+                  Select-Object -First 1
+        if ($LASTEXITCODE -ne 0 -or -not $armZip) {
+            Warn "本次 CI 没有 ARM64 中转产物 (stage-windows-arm64), 跳过 ARM64 包。"
+            Gray "  新版 release.yml 的 build-windows-arm64 job 会产出它; 旧 run 或 artifact 过期(14 天)时才会缺。"
+        } else {
+            $armStaged = $true
+            & $devPs1 -Arch arm64 unstage $armZip.FullName | Out-Host
+            if ($LASTEXITCODE -ne 0) { ErrMsg "还原 ARM64 中转产物失败"; return 1 }
+            Write-Host ""
+            Say "==> dev.ps1 -Arch arm64 sign 8s   (签 ARM64 PE + 校验 ARM64X 未被破坏 → 打包 → 签外壳 → 出片段)"
+            & $devPs1 -Arch arm64 sign 8s | Out-Host
+            if ($LASTEXITCODE -ne 0) { ErrMsg "出 ARM64 安装包失败"; return 1 }
+            Write-Host ""
+            Say "==> dev.ps1 -Arch arm64 sign 9s"
+            & $devPs1 -Arch arm64 sign 9s | Out-Host
+            if ($LASTEXITCODE -ne 0) { ErrMsg "出 ARM64 便携包失败"; return 1 }
+        }
+        Remove-Item $tmpArm -Recurse -Force -ErrorAction SilentlyContinue
+
         # ---------- 6. 硬校验 ----------
         Write-Host ""
         Say "==> dev.ps1 verify-sign"
         & $devPs1 verify-sign | Out-Host
         if ($LASTEXITCODE -ne 0) { ErrMsg "验签未通过, 不上传。"; return 1 }
 
+        # ARM64 便携包内部: 逐个 PE 核架构(转发器 ARM64X / 三份实现 / 其余 ARM64)并要求带签名。
+        # verify-sign 只扫 dist\ 顶层, 看不到 zip 内部。
+        if ($armStaged) {
+            $armPortable = Join-Path $distDir "WindInput-Portable-$version-arm64.zip"
+            $chk = Join-Path $distDir ".verify-arm64-portable"
+            if (Test-Path $chk) { Remove-Item $chk -Recurse -Force }
+            Expand-Archive -Path $armPortable -DestinationPath $chk -Force
+            $top = Get-ChildItem $chk -Directory | Select-Object -First 1
+            $py = @(Get-Command python, python3 -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if (-not $top -or $py.Count -eq 0) {
+                ErrMsg "无法校验 ARM64 便携包内部 (解压失败或没有 python)。"
+                return 1
+            }
+            Write-Host ""
+            Say "==> ARM64 便携包内部 PE: 架构 + 签名"
+            & $py[0].Source (Join-Path $ScriptDir "pe_tool.py") check-package $top.FullName --require-signed | Out-Host
+            $peOk = ($LASTEXITCODE -eq 0)
+            Remove-Item $chk -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not $peOk) { ErrMsg "ARM64 便携包 PE 校验未通过, 不上传。"; return 1 }
+        }
+
         # ---------- 7. 覆盖草稿资产 ----------
-        $assets = @(
+        $assetNames = @(
             "WindInput-Setup-$version.exe"
             "WindInput-Setup-$version.exe.sha256"
             "WindInput-Portable-$version.zip"
             "WindInput-Portable-$version.zip.sha256"
-        ) | ForEach-Object { Join-Path $distDir $_ }
+        )
+        if ($armStaged) {
+            $assetNames += @(
+                "WindInput-Setup-$version-arm64.exe"
+                "WindInput-Setup-$version-arm64.exe.sha256"
+                "WindInput-Portable-$version-arm64.zip"
+                "WindInput-Portable-$version-arm64.zip.sha256"
+            )
+        }
+        $assets = $assetNames | ForEach-Object { Join-Path $distDir $_ }
         $absent = @($assets | Where-Object { -not (Test-Path $_) })
         if ($absent.Count -gt 0) {
             ErrMsg "以下产物不存在, 无法上传:"
@@ -1344,7 +1405,7 @@ function Invoke-SignDraft ([string]$tagName) {
         }
 
         Write-Host ""
-        Gray "将覆盖 $tagName 的 4 个资产:"
+        Gray "将覆盖 $tagName 的 $($assets.Count) 个资产:"
         foreach ($a in $assets) {
             Gray ("  {0}  ({1}MB)" -f (Split-Path $a -Leaf), [math]::Round((Get-Item $a).Length / 1MB, 1))
         }

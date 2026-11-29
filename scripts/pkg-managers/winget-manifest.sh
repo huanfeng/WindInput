@@ -12,6 +12,11 @@
 # 日常发版由 release-published.yml 的 winget job 自动提交，它以 winget-pkgs 里的上一版
 # 为模板，**不读本脚本**——改了这里的元数据（描述、标签等），只对下一次手工提交生效，
 # 已入库的那份要另提 PR 去改。各字段的取值依据见 docs/design/package-managers.md。
+#
+# ARM64：Release 上有 WindInput-Setup-<版本>-arm64.exe 就在同一份 installer.yaml 里再写一个
+# `Architecture: arm64` 条目（同一 PackageIdentifier、同一版本下两个 installer；winget 在 ARM64 机器上
+# 优先选 arm64 条目，x64 机器只认 x64）。没有该资产（ARM64 之前的版本）则只写 x64，行为与从前一致。
+# 强制要求有 ARM64：WINGET_REQUIRE_ARM64=1（缺则失败，发版当天补提交时用，免得悄悄少了一个条目）。
 # ============================================================================
 set -euo pipefail
 
@@ -23,25 +28,54 @@ REPO="huanfeng/WindInput"
 ID="WindInput.WindInput"
 MANIFEST_VERSION="1.12.0"
 ASSET="WindInput-Setup-${VERSION}.exe"
+ASSET_ARM64="WindInput-Setup-${VERSION}-arm64.exe"
 # 下载地址走官网下载网关（国内快）。它 302 到国内镜像或 R2；R2 只留最新一版，旧版由网关
 # 回落到 GitHub Releases 的同名资产（WindInputSite/worker），所以历史版本清单不会 404。
 # 三处出口是同一个文件，哈希一致；下面仍从 GitHub 取文件算哈希，再核对网关地址可达。
 URL="https://dl.windinput.com/${ASSET}"
+URL_ARM64="https://dl.windinput.com/${ASSET_ARM64}"
 
 # 哈希取 Release 上的 .sha256 sidecar（与 R2 同步、在线升级同一口径），再对实物复核一遍：
 # sidecar 与安装包不符说明 Release 资产被动过（比如签名后只换了 exe），宁可失败也不提交错值。
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-gh release download "v${VERSION}" -R "$REPO" -p "$ASSET" -p "$ASSET.sha256" -D "$WORK"
-SHA="$(awk '{print toupper($1)}' "$WORK/$ASSET.sha256")"
-ACTUAL="$(sha256sum "$WORK/$ASSET" | awk '{print toupper($1)}')"
-if [ "$SHA" != "$ACTUAL" ]; then
-    echo "ERROR: sidecar($SHA) 与安装包实际哈希($ACTUAL) 不符" >&2
+
+# 下载 $1 并校验，把大写哈希写到全局 SHA_RESULT
+fetch_sha() {
+    local asset="$1" url="https://dl.windinput.com/$1" sha actual
+    gh release download "v${VERSION}" -R "$REPO" -p "$asset" -p "$asset.sha256" -D "$WORK"
+    sha="$(awk '{print toupper($1)}' "$WORK/$asset.sha256")"
+    actual="$(sha256sum "$WORK/$asset" | awk '{print toupper($1)}')"
+    if [ "$sha" != "$actual" ]; then
+        echo "ERROR: $asset 的 sidecar($sha) 与安装包实际哈希($actual) 不符" >&2
+        exit 1
+    fi
+    if ! curl -fsSL -o /dev/null -r 0-0 "$url"; then
+        echo "ERROR: 下载网关地址不可达: $url" >&2
+        exit 1
+    fi
+    SHA_RESULT="$sha"
+}
+
+fetch_sha "$ASSET"
+SHA="$SHA_RESULT"
+
+HAS_ARM64=0
+if gh release view "v${VERSION}" -R "$REPO" --json assets -q '.assets[].name' | grep -Fxq "$ASSET_ARM64"; then
+    fetch_sha "$ASSET_ARM64"
+    SHA_ARM64="$SHA_RESULT"
+    HAS_ARM64=1
+elif [ "${WINGET_REQUIRE_ARM64:-0}" = 1 ]; then
+    echo "ERROR: Release v${VERSION} 没有 $ASSET_ARM64，而 WINGET_REQUIRE_ARM64=1" >&2
     exit 1
 fi
-if ! curl -fsSL -o /dev/null -r 0-0 "$URL"; then
-    echo "ERROR: 下载网关地址不可达: $URL" >&2
-    exit 1
+# installer.yaml 里 Installers 段的 ARM64 条目（没有 ARM64 包时为空串）
+ARM64_ENTRY=""
+if [ "$HAS_ARM64" = 1 ]; then
+    ARM64_ENTRY="- Architecture: arm64
+  InstallerUrl: $URL_ARM64
+  InstallerSha256: $SHA_ARM64
+"
 fi
 RELEASE_DATE="$(gh release view "v${VERSION}" -R "$REPO" --json publishedAt -q '.publishedAt[0:10]')"
 
@@ -101,7 +135,7 @@ Installers:
 - Architecture: x64
   InstallerUrl: $URL
   InstallerSha256: $SHA
-ManifestType: installer
+${ARM64_ENTRY}ManifestType: installer
 ManifestVersion: $MANIFEST_VERSION
 YAML
 
