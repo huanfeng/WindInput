@@ -336,14 +336,13 @@ impl Coordinator {
                 | BoundAction::RareChar
                 | BoundAction::Reverse
         );
-        // 另一类例外：z 绑了开着「进入即浏览」的特殊方案、且没开 z_key_repeat——首键直接进特殊模式
-        // 给整表（版式 / 每页数 / 命令标记都随特殊方案），`zz*` 在模式里第二个字母处退回正常输入。
-        // 判据与历史无关（同 `wildcard_lead_yields`）：看开关，不看有没有上屏记录。
+        // 另一类例外：z 绑了开着「进入即浏览」的特殊方案——首键直接进特殊模式给整表（版式 / 每页数 /
+        // 命令标记都随特殊方案），`zz*` 在模式里第二个字母处退回正常输入。开了 `z_key_repeat` 时
+        // 重复上屏排整表第 1 位（`update_special_candidates`），关掉它整表原样。
         let z_browse = key_code == keymap::VK_Z
             && use_schema_layer
             && from_schema
-            && self.special_browses_on_enter(&action)
-            && !self.engine_mgr.codetable_settings().z_key_repeat;
+            && self.special_browses_on_enter(&action);
         let explicit = z_browse
             || (use_schema_layer
                 && from_schema

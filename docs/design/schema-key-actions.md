@@ -259,7 +259,9 @@ z 现在的三重裁决（`handle_lifecycle.rs:207`）里，只有第 ① 条是
 > 每页数、命令标记都随特殊方案；`State::special_z_lead` 记下这次进入，模式里空缓冲时第二个字母若让
 > `z…` 成为活码前缀（`zz*`），`special_back_to_normal` 退回正常码表输入，`zzbd` 照常命中。
 > （曾试过把整表注入让位帧：它是主路径的一帧，版式 / 每页数 / 命令标记都不随特殊方案，已弃。）
-> 没开 `show_all_on_enter`、或开了 `z_key_repeat` 的仍走「首键让位 + 夺取」。
+> 没开 `show_all_on_enter` 的仍走「首键让位 + 夺取」。开了 `z_key_repeat` 且有上屏历史时，重复上屏
+> 排整表第 1 位（`update_special_candidates` 空缓冲帧，形态同重复上屏项：纯文本上屏、不记词频、
+> 不给调位）；不想被它占位就关 `z_key_repeat`，整表原样，快符的位置语义不受影响。
 > 仅接受字母（数字仍是选词键）。`active_hijack_buffer` / `rewind_hijack` 已同步补上 `Special`。
 > 生僻字、反查本来就有夺取回路，一并归入「有回路」一侧。
 >

@@ -1229,6 +1229,63 @@ fn special_show_all_enters_on_z_and_falls_back_for_zz_phrases() {
     let _ = std::fs::remove_dir_all(&ov);
 }
 
+/// 开了 `z_key_repeat` 且 z 绑了开着「进入即浏览」的特殊方案：首键 z 进特殊模式，重复上屏排在整表
+/// 第 1 位，选它按纯文本上屏；关掉 z_key_repeat 则整表原样，不插重复项。
+#[test]
+fn special_show_all_puts_repeat_first_only_when_z_key_repeat_on() {
+    if !has_schemas() {
+        return;
+    }
+    for repeat_on in [true, false] {
+        let ov = make_override("zbrowse_rep", "wubi86", "z = \"special:wubi86\"");
+        let mut body = std::fs::read_to_string(ov.join("wubi86.toml")).unwrap();
+        // wubi86 既是活跃方案又是 special 目标，成了 overlay 方案就不继承全局 `schema.codetable`
+        // （见 input_flow 的 overlay_override_dir_with_codetable），z_key_repeat 要写在方案名下。
+        body.push_str(&format!(
+            "[overlay]\nkind = \"special\"\nshow_all_on_enter = true\n\
+             [engine.codetable]\nz_key_repeat = {repeat_on}\n"
+        ));
+        std::fs::write(ov.join("wubi86.toml"), body).unwrap();
+        let cfg = cfg_for("wubi86");
+        let coord =
+            Coordinator::new_headless_with_override(cfg, Some(&data_dir()), Some(ov.clone()));
+        coord.debug_install_phrases(zz_system_phrases());
+
+        // 先用 `zzbd` 上屏「、」造出上屏历史（z 首键进特殊模式，第二个 z 退回正常输入）。
+        for vk in [VK_Z, VK_Z, 'B' as u32, 'D' as u32] {
+            coord.handle_key_event(&key(vk));
+        }
+        coord.handle_key_event(&key(0x20));
+
+        coord.handle_key_event(&key(VK_Z));
+        assert_eq!(coord.debug_active_mode(), Some("special"));
+        let texts = coord.debug_all_candidate_texts();
+        if repeat_on {
+            assert_eq!(
+                texts.first().map(String::as_str),
+                Some("、"),
+                "开 z_key_repeat：整表第 1 位应是重复上屏「、」，实际: {:?}",
+                &texts[..texts.len().min(4)]
+            );
+            // 选它：纯文本上屏。
+            let act = coord.handle_key_event(&key(0x31));
+            assert!(
+                matches!(&act, wind_bridge::handler::KeyAction::InsertText { text, .. } if text == "、"),
+                "数字 1 应上屏重复项「、」，实际: {act:?}"
+            );
+        } else {
+            assert!(!texts.is_empty(), "整表应在");
+            assert_ne!(
+                texts.first().map(String::as_str),
+                Some("、"),
+                "关 z_key_repeat 不应插重复项，实际: {:?}",
+                &texts[..texts.len().min(4)]
+            );
+        }
+        let _ = std::fs::remove_dir_all(&ov);
+    }
+}
+
 /// 精确码短语不受 `min_prefix` 约束（`lookup` 无门槛），故码就是 `z` 的短语必须照常让位。
 ///
 /// 把修复的边界钉死：改的是前缀枚举那一条，不是把短语判据整个放宽。

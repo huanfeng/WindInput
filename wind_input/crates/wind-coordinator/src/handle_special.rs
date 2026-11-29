@@ -386,6 +386,20 @@ impl Coordinator {
                     state.candidates.truncate(n);
                 }
             }
+            // z 首键进来的浏览帧：开了 `z_key_repeat` 且有上屏历史，重复上屏排第 1 位。放在 shadow 与
+            // 呈现上限之后：它不是这个码的候选，既不受调整也不占呈现名额。
+            if state.special_z_lead
+                && let Some(last) = self.z_key_repeat_text()
+            {
+                state.candidates.insert(
+                    0,
+                    Candidate {
+                        text: last,
+                        natural_order: crate::handle_candidate::LEADING_REPEAT_ORDER,
+                        ..Default::default()
+                    },
+                );
+            }
             return None;
         }
         let schema = self.overlay_engine_schema(state)?;
@@ -492,6 +506,10 @@ impl Coordinator {
     /// 生僻字模式不记词频，正常输入的候选顺序不受影响；但统计与上屏历史照记，否则
     /// 「重复上屏」取不到刚打出的生僻字。
     fn record_special_selection(&self, state: &State, cand: &Candidate) {
+        // 重复上屏项不是这个码的候选，不记词频（形态同主路径的重复项）。
+        if crate::candidate_grid::is_leading_repeat(cand) {
+            return;
+        }
         // 反查模式：缓冲是查询串（含通配）而非码位，记账码取候选**全码**（
         // 同主路通配的 `main_freq_code`）；归属 active（`effective_data_schema` 给 None）。
         if matches!(state.active, Some(ModeKind::Reverse)) {
