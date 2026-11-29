@@ -1174,10 +1174,11 @@ fn special_binding_hijacks_after_z_and_keeps_zz_phrases() {
     let _ = std::fs::remove_dir_all(&ov);
 }
 
-/// `z = "special:<id>"` 且特殊方案开了 `show_all_on_enter`：z 让位那一帧（没有重复上屏）显示整表，
-/// 打第二个字母整表消失、照常夺取。
+/// `z = "special:<id>"` 且特殊方案开了 `show_all_on_enter`（没开 z_key_repeat）：首键 z 直接进特殊模式
+/// 给整表（版式 / 每页数 / 命令标记随特殊方案）；第二个字母若让 `z…` 成为活码前缀（`zz*`），
+/// 退回正常码表输入，`zzbd` 照常命中短语；否则继续在特殊模式里打码。
 #[test]
-fn special_show_all_appears_in_z_yield_frame() {
+fn special_show_all_enters_on_z_and_falls_back_for_zz_phrases() {
     if !has_schemas() {
         return;
     }
@@ -1193,27 +1194,37 @@ fn special_show_all_appears_in_z_yield_frame() {
     );
     coord.debug_install_phrases(zz_system_phrases());
 
+    // ① 首键 z：真进特殊模式，整表就是进入那一帧。
     coord.handle_key_event(&key(VK_Z));
-    assert_eq!(coord.debug_active_mode(), None, "首键 z 仍让位");
+    assert_eq!(
+        coord.debug_active_mode(),
+        Some("special"),
+        "首键 z 应进特殊模式"
+    );
     assert!(
         !coord.debug_all_candidate_texts().is_empty(),
-        "让位帧应显示特殊方案的整表（show_all_on_enter）"
+        "进入即浏览：应显示整表"
     );
 
-    // 整表可选：空格上屏首项，按纯文本上屏。
-    let first = coord.debug_all_candidate_texts()[0].clone();
-    let act = coord.handle_key_event(&key(0x20));
+    // ② 第二个 z：`zz` 是活码前缀，退回正常输入；`zzbd` 精确命中系统短语。
+    for vk in [VK_Z, 'B' as u32, 'D' as u32] {
+        coord.handle_key_event(&key(vk));
+    }
+    assert_eq!(coord.debug_active_mode(), None, "zz 应退回正常码表输入");
+    let texts = coord.debug_all_candidate_texts();
     assert!(
-        matches!(&act, wind_bridge::handler::KeyAction::InsertText { text, .. } if *text == first),
-        "空格应上屏整表首项 {first:?}，实际: {act:?}"
+        texts.first().map(String::as_str) == Some("、"),
+        "`zzbd` 应精确命中系统标点短语并居首，实际: {texts:?}"
     );
+    coord.handle_key_event(&key(0x1B)); // ESC 清空
 
+    // ③ 破了活码前缀的字母：留在特殊模式里打码。
     coord.handle_key_event(&key(VK_Z));
     coord.handle_key_event(&key('N' as u32));
     assert_eq!(
         coord.debug_active_mode(),
         Some("special"),
-        "第二个字母照常夺取"
+        "zn 应留在特殊模式"
     );
     let _ = std::fs::remove_dir_all(&ov);
 }

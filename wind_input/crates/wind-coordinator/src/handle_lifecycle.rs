@@ -336,10 +336,19 @@ impl Coordinator {
                 | BoundAction::RareChar
                 | BoundAction::Reverse
         );
-        let explicit = use_schema_layer
+        // 另一类例外：z 绑了开着「进入即浏览」的特殊方案、且没开 z_key_repeat——首键直接进特殊模式
+        // 给整表（版式 / 每页数 / 命令标记都随特殊方案），`zz*` 在模式里第二个字母处退回正常输入。
+        // 判据与历史无关（同 `wildcard_lead_yields`）：看开关，不看有没有上屏记录。
+        let z_browse = key_code == keymap::VK_Z
+            && use_schema_layer
             && from_schema
-            && !has_hijack_path
-            && self.schema_table_binds(key_code);
+            && self.special_browses_on_enter(&action)
+            && !self.engine_mgr.codetable_settings().z_key_repeat;
+        let explicit = z_browse
+            || (use_schema_layer
+                && from_schema
+                && !has_hijack_path
+                && self.schema_table_binds(key_code));
         match self.bound_action_yield_reason(key_code, &action, explicit) {
             Some(reason) => {
                 debug!("key_action: vk=0x{key_code:02X} 让位 —— {reason}");
@@ -533,6 +542,20 @@ impl Coordinator {
         }
         self.has_code_prefix(&ch.to_ascii_lowercase().to_string())
             .then_some("该字母在本方案是活码前缀")
+    }
+
+    /// `action` 是不是指向开了 `show_all_on_enter` 的特殊方案。
+    fn special_browses_on_enter(&self, action: &BoundAction) -> bool {
+        let BoundAction::Special(id) = action else {
+            return false;
+        };
+        let Some(idx) = self.special_mode_idx(id) else {
+            return false;
+        };
+        self.engine_mgr
+            .overlay_modes()
+            .get(idx as usize)
+            .is_some_and(|e| e.spec.show_all_on_enter)
     }
 
     /// 当前方案的 `[key_actions]` 表里是否显式写了这个键（不含全局层与 `z_key_action` 兜底）。

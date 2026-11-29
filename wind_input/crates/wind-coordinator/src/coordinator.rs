@@ -685,6 +685,9 @@ pub(crate) struct State {
     pub(crate) overlay_spec: Option<wind_config::OverlaySpec>,
     /// 特殊模式显示态前缀（进入键符号，如 "\"；只显示不消费，组合区前缀，对齐临时拼音）
     pub(crate) special_prefix: String,
+    /// 特殊模式是经 z 首键「进入即浏览」进来的：空缓冲时再打一个字母若让 `z…` 成为活码前缀
+    /// （`zz*` 短语），退回正常码表输入。见 `Coordinator::special_back_to_normal`。
+    pub(crate) special_z_lead: bool,
     /// 临时 mix 编码缓冲
     pub(crate) mix_buffer: String,
     /// mix 编码区光标（`mix_buffer` 内字节偏移）
@@ -2687,6 +2690,7 @@ impl Coordinator {
                 special_id: 0,
                 overlay_spec: None,
                 special_prefix: String::new(),
+                special_z_lead: false,
                 mix_buffer: String::new(),
                 mix_cursor: 0,
                 mix_id: 0,

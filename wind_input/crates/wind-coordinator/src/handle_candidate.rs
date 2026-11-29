@@ -2519,13 +2519,6 @@ impl Coordinator {
                 },
             );
         }
-        // 让位帧还是空的（没有重复上屏可给）：z 绑的特殊方案开了「进入即浏览」时，把整表放进来。
-        if state.candidates.is_empty() {
-            let browse = self.z_yield_frame_browse(&state.input_buffer);
-            if !browse.is_empty() {
-                state.candidates = browse;
-            }
-        }
         state.candidate_input = state.input_buffer.clone();
         state.candidate_limit = limit;
         // 引擎返回数达到上限 → 可能还有更多未加载
@@ -2546,48 +2539,6 @@ impl Coordinator {
             );
         }
         outcome
-    }
-
-    /// 让位帧的「进入即浏览」：缓冲恰为 `z`、z 绑了 `special:<id>` 且该特殊方案开了 `show_all_on_enter`
-    /// 时，返回它的整表首页（与进入特殊模式那一帧同一份）；否则返回空。
-    ///
-    /// z 在本方案是活码前缀时首键让位，夺取要等第二个字母，「进入即浏览」就没有落脚的一帧；这里把它
-    /// 放进让位帧，与重复上屏同位。调用方只在帧为空时才调（重复上屏优先、不抢真候选）。选中它按
-    /// 纯文本上屏：形态同重复上屏项（`is_leading_repeat`），不记词频、不给调位。打第二个字母时帧不再是
-    /// 单个 `z`，整表自然消失，继续走夺取 / 正常码表。
-    fn z_yield_frame_browse(&self, buffer: &str) -> Vec<Candidate> {
-        if buffer != "z"
-            || !matches!(
-                self.engine_mgr.current_engine_type(),
-                Some(wind_engine::EngineType::CodeTable)
-            )
-        {
-            return Vec::new();
-        }
-        let Some(wind_config::BoundAction::Special(id)) = self.bound_action_for(keymap::VK_Z)
-        else {
-            return Vec::new();
-        };
-        let Some(idx) = self.special_mode_idx(&id) else {
-            return Vec::new();
-        };
-        let modes = self.engine_mgr.overlay_modes();
-        let Some(entry) = modes.get(idx as usize) else {
-            return Vec::new();
-        };
-        if !entry.spec.show_all_on_enter || entry.schema_id.is_empty() {
-            return Vec::new();
-        }
-        let raw = self.engine_mgr.enumerate_with(&entry.schema_id, 100);
-        self.finalize_candidates(raw, "")
-            .into_iter()
-            .map(|c| Candidate {
-                text: c.text,
-                comment: c.comment,
-                natural_order: LEADING_REPEAT_ORDER,
-                ..Default::default()
-            })
-            .collect()
     }
 
     /// 单个引导字母那一帧的「重复上屏」文本（无资格 / 无历史 → None）。

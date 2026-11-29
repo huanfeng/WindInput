@@ -112,6 +112,8 @@ impl Coordinator {
         state.special_prefix = keymap::vk_to_prefix_char_with_letters(key_code)
             .map(|c| c.to_string())
             .unwrap_or_default();
+        // z 首键进入且开了「进入即浏览」：登记，好让 `zz*` 短语在第二个字母处退回正常输入。
+        state.special_z_lead = key_code == keymap::VK_Z && self.special_mode_show_all(state);
         self.update_special_candidates(state);
         self.notify_ui_update(state);
         let display = state.preedit.clone();
@@ -295,12 +297,27 @@ impl Coordinator {
         state.special_buffer.clear();
         state.special_cursor = 0;
         state.special_prefix.clear();
+        state.special_z_lead = false;
         state.candidates.clear();
         state.preedit.clear();
         // 反查模式会写这三位，不复位的话退出后主路径翻页会误扩充、下次组码直接处于放宽态。
         state.has_more = false;
         state.candidate_limit = 0;
         state.scope_relaxed = false;
+    }
+
+    /// 退出特殊模式，把 `code` 作为正常码表输入的缓冲重新开始（`z` 首键进入后又打了字母，且 `z…` 是活码
+    /// 前缀，如 `zz*` 短语）。与夺取回退的 `RewindOrigin::Normal` 同一收尾。
+    fn special_back_to_normal(&self, state: &mut State, code: String) -> KeyAction {
+        self.exit_special_mode(state);
+        state.input_buffer = code;
+        state.input_cursor_pos = state.input_buffer.len();
+        self.update_candidates(state);
+        self.notify_ui_update(state);
+        KeyAction::UpdateComposition {
+            text: state.preedit.clone(),
+            caret_pos: state.input_buffer.chars().count() as u32,
+        }
     }
 
     /// [`Self::update_special_candidates`] 请求的全码自动上屏：命令候选走命令路径，
@@ -677,6 +694,13 @@ impl Coordinator {
             keymap::VK_A..=keymap::VK_Z => {
                 // 字母：小写归一，在光标处插入
                 let ch = (b'a' + (data.key_code - 0x41) as u8) as char;
+                // z 首键进来、还没打码：`z` + 这个字母若是活码前缀（出厂 `zz*` 短语），用户要的是正常输入。
+                if state.special_z_lead && state.special_buffer.is_empty() {
+                    let combined = format!("z{ch}");
+                    if self.has_code_prefix(&combined) {
+                        return self.special_back_to_normal(state, combined);
+                    }
+                }
                 preedit_cursor::BufEdit::new(&mut state.special_buffer, &mut state.special_cursor)
                     .insert(ch);
                 if let Some(cand) = self.update_special_candidates(state) {
