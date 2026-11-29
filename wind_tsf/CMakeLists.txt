@@ -58,6 +58,11 @@ if(WIND_DEV_VARIANT)
 else()
     set(TSF_OUTPUT_DIR ${CMAKE_SOURCE_DIR}/../build)
 endif()
+# ARM64 包把三份实现 + 转发器装进 build[_dev]_arm64/, 不能落进 x64 的 build[_dev]/(会覆盖其 wind_tsf.dll)。
+# 构建脚本经该变量改道; 缺省不传, x64 / x86 行为不变。
+if(WIND_TSF_OUTPUT_DIR)
+    set(TSF_OUTPUT_DIR "${WIND_TSF_OUTPUT_DIR}")
+endif()
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${TSF_OUTPUT_DIR})
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${TSF_OUTPUT_DIR})
 

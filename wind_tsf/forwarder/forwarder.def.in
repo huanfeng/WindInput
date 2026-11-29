@@ -1,5 +1,7 @@
-; ARM64X 纯转发器的导出表: 每个 COM 入口转发到 @FWD_IMPL@.dll 的同名导出。
-; 同一模板生成 x64 与 ARM64 两份(@FWD_IMPL@ 不同)。
+; Export table of the ARM64X pure forwarder: each COM entry forwards to the same-named
+; export of @FWD_IMPL@.dll. One template yields the x64 and the ARM64 def (different @FWD_IMPL@).
+; Keep this file ASCII-only: link.exe reads .def in the ANSI code page and a multibyte comment
+; can swallow the line break and turn EXPORTS into part of the comment.
 EXPORTS
     DllCanUnloadNow     = @FWD_IMPL@.DllCanUnloadNow
     DllGetClassObject   = @FWD_IMPL@.DllGetClassObject
