@@ -423,8 +423,10 @@ $env:WIND_REMOTE_SLOT = "off"    # 关掉槽位，与主树共用目录（串台
 - `ARCH=arm64` 下 `1`/`d1`/`m1..m4`/打包/部署等命令会被拒（交付物布局仍是 x64）。
 - 邻仓不在 `../` 时用 `WIND_SETTING_DIR` / `WIND_PORTABLE_DIR` 指路（worktree 里常用）。
 - 已验证（Linux 交叉）：核心三个 exe、wind-setting、wind-portable、wind-installer / uninstaller 均链接出
-  `PE32+ Aarch64`。**未验证**：任何 ARM64 上的运行；TSF（`wind_tsf`，另有分支）；编译机
-  `dev.ps1 -Arch arm64`（原生 MSVC，同样只开放 `m2/m3/m4/dm*` 与 `k/l`，输出 `build[_dev]_arm64\`）。
+  `PE32+ Aarch64`。**未验证**：任何 ARM64 上的运行；编译机
+  `dev.ps1 -Arch arm64` 的打包 / 部署 / sign。
+
+编译机原生 MSVC 构建 ARM64 包：`ARCH=arm64 dev.sh dm1|dm2|dm3|dm4|d1`（或 Windows 上 `dev.ps1 -Arch arm64 <cmd>`，`remote-build.ps1 -Arch arm64` 同），产物落 `build[_dev]_arm64/`；TSF 一次出 ARM64X 转发器 `wind_tsf` + `wind_tsf_arm64` / `wind_tsf_x64` / `wind_tsf_x86` 三份实现，构建后按 PE 头校验（ARM64X 看 `.a64xrm` 节）。打包 / 部署 / sign 仍拒绝。
 
 #### 邻仓 wind-setting：交叉 + wine（`sk` / `st` / `sg`）
 
