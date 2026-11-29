@@ -322,7 +322,20 @@ impl Coordinator {
         // 该键走到 `NotBound` 会落到 `is_toggle_mode_keycode`（lshift/rshift 出厂即 toggle_mode），
         // 由 `Coordinator::schema_switch_arrival` 记录 + `handle_bound_modifier_key_up` 的
         // `NotBound` 分支吞键兜底。
-        match self.bound_action_yield_reason(key_code, &action) {
+        // 用户在方案 `[key_actions]` 里亲手写的绑定：不再按「活码前缀」让位。写这一行就是声明这个
+        // 字母归功能，其下的短语 / 编码（如出厂 `zz*`）由用户自己腾挪，我们无从检测、也不该替他否决。
+        // 例外是有夺取回路的目标（临拼 / 临英 / mix）：它们让位后打 `z…` 仍会被夺取进模式，出厂
+        // `zz*` 与功能能共存，保持原仲裁。其余目标（special 等）让位一次就再也进不去，形同虚设。
+        // 只认方案表里的显式条目：`z_key_action` 兜底与全局层绑定仍按原仲裁。
+        let has_hijack_path = matches!(
+            action,
+            BoundAction::TempPinyin | BoundAction::TempEnglish | BoundAction::Mix(_)
+        );
+        let explicit = use_schema_layer
+            && from_schema
+            && !has_hijack_path
+            && self.schema_table_binds(key_code);
+        match self.bound_action_yield_reason(key_code, &action, explicit) {
             Some(reason) => {
                 debug!("key_action: vk=0x{key_code:02X} 让位 —— {reason}");
                 BoundKeyDecision::Yield
@@ -468,6 +481,7 @@ impl Coordinator {
     ///
     /// 字母键的两条判据（只在码表引擎判；拼音/混输绑了就生效，引导键只在空缓冲触发）：
     /// - 活码前缀：本方案码表/短语里有以该字母开头的条目，不让位它就打不出编码。
+    ///   方案 `[key_actions]` 里用户显式写的绑定例外（`explicit_schema_binding`）：配置即声明。
     /// - z 的 repeat 身份：`z_key_repeat` 开且有上屏历史时 z 归重复输入（z 专有）。
     ///
     /// 符号键不让位、不限引擎：它在码表里不产出编码，按下只可能是为了触发功能。
@@ -475,6 +489,7 @@ impl Coordinator {
         &self,
         key_code: u32,
         action: &BoundAction,
+        explicit_schema_binding: bool,
     ) -> Option<&'static str> {
         if !action.is_enabled() {
             return Some("显式 none");
@@ -507,8 +522,20 @@ impl Coordinator {
         {
             return Some("z 的 repeat 身份（目标是临拼，有 z-fallback 补救）");
         }
+        // 方案表里显式写的绑定以用户配置为准，不查活码前缀。
+        if explicit_schema_binding {
+            return None;
+        }
         self.has_code_prefix(&ch.to_ascii_lowercase().to_string())
             .then_some("该字母在本方案是活码前缀")
+    }
+
+    /// 当前方案的 `[key_actions]` 表里是否显式写了这个键（不含全局层与 `z_key_action` 兜底）。
+    fn schema_table_binds(&self, key_code: u32) -> bool {
+        self.engine_mgr
+            .active_key_actions()
+            .keys()
+            .any(|name| crate::key_resolver::key_action_name_to_vk(name) == Some(key_code))
     }
 
     /// 执行 z 键功能：按 `action` 进对应模式（空缓冲进入语义，组合区前缀显示 `z`）。

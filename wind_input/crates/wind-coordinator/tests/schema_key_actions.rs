@@ -1126,6 +1126,37 @@ fn z_three_paths_coexist() {
     let _ = std::fs::remove_dir_all(&ov);
 }
 
+/// 方案表里显式写的 `z = "special:<id>"`：出厂 `zz*` 短语不能让它让位。
+///
+/// special 没有夺取回路，让位一次就再也进不去，绑定形同虚设；用户亲手写下这一行，就是声明
+/// 这个字母归功能，`zz*` 由他自己腾挪（对照 `z_three_paths_coexist`：有夺取回路的目标仍让位共存）。
+#[test]
+fn explicit_special_binding_beats_zz_phrases() {
+    if !has_schemas() {
+        return;
+    }
+    let ov = make_override("zspecial", "wubi86", "z = \"special:pinyin\"");
+    std::fs::write(
+        ov.join("pinyin.toml"),
+        "[overlay]\nkind = \"special\"\nshow_all_on_enter = false\n",
+    )
+    .unwrap();
+    let coord = Coordinator::new_headless_with_override(
+        cfg_for("wubi86"),
+        Some(&data_dir()),
+        Some(ov.clone()),
+    );
+    coord.debug_install_phrases(zz_system_phrases());
+
+    coord.handle_key_event(&key(VK_Z));
+    assert_eq!(
+        coord.debug_active_mode(),
+        Some("special"),
+        "方案表显式绑定 special 的 z 不应因 zz* 短语让位"
+    );
+    let _ = std::fs::remove_dir_all(&ov);
+}
+
 /// 精确码短语不受 `min_prefix` 约束（`lookup` 无门槛），故码就是 `z` 的短语必须照常让位。
 ///
 /// 把修复的边界钉死：改的是前缀枚举那一条，不是把短语判据整个放宽。
