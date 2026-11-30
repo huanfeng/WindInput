@@ -495,6 +495,18 @@ pub enum Op {
     LoginCallback,
     /// 取消进行中的登录。
     LoginCancel,
+    /// 打开配对窗口（发码端，须已有同步密钥）：回 `{code, expires_in}`。同时只开一个，再开即换新码；
+    /// 码 5 分钟有效、一次有效、最多错 3 次，用掉或作废后窗口自动关闭（见 `clip_peers` 的 `window`）。
+    PairOpen,
+    /// 关闭配对窗口；没开也回成功。
+    PairClose,
+    /// 凭配对码加入（新设备）：`{code, peer}`，`peer` 为 `clip_peers` 回的 `pairing` 里的设备号
+    /// （地址由同步进程按发现结果解析，界面不经手 IP）。回 `{ok, host_device, key_check}`。
+    PairJoin,
+    /// 局域网设备：回 `{peers: [{dev}], pairing: [{dev}], window}`。`peers` 为同圈在线设备，
+    /// `pairing` 为正开着配对窗口的设备（首次调用起开始浏览，稍后再取才有结果），
+    /// `window` 为本机配对窗口 `{state: "open"|"paired"|"exhausted"|"expired"|"closed", attempts_left}`，没开过为 null。
+    ClipPeers,
 }
 
 impl Op {
@@ -779,8 +791,8 @@ pub struct RoundStats {
     pub forced: bool,
 }
 
-/// 同步进程 → core。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// 同步进程 → core。`Debug` 不打剪贴板正文与缩略图。
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)] // 逐帧收发即用即弃；只 Box 用量仍超阈值，不值得
 pub enum FromSync {
@@ -799,6 +811,67 @@ pub enum FromSync {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// 局域网收到的剪贴板文本（已按 id 去重）。`from_name` 为来源设备的显示名，取不到时同设备号。
+    ClipReceived {
+        from_name: String,
+        from_dev: String,
+        id: String,
+        text: String,
+    },
+    /// 局域网收到的图片预告：只有缩略图，原图由用户点选后再拉取。
+    ClipImageOffer {
+        from_dev: String,
+        from_name: String,
+        id: String,
+        size: u32,
+        thumb_png: Vec<u8>,
+    },
+}
+
+impl std::fmt::Debug for FromSync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FromSync::Status(s) => f.debug_tuple("Status").field(s).finish(),
+            FromSync::Request { id, method, params } => f
+                .debug_struct("Request")
+                .field("id", id)
+                .field("method", method)
+                .field("params", params)
+                .finish(),
+            FromSync::CommandReply { id, result, error } => f
+                .debug_struct("CommandReply")
+                .field("id", id)
+                .field("result", result)
+                .field("error", error)
+                .finish(),
+            FromSync::ClipReceived {
+                from_name,
+                from_dev,
+                id,
+                text,
+            } => f
+                .debug_struct("ClipReceived")
+                .field("from_name", from_name)
+                .field("from_dev", from_dev)
+                .field("id", id)
+                .field("text_len", &text.len())
+                .finish(),
+            FromSync::ClipImageOffer {
+                from_dev,
+                from_name,
+                id,
+                size,
+                thumb_png,
+            } => f
+                .debug_struct("ClipImageOffer")
+                .field("from_dev", from_dev)
+                .field("from_name", from_name)
+                .field("id", id)
+                .field("size", size)
+                .field("thumb_len", &thumb_png.len())
+                .finish(),
+        }
+    }
 }
 
 impl FromSync {

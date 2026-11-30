@@ -1,0 +1,293 @@
+//! 局域网剪贴板与配对的 Runner 级用例：经假网络 + 本机回环，两台「设备」各一个 Runner。
+
+use super::*;
+use crate::secrets::FileSecretStore;
+use crate::testing::FakeCore;
+use wind_lan::FakeNet;
+
+/// 一台设备：`dek` 为 None 即新设备；`files` 为是否配了存储并开文件同步。
+fn device(
+    dir: &Path,
+    dek: Option<&Dek>,
+    files: bool,
+    clip: bool,
+) -> (Runner, Arc<FakeCore>, Receiver<Input>) {
+    std::fs::create_dir_all(dir.join("user")).unwrap();
+    let state_dir = dir.join("state");
+    let store = FileSecretStore::new(state_dir.join(crate::secrets::FILE_NAME));
+    Secrets {
+        dek: dek.map(Dek::to_base64),
+        ..Default::default()
+    }
+    .save(&store)
+    .unwrap();
+    let core = Arc::new(FakeCore::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut settings = SyncSettings {
+        enabled: files,
+        ..Default::default()
+    };
+    if files {
+        settings.backend = Some(Target::Webdav {
+            url: "http://127.0.0.1/x".into(),
+            user: "u".into(),
+        });
+    }
+    settings.clip.enabled = clip;
+    let cfg = Config {
+        userdata_dir: dir.join("user"),
+        secrets: Box::new(store),
+        settings_file: state_dir.join(wind_sync_ipc::SETTINGS_FILE),
+        state_dir,
+        settings,
+        link: core.clone(),
+        factory: Box::new(crate::backends::NoFactory),
+        timing: Timing::default(),
+        watch: false,
+        class: DeviceClass::Desktop,
+        portable: false,
+        device_hint: DeviceHint::default(),
+        on_demand: false,
+        api_base: String::new(),
+    };
+    (Runner::new(cfg, tx), core, rx)
+}
+
+fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "等待超时: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn devs(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["dev"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn persisted_device(dir: &Path) -> Option<String> {
+    let b = std::fs::read(dir.join("state").join(statefile::FILE_NAME)).ok()?;
+    let s: SyncState = serde_json::from_slice(&b).unwrap();
+    Some(s.device)
+}
+
+fn clip_texts(core: &FakeCore) -> Vec<String> {
+    core.sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            FromSync::ClipReceived { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn command(r: &mut Runner, op: Op, args: Value) -> Result<Value, String> {
+    r.command(op, &args)
+}
+
+/// 新设备（无存储、开了剪贴板）凭配对码加入：拿到同一把密钥、设备号落盘、剪贴板开关不变、
+/// 引擎随即启动并能与发码端互通；发码端除窗口关闭外什么都不变。
+#[test]
+fn pair_join_adopts_key_persists_device_and_starts_engine() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, core_a, _rxa) = device(da.path(), Some(&dek), true, true);
+    a.state.device = "pc-a".into();
+    a.set_lan(LanEnv::fake(net.clone()));
+    let a_secrets = (a.secrets.dek.clone(), a.secrets.dek_backend_id.clone());
+
+    let (mut b, _core_b, _rxb) = device(db.path(), None, false, true);
+    b.state.device = "pc-b".into();
+    b.set_lan(LanEnv::fake(net.clone()));
+    assert!(b.clip.is_none(), "没有密钥时不起引擎");
+    assert_eq!(persisted_device(db.path()), None);
+
+    let code = command(&mut a, Op::PairOpen, Value::Null).unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_until("b 发现 a 的配对服务", || {
+        devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["pairing"])
+            .contains(&"pc-a".to_string())
+    });
+    let rep = command(
+        &mut b,
+        Op::PairJoin,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert_eq!(rep["host_device"], "pc-a");
+    assert_eq!(rep["key_check"], json!(Meta::new(&dek).check));
+
+    assert_eq!(b.secrets.dek, Some(dek.to_base64()));
+    assert_eq!(b.secrets.dek_backend_id, None);
+    // 机密已落盘
+    let store = FileSecretStore::new(db.path().join("state").join(crate::secrets::FILE_NAME));
+    assert_eq!(
+        Secrets::load(&store).unwrap().dek,
+        Some(dek.to_base64()),
+        "密钥写进了机密存储"
+    );
+    assert_eq!(persisted_device(db.path()).as_deref(), Some("pc-b"));
+    assert!(b.settings.clip.enabled);
+    assert!(!b.settings.enabled);
+    assert!(b.clip.is_some(), "引擎按新密钥启动");
+
+    // 发码端：窗口关闭（已用掉），其余不变
+    wait_until("a 的窗口关闭", || {
+        command(&mut a, Op::ClipPeers, Value::Null).unwrap()["window"]["state"] == "paired"
+    });
+    assert_eq!(
+        (a.secrets.dek.clone(), a.secrets.dek_backend_id.clone()),
+        a_secrets
+    );
+    // 同一个码不能再用
+    assert!(
+        command(
+            &mut b,
+            Op::PairJoin,
+            json!({ "code": code, "peer": "pc-a" })
+        )
+        .is_err()
+    );
+
+    // 两边已在同一互通圈：B 的复制经 Runner 输入送达 A
+    wait_until("b 发现同圈的 a", || {
+        devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["peers"])
+            .contains(&"pc-a".to_string())
+    });
+    b.handle(Input::ClipChanged {
+        text: "从新设备复制".into(),
+        excluded: false,
+    });
+    b.handle(Input::ClipChanged {
+        text: "密码管理器的".into(),
+        excluded: true,
+    });
+    wait_until("a 收到", || !clip_texts(&core_a).is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(clip_texts(&core_a), ["从新设备复制"]);
+}
+
+/// 无存储、开了剪贴板：本机生成密钥后，经真实的启动 / 处理路径把设备号写进状态文件。
+#[test]
+fn clip_only_device_id_is_persisted_after_local_key() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _core, _rx) = device(d.path(), None, false, true);
+    r.set_lan(LanEnv::fake(net.clone()));
+    assert_eq!(persisted_device(d.path()), None);
+    r.handle(Input::Core(ToSync::Command {
+        id: 1,
+        op: Op::CreateKeyLocal,
+        args: Value::Null,
+    }));
+    let dev = r.status().device;
+    assert!(!dev.is_empty());
+    assert_eq!(persisted_device(d.path()), Some(dev.clone()));
+    assert!(r.clip.is_some());
+
+    // 重启：已有密钥与剪贴板开关，启动即起引擎，设备号沿用
+    let dek = Dek::from_base64(r.secrets.dek.as_deref().unwrap()).unwrap();
+    drop(r);
+    let (mut r, _core, _rx) = device(d.path(), Some(&dek), false, true);
+    r.set_lan(LanEnv::fake(net));
+    assert!(r.clip.is_some());
+    assert_eq!(r.status().device, dev);
+}
+
+/// 关掉剪贴板开关即停引擎（撤销公告）；再打开重新起。
+#[test]
+fn engine_follows_clip_switch() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut r, _core, _rx) = device(d.path(), Some(&dek), false, true);
+    r.set_lan(LanEnv::fake(net.clone()));
+    assert!(r.clip.is_some());
+    let mut s = r.settings.clone();
+    s.clip.enabled = false;
+    r.handle(Input::Core(ToSync::Settings(s.clone())));
+    assert!(r.clip.is_none());
+    s.clip.enabled = true;
+    r.handle(Input::Core(ToSync::Settings(s)));
+    assert!(r.clip.is_some());
+}
+
+#[test]
+fn pair_open_needs_a_key_and_close_cancels() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _core, _rx) = device(d.path(), None, false, true);
+    r.set_lan(LanEnv::fake(net.clone()));
+    assert!(command(&mut r, Op::PairOpen, Value::Null).is_err());
+    command(&mut r, Op::CreateKeyLocal, Value::Null).unwrap();
+    let rep = command(&mut r, Op::PairOpen, Value::Null).unwrap();
+    assert_eq!(rep["code"].as_str().unwrap().len(), 6);
+    assert_eq!(rep["expires_in"], 300);
+    let w = &command(&mut r, Op::ClipPeers, Value::Null).unwrap()["window"];
+    assert_eq!(
+        (w["state"].clone(), w["attempts_left"].clone()),
+        (json!("open"), json!(3))
+    );
+    command(&mut r, Op::PairClose, Value::Null).unwrap();
+    assert_eq!(
+        command(&mut r, Op::ClipPeers, Value::Null).unwrap()["window"]["state"],
+        "closed"
+    );
+}
+
+/// 已开文件同步的设备不能被配对换掉密钥；码格式不对、找不到设备都直接报错。
+#[test]
+fn pair_join_rejections() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut r, _core, _rx) = device(d.path(), Some(&dek), true, true);
+    r.set_lan(LanEnv::fake(net.clone()));
+    let e = command(
+        &mut r,
+        Op::PairJoin,
+        json!({ "code": "123456", "peer": "x" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("文件同步"), "{e}");
+    assert_eq!(r.secrets.dek, Some(dek.to_base64()));
+
+    let d2 = tempfile::tempdir().unwrap();
+    let (mut r, _core, _rx) = device(d2.path(), None, false, true);
+    r.set_lan(LanEnv::fake(net));
+    let e = command(
+        &mut r,
+        Op::PairJoin,
+        json!({ "code": "12a456", "peer": "x" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("6 位"), "{e}");
+    let e = command(
+        &mut r,
+        Op::PairJoin,
+        json!({ "code": "123456", "peer": "x" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("没找到"), "{e}");
+    assert!(r.secrets.dek.is_none());
+}
+
+/// 移动端进程内运行（没有局域网能力）：不起引擎，配对命令报不支持。
+#[test]
+fn without_lan_nothing_starts() {
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut r, _core, _rx) = device(d.path(), Some(&dek), false, true);
+    r.reconcile_clip();
+    assert!(r.clip.is_none());
+    assert!(command(&mut r, Op::PairOpen, Value::Null).is_err());
+}

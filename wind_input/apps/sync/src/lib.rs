@@ -5,6 +5,7 @@
 
 mod backends;
 mod backup;
+pub mod clip;
 mod errors;
 mod fsutil;
 mod hostname;
@@ -109,6 +110,8 @@ pub fn run_process() -> i32 {
         device_hint: Default::default(),
         on_demand: false,
     };
-    Runner::new(cfg, tx).run(rx);
+    let mut runner = Runner::new(cfg, tx);
+    runner.set_lan(clip::LanEnv::real());
+    runner.run(rx);
     0
 }

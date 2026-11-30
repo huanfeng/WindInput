@@ -205,6 +205,8 @@ impl CoreLink for InProcLink {
                 }
             }
             FromSync::Request { .. } => {}
+            // 移动端的局域网剪贴板另行接入
+            FromSync::ClipReceived { .. } | FromSync::ClipImageOffer { .. } => {}
         }
     }
 }

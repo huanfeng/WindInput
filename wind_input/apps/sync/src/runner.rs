@@ -36,6 +36,7 @@ use wind_sync_ipc::{
 
 use crate::backends::BackendFactory;
 use crate::backup;
+use crate::clip::{ClipEngine, CopyFlags, LanEnv, PairWindow, PeerTable};
 use crate::errors::{backend_error, crypto_error, sync_error};
 use crate::learn_round;
 use crate::link::CoreLink;
@@ -50,10 +51,10 @@ mod clear;
 mod commands;
 mod conflict;
 mod groups;
+mod lan;
 mod login;
 
-/// 主循环的输入。
-#[derive(Debug)]
+/// 主循环的输入。`Debug` 不打剪贴板正文。
 #[allow(clippy::large_enum_variant)] // 一次只在 channel 里排几个，不值得 Box
 pub enum Input {
     /// core 发来的帧（`Reply` 由读线程处理，不会出现在这里）。
@@ -70,6 +71,31 @@ pub enum Input {
     LoginDone(Box<login::LoginDone>),
     /// 后台扫描出的「相对上次同步有变化的本机文件」：(扫描序号, 相对路径)。序号不是当前的就是过期结果。
     LocalDirty(Box<(u64, Vec<String>)>),
+    /// 本机剪贴板变成了这段文本（由剪贴板监听送来）；`excluded` 为来源标了「不要同步」（密码管理器等）。
+    ClipChanged { text: String, excluded: bool },
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Input::Core(m) => f.debug_tuple("Core").field(m).finish(),
+            Input::Fs(p) => f.debug_tuple("Fs").field(p).finish(),
+            Input::Eof => f.write_str("Eof"),
+            Input::RoundDone(r) => f.debug_tuple("RoundDone").field(r).finish(),
+            Input::UsageDone(u) => f.debug_tuple("UsageDone").field(u).finish(),
+            Input::LoginDone(d) => f.debug_tuple("LoginDone").field(d).finish(),
+            Input::LocalDirty(d) => f
+                .debug_struct("LocalDirty")
+                .field("epoch", &d.0)
+                .field("paths", &d.1.len())
+                .finish(),
+            Input::ClipChanged { text, excluded } => f
+                .debug_struct("ClipChanged")
+                .field("text_len", &text.len())
+                .field("excluded", excluded)
+                .finish(),
+        }
+    }
 }
 
 /// 一轮同步的结果（工作线程 → 主循环）。
@@ -260,6 +286,15 @@ pub struct Runner {
     login_session: Option<login::LoginSession>,
     /// 登录线程的编号，用来认出已作废的结果。
     login_seq: u64,
+    /// 局域网能力；None（移动端进程内运行）时不起剪贴板引擎与配对。
+    lan: Option<LanEnv>,
+    /// 运行中的剪贴板引擎及其建起时的 (设备号, 同步密钥)：二者变了就重建。
+    clip: Option<ClipEngine>,
+    clip_key: Option<(String, String)>,
+    /// 本机的配对窗口（关闭后仍留着，供界面查结果）。
+    pair_window: Option<PairWindow>,
+    /// 加入方浏览配对服务：发现后端、设备表、最近一次被查询的时刻。
+    pair_scan: Option<lan::PairScan>,
     _watch: Option<watch::Watch>,
 }
 
@@ -758,6 +793,11 @@ impl Runner {
             login: None,
             login_session: None,
             login_seq: 0,
+            lan: None,
+            clip: None,
+            clip_key: None,
+            pair_window: None,
+            pair_scan: None,
             _watch: watch.flatten(),
         }
     }
@@ -1077,6 +1117,10 @@ impl Runner {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        // 撤销局域网公告、停掉监听
+        self.clip = None;
+        self.pair_window = None;
+        self.pair_scan = None;
         self.save_state();
         log!("同步进程退出");
     }
@@ -1155,8 +1199,15 @@ impl Runner {
                     }
                 }
             }
+            Input::ClipChanged { text, excluded } => {
+                if let Some(e) = &mut self.clip {
+                    e.on_local_copy(&text, CopyFlags { excluded });
+                }
+            }
             Input::Core(_) | Input::Eof => {}
         }
+        // 设置、密钥、设备号都可能变了：按现状启停剪贴板引擎
+        self.reconcile_clip();
     }
 
     fn on_settings(&mut self, s: SyncSettings) {
@@ -1804,6 +1855,7 @@ impl Runner {
                 | Op::ImportLink
                 | Op::ClearConfig
                 | Op::ResolveConflict
+                | Op::PairJoin
         );
         // 统计中再点刷新：不算冲突，回「进行中」
         let busy = self.syncing || (self.usage_busy && op != Op::RefreshUsage);
@@ -1841,6 +1893,10 @@ impl Runner {
             Op::LoginStart => self.cmd_login_start(args),
             Op::LoginCallback => self.cmd_login_callback(args),
             Op::LoginCancel => self.cmd_login_cancel(),
+            Op::PairOpen => self.cmd_pair_open(),
+            Op::PairClose => self.cmd_pair_close(),
+            Op::PairJoin => self.cmd_pair_join(args),
+            Op::ClipPeers => self.cmd_clip_peers(),
         }
     }
 }
@@ -1856,3 +1912,7 @@ mod official_tests;
 #[cfg(test)]
 #[path = "runner/login_tests.rs"]
 mod login_tests;
+
+#[cfg(test)]
+#[path = "runner/lan_tests.rs"]
+mod lan_tests;

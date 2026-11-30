@@ -1,0 +1,49 @@
+//! 局域网剪贴板同步与配对（设计 docs/design/sync-clipboard.md）。
+//!
+//! 剪贴板内容只在内存里经过本进程：不落盘、不写日志（日志只记 id 与长度）。
+
+mod engine;
+pub mod filter;
+pub mod pairing;
+mod peers;
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use wind_lan::{Discovery, FakeNet, MdnsDiscovery};
+
+pub use engine::{ClipEngine, ClipWriter, NoWriter, RECENT_IDS};
+pub use filter::CopyFlags;
+pub use pairing::{Clock, PairWindow, WindowState};
+pub use peers::PeerTable;
+
+/// 造一个发现后端实例（引擎、配对窗口、加入方浏览各用各的）。
+pub type DiscoveryFactory = Arc<dyn Fn() -> Box<dyn Discovery + Send> + Send + Sync>;
+
+/// 局域网能力：桌面同步进程给真实 mDNS，测试给进程内假网络；没有它（移动端进程内运行）就不起局域网。
+#[derive(Clone)]
+pub struct LanEnv {
+    pub discovery: DiscoveryFactory,
+    pub clock: Clock,
+    /// `clip.auto_write` 时把收到的内容写进系统剪贴板；剪贴板监听接入前为 [`NoWriter`]。
+    pub writer: Arc<dyn ClipWriter>,
+}
+
+impl LanEnv {
+    pub fn real() -> LanEnv {
+        LanEnv {
+            discovery: Arc::new(|| Box::new(MdnsDiscovery::new())),
+            clock: Arc::new(Instant::now),
+            writer: Arc::new(NoWriter),
+        }
+    }
+
+    /// 进程内假网络：同一个 `net` 造出的节点互相可见，连接走本机回环。
+    pub fn fake(net: FakeNet) -> LanEnv {
+        LanEnv {
+            discovery: Arc::new(move || Box::new(net.node())),
+            clock: Arc::new(Instant::now),
+            writer: Arc::new(NoWriter),
+        }
+    }
+}

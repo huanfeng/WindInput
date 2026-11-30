@@ -18,6 +18,9 @@ winresource = "0.1"
 wind-sync = { path = "../../crates/wind-sync", features = ["net"] }
 wind-sync-ipc = { path = "../../crates/wind-sync-ipc" }
 wind-supervise = { path = "../../crates/wind-supervise" }
+# 局域网剪贴板通道与配对（帧、Noise PSK、PAKE、mDNS）
+wind-lan = { path = "../../crates/wind-lan" }
+getrandom = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

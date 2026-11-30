@@ -777,3 +777,38 @@ fn clip_settings_default_off_and_not_written() {
     assert!(!toml::to_string(&s).unwrap().contains("clip"));
     assert_eq!(Op::parse("create_key_local"), Some(Op::CreateKeyLocal));
 }
+
+#[test]
+fn lan_clip_op_wire_names() {
+    assert_eq!(Op::parse("pair_open"), Some(Op::PairOpen));
+    assert_eq!(Op::parse("pair_close"), Some(Op::PairClose));
+    assert_eq!(Op::parse("pair_join"), Some(Op::PairJoin));
+    assert_eq!(Op::parse("clip_peers"), Some(Op::ClipPeers));
+}
+
+#[test]
+fn clip_messages_roundtrip_and_debug_hides_content() {
+    let m = FromSync::ClipReceived {
+        from_name: "书房".into(),
+        from_dev: "pc-a".into(),
+        id: "pc-a-1-abcd".into(),
+        text: "账号密码 secret-xyz".into(),
+    };
+    roundtrip(m.clone());
+    let d = format!("{m:?}");
+    assert!(!d.contains("secret-xyz"), "{d}");
+    assert!(d.contains("pc-a-1-abcd"), "{d}");
+    let wire = serde_json::to_value(&m).unwrap();
+    assert_eq!(wire["type"], "clip_received");
+    assert_eq!(wire["text"], "账号密码 secret-xyz");
+
+    let o = FromSync::ClipImageOffer {
+        from_dev: "pc-a".into(),
+        from_name: "书房".into(),
+        id: "img-1".into(),
+        size: 1234,
+        thumb_png: vec![0x89, b'P', b'N', b'G'],
+    };
+    roundtrip(o.clone());
+    assert!(!format!("{o:?}").contains("80, 78, 71"));
+}

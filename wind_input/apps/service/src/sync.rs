@@ -716,6 +716,13 @@ impl SyncHost {
                     let _ = tx.send(r);
                 }
             }
+            // 剪贴板历史与写入系统剪贴板在后续接入；这里只记 id 与长度，绝不记正文
+            FromSync::ClipReceived {
+                from_dev, id, text, ..
+            } => info!("收到剪贴板 {id}（来自 {from_dev}，{} 字节）", text.len()),
+            FromSync::ClipImageOffer {
+                from_dev, id, size, ..
+            } => info!("收到图片预告 {id}（来自 {from_dev}，{size} 字节）"),
         }
     }
 
@@ -960,6 +967,10 @@ impl SyncHost {
                 let r = self.forward(op, args, Some(self.command_timeout));
                 self.release_login_hold();
                 r
+            }
+            // 局域网剪贴板与配对：同步进程须已因「同步剪贴板」开关在运行，不临时拉起
+            Op::PairOpen | Op::PairClose | Op::PairJoin | Op::ClipPeers => {
+                self.forward(op, args, Some(self.command_timeout))
             }
             _ => self.forward(op, args, Some(self.command_timeout)),
         }
