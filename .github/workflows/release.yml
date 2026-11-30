@@ -207,11 +207,6 @@ jobs:
         with:
           repository: huanfeng/wind-portable
           path: wind-portable
-      - name: 检出 wind-ui-rust (wind-setting 的 path 依赖)
-        uses: actions/checkout@v7
-        with:
-          repository: huanfeng/wind-ui-rust
-          path: wind-ui-rust
       - name: 检出 wind-setting
         uses: actions/checkout@v7
         with:
@@ -231,7 +226,6 @@ jobs:
             WindInput/wind_input
             wind-installer
             wind-portable
-            wind-ui-rust
             wind-setting
 
       - name: 写入 docs/VERSION
