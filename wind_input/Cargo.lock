@@ -3411,6 +3411,7 @@ dependencies = [
  "wind-host",
  "wind-ipc",
  "wind-keys",
+ "wind-lan",
  "wind-phrase",
  "wind-store",
  "wind-sync",

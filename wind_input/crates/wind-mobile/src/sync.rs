@@ -7,6 +7,9 @@
 //! - 设备类别固定为 `mobile`：主题只与别的手机互通，词库与方案与桌面共用；设置按设备组同步。
 //! - 加入已有同步库后与桌面一样等宿主确认身份（`claim_device` / `join_group` / `confirm_identity`），确认前不同步。
 //! - 同步写入文件后的重载走 [`InProcLink`]，直接调核心（与桌面 RPC 共用 `external_files`）。
+//! - 局域网剪贴板（docs/design/sync-clipboard.md §5.3）：引擎与桌面同一份（`wind_sync_host::clip`），
+//!   只在键盘显示期间运行（[`MobileSync::clip_start`] / [`MobileSync::clip_stop`]）；配对不受此限。
+//!   本机复制由宿主经 [`MobileSync::on_local_copy`] 送来；收到的内容进核心内存历史并交给宿主的 [`ClipSink`]。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,12 +17,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use wind_coordinator::clip_history::ClipEntry;
 use wind_coordinator::external_files;
 use wind_sync::DeviceClass;
 pub use wind_sync_host::DeviceHint;
+use wind_sync_host::clip::{ClipWriter, LanEnv};
 use wind_sync_host::secrets;
 use wind_sync_host::{BackendFactory, Config, CoreLink, Input, NetFactory, Runner, Timing};
 use wind_sync_ipc::{FromSync, Op, Status, SyncSettings, ToSync};
@@ -43,6 +48,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// 收到剪贴板的提示：这段时间内连到的只提示第一条（与桌面一致）。
+const CLIP_TOAST_MERGE: Duration = Duration::from_secs(3);
+
+/// 宿主一侧的剪贴板收件与写入。在同步线程上调用（**非主线程**），宿主自行切线程。
+pub trait ClipSink: Send + Sync {
+    /// 收到一条同步来的剪贴板（已按 `id` 去重）。`notify` 为该不该提示：
+    /// [`CLIP_TOAST_MERGE`] 内连到的只有第一条为真。提示不得带正文。
+    fn received(&self, id: &str, from_name: &str, text: &str, notify: bool);
+    /// `clip.auto_write` 时把收到的内容写进系统剪贴板。调用前引擎已登记其指纹，
+    /// 写入随即触发的本机复制不会被发回去。
+    fn write_clipboard(&self, text: &str) -> Result<(), String>;
+}
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -58,6 +82,23 @@ struct Shared {
     settings: Mutex<SyncSettings>,
     /// 进行中的导入 / 清除配置命令：回执到达时（哪怕门面已等超时）重读设置文件；期间拒绝改设置。
     exclusive: Mutex<HashMap<u64, Op>>,
+    /// 宿主的剪贴板收件；未接上时收到的内容只进核心历史。
+    clip_sink: Mutex<Option<Arc<dyn ClipSink>>>,
+    /// 上次提示「收到剪贴板」的时刻。
+    clip_toast_at: Mutex<Option<Instant>>,
+}
+
+/// 引擎的写入端：转给宿主的 [`ClipSink`]。
+struct SinkWriter(Arc<Shared>);
+
+impl ClipWriter for SinkWriter {
+    fn write_text(&self, text: &str) -> Result<(), String> {
+        let sink = lock(&self.0.clip_sink).clone();
+        match sink {
+            Some(s) => s.write_clipboard(text),
+            None => Ok(()),
+        }
+    }
 }
 
 /// 导入或清除进行中时拒绝 `op` 的原因；`None` 为放行。导入期间只放行只读命令，清除期间一律拒绝。
@@ -205,8 +246,48 @@ impl CoreLink for InProcLink {
                 }
             }
             FromSync::Request { .. } => {}
-            // 移动端的局域网剪贴板另行接入
-            FromSync::ClipReceived { .. } | FromSync::ClipImageOffer { .. } => {}
+            FromSync::ClipReceived {
+                from_name,
+                from_dev,
+                id,
+                text,
+            } => self.clip_received(from_name, from_dev, id, text),
+            FromSync::ClipImageOffer { .. } => {}
+        }
+    }
+}
+
+impl InProcLink {
+    /// 收到的剪贴板：进核心内存历史（`cojt` 候选），再交给宿主。日志只记 id 与长度。
+    fn clip_received(&self, from_name: String, from_dev: String, id: String, text: String) {
+        if !lock(&self.shared.settings).clip.enabled {
+            tracing::info!("剪贴板同步未开，丢弃 {id}（{} 字节）", text.len());
+            return;
+        }
+        let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
+        let shown = from_name.clone().unwrap_or(from_dev);
+        let fresh = self.core.coord.push_received_clip(ClipEntry {
+            id: id.clone(),
+            text: text.clone(),
+            from_name,
+            ts: now_ms(),
+        });
+        if !fresh {
+            return;
+        }
+        tracing::info!("收到剪贴板 {id}（来自 {shown}，{} 字节）", text.len());
+        let notify = {
+            let now = Instant::now();
+            let mut at = lock(&self.shared.clip_toast_at);
+            let merged = at.is_some_and(|t| now.saturating_duration_since(t) < CLIP_TOAST_MERGE);
+            if !merged {
+                *at = Some(now);
+            }
+            !merged
+        };
+        let sink = lock(&self.shared.clip_sink).clone();
+        if let Some(s) = sink {
+            s.received(&id, &shown, &text, notify);
         }
     }
 }
@@ -214,6 +295,7 @@ impl CoreLink for InProcLink {
 /// 进程内数据同步。构造即起 Runner 线程（空闲时只阻塞等输入），[`Self::shutdown`] 或丢弃时收尾。
 pub struct MobileSync {
     shared: Arc<Shared>,
+    core: Arc<MobileCore>,
     /// 导入等回执的上限（毫秒）；测试可调短。
     import_timeout_ms: AtomicU64,
     tx: Sender<Input>,
@@ -242,16 +324,19 @@ impl MobileSync {
             core,
             device,
             Box::new(NetFactory::default()),
+            Some(LanEnv::real()),
         )
     }
 
-    /// 可替换存储后端（测试用内存后端）。目录要求同 [`Self::new`]：`state_dir` 不得位于 `user_dir` 之内。
+    /// 可替换存储后端与局域网（测试用内存后端、假网络；`lan` 为 None 则没有剪贴板同步与配对）。
+    /// 目录要求同 [`Self::new`]：`state_dir` 不得位于 `user_dir` 之内。
     pub fn with_parts(
         user_dir: &Path,
         state_dir: &Path,
         core: Arc<MobileCore>,
         device: DeviceHint,
         factory: Box<dyn BackendFactory>,
+        lan: Option<LanEnv>,
     ) -> Arc<MobileSync> {
         let sync_dir = state_dir.join("sync");
         let settings_file = sync_dir.join(wind_sync_ipc::SETTINGS_FILE);
@@ -265,9 +350,11 @@ impl MobileSync {
             settings_file: settings_file.clone(),
             settings: Mutex::new(settings.clone()),
             exclusive: Mutex::default(),
+            clip_sink: Mutex::default(),
+            clip_toast_at: Mutex::default(),
         });
         let link = Arc::new(InProcLink {
-            core,
+            core: core.clone(),
             shared: shared.clone(),
         });
         let (tx, rx) = mpsc::channel();
@@ -288,6 +375,14 @@ impl MobileSync {
             api_base: wind_sync::net::official::api_base(),
         };
         let mut runner = Runner::new(cfg, tx.clone());
+        if let Some(mut env) = lan {
+            // 本机复制由宿主送来（Android 只有输入法在前台时才读得到剪贴板），写入交给宿主
+            env.watcher = None;
+            env.writer = Arc::new(SinkWriter(shared.clone()));
+            // 键盘收起时不监听：等 clip_start
+            runner.set_clip_paused(true);
+            runner.set_lan(env);
+        }
         *lock(&shared.status) = runner.status();
         let handle = std::thread::Builder::new()
             .name("wind-sync".into())
@@ -296,6 +391,7 @@ impl MobileSync {
             .ok();
         Arc::new(MobileSync {
             shared,
+            core,
             import_timeout_ms: AtomicU64::new(IMPORT_TIMEOUT.as_millis() as u64),
             tx,
             handle: Mutex::new(handle),
@@ -330,7 +426,13 @@ impl MobileSync {
         s.check_replaces(&lock(&self.shared.settings))?;
         s.validate()?;
         wind_sync_ipc::save_settings_file(&self.shared.settings_file, &s)?;
-        *lock(&self.shared.settings) = s.clone();
+        let was_clip = std::mem::replace(&mut *lock(&self.shared.settings), s.clone())
+            .clip
+            .enabled;
+        // 同桌面：剪贴板同步关掉时清空已收到的内容
+        if was_clip && !s.clip.enabled {
+            self.core.coord.clear_received_clips();
+        }
         self.tx
             .send(Input::Core(ToSync::Settings(s)))
             .map_err(|_| CLOSED.to_string())?;
@@ -464,6 +566,36 @@ impl MobileSync {
             *attempt = Some(now);
         }
         sent
+    }
+
+    /// 接上宿主的剪贴板收件与写入（进程内一次）。
+    pub fn set_clip_sink(&self, sink: Arc<dyn ClipSink>) {
+        *lock(&self.shared.clip_sink) = Some(sink);
+    }
+
+    /// 键盘显示：开着同步剪贴板且有同步密钥时起局域网监听、公告与发现。不阻塞（在同步线程上做）。
+    pub fn clip_start(&self) {
+        let _ = self.tx.send(Input::ClipActive(true));
+    }
+
+    /// 键盘收起：停掉局域网监听、撤销公告。配对窗口与加入方浏览不受影响。
+    pub fn clip_stop(&self) {
+        let _ = self.tx.send(Input::ClipActive(false));
+    }
+
+    /// 本机复制了这段文本；`excluded` 为来源标了敏感（密码管理器等），不发送。
+    /// 引擎没在运行时忽略。正文不落盘、不写日志。
+    pub fn on_local_copy(&self, text: &str, excluded: bool) {
+        let _ = self.tx.send(Input::ClipChanged {
+            text: text.to_string(),
+            excluded,
+        });
+    }
+
+    /// 宿主自己把这段文本写进了系统剪贴板（点选同步来的条目等）：随后报上来的同一内容不发出。
+    /// 须在写入**之前**调用。
+    pub fn written_by_us(&self, text: &str) {
+        let _ = self.tx.send(Input::ClipWrittenByUs(text.to_string()));
     }
 
     /// 停止同步线程（等进行中的一轮收手，最多几秒）。幂等；之后各调用返回「已关闭」。

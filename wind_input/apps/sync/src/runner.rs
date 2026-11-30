@@ -74,6 +74,10 @@ pub enum Input {
     LocalDirty(Box<(u64, Vec<String>)>),
     /// 本机剪贴板变成了这段文本（由剪贴板监听送来）；`excluded` 为来源标了「不要同步」（密码管理器等）。
     ClipChanged { text: String, excluded: bool },
+    /// 宿主把这段文本写进了系统剪贴板（移动端点选同步来的条目等）：监听随后报上来同一内容时不发出。
+    ClipWrittenByUs(String),
+    /// 剪贴板引擎是否该运行（移动端：键盘显示期间为真）。
+    ClipActive(bool),
 }
 
 impl std::fmt::Debug for Input {
@@ -95,6 +99,11 @@ impl std::fmt::Debug for Input {
                 .field("text_len", &text.len())
                 .field("excluded", excluded)
                 .finish(),
+            Input::ClipWrittenByUs(text) => f
+                .debug_struct("ClipWrittenByUs")
+                .field("text_len", &text.len())
+                .finish(),
+            Input::ClipActive(on) => f.debug_tuple("ClipActive").field(on).finish(),
         }
     }
 }
@@ -287,8 +296,12 @@ pub struct Runner {
     login_session: Option<login::LoginSession>,
     /// 登录线程的编号，用来认出已作废的结果。
     login_seq: u64,
-    /// 局域网能力；None（移动端进程内运行）时不起剪贴板引擎与配对。
+    /// 局域网能力；None 时不起剪贴板引擎与配对。
     lan: Option<LanEnv>,
+    /// 剪贴板引擎暂停（移动端键盘收起时）：引擎不运行，配对照常可用。
+    clip_paused: bool,
+    /// 本进程已把引擎所用的设备号落过盘：移动端每次弹出键盘都重建引擎，不必每次写盘。
+    clip_state_saved: bool,
     /// 运行中的剪贴板引擎及其建起时的 (设备号, 同步密钥)：二者变了就重建。
     clip: Option<ClipEngine>,
     clip_key: Option<(String, String)>,
@@ -799,6 +812,8 @@ impl Runner {
             login_session: None,
             login_seq: 0,
             lan: None,
+            clip_paused: false,
+            clip_state_saved: false,
             clip: None,
             clip_key: None,
             clip_watch: None,
@@ -1213,6 +1228,12 @@ impl Runner {
                     e.on_local_copy(&text, CopyFlags { excluded });
                 }
             }
+            Input::ClipWrittenByUs(text) => {
+                if let Some(e) = &mut self.clip {
+                    e.written_by_us(&text);
+                }
+            }
+            Input::ClipActive(on) => self.clip_paused = !on,
             Input::Core(_) | Input::Eof => {}
         }
         // 设置、密钥、设备号都可能变了：按现状启停剪贴板引擎

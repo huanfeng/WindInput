@@ -32,11 +32,17 @@ impl Runner {
         self.reconcile_clip();
     }
 
-    /// 引擎应在运行 = 有局域网能力、开了同步剪贴板、持有同步密钥。设备号或密钥变了就重建；
+    /// 暂停 / 恢复剪贴板引擎（移动端在启动时先暂停，键盘显示期间再经 [`Input::ClipActive`] 恢复）。
+    pub fn set_clip_paused(&mut self, paused: bool) {
+        self.clip_paused = paused;
+        self.reconcile_clip();
+    }
+
+    /// 引擎应在运行 = 有局域网能力、未暂停、开了同步剪贴板、持有同步密钥。设备号或密钥变了就重建；
     /// 首次建起时把设备号落盘（无存储时也一样）。
     pub(super) fn reconcile_clip(&mut self) {
         let want = match (&self.lan, &self.secrets.dek) {
-            (Some(_), Some(dek)) if self.settings.clip.enabled => {
+            (Some(_), Some(dek)) if self.settings.clip.enabled && !self.clip_paused => {
                 Some((self.state.device.clone(), dek.clone()))
             }
             _ => None,
@@ -60,7 +66,9 @@ impl Runner {
                             writer,
                         ));
                         self.clip_key = Some((dev, b64));
-                        self.save_state();
+                        if !std::mem::replace(&mut self.clip_state_saved, true) {
+                            self.save_state();
+                        }
                     }
                     Err(e) => log!("同步密钥无法解析，剪贴板同步未启动: {}", crypto_error(&e)),
                 }
