@@ -1940,6 +1940,28 @@ fn login_start_holds_process_until_settings() {
     assert_eq!(lock(&host.inner).holds, 0);
 }
 
+/// 登录一开始就失败（如解析不了域名）：同步进程先报出错状态，等着的 `login_start` 要带上这条错误，
+/// 不能被收回进程时的「同步已停用」盖住。
+#[test]
+fn pending_login_fails_with_login_error_not_generic_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let h = host.clone();
+    let call = std::thread::spawn(move || {
+        h.rpc(
+            "sync.command",
+            &json!({ "op": "login_start", "args": { "method": "browser" } }),
+        )
+    });
+    let (mut stub, _id) = expect_link_command(&host, Op::LoginStart);
+    let mut st = login_status("error");
+    st.login.as_mut().unwrap().error = "Dns Failed: 不知道这样的主机".into();
+    stub.send(FromSync::Status(st));
+    let e = call.join().unwrap().unwrap_err().to_string();
+    assert!(e.contains("Dns Failed"), "应带真实错误: {e}");
+    assert!(!e.contains("同步已停用"), "{e}");
+}
+
 /// 登录报错、超过保活上限、转发失败都放掉保活；再次登录不重复计数。
 #[test]
 fn login_hold_released_on_error_timeout_or_failure() {

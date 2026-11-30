@@ -514,7 +514,14 @@ impl SyncHost {
             }
             // 宽限后仍未退出就强杀；后台做，不卡调用方。
             inner.sup.stop_background(STOP_GRACE);
-            self.fail_pending("同步已停用");
+            // 等着的命令（如刚发出的登录）失败时带上登录错误，免得真正的原因被「同步已停用」盖住
+            let why = inner
+                .status
+                .login
+                .as_ref()
+                .filter(|l| l.state == "error" && !l.error.is_empty())
+                .map_or_else(|| "同步已停用".to_string(), |l| l.error.clone());
+            self.fail_pending(&why);
         }
     }
 
@@ -649,18 +656,21 @@ impl SyncHost {
                     if inner.link.as_ref().map(|l| l.epoch) != Some(epoch) || inner.status == s {
                         false
                     } else {
-                        // 登录刚出错：同步进程里没有要留的登录结果了
                         let error =
                             |st: &Status| st.login.as_ref().is_some_and(|l| l.state == "error");
-                        if error(&s) && !error(&inner.status) {
+                        let ok = |st: &Status| st.login.as_ref().is_some_and(|l| l.state == "ok");
+                        let new_err = error(&s) && !error(&inner.status);
+                        let new_ok = ok(&s) && !ok(&inner.status);
+                        // 先记下新状态：放保活会收回同步进程，等着的命令要带上这里的登录错误，而不是笼统的「同步已停用」
+                        inner.status = s;
+                        // 登录刚出错：同步进程里没有要留的登录结果了
+                        if new_err {
                             self.release_login_hold_locked(&mut inner);
                         }
                         // 登录刚成功：令牌留在同步进程里等设置切过去，保活从此刻重新计时
-                        let ok = |st: &Status| st.login.as_ref().is_some_and(|l| l.state == "ok");
-                        if ok(&s) && !ok(&inner.status) && inner.login_hold.is_some() {
+                        if new_ok && inner.login_hold.is_some() {
                             inner.login_hold = Some(self.now());
                         }
-                        inner.status = s;
                         to_save = self.identity_changed(&mut inner);
                         true
                     }
