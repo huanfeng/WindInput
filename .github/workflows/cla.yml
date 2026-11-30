@@ -31,7 +31,8 @@ jobs:
         with:
           path-to-signatures: "signatures/cla-v2.json"
           path-to-document: "https://github.com/${{ github.repository }}/blob/main/CLA.md"
-          branch: "main"
+          # 签署记录放专用分支：main 的规则集要求提交带 cla 检查，机器人直写 main 会被拦。
+          branch: "cla-signatures"
           # 仓库所有者：自己的提交进了 fork PR 时（评审重做后强推回贡献者分支）会被自家门禁
           # 拦下，而「所有者给自己签 CLA」没有意义。对真正的外部贡献者仍照常生效。
           allowlist: "bot*,dependabot*,huanfeng"

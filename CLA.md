@@ -64,7 +64,7 @@
 
 ### 签署记录
 
-本版本的签署记录存放在本仓库的 `signatures/cla-v2.json` 文件中，由 CLA Assistant 机器人在您签署后自动提交。早期版本的签署记录保留在 `signatures/cla.json`。
+本版本的签署记录存放在本仓库 `cla-signatures` 分支的 `signatures/cla-v2.json` 文件中，由 CLA Assistant 机器人在您签署后自动提交。早期版本的签署记录保留在同一分支的 `signatures/cla.json`。
 
 ---
 
