@@ -29,7 +29,7 @@ name: Release
 #   第三方宿主进程,故【发布产物】必须由与生态一致的原生 MSVC 构建。CI 门禁(ci.yml)仍用
 #   ubuntu + xwin 交叉编译做快速校验(只验能否编过),不受影响。
 #
-# 兄弟仓(wind-installer / wind-portable / wind-ui-rust / wind-setting)均已开源,
+# 兄弟仓(wind-installer / wind-portable / wind-setting)均已开源,
 # 用 actions/checkout 默认的 GITHUB_TOKEN 即可拉取,fork 也能跑通完整的发版流程。
 on:
   push:
@@ -77,7 +77,7 @@ jobs:
       BUILD_VERSION: ${{ needs.prep.outputs.version }}
     steps:
       # 多仓库需为同级目录:dev.ps1 用 ../wind-installer / ../wind-portable;
-      # wind-setting 另需 ../wind-ui-rust 与 ../WindInput。均 checkout 到 $GITHUB_WORKSPACE 下平级。
+      # wind-setting 另需 ../WindInput。均 checkout 到 $GITHUB_WORKSPACE 下平级。
       - name: 检出 WindInput
         uses: actions/checkout@v7
         with:
@@ -93,13 +93,6 @@ jobs:
           repository: huanfeng/wind-portable
           path: wind-portable
 
-      # wind-ui-rust 只被 wind-setting 以 path 依赖引用(windui = { path = "../wind-ui-rust" });
-      # wind-installer / wind-portable 依赖的是 crates.io 上发布的 windui,不看本地仓。
-      - name: 检出 wind-ui-rust (wind-setting 的 path 依赖)
-        uses: actions/checkout@v7
-        with:
-          repository: huanfeng/wind-ui-rust
-          path: wind-ui-rust
       - name: 检出 wind-setting
         uses: actions/checkout@v7
         with:
@@ -118,7 +111,6 @@ jobs:
             WindInput/wind_input
             wind-installer
             wind-portable
-            wind-ui-rust
             wind-setting
 
       - name: 写入 docs/VERSION
@@ -293,17 +285,12 @@ jobs:
       BUILD_VERSION: ${{ needs.prep.outputs.version }}
       WIND_MAC_UNIVERSAL: '1'          # app / service / 设置 app 三者统一产 arm64+x86_64
     steps:
-      # 目录布局同 Windows:wind-setting 以 path 依赖引用 ../wind-ui-rust,并需要 ../WindInput。
+      # 目录布局同 Windows:wind-setting 需要 ../WindInput。
       # macOS 侧不需要 wind-installer / wind-portable(打包由 scripts/mac/dev.sh 的 pkgbuild 完成)。
       - name: 检出 WindInput
         uses: actions/checkout@v7
         with:
           path: WindInput
-      - name: 检出 wind-ui-rust (wind-setting 的 path 依赖)
-        uses: actions/checkout@v7
-        with:
-          repository: huanfeng/wind-ui-rust
-          path: wind-ui-rust
       - name: 检出 wind-setting
         uses: actions/checkout@v7
         with:
@@ -321,7 +308,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             WindInput/wind_input
-            wind-ui-rust
             wind-setting
 
       - name: 写入 docs/VERSION
