@@ -20,7 +20,8 @@ pub fn watched_rel(root: &Path, skips: &[String], p: &Path) -> Option<String> {
 }
 
 pub fn start(root: &Path, skips: Vec<String>, tx: Sender<Input>) -> Result<Watch, String> {
-    let root_buf: PathBuf = root.to_path_buf();
+    // 监听后端（macOS 的 FSEvents 等）报的是解开符号链接后的真实路径，根不规范化就剥不掉前缀、事件全被丢
+    let root_buf: PathBuf = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
         if matches!(ev.kind, EventKind::Access(_)) {

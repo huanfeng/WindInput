@@ -78,11 +78,18 @@ jobs:
       # ② tree-grep 断言依赖边本身——wind-ui 的平台代码全在 cfg 内,理论上可能在 android
       #    下编成空壳而不报错,①抓不到"coordinator 又直连 wind-ui"的回归,须对边断言。
       # ③ C 依赖卫兵:webdata(wind-transfer→zip→zstd-sys/bzip2-sys、fontdb)独立成
-      #    wind-webdata 后,Android 闭包为纯 Rust——check 因此**不再需要 NDK**,本机也可跑。
-      #    刻意不配 NDK 环境变量:谁把 -sys crate 混回闭包,这一步会当场编不过而暴露。
+      #    wind-webdata 后,Android 闭包里没有 zstd-sys / bzip2-sys / fontdb,由下一步的 tree-grep 断言守着。
+      #    ⚠ 同步(wind-sync → ureq → rustls → ring)进闭包后,ring 的 build.rs 要 NDK clang,
+      #    check 因此配了 runner 自带的 NDK;原先「不配 NDK、让 -sys 编不过来暴露」的守法失效,
+      #    现在只剩 tree-grep 一道。
       - name: wind-mobile headless (aarch64-linux-android)
         working-directory: wind_input
-        run: cargo check -p wind-mobile --target aarch64-linux-android
+        # ring（同步的 rustls）的 build.rs 在 Android 目标上要 NDK 的 clang，用 runner 自带的那份。
+        run: |
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          cargo check -p wind-mobile --target aarch64-linux-android
 
       - name: android 依赖树无 wind-ui / 无 C 依赖
         working-directory: wind_input
