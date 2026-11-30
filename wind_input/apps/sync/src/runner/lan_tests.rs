@@ -1,8 +1,10 @@
 //! 局域网剪贴板与配对的 Runner 级用例：经假网络 + 本机回环，两台「设备」各一个 Runner。
 
 use super::*;
+use crate::clip::watch::{ClipWatcher, WatchError};
 use crate::secrets::FileSecretStore;
 use crate::testing::FakeCore;
+use std::sync::atomic::AtomicUsize;
 use wind_lan::FakeNet;
 
 /// 一台设备：`dek` 为 None 即新设备；`files` 为是否配了存储并开文件同步。
@@ -325,4 +327,134 @@ fn reopened_window_stays_visible_and_joinable() {
     )
     .unwrap();
     assert_eq!(b.secrets.dek, Some(dek.to_base64()));
+}
+
+/// 假监听：记录启停与写入；`unsupported` 时 `start` 报不可用。启动时立刻报一次复制。
+#[derive(Clone, Default)]
+struct FakeWatch {
+    unsupported: bool,
+    started: Arc<AtomicUsize>,
+    stopped: Arc<AtomicUsize>,
+    written: Arc<Mutex<Vec<String>>>,
+    announce: Option<String>,
+}
+
+impl ClipWatcher for FakeWatch {
+    fn start(&mut self, tx: Sender<Input>) -> Result<(), WatchError> {
+        if self.unsupported {
+            return Err(WatchError::Unsupported("测试".into()));
+        }
+        self.started.fetch_add(1, Ordering::SeqCst);
+        if let Some(t) = &self.announce {
+            let _ = tx.send(Input::ClipChanged {
+                text: t.clone(),
+                excluded: false,
+            });
+        }
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+    }
+    fn write_text(&self, text: &str) -> Result<(), WatchError> {
+        self.written.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+}
+
+fn env_with(net: FakeNet, w: &FakeWatch) -> LanEnv {
+    let w = w.clone();
+    let mut env = LanEnv::fake(net);
+    env.watcher = Some(Arc::new(move || Box::new(w.clone())));
+    env
+}
+
+/// 监听只在引擎运行时开着：关剪贴板开关即停，再开重新起；进程退出也停。
+#[test]
+fn watcher_runs_only_with_engine() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut r, _core, rx) = device(d.path(), Some(&dek), false, true);
+    let w = FakeWatch {
+        announce: Some("刚复制的".into()),
+        ..Default::default()
+    };
+    r.set_lan(env_with(net, &w));
+    assert_eq!(w.started.load(Ordering::SeqCst), 1);
+    // 监听线程的变化经 Runner 的输入通道到达
+    match rx.recv_timeout(Duration::from_secs(1)).unwrap() {
+        Input::ClipChanged { text, excluded } => {
+            assert_eq!(text, "刚复制的");
+            assert!(!excluded);
+        }
+        other => panic!("意外输入 {other:?}"),
+    }
+    let mut s = r.settings.clone();
+    s.clip.enabled = false;
+    r.handle(Input::Core(ToSync::Settings(s.clone())));
+    assert_eq!(w.stopped.load(Ordering::SeqCst), 1);
+    s.clip.enabled = true;
+    r.handle(Input::Core(ToSync::Settings(s)));
+    assert_eq!(w.started.load(Ordering::SeqCst), 2);
+    let (tx, rx2) = std::sync::mpsc::channel();
+    tx.send(Input::Eof).unwrap();
+    r.run(rx2);
+    assert_eq!(w.stopped.load(Ordering::SeqCst), 2);
+}
+
+/// 本机剪贴板不可用（无图形会话等）：引擎照常运行（只收不发），不崩。
+#[test]
+fn unsupported_watcher_degrades_to_receive_only() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, core_a, _rxa) = device(da.path(), Some(&dek), false, true);
+    a.state.device = "pc-a".into();
+    let w = FakeWatch {
+        unsupported: true,
+        ..Default::default()
+    };
+    a.set_lan(env_with(net.clone(), &w));
+    assert!(a.clip.is_some(), "引擎仍在，能收");
+    let (mut b, _core_b, _rxb) = device(db.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    b.set_lan(LanEnv::fake(net));
+    wait_until("b 发现 a", || {
+        devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["peers"])
+            .contains(&"pc-a".to_string())
+    });
+    b.handle(Input::ClipChanged {
+        text: "发给只收端".into(),
+        excluded: false,
+    });
+    wait_until("a 收到", || !clip_texts(&core_a).is_empty());
+}
+
+/// 开了自动写入：收到的内容经监听一侧写入系统剪贴板。
+#[test]
+fn auto_write_goes_through_the_watcher() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _core_a, _rxa) = device(da.path(), Some(&dek), false, true);
+    a.state.device = "pc-a".into();
+    let mut s = a.settings.clone();
+    s.clip.auto_write = true;
+    a.handle(Input::Core(ToSync::Settings(s)));
+    let w = FakeWatch::default();
+    a.set_lan(env_with(net.clone(), &w));
+    let (mut b, _core_b, _rxb) = device(db.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    b.set_lan(LanEnv::fake(net));
+    wait_until("b 发现 a", || {
+        devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["peers"])
+            .contains(&"pc-a".to_string())
+    });
+    b.handle(Input::ClipChanged {
+        text: "写进 a 的剪贴板".into(),
+        excluded: false,
+    });
+    wait_until("a 写入", || !w.written.lock().unwrap().is_empty());
+    assert_eq!(*w.written.lock().unwrap(), ["写进 a 的剪贴板"]);
 }

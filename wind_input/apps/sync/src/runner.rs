@@ -36,6 +36,7 @@ use wind_sync_ipc::{
 
 use crate::backends::BackendFactory;
 use crate::backup;
+use crate::clip::watch::SharedWatcher;
 use crate::clip::{ClipEngine, CopyFlags, LanEnv, PairWindow, PeerTable};
 use crate::errors::{backend_error, crypto_error, sync_error};
 use crate::learn_round;
@@ -291,6 +292,10 @@ pub struct Runner {
     /// 运行中的剪贴板引擎及其建起时的 (设备号, 同步密钥)：二者变了就重建。
     clip: Option<ClipEngine>,
     clip_key: Option<(String, String)>,
+    /// 随引擎启停的系统剪贴板监听（也是引擎的写入端）。
+    clip_watch: Option<Arc<SharedWatcher>>,
+    /// 已记过「本机剪贴板不可用」：只记一次。
+    clip_watch_noted: bool,
     /// 本机的配对窗口（关闭后仍留着，供界面查结果）。
     pair_window: Option<PairWindow>,
     /// 加入方浏览配对服务：发现后端、设备表、最近一次被查询的时刻。
@@ -796,6 +801,8 @@ impl Runner {
             lan: None,
             clip: None,
             clip_key: None,
+            clip_watch: None,
+            clip_watch_noted: false,
             pair_window: None,
             pair_scan: None,
             _watch: watch.flatten(),
@@ -1119,6 +1126,7 @@ impl Runner {
         }
         // 撤销局域网公告、停掉监听
         self.clip = None;
+        self.stop_clip_watch();
         self.pair_window = None;
         self.pair_scan = None;
         self.save_state();

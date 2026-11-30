@@ -6,6 +6,7 @@ mod engine;
 pub mod filter;
 pub mod pairing;
 mod peers;
+pub mod watch;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,8 +26,10 @@ pub type DiscoveryFactory = Arc<dyn Fn() -> Box<dyn Discovery + Send> + Send + S
 pub struct LanEnv {
     pub discovery: DiscoveryFactory,
     pub clock: Clock,
-    /// `clip.auto_write` 时把收到的内容写进系统剪贴板；剪贴板监听接入前为 [`NoWriter`]。
+    /// `clip.auto_write` 时把收到的内容写进系统剪贴板。监听启动成功时改用监听一侧的写入。
     pub writer: Arc<dyn ClipWriter>,
+    /// 系统剪贴板监听；None（测试、移动端）则不监听本机复制。
+    pub watcher: Option<watch::WatcherFactory>,
 }
 
 impl LanEnv {
@@ -35,6 +38,7 @@ impl LanEnv {
             discovery: Arc::new(|| Box::new(MdnsDiscovery::new())),
             clock: Arc::new(Instant::now),
             writer: Arc::new(NoWriter),
+            watcher: Some(Arc::new(watch::new_watcher)),
         }
     }
 
@@ -44,6 +48,7 @@ impl LanEnv {
             discovery: Arc::new(move || Box::new(net.node())),
             clock: Arc::new(Instant::now),
             writer: Arc::new(NoWriter),
+            watcher: None,
         }
     }
 }

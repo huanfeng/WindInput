@@ -45,17 +45,19 @@ impl Runner {
             if self.clip.take().is_some() {
                 log!("剪贴板同步已停止");
             }
+            self.stop_clip_watch();
             self.clip_key = None;
-            if let (Some((dev, b64)), Some(env)) = (want, &self.lan) {
+            if let (Some((dev, b64)), Some(env)) = (want, self.lan.clone()) {
                 match Dek::from_base64(&b64) {
                     Ok(dek) => {
+                        let writer = self.start_clip_watch(&env);
                         self.clip = Some(ClipEngine::with_writer(
                             dev.clone(),
                             &dek,
                             self.settings.clip,
                             (env.discovery)(),
                             self.cfg.link.clone(),
-                            env.writer.clone(),
+                            writer,
                         ));
                         self.clip_key = Some((dev, b64));
                         self.save_state();
@@ -72,6 +74,32 @@ impl Runner {
             .is_some_and(|s| s.used.elapsed() > PAIR_SCAN_IDLE)
         {
             self.pair_scan = None;
+        }
+    }
+
+    /// 起系统剪贴板监听，回引擎该用的写入端。本机剪贴板不可用时只记一次日志，
+    /// 引擎照常运行（只收不发）。
+    fn start_clip_watch(&mut self, env: &LanEnv) -> Arc<dyn crate::clip::ClipWriter> {
+        let Some(factory) = &env.watcher else {
+            return env.writer.clone();
+        };
+        match SharedWatcher::start(factory(), self.tx.clone()) {
+            Ok(w) => {
+                self.clip_watch = Some(w.clone());
+                w
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.clip_watch_noted, true) {
+                    log!("{e}；剪贴板同步只收不发");
+                }
+                env.writer.clone()
+            }
+        }
+    }
+
+    pub(super) fn stop_clip_watch(&mut self) {
+        if let Some(w) = self.clip_watch.take() {
+            w.stop();
         }
     }
 

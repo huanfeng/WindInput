@@ -29,11 +29,27 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# 剪贴板监听（X11，纯 Rust 协议实现，不链 libxcb）；Wayland 会话经 XWayland
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Security_Cryptography"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# 剪贴板监听（NSPasteboard）；与 wind-ui 同版本，只开用到的 feature
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSString",
+    "NSArray",
+    "NSEnumerator",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSPasteboard",
+] }
 
 [dev-dependencies]
 tempfile = "3"

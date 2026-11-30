@@ -1,0 +1,407 @@
+//! Linux 等（X11）：XFixes 选区通知监听 CLIPBOARD 的所有者变化，再按 TARGETS → 密码提示 → 文本的顺序取数。
+//! 写入时本进程的隐藏窗口成为 CLIPBOARD 所有者，由监听线程应答粘贴请求。
+//!
+//! Wayland 会话经 XWayland 的 DISPLAY 工作（KWin / Mutter 会在两边同步剪贴板）；没有 DISPLAY 时
+//! 报 Unsupported，引擎只收不发。超过一次请求大小、走 INCR 分段传输的内容本来就超出 16 KB 上限，
+//! 按「不可发送」处理。
+//!
+//! 手工验证（本机单测连不上真实 X 服务器）：
+//! 1. 图形会话里开同步剪贴板，另一台同圈设备在线；在任一应用复制一段文字，对端历史应出现该条。
+//! 2. KeePassXC 里复制密码（它带 `x-kde-passwordManagerHint: secret`）：对端不应收到；
+//!    同步进程日志里也不应出现「发出剪贴板」。
+//! 3. 打开「自动写入」，对端复制文字：本机 `xclip -o -selection clipboard` 应得到该文字，
+//!    且本机不会把它再发回去（对端日志没有来自本机的「收到剪贴板」）。
+//! 4. `env -u DISPLAY` 启动同步进程（或纯 Wayland 会话无 XWayland）：日志一条「只收不发」，进程不崩，
+//!    对端发来的内容仍进历史。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use x11rb::connection::Connection;
+use x11rb::protocol::Event;
+use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+    SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
+
+use super::formats::{self, X11_PASSWORD_HINT};
+use super::{ClipWatcher, WatchError, report};
+use crate::clip::filter::MAX_TEXT;
+use crate::local::lock;
+use crate::runner::Input;
+
+/// 等选区所有者应答的上限：超时视为取不到。
+const FETCH_TIMEOUT: Duration = Duration::from_secs(1);
+const FETCH_POLL: Duration = Duration::from_millis(5);
+
+/// 选 X11 显示：有 DISPLAY 就用（含 XWayland）；只有 Wayland 或什么都没有则不支持。
+pub fn x11_display(display: Option<&str>, wayland: Option<&str>) -> Result<String, WatchError> {
+    match display {
+        Some(d) if !d.is_empty() => Ok(d.to_string()),
+        _ if wayland.is_some_and(|w| !w.is_empty()) => Err(WatchError::Unsupported(
+            "Wayland 会话没有 XWayland（DISPLAY 为空）".into(),
+        )),
+        _ => Err(WatchError::Unsupported(
+            "没有图形会话（DISPLAY 为空）".into(),
+        )),
+    }
+}
+
+struct Atoms {
+    clipboard: Atom,
+    targets: Atom,
+    utf8: Atom,
+    text_plain: Atom,
+    hint: Atom,
+    incr: Atom,
+    /// 取数时让所有者写到我们窗口上的属性。
+    prop: Atom,
+    /// 停线程用的 ClientMessage 类型。
+    wake: Atom,
+}
+
+impl Atoms {
+    fn intern(c: &RustConnection) -> Result<Atoms, String> {
+        let get = |name: &str| -> Result<Atom, String> {
+            Ok(c.intern_atom(false, name.as_bytes())
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .atom)
+        };
+        Ok(Atoms {
+            clipboard: get("CLIPBOARD")?,
+            targets: get("TARGETS")?,
+            utf8: get("UTF8_STRING")?,
+            text_plain: get("text/plain;charset=utf-8")?,
+            hint: get(X11_PASSWORD_HINT)?,
+            incr: get("INCR")?,
+            prop: get("WIND_INPUT_CLIP")?,
+            wake: get("WIND_INPUT_CLIP_WAKE")?,
+        })
+    }
+}
+
+/// 监听线程与写入方共享。
+struct Shared {
+    conn: RustConnection,
+    win: Window,
+    atoms: Atoms,
+    /// 我们持有 CLIPBOARD 时提供的文本。
+    owned: Mutex<Option<String>>,
+    stop: AtomicBool,
+}
+
+pub struct X11Watcher {
+    display: Option<String>,
+    wayland: Option<String>,
+    running: Option<(Arc<Shared>, JoinHandle<()>)>,
+}
+
+impl X11Watcher {
+    pub fn from_env() -> X11Watcher {
+        let var = |k| std::env::var(k).ok();
+        X11Watcher::with_display(var("DISPLAY"), var("WAYLAND_DISPLAY"))
+    }
+
+    pub fn with_display(display: Option<String>, wayland: Option<String>) -> X11Watcher {
+        X11Watcher {
+            display,
+            wayland,
+            running: None,
+        }
+    }
+
+    fn open(&self) -> Result<Shared, WatchError> {
+        let name = x11_display(self.display.as_deref(), self.wayland.as_deref())?;
+        let unsupported = |e: String| WatchError::Unsupported(format!("X 显示 {name}: {e}"));
+        let (conn, screen) = x11rb::connect(Some(&name)).map_err(|e| unsupported(e.to_string()))?;
+        conn.xfixes_query_version(5, 0)
+            .map_err(|e| unsupported(e.to_string()))?
+            .reply()
+            .map_err(|_| unsupported("没有 XFixes 扩展".into()))?;
+        let atoms = Atoms::intern(&conn).map_err(unsupported)?;
+        let root = conn.setup().roots[screen].root;
+        let win = conn.generate_id().map_err(|e| unsupported(e.to_string()))?;
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            win,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .map_err(|e| unsupported(e.to_string()))?;
+        conn.xfixes_select_selection_input(
+            win,
+            atoms.clipboard,
+            SelectionEventMask::SET_SELECTION_OWNER
+                | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+        )
+        .map_err(|e| unsupported(e.to_string()))?;
+        conn.flush().map_err(|e| unsupported(e.to_string()))?;
+        Ok(Shared {
+            conn,
+            win,
+            atoms,
+            owned: Mutex::new(None),
+            stop: AtomicBool::new(false),
+        })
+    }
+}
+
+impl ClipWatcher for X11Watcher {
+    fn start(&mut self, tx: Sender<Input>) -> Result<(), WatchError> {
+        if self.running.is_some() {
+            return Ok(());
+        }
+        let shared = Arc::new(self.open()?);
+        let s = shared.clone();
+        let handle = std::thread::Builder::new()
+            .name("sync-clip-x11".into())
+            .spawn(move || s.run(&tx))
+            .map_err(|e| WatchError::Os(e.to_string()))?;
+        self.running = Some((shared, handle));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        let Some((s, handle)) = self.running.take() else {
+            return;
+        };
+        s.stop.store(true, Ordering::SeqCst);
+        // 给自己的窗口发一条消息，把阻塞在等事件上的线程叫醒
+        let ev = ClientMessageEvent::new(32, s.win, s.atoms.wake, [0u32; 5]);
+        let _ = s.conn.send_event(false, s.win, EventMask::NO_EVENT, ev);
+        let _ = s.conn.flush();
+        let _ = handle.join();
+    }
+
+    fn write_text(&self, text: &str) -> Result<(), WatchError> {
+        let Some((s, _)) = &self.running else {
+            return Err(WatchError::Unsupported("剪贴板监听没有运行".into()));
+        };
+        s.write(text)
+    }
+}
+
+impl Drop for X11Watcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn os(e: impl std::fmt::Display) -> WatchError {
+    WatchError::Os(e.to_string())
+}
+
+impl Shared {
+    fn write(&self, text: &str) -> Result<(), WatchError> {
+        *lock(&self.owned) = Some(text.to_string());
+        self.conn
+            .set_selection_owner(self.win, self.atoms.clipboard, CURRENT_TIME)
+            .map_err(os)?;
+        let owner = self
+            .conn
+            .get_selection_owner(self.atoms.clipboard)
+            .map_err(os)?
+            .reply()
+            .map_err(os)?
+            .owner;
+        if owner != self.win {
+            *lock(&self.owned) = None;
+            return Err(WatchError::Os("没能取得 CLIPBOARD 所有权".into()));
+        }
+        Ok(())
+    }
+
+    fn run(&self, tx: &Sender<Input>) {
+        // 叫醒用的消息可能在取数时被吃掉，所以每次等事件前都看一眼停止标志（它先于消息置位）
+        while !self.stop.load(Ordering::SeqCst) {
+            let ev = match self.conn.wait_for_event() {
+                Ok(ev) => ev,
+                Err(e) => {
+                    crate::log::log!("X11 连接断开，剪贴板监听停止: {e}");
+                    return;
+                }
+            };
+            let mut changed = false;
+            self.dispatch(ev, &mut changed);
+            if changed && !self.on_change(tx) {
+                return;
+            }
+        }
+    }
+
+    /// 处理一个与取数无关的事件；CLIPBOARD 换了别家所有者时置 `changed`。
+    fn dispatch(&self, ev: Event, changed: &mut bool) {
+        match ev {
+            Event::XfixesSelectionNotify(e) if e.selection == self.atoms.clipboard => {
+                // 自己写入引起的不报；所有者消失（应用退出）不算新内容
+                if e.owner != self.win && e.owner != NONE {
+                    *changed = true;
+                }
+            }
+            Event::SelectionRequest(r) => self.serve(&r),
+            Event::SelectionClear(c) if c.selection == self.atoms.clipboard => {
+                *lock(&self.owned) = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// 读一次当前剪贴板并报给 Runner；Runner 已不在时返回 false。
+    fn on_change(&self, tx: &Sender<Input>) -> bool {
+        loop {
+            let mut changed = false;
+            let text = self.read_text(&mut changed);
+            if !report(tx, text) {
+                return false;
+            }
+            // 取数期间又换了一次：再读一遍
+            if !changed || self.stop.load(Ordering::SeqCst) {
+                return true;
+            }
+        }
+    }
+
+    fn read_text(&self, changed: &mut bool) -> Option<String> {
+        let a = &self.atoms;
+        let raw = self.fetch(a.targets, changed)?;
+        let atoms: Vec<Atom> = raw
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_ne_bytes(*c))
+            .collect();
+        let names: Vec<String> = atoms.iter().filter_map(|&t| self.atom_name(t)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let hint = if formats::x11_needs_hint(&names) {
+            self.fetch(a.hint, changed)
+        } else {
+            None
+        };
+        if formats::classify_x11(&names, hint.as_deref()).excluded {
+            return None;
+        }
+        let target = match formats::x11_text_target(&names)? {
+            "UTF8_STRING" => a.utf8,
+            _ => a.text_plain,
+        };
+        formats::utf8_text(&self.fetch(target, changed)?)
+    }
+
+    fn atom_name(&self, atom: Atom) -> Option<String> {
+        let r = self.conn.get_atom_name(atom).ok()?.reply().ok()?;
+        String::from_utf8(r.name).ok()
+    }
+
+    /// 请所有者把 `target` 转换到我们窗口的属性上，等它应答后读出（并删掉属性）。
+    /// 期间到来的粘贴请求照常应答，CLIPBOARD 再次换主记入 `changed`。
+    fn fetch(&self, target: Atom, changed: &mut bool) -> Option<Vec<u8>> {
+        let a = &self.atoms;
+        self.conn
+            .convert_selection(self.win, a.clipboard, target, a.prop, CURRENT_TIME)
+            .ok()?;
+        self.conn.flush().ok()?;
+        let deadline = Instant::now() + FETCH_TIMEOUT;
+        let notify: SelectionNotifyEvent = loop {
+            match self.conn.poll_for_event().ok()? {
+                Some(Event::SelectionNotify(n)) if n.requestor == self.win => break n,
+                Some(ev) => self.dispatch(ev, changed),
+                None => {
+                    if Instant::now() >= deadline || self.stop.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    std::thread::sleep(FETCH_POLL);
+                }
+            }
+        };
+        if notify.property == NONE {
+            return None;
+        }
+        // 长度单位是 32 位；多要一点以便判断「超长」
+        let words = (MAX_TEXT / 4 + 2) as u32;
+        let r = self
+            .conn
+            .get_property(true, self.win, a.prop, AtomEnum::ANY, 0, words)
+            .ok()?
+            .reply()
+            .ok()?;
+        if r.type_ == a.incr || r.bytes_after > 0 {
+            return None;
+        }
+        Some(r.value)
+    }
+
+    /// 我们持有 CLIPBOARD 时应答别的应用的粘贴请求。
+    fn serve(&self, r: &SelectionRequestEvent) {
+        let a = &self.atoms;
+        // 过时的请求方不给 property，按规范用 target 代替
+        let prop = if r.property == NONE {
+            r.target
+        } else {
+            r.property
+        };
+        let owned = lock(&self.owned).clone();
+        let ok = match owned {
+            Some(text) if r.selection == a.clipboard => {
+                if r.target == a.targets {
+                    let list = [a.targets, a.utf8, a.text_plain];
+                    self.conn
+                        .change_property32(
+                            PropMode::REPLACE,
+                            r.requestor,
+                            prop,
+                            AtomEnum::ATOM,
+                            &list,
+                        )
+                        .is_ok()
+                } else if r.target == a.utf8 || r.target == a.text_plain {
+                    self.conn
+                        .change_property8(
+                            PropMode::REPLACE,
+                            r.requestor,
+                            prop,
+                            r.target,
+                            text.as_bytes(),
+                        )
+                        .is_ok()
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        let reply = SelectionNotifyEvent {
+            response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: r.time,
+            requestor: r.requestor,
+            selection: r.selection,
+            target: r.target,
+            property: if ok { prop } else { NONE },
+        };
+        let _ = self
+            .conn
+            .send_event(false, r.requestor, EventMask::NO_EVENT, reply);
+        let _ = self.conn.flush();
+    }
+}
+
+#[cfg(test)]
+#[path = "unix_tests.rs"]
+mod tests;
