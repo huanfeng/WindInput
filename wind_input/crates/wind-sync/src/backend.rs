@@ -41,6 +41,9 @@ impl std::fmt::Display for QuotaReason {
 /// 官方同步账号未开通（`usage.state = none`）时测试连接、初始化给的提示。
 pub const NOT_ACTIVATED: &str = "尚未开通官方同步，请到账号中心查看";
 
+/// 存储目录（用户填的地址）不存在时测试连接给的提示前缀，后面接「：地址」；界面据此询问是否创建。
+pub const BASE_MISSING: &str = "存储目录不存在";
+
 /// 登录失效时 `Auth` 的固定文案；界面据此整串比对并引导重新登录。
 pub use wind_sync_ipc::RELOGIN;
 
@@ -120,6 +123,17 @@ pub trait Backend {
             _ => return Err(BackendError::Fatal("探测对象读回不一致".into())),
         }
         self.delete(PROBE)
+    }
+
+    /// 存储目录（用户填的地址）是否存在。目录型后端（WebDAV）要在写入前确认，
+    /// 其余后端（对象存储、官方同步）没有这个概念，恒为存在。
+    fn base_exists(&self) -> Result<bool, BackendError> {
+        Ok(true)
+    }
+
+    /// 创建存储目录（含缺失的上级目录）。只在用户确认后调用。
+    fn create_base(&self) -> Result<(), BackendError> {
+        Ok(())
     }
 
     /// 服务端的空间用量；给不出（不支持）返回 `Ok(None)`。

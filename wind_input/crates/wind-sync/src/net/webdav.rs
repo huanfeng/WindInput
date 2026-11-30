@@ -215,6 +215,15 @@ fn parse_quota(xml: &str) -> Option<ProviderUsage> {
     })
 }
 
+/// 对象不存在：404；部分服务（坚果云）在上级目录缺失时对读取回 409，同样表示没有这个对象。
+fn is_missing(e: &BackendError) -> bool {
+    match e {
+        BackendError::NotFound(_) => true,
+        BackendError::Fatal(m) => m.ends_with("HTTP 409"),
+        _ => false,
+    }
+}
+
 impl WebDavBackend {
     pub fn new(cfg: &WebDavConfig) -> Result<Self, BackendError> {
         let base = cfg.url.trim().trim_end_matches('/').to_string();
@@ -272,7 +281,7 @@ impl WebDavBackend {
             .set("Content-Type", "application/xml; charset=utf-8");
         let resp = match send(req, Some(PROPFIND_BODY.as_bytes()), &what) {
             Ok(r) => r,
-            Err(BackendError::NotFound(_)) => return Ok(Vec::new()),
+            Err(e) if is_missing(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
         let body = read_body(resp, &what)?;
@@ -299,19 +308,8 @@ impl WebDavBackend {
         Ok(())
     }
 
-    /// 逐级 MKCOL 到 `dir`（相对路径）；405 视为已存在。
+    /// 逐级 MKCOL 到 `dir`（相对路径，位于存储目录之下）；405 视为已存在。存储目录本身不在这里建，要用户确认（见 `create_base`）。
     fn ensure_dir(&self, dir: &str) -> Result<(), BackendError> {
-        // 根目录本身：尽力创建一次（用户可能填了尚不存在的文件夹名）；失败留给后面的 PUT 报错
-        if !self.dirs().contains("") {
-            let req = self
-                .agent
-                .request("MKCOL", &format!("{}/", self.base))
-                .set("Authorization", &self.auth);
-            if let Err(e @ BackendError::Transient(_)) = send(req, None, "MKCOL 根目录") {
-                return Err(e);
-            }
-            self.dirs().insert(String::new());
-        }
         let mut acc = String::new();
         for seg in dir.split('/').filter(|s| !s.is_empty()) {
             if !acc.is_empty() {
@@ -368,7 +366,7 @@ impl Backend for WebDavBackend {
             .set("Content-Type", "application/xml; charset=utf-8");
         let resp = match send(req, Some(PROPFIND_BODY.as_bytes()), &what) {
             Ok(r) => r,
-            Err(BackendError::NotFound(_)) => return Ok(None),
+            Err(e) if is_missing(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
         let body = read_body(resp, &what)?;
@@ -379,7 +377,7 @@ impl Backend for WebDavBackend {
         let what = format!("GET {key}");
         match send(self.req("GET", key), None, &what) {
             Ok(r) => read_body(r, &what).map(Some),
-            Err(BackendError::NotFound(_)) => Ok(None),
+            Err(e) if is_missing(&e) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -394,6 +392,51 @@ impl Backend for WebDavBackend {
                 self.put_once(key, bytes)
             }
             r => r,
+        }
+    }
+
+    fn base_exists(&self) -> Result<bool, BackendError> {
+        let req = self
+            .agent
+            .request("PROPFIND", &format!("{}/", self.base))
+            .set("Authorization", &self.auth)
+            .set("Depth", "0")
+            .set("Content-Type", "application/xml; charset=utf-8");
+        match send(req, Some(PROPFIND_BODY.as_bytes()), "PROPFIND 存储目录") {
+            Ok(_) => Ok(true),
+            Err(e) if is_missing(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 自上而下逐级 MKCOL 地址里的路径。前面的层级常是服务自己的入口（如坚果云的 `/dav`），
+    /// 不允许创建或已存在，失败不拦；只有最后一级（用户要用的目录）必须建成或已存在。
+    fn create_base(&self) -> Result<(), BackendError> {
+        let origin = &self.base[..self.base.len() - url_path(&self.base).len()];
+        let segs: Vec<&str> = self
+            .base_path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        for (i, _) in segs.iter().enumerate() {
+            let last = i + 1 == segs.len();
+            let url = format!("{origin}/{}/", encode_path(&segs[..=i].join("/")));
+            let req = self
+                .agent
+                .request("MKCOL", &url)
+                .set("Authorization", &self.auth);
+            match send(req, None, &format!("MKCOL {}", segs[..=i].join("/"))) {
+                Ok(_) => {}
+                Err(BackendError::Fatal(m)) if m.ends_with("HTTP 405") => {}
+                Err(e @ BackendError::Transient(_)) => return Err(e),
+                Err(e) if last => return Err(e),
+                Err(_) => {}
+            }
+        }
+        if self.base_exists()? {
+            Ok(())
+        } else {
+            Err(BackendError::Fatal("MKCOL 后存储目录仍不存在".into()))
         }
     }
 
@@ -604,5 +647,165 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    /// 模拟坚果云的 WebDAV：`/dav` 是服务入口（已存在、不能建）；上级目录缺失时读写都回 409。
+    mod fake {
+        use std::collections::{HashMap, HashSet};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        pub struct State {
+            pub dirs: HashSet<String>,
+            pub files: HashMap<String, Vec<u8>>,
+        }
+
+        fn parent(p: &str) -> &str {
+            p.rsplit_once('/').map_or("", |(d, _)| d)
+        }
+
+        pub fn serve() -> (String, Arc<Mutex<State>>) {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", l.local_addr().unwrap());
+            let st = Arc::new(Mutex::new(State::default()));
+            st.lock().unwrap().dirs.insert("/dav".into());
+            let s2 = st.clone();
+            std::thread::spawn(move || {
+                for conn in l.incoming() {
+                    let Ok(mut c) = conn else { continue };
+                    let mut buf = vec![0u8; 65536];
+                    let mut n = 0;
+                    // 读到头部结束与完整正文
+                    loop {
+                        let k = c.read(&mut buf[n..]).unwrap_or(0);
+                        if k == 0 {
+                            break;
+                        }
+                        n += k;
+                        let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                        if let Some(h) = text.find("\r\n\r\n") {
+                            let len = text[..h]
+                                .to_ascii_lowercase()
+                                .lines()
+                                .find_map(|l| {
+                                    l.strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            if n >= h + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let mut first = text.lines().next().unwrap_or("").split(' ');
+                    let (method, raw) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+                    let path = raw.trim_end_matches('/').to_string();
+                    let body = text
+                        .split("\r\n\r\n")
+                        .nth(1)
+                        .unwrap_or("")
+                        .as_bytes()
+                        .to_vec();
+                    let mut g = s2.lock().unwrap();
+                    let parent_ok = g.dirs.contains(parent(&path)) || parent(&path).is_empty();
+                    let (code, out): (u16, &str) = match method {
+                        "PROPFIND" if g.dirs.contains(&path) => {
+                            (207, "<d:multistatus xmlns:d=\"DAV:\"/>")
+                        }
+                        "PROPFIND" if g.files.contains_key(&path) => {
+                            (207, "<d:multistatus xmlns:d=\"DAV:\"/>")
+                        }
+                        "PROPFIND" | "GET" if !g.files.contains_key(&path) && !parent_ok => {
+                            (409, "")
+                        }
+                        "PROPFIND" => (404, ""),
+                        "MKCOL" if g.dirs.contains(&path) => (405, ""),
+                        "MKCOL" if path == "/dav" => (405, ""),
+                        "MKCOL" if parent_ok => {
+                            g.dirs.insert(path.clone());
+                            (201, "")
+                        }
+                        "MKCOL" => (409, ""),
+                        "PUT" if parent_ok => {
+                            g.files.insert(path.clone(), body);
+                            (201, "")
+                        }
+                        "PUT" => (409, ""),
+                        "GET" if g.files.contains_key(&path) => (200, "ok"),
+                        "GET" => (404, ""),
+                        "DELETE" => {
+                            g.files.remove(&path);
+                            (204, "")
+                        }
+                        _ => (405, ""),
+                    };
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                        out.len()
+                    );
+                }
+            });
+            (url, st)
+        }
+    }
+
+    fn backend_at(url: &str) -> WebDavBackend {
+        WebDavBackend::new(&super::super::WebDavConfig {
+            url: url.into(),
+            username: "u".into(),
+            password: "p".into(),
+            proxy_from_env: false,
+            skip_cert_verify: false,
+        })
+        .unwrap()
+    }
+
+    /// 坚果云行为：存储目录没建时，读取回 409 要当作「没有」；询问后创建，再写入才成功。
+    #[test]
+    fn missing_base_reads_as_absent_and_create_base_builds_it() {
+        let (url, st) = fake::serve();
+        let b = backend_at(&format!("{url}/dav/WindInput"));
+
+        assert_eq!(b.get("windinput-sync/v1/meta.json").unwrap(), None);
+        assert!(b.stat("windinput-sync/v1/meta.json").unwrap().is_none());
+        assert!(b.list("windinput-sync/v1/").unwrap().is_empty());
+        assert!(!b.base_exists().unwrap(), "目录还没建");
+
+        // 没确认前写入不会偷偷建目录，错误是 409
+        let e = b.put("windinput-sync/v1/meta.json", b"x").unwrap_err();
+        assert!(
+            matches!(&e, BackendError::Fatal(m) if m.ends_with("HTTP 409")),
+            "{e:?}"
+        );
+        assert!(!st.lock().unwrap().dirs.contains("/dav/WindInput"));
+
+        // /dav 回 405（入口已存在）不拦，最后一级建成
+        b.create_base().unwrap();
+        assert!(st.lock().unwrap().dirs.contains("/dav/WindInput"));
+        assert!(b.base_exists().unwrap());
+        b.put("windinput-sync/v1/meta.json", b"x").unwrap();
+        assert!(
+            st.lock()
+                .unwrap()
+                .files
+                .contains_key("/dav/WindInput/windinput-sync/v1/meta.json")
+        );
+        // 重复创建幂等
+        b.create_base().unwrap();
+    }
+
+    /// 多级路径的存储目录：上级一并建出来。
+    #[test]
+    fn create_base_builds_nested_path() {
+        let (url, st) = fake::serve();
+        let b = backend_at(&format!("{url}/dav/a/b"));
+        assert!(!b.base_exists().unwrap());
+        b.create_base().unwrap();
+        let g = st.lock().unwrap();
+        assert!(g.dirs.contains("/dav/a") && g.dirs.contains("/dav/a/b"));
     }
 }

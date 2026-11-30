@@ -3,7 +3,7 @@
 
 use super::*;
 use learn_round::{Joined, LearnCtx};
-use wind_sync::backend::{AccountState, NOT_ACTIVATED};
+use wind_sync::backend::{AccountState, BASE_MISSING, NOT_ACTIVATED};
 use wind_sync::link::{self, LinkPayload};
 
 impl Runner {
@@ -120,8 +120,24 @@ impl Runner {
         }
     }
 
+    /// 存储位置的可读文字（给「目录不存在」提示用）；只有 WebDAV 地址有意义。
+    fn base_label(&self) -> String {
+        match &self.settings.backend {
+            Some(Target::Webdav { url, .. }) => url.trim().trim_end_matches('/').to_string(),
+            _ => String::new(),
+        }
+    }
+
     pub(super) fn cmd_test_connection(&mut self, args: &Value) -> Result<Value, String> {
         let b = self.fresh_backend(str_arg(args, "password"))?;
+        // 存储目录不存在：默认只报告（界面询问用户），带 `create_base: true` 再来才创建
+        if !b.base_exists().map_err(|e| backend_error(&e))? {
+            if args.get("create_base").and_then(Value::as_bool) != Some(true) {
+                return Err(format!("{BASE_MISSING}：{}", self.base_label()));
+            }
+            b.create_base().map_err(|e| backend_error(&e))?;
+            log!("已创建存储目录：{}", self.base_label());
+        }
         b.test_connection().map_err(|e| backend_error(&e))?;
         match b.account() {
             Ok(Some(a)) => {

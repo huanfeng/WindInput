@@ -1222,6 +1222,77 @@ fn test_connection_joined_needs_matching_remote_meta() {
     assert!(!r.status().joined);
 }
 
+/// 存储目录是否存在可控、创建会记下的后端桩（模拟 WebDAV 上用户填了尚未建好的文件夹）。
+#[derive(Clone)]
+struct BaseBackend {
+    inner: MemBackend,
+    exists: Arc<Mutex<bool>>,
+}
+
+impl Backend for BaseBackend {
+    fn list(&self, p: &str) -> Result<Vec<ObjMeta>, BackendError> {
+        self.inner.list(p)
+    }
+    fn get(&self, k: &str) -> Result<Option<Vec<u8>>, BackendError> {
+        self.inner.get(k)
+    }
+    fn put(&self, k: &str, b: &[u8]) -> Result<(), BackendError> {
+        self.inner.put(k, b)
+    }
+    fn delete(&self, k: &str) -> Result<(), BackendError> {
+        self.inner.delete(k)
+    }
+    fn base_exists(&self) -> Result<bool, BackendError> {
+        Ok(*lock(&self.exists))
+    }
+    fn create_base(&self) -> Result<(), BackendError> {
+        *lock(&self.exists) = true;
+        Ok(())
+    }
+}
+
+struct BaseFactory(BaseBackend);
+
+impl BackendFactory for BaseFactory {
+    fn build(&self, _: &SyncSettings, _: &str) -> Result<Box<dyn Backend>, String> {
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+/// 存储目录不存在：测试连接先报「存储目录不存在：地址」让界面询问；带 `create_base` 才创建并继续。
+#[test]
+fn test_connection_asks_before_creating_missing_base() {
+    let d = tempfile::tempdir().unwrap();
+    let b = BaseBackend {
+        inner: MemBackend::new(),
+        exists: Arc::new(Mutex::new(false)),
+    };
+    let (mut r, _rx) = runner_with(d.path(), Box::new(BaseFactory(b.clone())), None, "pc");
+    let e = r
+        .command(Op::TestConnection, &json!({"password": "pw"}))
+        .unwrap_err();
+    assert!(
+        e.starts_with(wind_sync::backend::BASE_MISSING),
+        "应报目录不存在: {e}"
+    );
+    assert!(!*lock(&b.exists), "没确认前不创建");
+
+    let t = r
+        .command(
+            Op::TestConnection,
+            &json!({"password": "pw", "create_base": true}),
+        )
+        .unwrap();
+    assert_eq!(t["ok"], true);
+    assert!(*lock(&b.exists), "确认后创建");
+
+    // 目录已在：不需要也不会重复创建，照常通过
+    let t = r
+        .command(Op::TestConnection, &json!({"password": "pw"}))
+        .unwrap();
+    assert_eq!(t["ok"], true);
+}
+
 fn s3(prefix: &str) -> Target {
     Target::S3 {
         endpoint: "https://s3.example".into(),

@@ -11,6 +11,10 @@ pub fn backend_error(e: &BackendError) -> String {
             format!("网络不可达或服务暂时不可用，稍后自动重试（{d}）")
         }
         BackendError::NotFound(d) => format!("找不到远端目录或对象，请检查地址与路径（{d}）"),
+        // 写入时回 409：上级目录不存在且没能建出来（读取时的 409 已当作「没有」处理）
+        BackendError::Fatal(d) if d.ends_with("HTTP 409") => {
+            format!("远端目录不存在或无法创建，请检查地址里的路径（{d}）")
+        }
         BackendError::Fatal(d) => format!("远端格式不认识或服务返回异常（{d}）"),
         BackendError::Quota(r) => format!("{r}，扩容或续费后会自动恢复"),
     }
