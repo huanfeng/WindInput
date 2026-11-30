@@ -84,19 +84,27 @@ jobs:
       #    现在只剩 tree-grep 一道。
       - name: wind-mobile headless (aarch64-linux-android)
         working-directory: wind_input
-        # ring（同步的 rustls）的 build.rs 在 Android 目标上要 NDK 的 clang，用 runner 自带的那份。
+        # ring（同步的 rustls）的 build.rs 在 Android 目标上要 NDK 的 clang。runner 的 ndk/ 下有多份，
+        # 有的是残缺的（ANDROID_NDK_LATEST_HOME 指到的那份没有 toolchains），所以挑真带工具链的最新一份，
+        # 一份都没有再用 sdkmanager 装。
         run: |
-          NDK_LLVM="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64"
-          ls "$NDK_LLVM/bin" | grep -E 'android.*clang$|llvm-ar' | head -8 || true
-          # NDK 自带的包装器名字随版本变，按通配取最新一个；没有就用本作业已装的 clang-19 指向 NDK sysroot。
-          WRAP=$(ls "$NDK_LLVM"/bin/aarch64-linux-android*-clang 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$WRAP" ]; then
-            export CC_aarch64_linux_android="$WRAP"
-          else
-            export CC_aarch64_linux_android="clang-19 --target=aarch64-linux-android24 --sysroot=$NDK_LLVM/sysroot"
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          pick() {
+            for d in $(ls -d "$SDK"/ndk/* 2>/dev/null | sort -rV); do
+              if [ -d "$d/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then echo "$d"; return; fi
+            done
+          }
+          ls "$SDK/ndk" || true
+          NDK=$(pick)
+          if [ -z "$NDK" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+            NDK=$(pick)
           fi
-          export AR_aarch64_linux_android=llvm-ar-19
-          echo "CC=$CC_aarch64_linux_android"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$BIN/llvm-ar"
+          echo "NDK=$NDK"
+          ls "$BIN" | grep -E 'aarch64-linux-android24-clang$|llvm-ar$'
           cargo check -p wind-mobile --target aarch64-linux-android
 
       - name: android 依赖树无 wind-ui / 无 C 依赖
