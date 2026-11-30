@@ -86,9 +86,17 @@ jobs:
         working-directory: wind_input
         # ring（同步的 rustls）的 build.rs 在 Android 目标上要 NDK 的 clang，用 runner 自带的那份。
         run: |
-          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
-          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          NDK_LLVM="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          ls "$NDK_LLVM/bin" | grep -E 'android.*clang$|llvm-ar' | head -8 || true
+          # NDK 自带的包装器名字随版本变，按通配取最新一个；没有就用本作业已装的 clang-19 指向 NDK sysroot。
+          WRAP=$(ls "$NDK_LLVM"/bin/aarch64-linux-android*-clang 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$WRAP" ]; then
+            export CC_aarch64_linux_android="$WRAP"
+          else
+            export CC_aarch64_linux_android="clang-19 --target=aarch64-linux-android24 --sysroot=$NDK_LLVM/sysroot"
+          fi
+          export AR_aarch64_linux_android=llvm-ar-19
+          echo "CC=$CC_aarch64_linux_android"
           cargo check -p wind-mobile --target aarch64-linux-android
 
       - name: android 依赖树无 wind-ui / 无 C 依赖
