@@ -80,30 +80,25 @@ jobs:
       # ③ C 依赖卫兵:webdata(wind-transfer→zip→zstd-sys/bzip2-sys、fontdb)独立成
       #    wind-webdata 后,Android 闭包里没有 zstd-sys / bzip2-sys / fontdb,由下一步的 tree-grep 断言守着。
       #    ⚠ 同步(wind-sync → ureq → rustls → ring)进闭包后,ring 的 build.rs 要 NDK clang,
-      #    check 因此配了 runner 自带的 NDK;原先「不配 NDK、让 -sys 编不过来暴露」的守法失效,
+      #    check 因此自己装了一份 NDK;原先「不配 NDK、让 -sys 编不过来暴露」的守法失效,
       #    现在只剩 tree-grep 一道。
+      # 本作业开头的磁盘清理会删掉 runner 预装的整个 Android SDK（含 NDK），所以在清理之后自己装一份。
+      - name: 安装 Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
       - name: wind-mobile headless (aarch64-linux-android)
         working-directory: wind_input
-        # ring（同步的 rustls）的 build.rs 在 Android 目标上要 NDK 的 clang。runner 的 ndk/ 下有多份，
-        # 有的是残缺的（ANDROID_NDK_LATEST_HOME 指到的那份没有 toolchains），所以挑真带工具链的最新一份，
-        # 一份都没有再用 sdkmanager 装。
+        # ring（同步的 rustls）的 build.rs 在 Android 目标上要 NDK 的 clang。
+        env:
+          NDK_PATH: ${{ steps.ndk.outputs.ndk-path }}
         run: |
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          pick() {
-            for d in $(ls -d "$SDK"/ndk/* 2>/dev/null | sort -rV); do
-              if [ -d "$d/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then echo "$d"; return; fi
-            done
-          }
-          ls "$SDK/ndk" || true
-          NDK=$(pick)
-          if [ -z "$NDK" ]; then
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
-            NDK=$(pick)
-          fi
-          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$BIN/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$BIN/llvm-ar"
-          echo "NDK=$NDK"
           ls "$BIN" | grep -E 'aarch64-linux-android24-clang$|llvm-ar$'
           cargo check -p wind-mobile --target aarch64-linux-android
 
