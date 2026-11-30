@@ -2088,7 +2088,7 @@ fn clip_msg(id: &str, text: &str) -> FromSync {
 }
 
 /// 收到的剪贴板交给 core 的历史钩子：按序、不合并，带上设备名。
-fn rig_with_clip_hook(settings: SyncSettings) -> (Rig, Arc<Mutex<Vec<ClipEntry>>>) {
+fn rig_with_clip_hook(settings: SyncSettings) -> (Rig, Arc<Mutex<Vec<ClipEvent>>>) {
     let r = rig_with(Some(settings), COMMAND_TIMEOUT);
     let got = Arc::new(Mutex::new(Vec::new()));
     {
@@ -2096,6 +2096,16 @@ fn rig_with_clip_hook(settings: SyncSettings) -> (Rig, Arc<Mutex<Vec<ClipEntry>>
         r.host.set_clip_hook(Box::new(move |e| lock(&got).push(e)));
     }
     (r, got)
+}
+
+fn received_entries(got: &Mutex<Vec<ClipEvent>>) -> Vec<ClipEntry> {
+    lock(got)
+        .iter()
+        .filter_map(|e| match e {
+            ClipEvent::Received(c) => Some(c.clone()),
+            ClipEvent::Cleared => None,
+        })
+        .collect()
 }
 
 /// 发一条白名单请求并等它的回复：读线程按序处理，回复到了说明前面的消息都已处理完。
@@ -2112,13 +2122,20 @@ fn flush(r: &mut Rig) {
     }
 }
 
+fn clip_notices(r: &Rig) -> Vec<SyncNotice> {
+    notices(r)
+        .into_iter()
+        .filter(|n| matches!(n, SyncNotice::ClipReceived { .. }))
+        .collect()
+}
+
 #[test]
 fn received_clips_reach_core_history_in_order() {
     let (mut r, got) = rig_with_clip_hook(clip_only());
     r.stub.send(clip_msg("a", "账号"));
     r.stub.send(clip_msg("b", "密码"));
     flush(&mut r);
-    let got = lock(&got);
+    let got = received_entries(&got);
     let texts: Vec<_> = got.iter().map(|e| e.text.as_str()).collect();
     assert_eq!(texts, ["账号", "密码"]);
     assert_eq!(got[0].id, "a");
@@ -2132,4 +2149,51 @@ fn received_clips_are_dropped_while_clip_is_disabled() {
     r.stub.send(clip_msg("a", "账号"));
     flush(&mut r);
     assert!(lock(&got).is_empty(), "剪贴板同步关着时不收");
+    assert!(clip_notices(&r).is_empty(), "关着时不提示");
+}
+
+/// 收到时提示一次去哪儿取；提示不含正文；短时间内连到的几条只提示一次。
+#[test]
+fn received_clip_toast_is_merged_and_never_shows_text() {
+    let (mut r, _got) = rig_with_clip_hook(clip_only());
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    r.stub.send(clip_msg("a", "secret-account"));
+    r.stub.send(clip_msg("b", "secret-password"));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(shown.len(), 1, "连发两条只提示一次: {shown:?}");
+    let text = notice_text(&shown[0]);
+    assert!(text.contains("手机") && text.contains("cojt"), "{text}");
+    assert!(!text.contains("secret"), "提示不得带正文: {text}");
+
+    *lock(&offset) = CLIP_TOAST_MERGE + Duration::from_millis(1);
+    r.stub.send(clip_msg("c", "secret-later"));
+    flush(&mut r);
+    assert_eq!(clip_notices(&r).len(), 2, "隔开之后再到的另提示");
+}
+
+/// 关掉剪贴板同步：通知 core 清空内存历史；文件同步的启停不受影响。
+#[test]
+fn turning_clip_off_clears_core_history() {
+    let (r, got) = rig_with_clip_hook(SyncSettings {
+        clip: wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..webdav(true)
+    });
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(*lock(&got), vec![ClipEvent::Cleared]);
+    // 再存一次同样的设置不再重复清
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(lock(&got).len(), 1);
 }

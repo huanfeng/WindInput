@@ -167,13 +167,60 @@ fn item_arriving_while_shown_does_not_shift_the_pick() {
     assert_eq!(pick(&f.coord, 0), "密码");
 }
 
-/// 还没收到任何内容：只出一条命令名提示，选中什么都不上屏。
+/// 还没收到任何内容（含剪贴板同步没开）：只出一条命令名提示，写明要开开关；选中什么都不上屏。
 #[test]
 fn nothing_received_shows_hint_only() {
     let f = fixture("empty");
     type_keys(&f.coord, "cojt");
     assert_eq!(
         f.coord.debug_all_candidate_texts(),
-        ["同步来的剪贴板（暂无）"]
+        ["同步来的剪贴板（暂无，需开启「同步剪贴板」）"]
+    );
+    assert!(
+        !matches!(press(&f.coord, 0x31), KeyAction::InsertText { .. }),
+        "提示不上屏"
+    );
+}
+
+fn esc(coord: &Coordinator) {
+    press(coord, 0x1B);
+}
+
+/// 显示过之后又收到新条目：前缀列举与不经显示的执行都不会上屏旧条目。
+#[test]
+fn stale_display_never_commits_old_item_via_prefix_or_hotkey() {
+    let f = fixture("stale");
+    receive(&f.coord, "a", "旧一");
+    type_keys(&f.coord, "cojt");
+    esc(&f.coord);
+    receive(&f.coord, "b", "新二");
+    receive(&f.coord, "c", "新三");
+    type_keys(&f.coord, "coj");
+    let nav = f.coord.debug_all_candidate_texts();
+    assert!(
+        !nav.iter()
+            .any(|t| t.contains("剪贴板") || t.contains("来自")),
+        "cojt 不进前缀列举：{nav:?}"
+    );
+    esc(&f.coord);
+    // 热键 / 菜单执行同一个动作：按当前位次取最新
+    assert_eq!(
+        f.coord
+            .debug_eval_cc_text(r#"$CC("x", type(sync.clip(1)))"#)
+            .as_deref(),
+        Some("新三")
+    );
+}
+
+/// 剪贴板同步关掉：已收到的内存历史一并清掉。
+#[test]
+fn clearing_history_removes_candidates() {
+    let f = fixture("clear");
+    receive(&f.coord, "a", "账号");
+    f.coord.clear_received_clips();
+    type_keys(&f.coord, "cojt");
+    assert_eq!(
+        f.coord.debug_all_candidate_texts(),
+        ["同步来的剪贴板（暂无，需开启「同步剪贴板」）"]
     );
 }

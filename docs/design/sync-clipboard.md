@@ -145,15 +145,17 @@
 **桌面落地**（落点 P3，短语注入；不新增按键槽位与模式）：
 
 - 服务收到 `ClipReceived` 且 `clip.enabled` 时交给协调器 `ClipHistory`（内存、50 条、按 id 去重）；
-  关着时丢弃。`auto_write` 只由同步进程写系统剪贴板（`ClipWriter`），core 不再写一遍。
+  关着时丢弃；开关从开到关时清空已收到的内容。`auto_write` 只由同步进程写系统剪贴板（`ClipWriter`），core 不再写一遍。
 - 取值走 cmdbar 函数 `sync.clip(n)`（全文）/ `sync.clip_label(n)`（「来自 设备：预览」，首行截 20 字），
   做法同剪贴板反查（[clipboard-reverse-lookup.md](clipboard-reverse-lookup.md)）：`EvalContext::sync_clip`
   无默认实现、`PhraseHost.sync_clip` 回调注入、`NavCtx` 恒空。
-- 出厂短语 `cojt` 五条 `$CC(sync.clip_label(n), type(sync.clip(n)))`，新的在前；首条 `default` 兜底成命令名，
-  其余没有第 n 条时整条不出（`$CC` display 为空即丢弃）。
-- 候选显示到选中之间又到了新条目：显示时记下历史位置，选中时补偏移，上屏的仍是看到的那条。
-- 自动弹出提示条（不打码就出现）第一版不做：桌面候选窗只在组字时出现，另起一种呈现得新候选类型 +
-  状态位，收益不抵风险。
+- 出厂短语 `cojt` 五条 `$CC(sync.clip_label(n), type(sync.clip(n)), {prefix: false})`，新的在前；首条 `default`
+  兜底成「暂无，需开启同步剪贴板」，其余没有第 n 条时整条不出（`$CC` display 为空即丢弃）。不进前缀列举：
+  列举时取不到内容，标签与选中后上屏的内容对不上。
+- 候选显示到选中之间又到了新条目：每轮候选构建第一次取值时记下当时的 id 序列，同一编码下选中按 id 取，
+  已被挤出就什么都不上屏；不经显示的执行（热键、菜单、别的码）按当前位次取。
+- 第一版：收到时弹一条**不含正文**的 toast「收到来自 <设备> 的剪贴板，输入 cojt 上屏」，3 秒内连到的只提示一次，
+  开关关着不提示；内容经 `cojt` 拉取。自动弹出的提示条、热键唤出的历史列表另议。
 
 ## 7. 图片（仅局域网）
 

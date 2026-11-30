@@ -455,12 +455,17 @@ fn main() {
                 }
             }
         }));
-        // 同步来的剪贴板进 core 内存历史（候选 `cojt`）
+        // 同步来的剪贴板进 core 内存历史（候选 `cojt`）；关掉剪贴板同步时清空
         sync_host.set_clip_hook(Box::new({
             let weak = weak.clone();
             move |e| {
                 if let Some(c) = weak.upgrade() {
-                    c.push_received_clip(e);
+                    match e {
+                        sync::ClipEvent::Received(entry) => {
+                            c.push_received_clip(entry);
+                        }
+                        sync::ClipEvent::Cleared => c.clear_received_clips(),
+                    }
                 }
             }
         }));

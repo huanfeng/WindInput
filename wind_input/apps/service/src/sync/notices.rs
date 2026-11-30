@@ -12,6 +12,10 @@ pub enum SyncNotice {
     BackgroundFailed(String),
     /// 后台轮产生冲突（K 个）。
     BackgroundConflict(u32),
+    /// 收到别的设备同步来的剪贴板（只带设备名，不带正文）。
+    ClipReceived {
+        from: String,
+    },
 }
 
 pub fn notice_text(n: &SyncNotice) -> String {
@@ -39,6 +43,7 @@ pub fn notice_text(n: &SyncNotice) -> String {
         SyncNotice::Disabled => "数据同步未启用".into(),
         SyncNotice::BackgroundFailed(r) => format!("数据同步出错：{r}"),
         SyncNotice::BackgroundConflict(k) => format!("同步产生 {k} 个冲突，请到设置页处理"),
+        SyncNotice::ClipReceived { from } => format!("收到来自 {from} 的剪贴板，输入 cojt 上屏"),
     }
 }
 

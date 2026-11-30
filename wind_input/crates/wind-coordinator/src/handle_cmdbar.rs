@@ -286,7 +286,7 @@ impl EvalContext for CmdbarCtx<'_> {
         self.coord.reverse_render_min(text, format, min_len)
     }
     fn sync_clip(&self, n: i64) -> Option<(String, String)> {
-        self.coord.sync_clip_for_commit(n)
+        self.coord.sync_clip_for_commit(&self.input, n)
     }
     fn sel(&self) -> String {
         self.front_sel.clone()

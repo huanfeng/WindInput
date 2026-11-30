@@ -1244,7 +1244,7 @@ impl Coordinator {
         let host = wind_phrase::PhraseHost {
             clip: &clip,
             reverse: &reverse,
-            sync_clip: &|n| self.sync_clip_for_display(n),
+            sync_clip: &|n| self.sync_clip_for_display(input, n),
         };
         let mut expanded: Vec<Candidate> = Vec::with_capacity(raw.len());
         for cand in raw.into_iter() {
@@ -1408,6 +1408,8 @@ impl Coordinator {
         // 走不到记录点，而陈旧记录比没有更危险。这是唯一的失效点，缓冲清空、中间编辑、方案切换
         // 都由这条按前缀关系的淘汰覆盖。
         short_code_yield::evict_stale(&mut state.shortcode_tops, &state.input_buffer);
+        // 同步剪贴板的显示快照按轮作废：本轮显示什么，选中就取什么（见 `clip_history`）。
+        self.begin_received_clips_build();
         if state
             .expanded_group
             .as_ref()
@@ -1539,7 +1541,7 @@ impl Coordinator {
             let host = wind_phrase::PhraseHost {
                 clip: &clip,
                 reverse: &reverse,
-                sync_clip: &|n| self.sync_clip_for_display(n),
+                sync_clip: &|n| self.sync_clip_for_display(&state.input_buffer, n),
             };
             for hit in phrases.lookup(&state.input_buffer, &recent, &host, &phrase_scope) {
                 exact_phrase_shown = true;
