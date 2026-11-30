@@ -1788,6 +1788,7 @@ impl Runner {
             op,
             Op::SetSecret
                 | Op::CreateKey
+                | Op::CreateKeyLocal
                 | Op::ImportKey
                 | Op::ResetRemote
                 | Op::ConfirmMassDelete
@@ -1817,6 +1818,7 @@ impl Runner {
             Op::SetSecret => self.cmd_set_secret(args),
             Op::TestConnection => self.cmd_test_connection(args),
             Op::CreateKey => self.cmd_create_key(),
+            Op::CreateKeyLocal => self.cmd_create_key_local(),
             Op::ImportKey => self.cmd_import_key(args),
             Op::ExportKey => self.cmd_export_key(),
             Op::SyncNow => self.cmd_sync_now(args),

@@ -434,7 +434,7 @@ impl MobileSync {
     pub fn sync_if_due(&self, min_interval_secs: u64) -> bool {
         {
             let s = lock(&self.shared.settings);
-            if !(s.enabled && s.backend.is_some()) {
+            if !s.files_enabled() {
                 return false;
             }
         }

@@ -744,3 +744,36 @@ fn status_view_carries_update_notice_only_when_set() {
     let back: Status = serde_json::from_value(serde_json::to_value(&st).unwrap()).unwrap();
     assert_eq!(back.update_notice.as_deref(), Some("请更新"));
 }
+
+#[test]
+fn validate_allows_clip_only_without_backend() {
+    let s = SyncSettings {
+        enabled: true,
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(s.validate().is_ok());
+    assert!(!s.files_enabled());
+    assert!(s.clip_active());
+}
+
+#[test]
+fn validate_rejects_files_without_backend() {
+    let s = SyncSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    assert!(s.validate().is_err());
+    assert!(!s.clip_active());
+}
+
+#[test]
+fn clip_settings_default_off_and_not_written() {
+    let s = SyncSettings::default();
+    assert_eq!(s.clip, ClipSettings::default());
+    assert!(!toml::to_string(&s).unwrap().contains("clip"));
+    assert_eq!(Op::parse("create_key_local"), Some(Op::CreateKeyLocal));
+}

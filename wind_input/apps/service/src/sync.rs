@@ -512,7 +512,9 @@ impl SyncHost {
             return;
         }
         inner.last_reconcile = Some(now);
-        if (inner.settings.enabled || inner.holds > 0) && (self.installed)() {
+        if (inner.settings.enabled || inner.settings.clip.enabled || inner.holds > 0)
+            && (self.installed)()
+        {
             inner.sup.set_wanted(true, now);
             if manual && inner.link.is_none() {
                 inner.sup.retry(now);
@@ -915,7 +917,8 @@ impl SyncHost {
                 if inner.link.is_some() {
                     return true;
                 }
-                let wanted = inner.settings.enabled || inner.holds > 0;
+                let wanted =
+                    inner.settings.enabled || inner.settings.clip.enabled || inner.holds > 0;
                 if !wanted || !(self.installed)() || inner.sup.is_tripped() {
                     return false;
                 }

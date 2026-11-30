@@ -195,6 +195,24 @@ impl SyncContent {
     }
 }
 
+/// 剪贴板同步设置（局域网，设计稿 sync-clipboard.md）。默认全关。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClipSettings {
+    /// 同步剪贴板总开关。
+    pub enabled: bool,
+    /// 收到内容后自动写入系统剪贴板。
+    pub auto_write: bool,
+    /// 同步图片（仅局域网、按需拉取）。
+    pub images: bool,
+}
+
+impl ClipSettings {
+    fn is_default(&self) -> bool {
+        *self == ClipSettings::default()
+    }
+}
+
 /// 同步设置（设备本地，不进 config.toml）。**不含任何密码 / secret。**
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -216,6 +234,9 @@ pub struct SyncSettings {
     /// 同步哪些内容；全开时不写出。
     #[serde(skip_serializing_if = "SyncContent::is_all_on")]
     pub content: SyncContent,
+    /// 剪贴板同步；全关时不写出。
+    #[serde(skip_serializing_if = "ClipSettings::is_default")]
+    pub clip: ClipSettings,
 }
 
 impl Default for SyncSettings {
@@ -228,6 +249,7 @@ impl Default for SyncSettings {
             device_name: String::new(),
             skip_cert_verify: false,
             content: SyncContent::default(),
+            clip: ClipSettings::default(),
         }
     }
 }
@@ -245,6 +267,16 @@ impl SyncSettings {
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
             Some(Backend::Official { .. } | Backend::Unknown) | None => {}
         }
+    }
+
+    /// 文件同步开着：已启用且配了存储。
+    pub fn files_enabled(&self) -> bool {
+        self.enabled && self.backend.is_some()
+    }
+
+    /// 剪贴板同步开着（不依赖存储）。
+    pub fn clip_active(&self) -> bool {
+        self.clip.enabled
     }
 
     /// 存储类型是本版本不认识的。
@@ -270,7 +302,9 @@ impl SyncSettings {
             return Err(format!("设备名不能超过 {MAX_DEVICE_NAME_CHARS} 个字符"));
         }
         match &self.backend {
-            None if self.enabled => return Err("启用同步前须先配置存储后端".into()),
+            None if self.enabled && !self.clip_active() => {
+                return Err("启用同步前须先配置存储后端".into());
+            }
             None => {}
             Some(Backend::Unknown) => return Err(BACKEND_UNKNOWN.into()),
             Some(Backend::Webdav { url, .. }) => {
@@ -404,6 +438,8 @@ pub enum Op {
     TestConnection,
     /// 远端还没有同步库时生成同步密钥并建库，回 `{ok, key}`。
     CreateKey,
+    /// 无存储时在本机生成同步密钥（剪贴板同步用）；已有密钥则原样返回，回 `{device, key_check}`。
+    CreateKeyLocal,
     /// 粘贴同步密钥加入已有的同步库：`{key}`。
     ImportKey,
     ExportKey,

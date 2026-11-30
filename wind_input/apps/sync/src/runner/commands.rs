@@ -227,7 +227,9 @@ impl Runner {
         if Self::read_meta(&*b)?.is_some() {
             return Err(sync_error(&SyncError::AlreadyInitialized));
         }
-        let dek = Dek::generate();
+        // 之前无存储时已在本机生成过同步密钥（尚未绑定任何存储）：沿用它，不丢已配对设备
+        let reuse = self.secrets.dek_backend_id.is_none() && self.dek().is_ok();
+        let dek = if reuse { self.dek()? } else { Dek::generate() };
         // 先存本机再发布：本机存不下就不建库，免得远端有库而用户没拿到密钥
         let prev = self.store_dek(&dek)?;
         // 学习数据状态也先落盘：建库后若写不下，下一轮会被误判为重新加入
@@ -247,10 +249,25 @@ impl Runner {
             self.rollback_dek(prev);
             return Err(e);
         }
-        let changed = prev.as_deref() != Some(dek.to_base64().as_str());
+        let changed = reuse || prev.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, true);
         log!("已生成同步密钥");
         Ok(json!({ "ok": true, "key": dek.to_key_string() }))
+    }
+
+    /// 无存储时在本机生成同步密钥（只存机密，不碰远端）；已有则幂等返回，不重生成。
+    pub(super) fn cmd_create_key_local(&mut self) -> Result<Value, String> {
+        let dek = match self.dek() {
+            Ok(d) => d,
+            Err(_) if self.secrets.dek.is_none() => {
+                let d = Dek::generate();
+                self.store_dek(&d)?;
+                log!("已在本机生成同步密钥（无存储）");
+                d
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(json!({ "device": self.state.device, "key_check": Meta::new(&dek).check }))
     }
 
     /// 粘贴同步密钥加入已有同步库；身份待确认。
