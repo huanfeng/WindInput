@@ -97,3 +97,32 @@ fn utf8_text_caps_length() {
     assert_eq!(utf8_text(&vec![b'a'; MAX_TEXT + 1]), None);
     assert_eq!(utf8_text(&[0xff, b'a']).as_deref(), Some("\u{fffd}a"));
 }
+
+#[test]
+fn crlf_for_windows_writes() {
+    assert_eq!(to_crlf(""), "");
+    assert_eq!(to_crlf("a\nb"), "a\r\nb");
+    // 已有的 \r\n 不重复转换，孤立的 \r 不动
+    assert_eq!(to_crlf("a\r\nb"), "a\r\nb");
+    assert_eq!(to_crlf("\na\nb\r\nc\n"), "\r\na\r\nb\r\nc\r\n");
+    assert_eq!(to_crlf("a\rb"), "a\rb");
+}
+
+#[test]
+fn crlf_normalized_on_windows_reads() {
+    assert_eq!(from_crlf(""), "");
+    assert_eq!(from_crlf("a\r\nb"), "a\nb");
+    assert_eq!(from_crlf("a\r\nb\nc\r\n"), "a\nb\nc\n");
+    assert_eq!(from_crlf("a\rb"), "a\rb");
+}
+
+/// 写入转换后再读出归一化，得到的正是写入前的原文（引擎登记的指纹仍对得上）。
+#[test]
+fn crlf_roundtrip_keeps_hash() {
+    use crate::clip::filter::text_hash;
+    for t in ["", "一行", "a\nb", "\n\n", "末尾\n", "a\rb\n"] {
+        let back = from_crlf(&to_crlf(t));
+        assert_eq!(back, t);
+        assert_eq!(text_hash(&back), text_hash(t));
+    }
+}

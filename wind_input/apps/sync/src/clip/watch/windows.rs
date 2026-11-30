@@ -38,6 +38,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use super::formats::{self, WIN_EXCLUDE_MONITOR, WIN_MARKERS};
 use super::{ClipWatcher, WatchError, report};
+use crate::clip::filter::MAX_TEXT;
 use crate::runner::Input;
 
 /// 投给消息窗口的写入请求；`lparam` 指向调用方栈上的 [`WriteReq`]（`SendMessageW` 同步返回）。
@@ -346,13 +347,15 @@ fn read(h: HWND, markers: &[u32; 3]) -> Option<Option<String>> {
     }
     Some(
         with_data(fmt, |b| {
+            // 只取够判断「超长」的部分，超长文本不整块复制
+            let b = &b[..b.len().min((MAX_TEXT + 1) * 2)];
             let units: Vec<u16> = b
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|c| u16::from_le_bytes(*c))
                 .collect();
-            formats::utf16_text(&units)
+            formats::utf16_text(&units).map(|t| formats::from_crlf(&t))
         })
         .flatten(),
     )
@@ -360,7 +363,12 @@ fn read(h: HWND, markers: &[u32; 3]) -> Option<Option<String>> {
 
 fn write(h: HWND, text: &str) -> Result<(), String> {
     let _open = Opened::open(h).ok_or("剪贴板被其他程序占用")?;
-    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    // Windows 程序期望 \r\n；读出时再归一成 \n。自己写入的那次更新按所有者认出、不报，
+    // 所以原文里本就带 \r\n 时归一化后与引擎登记的指纹不同也不会回弹。
+    let units: Vec<u16> = formats::to_crlf(text)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let size = units.len() * 2;
     // SAFETY: 新分配的可移动内存，锁住后写满 size 字节；SetClipboardData 成功后归系统所有，失败才由我们释放
     unsafe {

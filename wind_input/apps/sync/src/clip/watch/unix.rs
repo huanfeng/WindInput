@@ -14,7 +14,7 @@
 //! 4. `env -u DISPLAY` 启动同步进程（或纯 Wayland 会话无 XWayland）：日志一条「只收不发」，进程不崩，
 //!    对端发来的内容仍进历史。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -25,7 +25,7 @@ use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-    SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
+    SelectionNotifyEvent, SelectionRequestEvent, Timestamp, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -40,6 +40,30 @@ use crate::runner::Input;
 /// 等选区所有者应答的上限：超时视为取不到。
 const FETCH_TIMEOUT: Duration = Duration::from_secs(1);
 const FETCH_POLL: Duration = Duration::from_millis(5);
+/// 取数用的属性个数（轮换）。
+const PROPS: usize = 4;
+
+/// 一次取数请求。超时后所有者仍可能应答，迟到的应答必须认不出来，否则会被当成后一次取数
+/// （例如密码提示）的结果。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Request {
+    pub win: Window,
+    pub selection: Atom,
+    pub target: Atom,
+    pub property: Atom,
+    /// 发起请求用的时间戳（这次换主的选区时间）；守规矩的所有者原样带回。
+    pub time: Timestamp,
+}
+
+impl Request {
+    pub fn answered_by(&self, n: &SelectionNotifyEvent) -> bool {
+        n.requestor == self.win
+            && n.selection == self.selection
+            && n.target == self.target
+            && (n.property == self.property || n.property == NONE)
+            && (n.time == self.time || n.time == CURRENT_TIME)
+    }
+}
 
 /// 选 X11 显示：有 DISPLAY 就用（含 XWayland）；只有 Wayland 或什么都没有则不支持。
 pub fn x11_display(display: Option<&str>, wayland: Option<&str>) -> Result<String, WatchError> {
@@ -61,8 +85,9 @@ struct Atoms {
     text_plain: Atom,
     hint: Atom,
     incr: Atom,
-    /// 取数时让所有者写到我们窗口上的属性。
-    prop: Atom,
+    /// 取数时让所有者写到我们窗口上的属性，轮换使用：迟到的应答写进的是它那次请求的属性，
+    /// 碰不到当前这次。
+    props: [Atom; PROPS],
     /// 停线程用的 ClientMessage 类型。
     wake: Atom,
 }
@@ -83,7 +108,12 @@ impl Atoms {
             text_plain: get("text/plain;charset=utf-8")?,
             hint: get(X11_PASSWORD_HINT)?,
             incr: get("INCR")?,
-            prop: get("WIND_INPUT_CLIP")?,
+            props: [
+                get("WIND_INPUT_CLIP_0")?,
+                get("WIND_INPUT_CLIP_1")?,
+                get("WIND_INPUT_CLIP_2")?,
+                get("WIND_INPUT_CLIP_3")?,
+            ],
             wake: get("WIND_INPUT_CLIP_WAKE")?,
         })
     }
@@ -97,6 +127,8 @@ struct Shared {
     /// 我们持有 CLIPBOARD 时提供的文本。
     owned: Mutex<Option<String>>,
     stop: AtomicBool,
+    /// 下一次取数用哪个属性（只有监听线程用）。
+    next_prop: AtomicUsize,
 }
 
 pub struct X11Watcher {
@@ -159,6 +191,7 @@ impl X11Watcher {
             atoms,
             owned: Mutex::new(None),
             stop: AtomicBool::new(false),
+            next_prop: AtomicUsize::new(0),
         })
     }
 }
@@ -238,21 +271,24 @@ impl Shared {
                     return;
                 }
             };
-            let mut changed = false;
+            let mut changed = None;
             self.dispatch(ev, &mut changed);
-            if changed && !self.on_change(tx) {
+            if let Some(time) = changed
+                && !self.on_change(tx, time)
+            {
                 return;
             }
         }
     }
 
-    /// 处理一个与取数无关的事件；CLIPBOARD 换了别家所有者时置 `changed`。
-    fn dispatch(&self, ev: Event, changed: &mut bool) {
+    /// 处理一个与取数无关的事件；CLIPBOARD 换了别家所有者时把那次的选区时间记入 `changed`。
+    /// 不属于当前请求的 SelectionNotify（迟到的应答）落到这里被丢弃。
+    fn dispatch(&self, ev: Event, changed: &mut Option<Timestamp>) {
         match ev {
             Event::XfixesSelectionNotify(e) if e.selection == self.atoms.clipboard => {
                 // 自己写入引起的不报；所有者消失（应用退出）不算新内容
                 if e.owner != self.win && e.owner != NONE {
-                    *changed = true;
+                    *changed = Some(e.selection_timestamp);
                 }
             }
             Event::SelectionRequest(r) => self.serve(&r),
@@ -264,23 +300,24 @@ impl Shared {
     }
 
     /// 读一次当前剪贴板并报给 Runner；Runner 已不在时返回 false。
-    fn on_change(&self, tx: &Sender<Input>) -> bool {
+    fn on_change(&self, tx: &Sender<Input>, mut time: Timestamp) -> bool {
         loop {
-            let mut changed = false;
-            let text = self.read_text(&mut changed);
+            let mut changed = None;
+            let text = self.read_text(time, &mut changed);
             if !report(tx, text) {
                 return false;
             }
             // 取数期间又换了一次：再读一遍
-            if !changed || self.stop.load(Ordering::SeqCst) {
-                return true;
+            match changed {
+                Some(t) if !self.stop.load(Ordering::SeqCst) => time = t,
+                _ => return true,
             }
         }
     }
 
-    fn read_text(&self, changed: &mut bool) -> Option<String> {
+    fn read_text(&self, time: Timestamp, changed: &mut Option<Timestamp>) -> Option<String> {
         let a = &self.atoms;
-        let raw = self.fetch(a.targets, changed)?;
+        let raw = self.fetch(a.targets, time, changed)?;
         let atoms: Vec<Atom> = raw
             .as_chunks::<4>()
             .0
@@ -290,7 +327,7 @@ impl Shared {
         let names: Vec<String> = atoms.iter().filter_map(|&t| self.atom_name(t)).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let hint = if formats::x11_needs_hint(&names) {
-            self.fetch(a.hint, changed)
+            self.fetch(a.hint, time, changed)
         } else {
             None
         };
@@ -301,7 +338,7 @@ impl Shared {
             "UTF8_STRING" => a.utf8,
             _ => a.text_plain,
         };
-        formats::utf8_text(&self.fetch(target, changed)?)
+        formats::utf8_text(&self.fetch(target, time, changed)?)
     }
 
     fn atom_name(&self, atom: Atom) -> Option<String> {
@@ -311,16 +348,31 @@ impl Shared {
 
     /// 请所有者把 `target` 转换到我们窗口的属性上，等它应答后读出（并删掉属性）。
     /// 期间到来的粘贴请求照常应答，CLIPBOARD 再次换主记入 `changed`。
-    fn fetch(&self, target: Atom, changed: &mut bool) -> Option<Vec<u8>> {
+    fn fetch(
+        &self,
+        target: Atom,
+        time: Timestamp,
+        changed: &mut Option<Timestamp>,
+    ) -> Option<Vec<u8>> {
         let a = &self.atoms;
+        let prop = a.props[self.next_prop.fetch_add(1, Ordering::Relaxed) % PROPS];
+        let req = Request {
+            win: self.win,
+            selection: a.clipboard,
+            target,
+            property: prop,
+            time,
+        };
+        // 清掉上一轮可能残留的迟到数据
+        self.conn.delete_property(self.win, prop).ok()?;
         self.conn
-            .convert_selection(self.win, a.clipboard, target, a.prop, CURRENT_TIME)
+            .convert_selection(self.win, a.clipboard, target, prop, time)
             .ok()?;
         self.conn.flush().ok()?;
         let deadline = Instant::now() + FETCH_TIMEOUT;
         let notify: SelectionNotifyEvent = loop {
             match self.conn.poll_for_event().ok()? {
-                Some(Event::SelectionNotify(n)) if n.requestor == self.win => break n,
+                Some(Event::SelectionNotify(n)) if req.answered_by(&n) => break n,
                 Some(ev) => self.dispatch(ev, changed),
                 None => {
                     if Instant::now() >= deadline || self.stop.load(Ordering::SeqCst) {
@@ -337,7 +389,7 @@ impl Shared {
         let words = (MAX_TEXT / 4 + 2) as u32;
         let r = self
             .conn
-            .get_property(true, self.win, a.prop, AtomEnum::ANY, 0, words)
+            .get_property(true, self.win, prop, AtomEnum::ANY, 0, words)
             .ok()?
             .reply()
             .ok()?;

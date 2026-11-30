@@ -79,6 +79,25 @@ pub fn utf8_text(bytes: &[u8]) -> Option<String> {
     (b.len() <= MAX_TEXT).then(|| String::from_utf8_lossy(b).into_owned())
 }
 
+/// 写入 Windows 剪贴板前：单独的 `\n` 换成 `\r\n`（已有的 `\r\n` 与孤立的 `\r` 不动）。
+pub fn to_crlf(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    let mut prev = '\0';
+    for c in text.chars() {
+        if c == '\n' && prev != '\r' {
+            out.push('\r');
+        }
+        out.push(c);
+        prev = c;
+    }
+    out
+}
+
+/// 从 Windows 剪贴板读出后：`\r\n` 归一成 `\n`，与其他平台发出的一致。
+pub fn from_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 #[cfg(test)]
 #[path = "formats_tests.rs"]
 mod tests;
