@@ -1,9 +1,10 @@
-//! 局域网剪贴板通道：帧编解码与 Noise PSK 加密传输（设计 docs/design/sync-clipboard.md §5）。
+//! 局域网剪贴板通道：帧编解码、Noise PSK 加密传输与配对码（设计 docs/design/sync-clipboard.md §3.1、§5）。
 //!
 //! 互通圈 = 持有同一把 DEK 的设备；通道以 `lan` 子密钥（[`LanPsk`]）为 PSK 双向认证，
 //! 持有别的 DEK 的设备握手即失败，拿不到任何明文。
 
 pub mod frame;
+pub mod pair;
 pub mod transport;
 
 pub use frame::{ClipItem, ImageOffer, MAX_FRAME, Msg};
