@@ -514,6 +514,12 @@ cargo test -p wind-rpc --test wind_setting_assets
 
 - 部分集成测试依赖 `build_dev/` 下的数据（junction/词库）；**数据缺失时测试族静默跳过，
   0.0x 秒全绿＝假绿**，在 worktree 里跑测试尤其要核对耗时是否合理。
+- **本机迭代跑测试用 `dev.sh tt <cargo test 参数>`，别动不动 `t` / `--workspace`**：
+  coordinator 有 175 个、engine 有 98 个集成测试二进制，改一行后全量会把它们全部重链接
+  （写出数 GB、内核时间占 CPU 近一半）；`tt -p wind-coordinator --test input_flow` 只编 lib
+  加这一个测试。全量 `t` 留给提交前 / CI 对齐。
+- `t` / `tt` 经 `scripts/lib/cargo-slot.sh` 限制本机同时跑的数量（`WIND_CARGO_SLOTS`，默认 3，
+  0 = 不限）：多个会话同时全量编译时机器负载会到数百，每个都慢数倍。直接敲 `cargo` 不受约束。
 
 ## 版本 / 发布
 

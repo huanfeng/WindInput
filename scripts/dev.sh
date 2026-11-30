@@ -170,6 +170,8 @@ fsize() { ls -lh "$1" 2>/dev/null | awk '{print $5}'; }
 # 配置: scripts/build.local (模板 build.local.example); 未配置时构建类命令【硬失败】。
 [ -f "$SCRIPT_DIR/build.local" ] && . "$SCRIPT_DIR/build.local"
 . "$SCRIPT_DIR/lib/remote-build.sh"
+# shellcheck source=lib/cargo-slot.sh
+. "$SCRIPT_DIR/lib/cargo-slot.sh"
 
 # ARM64 交叉的额外环境（仅 ARCH=arm64 调用，x64 路径不经过这里）。
 # ① xwin 要 splat aarch64 的 CRT/SDK。
@@ -401,7 +403,17 @@ do_test() {
     # Windows 有 113 个 test binary, CI 的 Linux job 曾在第 84 个(wind-ui)停下 ——
     # 中间 29 个在 CI 上从未执行过。代价是失败时更慢, 换来一次看全所有失败点。
     say "\n正在运行 cargo test (本机, 全工作区)..."
-    cd "$PROJECT_ROOT" && cargo test --workspace --no-fail-fast
+    cd "$PROJECT_ROOT" && cargo_slot_run cargo test --workspace --no-fail-fast
+}
+
+# 只编要跑的测试：改一行后全量 `t` 要重链接 coordinator 175 + engine 98 个测试二进制，
+# 单跑一个 --test 只编 lib + 它自己。参数原样透传给 cargo test：
+#   ./scripts/dev.sh tt -p wind-coordinator --test input_flow
+do_test_targeted() {
+    [ -n "${1:-}" ] || { err "用法: dev.sh tt <cargo test 参数>，如 tt -p wind-coordinator --test input_flow"; return 1; }
+    local args=()
+    read -r -a args <<<"$1"
+    cd "$PROJECT_ROOT" && cargo_slot_run cargo test "${args[@]}"
 }
 
 # ---------- 邻仓 wind-setting: 本机检查 / 测试 ----------
@@ -2031,6 +2043,7 @@ show_menu() {
     printf '\n%b  代码质量:%b\n' "$C_YELLOW" "$C_RESET"
     echo  "    ak=ARM64 check  ab/abr=ARM64 交叉构建 (dev/release → .cache/arm64-cross/)"
     echo  "    k=check(含 wk)  wk=wasm32 检查  l=clippy  t=test  f=fmt  ci=fmt+clippy+test"
+    echo  "    tt <参数>  只编要跑的测试, 如 tt -p wind-coordinator --test input_flow（比 t 快得多）"
     printf '\n%b  远程数据 / 实测:%b\n' "$C_YELLOW" "$C_RESET"
     echo  "    r=repl(本机)  dl=pull-data  pc=pull-config  pl=pull-log(pla=全部)"
     printf '\n%b  远程诊断 (靶机现场; 路径直接给 Windows 路径, 含空格不用加引号):%b\n' "$C_YELLOW" "$C_RESET"
@@ -2098,6 +2111,7 @@ dispatch() {
         wk|wasm-check)    do_wasm_check ;;
         l|clippy)         do_clippy ;;
         t|test)           do_test ;;
+        tt)               do_test_targeted "${2:-}" ;;
         sk|setting-check) do_setting_check ;;
         st|setting-test)  do_setting_test ;;
         sg|setting-regen) do_setting_regen ;;
@@ -2169,7 +2183,7 @@ menu_loop() {
 #    只能放在整条链的末尾 —— 'd1 rtail <路径>' 可以, 'rtail <路径> d1' 不行。
 cmd_takes_arg() {
     case "$1" in
-        r|repl|dl|pull-data|pl|pull-log|rcat|rtail|rls|rgrep|shot) return 0 ;;
+        r|repl|dl|pull-data|pl|pull-log|rcat|rtail|rls|rgrep|shot|tt) return 0 ;;
         *) return 1 ;;
     esac
 }
