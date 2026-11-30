@@ -16,7 +16,7 @@
 //! 归类（整串比整句、前缀看首选是否为来源句的前缀）为新更对 / 新更差 / 不分优劣。
 //!
 //! ```text
-//! cargo test -p wind-coordinator --release --test aux_continuous_ui_eval -- --ignored --nocapture
+//! cargo test -p wind-coordinator --release --test it aux_continuous_ui_eval:: -- --ignored --nocapture
 //! ```
 //!
 //! 环境变量：`WIND_AUX_UI_OUT`（输出目录，默认 `$TMPDIR/aux_continuous_ui_eval`，同名文件覆写）、

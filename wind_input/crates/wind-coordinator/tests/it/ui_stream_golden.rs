@@ -8,7 +8,7 @@
 //! 没设 `CI` 则失败，本地不允许悄悄跳过。
 //! `UPDATE_GOLDEN` 只认精确的 `1`，且设了 `CI` 时拒绝写入。
 //!
-//! 重录：`UPDATE_GOLDEN=1 cargo test -p wind-coordinator --test ui_stream_golden`。
+//! 重录：`UPDATE_GOLDEN=1 cargo test -p wind-coordinator --test it ui_stream_golden::`。
 //! 基线已提交后不得重录，重录就失去了比对的意义。
 //!
 //! 录制前先 `set_caret_independent(true)`（否则首显闸门的兜底 timer 与按键谁先到决定出不出帧）

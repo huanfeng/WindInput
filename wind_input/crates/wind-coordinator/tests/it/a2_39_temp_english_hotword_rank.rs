@@ -2,7 +2,7 @@
 //! 本文件只量不判（`#[ignore]`，手动跑）；成因与正式断言见 `temp_english_hotword_recall.rs`。
 //!
 //! ```text
-//! cargo test -p wind-coordinator --test a2_39_temp_english_hotword_rank -- --ignored --nocapture
+//! cargo test -p wind-coordinator --test it a2_39_temp_english_hotword_rank:: -- --ignored --nocapture
 //! ```
 //!
 //! 量六组：英文调频 {出厂关, 开} × 打法 {打全按空格, 打全选小写那条, 打 `tran` 翻页选}，

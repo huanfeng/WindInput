@@ -2,7 +2,7 @@
 //! 不做回归门禁：
 //!
 //! ```text
-//! cargo test -p wind-coordinator --test assoc_eval -- --ignored --nocapture
+//! cargo test -p wind-coordinator --test it assoc_eval:: -- --ignored --nocapture
 //! ```
 //!
 //! # 评测口径（`assoc_rank_eval`）
@@ -346,7 +346,7 @@ fn assoc_key_path_latency_heavy_user() {
 ///
 /// ```text
 /// WIND_ASSOC_NEXT_EVAL=events_word.tsv,events_char.tsv \
-///   cargo test -p wind-coordinator --test assoc_eval assoc_next_eval -- --ignored --nocapture
+///   cargo test -p wind-coordinator --test it assoc_eval::assoc_next_eval -- --ignored --nocapture
 /// ```
 ///
 /// 配置同手机出厂（智能联想、带标点、9 格），拼音方案（前缀词按拼音词库），空用户库。

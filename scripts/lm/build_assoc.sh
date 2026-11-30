@@ -129,7 +129,7 @@ evaluate() {
     cp "$OUT" "$ROOT/build_dev/data/assoc/assoc_bigram.txt"
     cd "$ROOT/wind_input"
     WIND_ASSOC_NEXT_EVAL="$t/events_word.tsv,$t/events_char.tsv" \
-        cargo test -p wind-coordinator --test assoc_eval assoc_next_eval -- --ignored --nocapture
+        cargo test -p wind-coordinator --test it assoc_eval::assoc_next_eval -- --ignored --nocapture
 }
 
 case "${1:-build}" in

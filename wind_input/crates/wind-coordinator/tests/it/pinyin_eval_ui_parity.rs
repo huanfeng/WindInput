@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! WIND_UI_PARITY_TSV=target/pinyin_eval/latest.ranks.tsv \
-//!   cargo test -p wind-coordinator --test pinyin_eval_ui_parity -- --ignored --nocapture
+//!   cargo test -p wind-coordinator --test it pinyin_eval_ui_parity:: -- --ignored --nocapture
 //! ```
 //!
 //! - `WIND_UI_PARITY_CLASSES` 只对拍这几类（逗号分隔的类名前缀，如 `E,F,G`），默认全部；

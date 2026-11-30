@@ -15,7 +15,7 @@
 //! `WIND_AUX_LAT_GRAMMAR`（默认 `off,on`）。
 //!
 //! ```text
-//! cargo test -p wind-coordinator --release --test direct_aux_latency -- --ignored --nocapture
+//! cargo test -p wind-coordinator --release --test it direct_aux_latency:: -- --ignored --nocapture
 //! ```
 
 use std::collections::HashSet;

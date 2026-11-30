@@ -1208,7 +1208,7 @@ fn assoc_yields_custom_letter_select_key() {
 /// 常用单字上屏后的联想（手机配置：智能、持续、带标点）。测量工具，手动跑看输出：
 ///
 /// ```text
-/// cargo test -p wind-coordinator --test assoc_end_to_end common_char_dump -- --ignored --nocapture
+/// cargo test -p wind-coordinator --test it assoc_end_to_end::common_char_dump -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore = "测量工具：打印常用字的联想，手动跑"]
