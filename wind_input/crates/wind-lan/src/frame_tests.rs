@@ -1,0 +1,101 @@
+use super::*;
+use std::io::Cursor;
+
+fn clip() -> Msg {
+    Msg::Clip(ClipItem {
+        id: "d1-1700000000000-ab".into(),
+        from: "d1".into(),
+        ts: 1_700_000_000_000,
+        text: "账号 abc".into(),
+    })
+}
+
+fn roundtrip(m: &Msg) -> Msg {
+    let bytes = encode(m).unwrap();
+    read_frame(&mut Cursor::new(bytes)).unwrap()
+}
+
+#[test]
+fn every_variant_roundtrips() {
+    let msgs = [
+        clip(),
+        Msg::ImageOffer(ImageOffer {
+            id: "i1".into(),
+            from: "d2".into(),
+            ts: 5,
+            size: 1234,
+            thumb_png: vec![0x89, b'P', b'N', b'G', 0, 255],
+        }),
+        Msg::ImageGet { id: "i1".into() },
+        Msg::ImageData {
+            id: "i1".into(),
+            bytes: (0..=255u8).cycle().take(70_000).collect(),
+        },
+        Msg::Ack { id: "x".into() },
+        Msg::Ping,
+    ];
+    for m in &msgs {
+        assert_eq!(&roundtrip(m), m);
+    }
+}
+
+#[test]
+fn ten_mib_image_fits_in_a_frame() {
+    // 图片单张 ≤ 10 MB：二进制不走 JSON，帧体只比原图多一点头部。
+    let m = Msg::ImageData {
+        id: "big".into(),
+        bytes: vec![7u8; 10 * 1024 * 1024],
+    };
+    let bytes = encode(&m).unwrap();
+    assert!(bytes.len() < 10 * 1024 * 1024 + 1024);
+    assert_eq!(read_frame(&mut Cursor::new(bytes)).unwrap(), m);
+}
+
+#[test]
+fn oversize_frame_rejected() {
+    // 只给出声明 13 MiB 的长度头：必须在读取/分配帧体之前拒绝。
+    let header = (13u32 * 1024 * 1024).to_be_bytes();
+    assert!(matches!(
+        read_frame(&mut Cursor::new(header.to_vec())),
+        Err(LanError::TooLarge)
+    ));
+}
+
+#[test]
+fn oversize_message_not_encoded() {
+    let m = Msg::ImageData {
+        id: "huge".into(),
+        bytes: vec![0u8; 13 * 1024 * 1024],
+    };
+    assert!(matches!(encode(&m), Err(LanError::TooLarge)));
+}
+
+#[test]
+fn garbage_body_is_frame_error() {
+    let mut bytes = 6u32.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 2, b'{', b'x']);
+    assert!(matches!(
+        read_frame(&mut Cursor::new(bytes)),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn inner_json_length_beyond_body_is_frame_error() {
+    let mut bytes = 4u32.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&100u32.to_be_bytes());
+    assert!(matches!(
+        read_frame(&mut Cursor::new(bytes)),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn truncated_body_is_io_error() {
+    let mut bytes = encode(&clip()).unwrap();
+    bytes.truncate(bytes.len() - 3);
+    assert!(matches!(
+        read_frame(&mut Cursor::new(bytes)),
+        Err(LanError::Io(_))
+    ));
+}

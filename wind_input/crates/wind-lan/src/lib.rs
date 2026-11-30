@@ -1,0 +1,27 @@
+//! 局域网剪贴板通道：帧编解码与 Noise PSK 加密传输（设计 docs/design/sync-clipboard.md §5）。
+//!
+//! 互通圈 = 持有同一把 DEK 的设备；通道以 `lan` 子密钥（[`LanPsk`]）为 PSK 双向认证，
+//! 持有别的 DEK 的设备握手即失败，拿不到任何明文。
+
+pub mod frame;
+pub mod transport;
+
+pub use frame::{ClipItem, ImageOffer, MAX_FRAME, Msg};
+pub use transport::SecureChannel;
+pub use wind_sync::crypto::LanPsk;
+
+/// 局域网通道错误。
+#[derive(Debug, thiserror::Error)]
+pub enum LanError {
+    /// 认证失败：PSK 不同（不同互通圈）或密文被篡改。
+    #[error("局域网认证失败")]
+    Auth,
+    /// 帧格式错误（长度不符、JSON 无法解析、握手载荷非法）。
+    #[error("局域网帧格式错误")]
+    Frame,
+    #[error("局域网 I/O 错误: {0}")]
+    Io(#[from] std::io::Error),
+    /// 帧体超过 [`MAX_FRAME`]。
+    #[error("局域网帧过大")]
+    TooLarge,
+}

@@ -1,0 +1,17 @@
+[package]
+name = "wind-lan"
+version.workspace = true
+edition.workspace = true
+
+# 局域网通道的纯逻辑：帧、Noise PSK 传输（后续：配对、发现抽象）。
+# 只用阻塞 std::net + 线程，不引入异步运行时；加密依赖须为纯 Rust（Android 免 NDK 可编）。
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+snow = { version = "0.9", default-features = false, features = ["default-resolver"] }
+wind-sync = { path = "../wind-sync" }
+
+[lints]
+workspace = true
