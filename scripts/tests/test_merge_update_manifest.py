@@ -4,11 +4,16 @@
 import copy
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+# Windows 管道默认 cp1252，中文错误信息会被 backslashreplace 成 \uXXXX；子进程与解码都钉 utf-8。
+_RUN_KW = dict(capture_output=True, text=True, encoding="utf-8",
+               env={**os.environ, "PYTHONIOENCODING": "utf-8"})
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -119,14 +124,14 @@ class MergeTest(unittest.TestCase):
         (d / "latest.json").write_text(json.dumps(BASE))
         r = subprocess.run([sys.executable, str(SCRIPT), "--base", str(d / "latest.json"), "--arm64-exe", str(exe),
                             "--arm64-url", "https://dl.windinput.com/a-arm64.exe", "-o", str(d / "out.json")],
-                           capture_output=True, text=True)
+                           **_RUN_KW)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads((d / "out.json").read_text())
         self.assertEqual(out["exeUrl"], BASE["exeUrl"])
         self.assertIn("arm64", out["exes"])
         (d / "frag.json").write_text(json.dumps({**FRAG, "version": "9.9.9"}))
         r = subprocess.run([sys.executable, str(SCRIPT), "--base", str(d / "latest.json"), "--fragment", str(d / "frag.json")],
-                           capture_output=True, text=True)
+                           **_RUN_KW)
         self.assertEqual(r.returncode, 1)
         self.assertIn("版本不一致", r.stderr)
 
