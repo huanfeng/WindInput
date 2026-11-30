@@ -4,6 +4,7 @@
 //! 解析，与业务接口的嵌套错误体分开。令牌、授权码、`code_verifier` 不进错误文案。
 
 use super::super::{host_of, map_status, map_transport, new_agent, transport_text};
+use super::is_secure_endpoint;
 use crate::backend::BackendError;
 use crate::crypto::random_bytes;
 use base64::Engine;
@@ -135,11 +136,40 @@ pub fn discover(api: &str) -> Result<OAuthMeta, LoginError> {
     };
     let v = parse_json_body(resp)?;
     let field = |k: &str| str_field(&v, k).ok_or_else(|| server(&format!("元数据缺少 {k}")));
-    Ok(OAuthMeta {
+    let meta = OAuthMeta {
         authorization_endpoint: field("authorization_endpoint")?,
         token_endpoint: field("token_endpoint")?,
         device_authorization_endpoint: field("device_authorization_endpoint")?,
-    })
+    };
+    validate_meta(api, &meta)?;
+    Ok(meta)
+}
+
+/// 取回的端点不可信：都须 https（或本机回环 http）；换码与设备码端点还要与 API 同主机，授权页可在账号域名上。
+fn validate_meta(api: &str, m: &OAuthMeta) -> Result<(), LoginError> {
+    let insecure = || server("授权服务器元数据的端点不安全");
+    if !is_secure_endpoint(api)
+        || !is_secure_endpoint(&m.authorization_endpoint)
+        || !is_secure_endpoint(&m.token_endpoint)
+        || !is_secure_endpoint(&m.device_authorization_endpoint)
+    {
+        return Err(insecure());
+    }
+    let origin = |u: &str| {
+        u.trim().parse::<url::Url>().ok().map(|u| {
+            (
+                u.host_str().unwrap_or_default().to_ascii_lowercase(),
+                u.port_or_known_default(),
+            )
+        })
+    };
+    let api_origin = origin(api);
+    if origin(&m.token_endpoint) != api_origin
+        || origin(&m.device_authorization_endpoint) != api_origin
+    {
+        return Err(insecure());
+    }
+    Ok(())
 }
 
 fn b64url(bytes: &[u8]) -> String {
@@ -527,6 +557,86 @@ pub fn revoke(api: &str, token: &str) -> Result<(), BackendError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn meta(auth: &str, token: &str, device: &str) -> OAuthMeta {
+        OAuthMeta {
+            authorization_endpoint: auth.into(),
+            token_endpoint: token.into(),
+            device_authorization_endpoint: device.into(),
+        }
+    }
+
+    #[test]
+    fn validate_meta_accepts_account_domain_for_authorize() {
+        let api = "https://api.example.com";
+        let m = meta(
+            "https://account.example.com/authorize",
+            "https://api.example.com/v1/oauth/token",
+            "https://api.example.com/v1/oauth/device_authorization",
+        );
+        assert!(validate_meta(api, &m).is_ok());
+        let local = "http://127.0.0.1:8080";
+        let m = meta(
+            "http://127.0.0.1:8080/oauth/authorize",
+            "http://127.0.0.1:8080/v1/oauth/token",
+            "http://127.0.0.1:8080/v1/oauth/device_authorization",
+        );
+        assert!(validate_meta(local, &m).is_ok());
+    }
+
+    #[test]
+    fn validate_meta_rejects_untrusted_endpoints() {
+        let api = "https://api.example.com";
+        let good_t = "https://api.example.com/v1/oauth/token";
+        let good_d = "https://api.example.com/v1/oauth/device_authorization";
+        let good_a = "https://account.example.com/authorize";
+        // 授权页走明文 / 非 https
+        assert!(
+            validate_meta(
+                api,
+                &meta("http://account.example.com/authorize", good_t, good_d)
+            )
+            .is_err()
+        );
+        // 换码端点换了主机、降级为明文、端口不同
+        assert!(
+            validate_meta(
+                api,
+                &meta(good_a, "https://evil.example.com/v1/oauth/token", good_d)
+            )
+            .is_err()
+        );
+        assert!(
+            validate_meta(
+                api,
+                &meta(good_a, "http://api.example.com/v1/oauth/token", good_d)
+            )
+            .is_err()
+        );
+        assert!(
+            validate_meta(
+                api,
+                &meta(
+                    good_a,
+                    "https://api.example.com:8443/v1/oauth/token",
+                    good_d
+                )
+            )
+            .is_err()
+        );
+        // 设备码端点换了主机
+        assert!(validate_meta(api, &meta(good_a, good_t, "https://evil.example.com/d")).is_err());
+        // API 自己不安全
+        assert!(validate_meta("http://api.example.com", &meta(good_a, good_t, good_d)).is_err());
+        // 带凭据的地址
+        assert!(
+            validate_meta(
+                api,
+                &meta("https://u:p@account.example.com/a", good_t, good_d)
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn parse_callback_app_scheme() {

@@ -7,7 +7,7 @@
 
 - `backend = {"type": "official", "account_id": "<账号 ID>", "account": "<掩码邮箱>"}`，登录后由客户端写入。`account_id` 稳定、非机密，作为「换没换存储」的指纹（`backend_fingerprint` / `library_id`）；`account` 只用于显示（如 `a***@example.com`）。
 - 设备令牌存本机机密存储（与 WebDAV / S3 的密码同一槽位），**不进配置文本**：令牌按设备签发，可在账号中心吊销。
-- API 根地址编进客户端（`https://api.windinput.com`），环境变量 `WIND_SYNC_API` 可覆盖（测试用）。
+- API 根地址编进客户端（`https://api.windinput.com`），环境变量 `WIND_SYNC_API` 可覆盖（测试用，只接受 https 或本机回环的 http，其余忽略）。授权服务器元数据里的端点同样须是 https（或回环 http），且换码与设备码端点要与 API 同主机。
 - 配置文本（`sync-config-link.md` §1.1.1）：带 `type`、`account_id`、`account` 与同步密钥，不带令牌；导入后进入登录步骤，登录的账号与 `account_id` 不同则拒绝（「配置文本属于另一个账号」），相同再照常核对密钥、确认身份。
 
 ## 2. 登录

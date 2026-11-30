@@ -36,14 +36,35 @@ const MAX_INLINE_WAIT_SECS: u64 = 10;
 
 const RATE_LIMITED: &str = "请求过于频繁，稍后重试";
 
-/// API 根地址：`WIND_SYNC_API` 优先（测试用），否则 [`DEFAULT_API`]。
+/// 官方同步的端点只认 https，或本机回环上的 http（测试用）：设备令牌与授权码不能走明文，也不能发往带凭据的地址。
+pub(crate) fn is_secure_endpoint(url: &str) -> bool {
+    let Ok(u) = url.trim().parse::<url::Url>() else {
+        return false;
+    };
+    if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    match (u.scheme(), u.host()) {
+        ("https", Some(_)) => true,
+        ("http", Some(url::Host::Domain(d))) => d.eq_ignore_ascii_case("localhost"),
+        ("http", Some(url::Host::Ipv4(ip))) => ip.is_loopback(),
+        ("http", Some(url::Host::Ipv6(ip))) => ip.is_loopback(),
+        _ => false,
+    }
+}
+
+/// API 根地址：`WIND_SYNC_API` 优先（测试用，须满足 [`is_secure_endpoint`]，否则忽略），否则 [`DEFAULT_API`]。
 pub fn api_base() -> String {
     api_base_from(std::env::var("WIND_SYNC_API").ok().as_deref())
 }
 
 fn api_base_from(env: Option<&str>) -> String {
     match env.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(v) => v.trim_end_matches('/').to_string(),
+        Some(v) if is_secure_endpoint(v) => v.trim_end_matches('/').to_string(),
+        Some(_) => {
+            eprintln!("[wind-sync] 忽略 WIND_SYNC_API：只接受 https 或本机回环的 http");
+            DEFAULT_API.to_string()
+        }
         None => DEFAULT_API.to_string(),
     }
 }
@@ -613,6 +634,47 @@ mod tests {
             api_base_from(Some("http://127.0.0.1:8080/")),
             "http://127.0.0.1:8080"
         );
+        assert_eq!(
+            api_base_from(Some("https://apidemo.example.com/")),
+            "https://apidemo.example.com"
+        );
+    }
+
+    #[test]
+    fn api_base_env_rejects_insecure() {
+        for bad in [
+            "http://evil.example.com",
+            "http://192.168.1.5:8080",
+            "http://127.0.0.1.evil.com",
+            "ftp://127.0.0.1",
+            "https://user:pw@api.example.com",
+            "api.example.com",
+            "https://",
+        ] {
+            assert_eq!(api_base_from(Some(bad)), DEFAULT_API, "{bad}");
+        }
+    }
+
+    #[test]
+    fn secure_endpoint_rules() {
+        for ok in [
+            "https://a.example.com/x",
+            "http://127.0.0.1:1",
+            "http://localhost:8080/",
+            "http://LOCALHOST",
+            "http://[::1]:9000",
+        ] {
+            assert!(is_secure_endpoint(ok), "{ok}");
+        }
+        for bad in [
+            "http://a.example.com",
+            "http://10.0.2.2:8080",
+            "http://127.0.0.1@evil.com",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(!is_secure_endpoint(bad), "{bad}");
+        }
     }
 
     #[test]
