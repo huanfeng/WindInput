@@ -58,6 +58,19 @@
   `score_node_zero_weight_is_far_below_weight_one`）
 - 来源：内部（输入 `sangedian` 出现「三个丶」）
 
+## 2026-11-30 · 新增 `cojt` 同步来的剪贴板；display 为空的 `$CC` 命令不再出空白候选（0.136）
+- 范围：桌面所有方案的短语（含前缀列举与词库值里的 `$CC`）。
+- 变化：
+  - 打 `cojt`。前：无此短语 → 后：列出别的设备经「同步剪贴板」发来的内容，新的在前，
+    显示「来自 设备：预览」，选中上屏全文；一条都没收到时只出「同步来的剪贴板（暂无）」，选中不上屏。
+  - 显示部分求值为空的 `$CC` 命令（如上屏历史为空时的 `coll`）。前：出一条空白候选 / 空白前缀导航 →
+    后：整条不出，与无动作短语的空展开同处置。
+- 触发条件：`cojt` 需开「同步剪贴板」并收到过内容；空白 `$CC` 那条出厂即生效。
+- 回退旧行为：无（设计变更）；不想要 `cojt` 可在短语管理里停用。
+- 钉住的测试：`wind-coordinator/tests/sync_clip_candidates.rs`、
+  `wind-phrase/src/lib_tests.rs::{sync_clip_commands_list_newest_first_and_drop_absent, empty_command_display_is_not_listed_in_prefix_nav, dict_value_empty_command_display_drops}`
+- 来源：内部（剪贴板同步，docs/design/sync-clipboard.md §6）
+
 ## 2026-11-28 · 空码时入缓冲符号（出厂 `-`）也进编码栏（0.134）
 - 范围：所有方案；以五笔等码表方案最明显。
 - 变化：五笔打 `qqqx`（4 码无候选）再按 `-`。前：`-` 不进编码栏，被「空码时标点键功能」

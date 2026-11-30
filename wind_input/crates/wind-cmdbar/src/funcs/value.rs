@@ -23,6 +23,8 @@ pub fn specs() -> Vec<FuncSpec> {
         "time" : Value (0, 1) pure => fn_time,  "当前时间; 默认 fmt='HH:mm:ss'", "time(\"HH:mm\")";
         "now"  : Value (0, 0) pure => fn_now,   "当前日期时间, 等价 date('YYYY-MM-DD HH:mm:ss')", "now()";
         "env"  : Value (1, 1) pure => fn_env,   "读取环境变量", "env(\"HOME\")";
+        "sync.clip"      : Clip (0, 1) pure => fn_sync_clip,       "同步来的剪贴板第 n 条 (1 起, 省略=最新) 的全文, 越界返回空串", "type(sync.clip(1))";
+        "sync.clip_label": Clip (0, 1) pure => fn_sync_clip_label, "同步来的剪贴板第 n 条的标签「来自 设备：预览」, 预览只取首行并截短, 越界返回空串", "sync.clip_label(1)";
         "uuid" : Value (0, 1) pure => fn_uuid,  "随机 UUID (v4); flags 含 'n' 去横杠、'u' 转大写, 可组合", "uuid(\"n\")";
     }
 }
@@ -60,6 +62,40 @@ fn fn_clip(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
         0
     };
     Ok(ctx.clip(n))
+}
+
+/// `sync.clip_label` 预览的字数上限（只影响显示，上屏取全文）。
+pub(crate) const SYNC_CLIP_PREVIEW_CHARS: usize = 20;
+
+fn sync_clip_arg(name: &str, args: &[String]) -> Result<i64> {
+    match args.first() {
+        Some(a) => parse_arg_int(name, a),
+        None => Ok(1),
+    }
+}
+
+fn fn_sync_clip(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
+    let n = sync_clip_arg("sync.clip", args)?;
+    Ok(ctx.sync_clip(n).map(|(_, text)| text).unwrap_or_default())
+}
+
+fn fn_sync_clip_label(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
+    let n = sync_clip_arg("sync.clip_label", args)?;
+    let Some((from, text)) = ctx.sync_clip(n) else {
+        return Ok(String::new());
+    };
+    let from = if from.trim().is_empty() {
+        "其他设备"
+    } else {
+        from.trim()
+    };
+    let trimmed = text.trim();
+    let first = trimmed.lines().next().unwrap_or("").trim_end();
+    let mut preview: String = first.chars().take(SYNC_CLIP_PREVIEW_CHARS).collect();
+    if preview.len() < trimmed.len() {
+        preview.push('…');
+    }
+    Ok(format!("来自 {from}：{preview}"))
 }
 
 fn fn_sel(ctx: &dyn EvalContext, _args: &[String]) -> Result<String> {

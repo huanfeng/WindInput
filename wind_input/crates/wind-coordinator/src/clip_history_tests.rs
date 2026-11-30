@@ -1,0 +1,104 @@
+use super::*;
+
+fn entry(id: &str, text: &str) -> ClipEntry {
+    ClipEntry {
+        id: id.into(),
+        text: text.into(),
+        from_name: Some("手机".into()),
+        ts: 0,
+    }
+}
+
+fn ids(h: &ClipHistory) -> Vec<&str> {
+    h.list().iter().map(|e| e.id.as_str()).collect()
+}
+
+#[test]
+fn push_dedups_by_id() {
+    let mut h = ClipHistory::new(50);
+    assert!(h.push(entry("a", "账号")));
+    assert!(!h.push(entry("a", "账号")), "同 id 再到不算新条目");
+    assert_eq!(ids(&h), ["a"]);
+    assert_eq!(h.pushed(), 1, "重复的不推进计数");
+}
+
+#[test]
+fn cap_drops_oldest() {
+    let mut h = ClipHistory::new(2);
+    h.push(entry("a", "1"));
+    h.push(entry("b", "2"));
+    h.push(entry("c", "3"));
+    assert_eq!(ids(&h), ["c", "b"]);
+    // 被挤掉的 id 再到时按新条目收下
+    assert!(h.push(entry("a", "1")));
+    assert_eq!(ids(&h), ["a", "c"]);
+}
+
+#[test]
+fn two_items_listed_newest_first() {
+    let mut h = ClipHistory::new(50);
+    h.push(entry("a", "账号"));
+    h.push(entry("b", "密码"));
+    let texts: Vec<_> = h.list().iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["密码", "账号"], "两条都在、不合并，新的在前");
+}
+
+#[test]
+fn zero_cap_is_clamped_to_one() {
+    let mut h = ClipHistory::new(0);
+    h.push(entry("a", "1"));
+    assert_eq!(ids(&h), ["a"]);
+}
+
+fn received(texts: &[(&str, &str)]) -> ReceivedClips {
+    let mut r = ReceivedClips::default();
+    for (id, t) in texts {
+        r.push(entry(id, t));
+    }
+    r
+}
+
+fn text_of(v: Option<(String, String)>) -> Option<String> {
+    v.map(|(_, t)| t)
+}
+
+/// 显示后又到了新条目：选中第 n 条上屏的仍是当时显示的那条，而不是挤到第 n 位的新条目。
+#[test]
+fn commit_follows_what_was_shown_when_new_items_arrive() {
+    let mut r = received(&[("a", "账号")]);
+    assert_eq!(text_of(r.for_display(1)).as_deref(), Some("账号"));
+    r.push(entry("b", "密码"));
+    assert_eq!(text_of(r.for_commit(1)).as_deref(), Some("账号"));
+    // 重新显示后按新的位次
+    assert_eq!(text_of(r.for_display(1)).as_deref(), Some("密码"));
+    assert_eq!(text_of(r.for_commit(1)).as_deref(), Some("密码"));
+    assert_eq!(text_of(r.for_commit(2)).as_deref(), Some("账号"));
+}
+
+#[test]
+fn never_shown_commits_by_current_rank() {
+    let r = received(&[("a", "账号"), ("b", "密码")]);
+    assert_eq!(text_of(r.for_commit(1)).as_deref(), Some("密码"));
+    assert_eq!(r.for_commit(3), None);
+    assert_eq!(r.for_commit(0), None);
+}
+
+#[test]
+fn received_entry_without_name_reports_empty_device() {
+    let mut r = ReceivedClips::default();
+    r.push(ClipEntry {
+        from_name: None,
+        ..entry("a", "x")
+    });
+    assert_eq!(r.for_display(1), Some((String::new(), "x".into())));
+}
+
+#[test]
+fn desktop_history_holds_fifty() {
+    let mut r = ReceivedClips::default();
+    for i in 0..60 {
+        r.push(entry(&i.to_string(), "x"));
+    }
+    assert_eq!(r.history().list().len(), DESKTOP_CLIP_CAP);
+    assert_eq!(DESKTOP_CLIP_CAP, 50);
+}

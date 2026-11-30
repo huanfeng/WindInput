@@ -2065,3 +2065,71 @@ fn login_hold_released_when_link_closes() {
     wait_for(|| lock(&host.inner).holds == 0);
     assert!(!lock(&host.inner).sup.wanted());
 }
+
+/// 只开剪贴板、不配存储。
+fn clip_only() -> SyncSettings {
+    SyncSettings {
+        enabled: true,
+        clip: wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn clip_msg(id: &str, text: &str) -> FromSync {
+    FromSync::ClipReceived {
+        from_name: "手机".into(),
+        from_dev: "d2".into(),
+        id: id.into(),
+        text: text.into(),
+    }
+}
+
+/// 收到的剪贴板交给 core 的历史钩子：按序、不合并，带上设备名。
+fn rig_with_clip_hook(settings: SyncSettings) -> (Rig, Arc<Mutex<Vec<ClipEntry>>>) {
+    let r = rig_with(Some(settings), COMMAND_TIMEOUT);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    {
+        let got = got.clone();
+        r.host.set_clip_hook(Box::new(move |e| lock(&got).push(e)));
+    }
+    (r, got)
+}
+
+/// 发一条白名单请求并等它的回复：读线程按序处理，回复到了说明前面的消息都已处理完。
+fn flush(r: &mut Rig) {
+    r.stub.send(FromSync::Request {
+        id: 99,
+        method: "dict.reload".into(),
+        params: json!({}),
+    });
+    loop {
+        if let ToSync::Reply { id: 99, .. } = r.stub.next() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn received_clips_reach_core_history_in_order() {
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    r.stub.send(clip_msg("a", "账号"));
+    r.stub.send(clip_msg("b", "密码"));
+    flush(&mut r);
+    let got = lock(&got);
+    let texts: Vec<_> = got.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["账号", "密码"]);
+    assert_eq!(got[0].id, "a");
+    assert_eq!(got[0].from_name.as_deref(), Some("手机"));
+}
+
+#[test]
+fn received_clips_are_dropped_while_clip_is_disabled() {
+    // 文件同步开着、剪贴板关着
+    let (mut r, got) = rig_with_clip_hook(webdav(true));
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    assert!(lock(&got).is_empty(), "剪贴板同步关着时不收");
+}

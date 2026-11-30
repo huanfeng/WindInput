@@ -37,6 +37,11 @@ pub trait EvalContext {
     /// 拿到空串却只表现为「候选出来了但内容是空的」，没有任何报错。给了默认实现，
     /// 这种漏接就再也没有编译期的抓手。
     fn reverse_lookup(&self, text: &str, format: &str, min_len: usize) -> String;
+    /// 同步来的剪贴板：第 n 条（1 起，1 为最新），返回 `(来源设备名, 正文)`；越界返回 `None`。
+    /// 设备名取不到时为空串。
+    ///
+    /// **不给默认实现**，理由同 [`Self::reverse_lookup`]：漏接时候选只表现为「没收到」。
+    fn sync_clip(&self, n: i64) -> Option<(String, String)>;
     /// 当前时间（测试可注入固定时钟）。
     fn now(&self) -> DateTime<Local>;
     /// 副作用服务束；纯求值场景可为 None，动作函数须自行防御。
@@ -127,6 +132,8 @@ pub struct MemoryContext {
     pub clip: String,
     /// 剪贴板历史，index 0 为最新。
     pub clip_stack: Vec<String>,
+    /// 同步来的剪贴板 `(来源设备名, 正文)`，index 0 为最新。
+    pub sync_clips: Vec<(String, String)>,
     pub sel: String,
     pub app: String,
     pub title: String,
@@ -200,6 +207,10 @@ impl EvalContext for MemoryContext {
             Some(f) => f(text, format, min_len),
             None => String::new(),
         }
+    }
+    fn sync_clip(&self, n: i64) -> Option<(String, String)> {
+        let i = usize::try_from(n).ok()?.checked_sub(1)?;
+        self.sync_clips.get(i).cloned()
     }
     fn now(&self) -> DateTime<Local> {
         self.clock.unwrap_or_else(Local::now)

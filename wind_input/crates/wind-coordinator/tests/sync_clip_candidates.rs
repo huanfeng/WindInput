@@ -1,0 +1,179 @@
+//! 同步来的剪贴板作为候选（出厂 `cojt`，设计 docs/design/sync-clipboard.md §6）。
+//!
+//! 用仓库 `data/system.phrases.toml` 里的出厂词条（不是 `build_dev/data`，理由同
+//! `builtin_reverse_phrase.rs`），自带临时码表方案，不依赖词库数据。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use wind_bridge::handler::{KeyAction, KeyEventData, MessageHandler};
+use wind_config::Config;
+use wind_coordinator::Coordinator;
+use wind_coordinator::clip_history::ClipEntry;
+use wind_coordinator::host_services::HostServices;
+use wind_ipc::protocol::EVENT_KEY_DOWN;
+
+/// 记下写系统剪贴板的次数：收到的内容只进候选，写剪贴板是同步进程按 `clip.auto_write` 做的事。
+struct CountingClipboard(Arc<AtomicUsize>);
+
+impl HostServices for CountingClipboard {
+    fn clipboard_set_text(&self, _text: &str) -> anyhow::Result<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+struct Fixture {
+    coord: Arc<Coordinator>,
+    writes: Arc<AtomicUsize>,
+    dir: PathBuf,
+    ov: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.ov);
+    }
+}
+
+fn factory_cojt() -> Vec<wind_phrase::PhraseSeed> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/system.phrases.toml");
+    assert!(p.is_file(), "找不到出厂短语文件：{}", p.display());
+    let seeds: Vec<_> = wind_phrase::PhraseLayer::parse_system_entries_for(&p, "windows")
+        .into_iter()
+        .filter(|e| e.code == "cojt")
+        .map(|e| wind_phrase::PhraseSeed {
+            code: e.code,
+            text: e.text,
+            weight: e.weight,
+            position: e.position,
+            is_system: true,
+            category: e.category,
+        })
+        .collect();
+    assert!(seeds.len() >= 2, "出厂 cojt 至少要能列出两条");
+    seeds
+}
+
+fn fixture(tag: &str) -> Fixture {
+    let dir = std::env::temp_dir().join(format!("wind_sync_clip_{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let schemas = dir.join("schemas");
+    std::fs::create_dir_all(schemas.join("st")).unwrap();
+    std::fs::write(
+        schemas.join("st.schema.toml"),
+        "[schema]\nid = \"st\"\nname = \"同步剪贴板测试\"\n\
+         [engine]\ntype = \"codetable\"\n\
+         [engine.codetable]\nmax_code_length = 4\n\
+         [[dictionaries]]\nid = \"main\"\npath = \"st/st.dict.yaml\"\ndefault = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        schemas.join("st/st.dict.yaml"),
+        "---\nname: st\nversion: \"1\"\n...\n阿\ta\n",
+    )
+    .unwrap();
+    let mut c = Config::default();
+    c.schema.available = vec!["st".into()];
+    c.schema.active = "st".into();
+    c.input.default.chinese_mode = true;
+    let ov = std::env::temp_dir().join(format!("wind_sync_clip_ov_{tag}"));
+    let _ = std::fs::remove_dir_all(&ov);
+    std::fs::create_dir_all(&ov).unwrap();
+    let coord = Coordinator::new_headless_with_override(c, Some(&dir), Some(ov.clone()));
+    let writes = Arc::new(AtomicUsize::new(0));
+    coord.set_host_services(Arc::new(CountingClipboard(writes.clone())));
+    coord.debug_install_phrases(factory_cojt());
+    Fixture {
+        coord,
+        writes,
+        dir,
+        ov,
+    }
+}
+
+fn press(coord: &Coordinator, vk: u32) -> KeyAction {
+    coord.handle_key_event(&KeyEventData {
+        key_code: vk,
+        scan_code: 0,
+        modifiers: 0,
+        event_type: EVENT_KEY_DOWN,
+        toggles: 0,
+        event_seq: 0,
+        prev_char: 0,
+        seq_char: 0,
+    })
+}
+
+fn type_keys(coord: &Coordinator, s: &str) {
+    for ch in s.chars() {
+        press(coord, ch.to_ascii_uppercase() as u32);
+    }
+}
+
+fn receive(coord: &Coordinator, id: &str, text: &str) {
+    assert!(coord.push_received_clip(ClipEntry {
+        id: id.into(),
+        text: text.into(),
+        from_name: Some("手机".into()),
+        ts: 0,
+    }));
+}
+
+/// 选中第 `idx` 项（0 起），返回上屏文本。
+fn pick(coord: &Coordinator, idx: usize) -> String {
+    match press(coord, 0x31 + idx as u32) {
+        KeyAction::InsertText { text, .. } => text,
+        other => panic!("应上屏，实际 {other:?}"),
+    }
+}
+
+/// 账号、密码连发：两条都成候选、新的在前，选中上屏全文，从不碰系统剪贴板。
+#[test]
+fn received_clip_becomes_candidate_without_touching_system_clipboard() {
+    let f = fixture("basic");
+    receive(&f.coord, "a", "user@example.com");
+    receive(&f.coord, "b", "p@ss\nword");
+    type_keys(&f.coord, "cojt");
+    let got = f.coord.debug_all_candidate_texts();
+    assert_eq!(
+        got,
+        ["来自 手机：p@ss…", "来自 手机：user@example.com"],
+        "两条按到达顺序都在、新的在前，不合并"
+    );
+    assert_eq!(pick(&f.coord, 1), "user@example.com");
+    type_keys(&f.coord, "cojt");
+    assert_eq!(
+        pick(&f.coord, 0),
+        "p@ss\nword",
+        "多行文本上屏全文，预览只管显示"
+    );
+    assert_eq!(f.writes.load(Ordering::SeqCst), 0, "不写系统剪贴板");
+}
+
+/// 候选已显示后又到一条：选中的仍是看到的那条，而不是挤到同一位次的新条目。
+#[test]
+fn item_arriving_while_shown_does_not_shift_the_pick() {
+    let f = fixture("race");
+    receive(&f.coord, "a", "账号");
+    receive(&f.coord, "b", "密码");
+    type_keys(&f.coord, "cojt");
+    assert_eq!(
+        f.coord.debug_all_candidate_texts(),
+        ["来自 手机：密码", "来自 手机：账号"]
+    );
+    receive(&f.coord, "c", "迟到的");
+    assert_eq!(pick(&f.coord, 0), "密码");
+}
+
+/// 还没收到任何内容：只出一条命令名提示，选中什么都不上屏。
+#[test]
+fn nothing_received_shows_hint_only() {
+    let f = fixture("empty");
+    type_keys(&f.coord, "cojt");
+    assert_eq!(
+        f.coord.debug_all_candidate_texts(),
+        ["同步来的剪贴板（暂无）"]
+    );
+}

@@ -142,6 +142,19 @@
   Android 接入已有 `ClipboardStore`；桌面新建，〔我的决定〕第一版只放内存，上限 50 条，不落盘。
 - 来自同步的条目在历史里标出设备名。
 
+**桌面落地**（落点 P3，短语注入；不新增按键槽位与模式）：
+
+- 服务收到 `ClipReceived` 且 `clip.enabled` 时交给协调器 `ClipHistory`（内存、50 条、按 id 去重）；
+  关着时丢弃。`auto_write` 只由同步进程写系统剪贴板（`ClipWriter`），core 不再写一遍。
+- 取值走 cmdbar 函数 `sync.clip(n)`（全文）/ `sync.clip_label(n)`（「来自 设备：预览」，首行截 20 字），
+  做法同剪贴板反查（[clipboard-reverse-lookup.md](clipboard-reverse-lookup.md)）：`EvalContext::sync_clip`
+  无默认实现、`PhraseHost.sync_clip` 回调注入、`NavCtx` 恒空。
+- 出厂短语 `cojt` 五条 `$CC(sync.clip_label(n), type(sync.clip(n)))`，新的在前；首条 `default` 兜底成命令名，
+  其余没有第 n 条时整条不出（`$CC` display 为空即丢弃）。
+- 候选显示到选中之间又到了新条目：显示时记下历史位置，选中时补偏移，上屏的仍是看到的那条。
+- 自动弹出提示条（不打码就出现）第一版不做：桌面候选窗只在组字时出现，另起一种呈现得新候选类型 +
+  状态位，收益不抵风险。
+
 ## 7. 图片（仅局域网）
 
 - 发送方把图片留在本机（缓存，24 小时过期、总量有上限），经局域网只发一条元数据（`image`、大小、缩略图）。

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{error, info, warn};
 use wind_config::Config;
+use wind_coordinator::clip_history::ClipEntry;
 use wind_supervise::backoff::Decision;
 use wind_supervise::{Event, Job, Supervisor};
 use wind_sync_ipc::{
@@ -213,6 +214,14 @@ type Notify = Box<dyn Fn(SyncNotice) + Send + Sync>;
 type EnabledHook = Box<dyn Fn(bool) + Send + Sync>;
 /// 同步进程报的本机未同步改动数变了。
 type ChangesHook = Box<dyn Fn(u32) + Send + Sync>;
+
+type ClipHook = Box<dyn Fn(ClipEntry) + Send + Sync>;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
 struct Hooks {
@@ -257,6 +266,8 @@ pub struct SyncHost {
     notify: OnceLock<Notify>,
     enabled_hook: OnceLock<EnabledHook>,
     changes_hook: OnceLock<ChangesHook>,
+    /// 收到的剪贴板交给 core 内存历史（候选 `cojt` 的来源）。
+    clip_hook: OnceLock<ClipHook>,
     /// 测试注入的时钟；生产用 `Instant::now`。
     clock: OnceLock<Clock>,
     command_timeout: Duration,
@@ -351,6 +362,7 @@ impl SyncHost {
             notify: OnceLock::new(),
             enabled_hook: OnceLock::new(),
             changes_hook: OnceLock::new(),
+            clip_hook: OnceLock::new(),
             clock: OnceLock::new(),
             command_timeout,
             link_wait: OnceLock::new(),
@@ -391,6 +403,11 @@ impl SyncHost {
     /// 接上未同步改动数回调：每次状态里的数量变了就调。
     pub fn set_changes_hook(&self, f: ChangesHook) {
         let _ = self.changes_hook.set(f);
+    }
+
+    /// 接上剪贴板收件：同步进程报来的内容交给 core 的内存历史。
+    pub fn set_clip_hook(&self, f: ClipHook) {
+        let _ = self.clip_hook.set(f);
     }
 
     #[cfg(test)]
@@ -716,10 +733,33 @@ impl SyncHost {
                     let _ = tx.send(r);
                 }
             }
-            // 剪贴板历史与写入系统剪贴板在后续接入；这里只记 id 与长度，绝不记正文
+            // 只进 core 内存历史；写系统剪贴板（clip.auto_write）由同步进程自己做，这里不再写一遍。
+            // 日志只记 id 与长度，绝不记正文。
             FromSync::ClipReceived {
-                from_dev, id, text, ..
-            } => info!("收到剪贴板 {id}（来自 {from_dev}，{} 字节）", text.len()),
+                from_name,
+                from_dev,
+                id,
+                text,
+            } => {
+                let accept = {
+                    let inner = lock(&self.inner);
+                    inner.link.as_ref().map(|l| l.epoch) == Some(epoch)
+                        && inner.settings.clip.enabled
+                };
+                if !accept {
+                    info!("剪贴板同步未开，丢弃 {id}（{} 字节）", text.len());
+                    return;
+                }
+                info!("收到剪贴板 {id}（来自 {from_dev}，{} 字节）", text.len());
+                if let Some(h) = self.clip_hook.get() {
+                    h(ClipEntry {
+                        id,
+                        text,
+                        from_name: Some(from_name).filter(|n| !n.trim().is_empty()),
+                        ts: unix_ms(),
+                    });
+                }
+            }
             FromSync::ClipImageOffer {
                 from_dev, id, size, ..
             } => info!("收到图片预告 {id}（来自 {from_dev}，{size} 字节）"),

@@ -1244,6 +1244,7 @@ impl Coordinator {
         let host = wind_phrase::PhraseHost {
             clip: &clip,
             reverse: &reverse,
+            sync_clip: &|n| self.sync_clip_for_display(n),
         };
         let mut expanded: Vec<Candidate> = Vec::with_capacity(raw.len());
         for cand in raw.into_iter() {
@@ -1538,6 +1539,7 @@ impl Coordinator {
             let host = wind_phrase::PhraseHost {
                 clip: &clip,
                 reverse: &reverse,
+                sync_clip: &|n| self.sync_clip_for_display(n),
             };
             for hit in phrases.lookup(&state.input_buffer, &recent, &host, &phrase_scope) {
                 exact_phrase_shown = true;

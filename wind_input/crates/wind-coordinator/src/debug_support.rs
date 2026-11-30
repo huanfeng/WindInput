@@ -324,6 +324,7 @@ impl Coordinator {
         let host = wind_phrase::PhraseHost {
             clip: &clip,
             reverse: &reverse,
+            sync_clip: &|n| self.sync_clip_for_display(n),
         };
         self.phrases
             .read()

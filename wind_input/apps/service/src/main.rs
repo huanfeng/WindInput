@@ -455,6 +455,15 @@ fn main() {
                 }
             }
         }));
+        // 同步来的剪贴板进 core 内存历史（候选 `cojt`）
+        sync_host.set_clip_hook(Box::new({
+            let weak = weak.clone();
+            move |e| {
+                if let Some(c) = weak.upgrade() {
+                    c.push_received_clip(e);
+                }
+            }
+        }));
     }
     coordinator.set_extensions_config_hook(Box::new(move |c| extensions.apply_config(c)));
     deferred.set_ready(coordinator);

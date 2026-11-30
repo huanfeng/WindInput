@@ -138,3 +138,52 @@ fn invalid_offset_errors() {
     let ctx = ctx_at(2026, 6, 14, 0, 0, 0);
     assert!(fn_date(&ctx, &["YYYY".into(), "1d".into()]).is_err());
 }
+
+fn sync_ctx() -> MemoryContext {
+    let mut ctx = MemoryContext::new();
+    // 新的在前：先到账号、后到密码
+    ctx.sync_clips = vec![
+        ("手机".into(), "p@ss".into()),
+        ("".into(), "第一行\n第二行".into()),
+    ];
+    ctx
+}
+
+#[test]
+fn sync_clip_takes_nth_newest_text() {
+    let ctx = sync_ctx();
+    assert_eq!(fn_sync_clip(&ctx, &[]).unwrap(), "p@ss", "省略 n 取最新");
+    assert_eq!(fn_sync_clip(&ctx, &["1".into()]).unwrap(), "p@ss");
+    assert_eq!(fn_sync_clip(&ctx, &["2".into()]).unwrap(), "第一行\n第二行");
+    assert_eq!(fn_sync_clip(&ctx, &["3".into()]).unwrap(), "", "越界为空");
+    assert_eq!(fn_sync_clip(&ctx, &["0".into()]).unwrap(), "");
+    assert!(fn_sync_clip(&ctx, &["x".into()]).is_err(), "n 写错报错");
+}
+
+#[test]
+fn sync_clip_label_names_device_and_previews() {
+    let ctx = sync_ctx();
+    assert_eq!(
+        fn_sync_clip_label(&ctx, &["1".into()]).unwrap(),
+        "来自 手机：p@ss"
+    );
+    // 设备名取不到时不留空；多行只预览首行
+    assert_eq!(
+        fn_sync_clip_label(&ctx, &["2".into()]).unwrap(),
+        "来自 其他设备：第一行…"
+    );
+    assert_eq!(fn_sync_clip_label(&ctx, &["3".into()]).unwrap(), "");
+}
+
+#[test]
+fn sync_clip_label_truncates_long_text_for_display_only() {
+    let mut ctx = MemoryContext::new();
+    let long = "字".repeat(40);
+    ctx.sync_clips = vec![("手机".into(), long.clone())];
+    let label = fn_sync_clip_label(&ctx, &[]).unwrap();
+    assert_eq!(
+        label,
+        format!("来自 手机：{}…", "字".repeat(SYNC_CLIP_PREVIEW_CHARS))
+    );
+    assert_eq!(fn_sync_clip(&ctx, &[]).unwrap(), long, "上屏取的是全文");
+}

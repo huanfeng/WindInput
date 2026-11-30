@@ -10,6 +10,7 @@ pub mod candidate_preview;
 pub mod candidate_pull;
 #[cfg(test)]
 pub(crate) mod charset_test_support;
+pub mod clip_history;
 pub(crate) mod comment;
 pub(crate) mod comment_switch;
 #[cfg(all(unix, not(target_os = "android")))]
