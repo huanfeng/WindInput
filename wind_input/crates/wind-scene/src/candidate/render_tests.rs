@@ -423,3 +423,52 @@ fn decor_flip_mirrors_pixels_but_keeps_rects() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 展开态页脚按「屏」计数（每屏 grid.rows 行），收起态仍是页。
+#[test]
+fn page_number_pair_counts_screens_in_grid() {
+    let theme = wind_theme::Resolved::default();
+    let text = MockText::new("", 16.0).unwrap();
+    let opts = CandidateSceneOptions::default();
+    let cands = [cand("你好")];
+    let mk = |page, total_pages, rows: Option<u16>| CandidateSceneInput {
+        candidates: &cands,
+        preedit: "",
+        preedit_caret: 0,
+        mode_label: "",
+        selected: 0,
+        hover: -1,
+        page,
+        total_pages,
+        grid: rows.map(|rows| wind_ui_types::CandidateGrid {
+            cols: 5,
+            rows,
+            highlight_row: 0,
+            index_start: 0,
+            index_count: 0,
+            tabs: 0,
+            active_tab: 0,
+        }),
+        vertical: false,
+        rotated: false,
+        upright: false,
+        preedit_embedded: false,
+        above: false,
+        theme: &theme,
+        base_font_logical: 16.0,
+        scale: 1.0,
+        screen_extent_px: Some((1920, 1080)),
+        text_renderer: &text,
+        opts: &opts,
+    };
+    assert_eq!(mk(2, 7, None).page_number_pair(), (2, 7), "收起态按页");
+    assert_eq!(mk(1, 8, Some(4)).page_number_pair(), (1, 2));
+    assert_eq!(mk(4, 8, Some(4)).page_number_pair(), (1, 2));
+    assert_eq!(mk(5, 8, Some(4)).page_number_pair(), (2, 2));
+    assert_eq!(
+        mk(7, 7, Some(4)).page_number_pair(),
+        (2, 2),
+        "末屏不足一屏也算一屏"
+    );
+    assert_eq!(mk(1, 3, Some(4)).page_number_pair(), (1, 1));
+}

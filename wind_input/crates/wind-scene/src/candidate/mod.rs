@@ -508,6 +508,20 @@ impl CandidateSceneInput<'_> {
         }
     }
 
+    /// 页脚页码的 (当前, 总数)。展开态 `page`/`total_pages` 是「高亮行/总行数」，
+    /// 页脚按「屏」显示（每屏 `grid.rows` 行），与翻屏键的步长一致。
+    pub fn page_number_pair(&self) -> (usize, usize) {
+        match self.grid {
+            Some(g) if g.rows > 0 => {
+                let rows = g.rows as usize;
+                let total = self.total_pages.div_ceil(rows).max(1);
+                let cur = (self.page.max(1) - 1) / rows + 1;
+                (cur.min(total), total)
+            }
+            _ => (self.page, self.total_pages),
+        }
+    }
+
     /// 是否显示翻页栏（覆盖优先；""跟随主题 behavior）。
     pub fn pager_visible(&self) -> bool {
         match self.pager_display_now() {
@@ -1200,9 +1214,10 @@ impl CandidateScene {
             let fpad = edges_or(&v.footer_bar.padding, [0.0, 6.0, 0.0, 6.0]);
             let fmargin = edges_or(&v.footer_bar.margin, [0.0, 0.0, 0.0, 8.0]);
             let num_w = if inp.page_number_visible() {
+                let (cur, total) = inp.page_number_pair();
                 inp.text_renderer
                     .measure(
-                        &format!("{}/{}", inp.page, inp.total_pages),
+                        &format!("{cur}/{total}"),
                         &Self::measure_style(
                             footer_fs,
                             v.footer_bar.font_weight,
@@ -1975,7 +1990,8 @@ impl CandidateScene {
                 .child(
                     View::leaf(
                         if inp.page_number_visible() {
-                            format!("{}/{}", inp.page, inp.total_pages)
+                            let (cur, total) = inp.page_number_pair();
+                            format!("{cur}/{total}")
                         } else {
                             String::new()
                         },
