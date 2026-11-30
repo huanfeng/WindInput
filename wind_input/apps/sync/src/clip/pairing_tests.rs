@@ -116,6 +116,11 @@ fn three_wrong_codes_close_the_window() {
     // 三次分别来自三条连接，共用一个预算
     for left in [2u8, 1] {
         assert!(join(p.addr, &wrong(&w.code)).is_err());
+        // 加入方看到断开时，发码端可能还没记下这次
+        let end = Instant::now() + Duration::from_secs(5);
+        while w.state().1 != left && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(w.state(), (WindowState::Open, left));
     }
     assert!(join(p.addr, &wrong(&w.code)).is_err());

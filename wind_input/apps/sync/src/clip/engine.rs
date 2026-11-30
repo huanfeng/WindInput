@@ -31,6 +31,8 @@ use crate::log::log;
 
 /// 去重记住的最近 id 数。
 pub const RECENT_IDS: usize = 256;
+/// 防回弹记住的最近收到 / 写入条数：几条接近同时到达、先后写入剪贴板时都要挡住。
+const RECENT_WRITES: usize = 8;
 /// id 长度上限（设备号 + 时间戳 + 随机，远小于此）。
 const MAX_ID: usize = 160;
 /// 同时处理的入站连接上限：局域网里的陌生设备不能靠开连接耗尽线程。
@@ -83,8 +85,23 @@ struct InboxState {
     settings: ClipSettings,
     recent: VecDeque<String>,
     seen: HashSet<String>,
-    /// 最近收到或写入系统剪贴板的内容指纹：监听随后报上来同一内容时不发回（防回弹）。
-    received: Option<u64>,
+    /// 最近收到或写入系统剪贴板的内容指纹（至多 [`RECENT_WRITES`] 条）：监听随后报上来同一内容时
+    /// 不发回（防回弹）。本机复制到不在其中的内容即清空：剪贴板已不再是收到的那些。
+    received: VecDeque<u64>,
+    /// 上一次发出的内容；收到别处的内容后清掉（剪贴板已被换过，再复制同文是新的一次）。
+    last_sent: Option<String>,
+}
+
+impl InboxState {
+    fn remember(&mut self, text: &str) {
+        let h = filter::text_hash(text);
+        if !self.received.contains(&h) {
+            self.received.push_back(h);
+        }
+        while self.received.len() > RECENT_WRITES {
+            self.received.pop_front();
+        }
+    }
 }
 
 /// 收件处理：监听线程与 [`ClipEngine::on_inbound`] 共用。
@@ -149,7 +166,8 @@ impl Inbox {
                 }
             }
             // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
-            st.received = Some(filter::text_hash(&item.text));
+            st.remember(&item.text);
+            st.last_sent = None;
             st.settings.auto_write
         };
         log!(
@@ -180,7 +198,6 @@ pub struct ClipEngine {
     peers: PeerTable,
     outbox: Option<Sender<ClipItem>>,
     port: Option<u16>,
-    last_sent: Option<String>,
 }
 
 impl ClipEngine {
@@ -211,7 +228,8 @@ impl ClipEngine {
                 settings,
                 recent: VecDeque::new(),
                 seen: HashSet::new(),
-                received: None,
+                received: VecDeque::new(),
+                last_sent: None,
             }),
             stopped: AtomicBool::new(false),
         });
@@ -222,7 +240,6 @@ impl ClipEngine {
             peers: PeerTable::default(),
             outbox: None,
             port: None,
-            last_sent: None,
         };
         if settings.enabled {
             e.start(dek.lan_psk());
@@ -287,17 +304,25 @@ impl ClipEngine {
         let Some(outbox) = &self.outbox else {
             return;
         };
-        let received = {
-            let st = lock(&self.inbox.state);
+        {
+            let mut st = lock(&self.inbox.state);
             if !st.settings.enabled {
                 return;
             }
-            st.received
-        };
-        if !filter::should_send(text, flags, self.last_sent.as_deref(), received) {
-            return;
+            let h = filter::text_hash(text);
+            let echo = st.received.contains(&h);
+            if !echo {
+                st.received.clear();
+            }
+            if !filter::should_send(text, flags, st.last_sent.as_deref(), echo.then_some(h)) {
+                return;
+            }
+            // 没有在线对端就不算发出过：对端上线后再复制同一内容仍要发
+            if self.peers.clip().is_empty() {
+                return;
+            }
+            st.last_sent = Some(text.to_string());
         }
-        self.last_sent = Some(text.to_string());
         let ts = now_ms();
         let item = ClipItem {
             id: new_id(&self.dev, ts),
@@ -319,7 +344,7 @@ impl ClipEngine {
 
     /// 登记刚写入系统剪贴板的内容：监听随后报上来同一内容时不发出。
     pub fn written_by_us(&mut self, text: &str) {
-        lock(&self.inbox.state).received = Some(filter::text_hash(text));
+        lock(&self.inbox.state).remember(text);
     }
 
     /// 在线的同圈设备号。

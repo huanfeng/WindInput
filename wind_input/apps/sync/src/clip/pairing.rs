@@ -65,6 +65,8 @@ pub struct PairWindow {
     deadline: Instant,
     clock: Clock,
     shared: Arc<Shared>,
+    /// 发码端线程；关闭时等它撤销公告后才返回。
+    host: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl PairWindow {
@@ -105,15 +107,14 @@ impl PairWindow {
         let spawned = std::thread::Builder::new()
             .name("sync-pair-host".into())
             .spawn(move || host.run(l, disc));
-        if let Err(e) = spawned {
-            return Err(format!("配对线程启动失败: {e}"));
-        }
+        let host = spawned.map_err(|e| format!("配对线程启动失败: {e}"))?;
         log!("配对窗口已打开（端口 {port}）");
         Ok(PairWindow {
             code,
             deadline,
             clock,
             shared,
+            host: Mutex::new(Some(host)),
         })
     }
 
@@ -127,10 +128,15 @@ impl PairWindow {
         self.deadline.saturating_duration_since((self.clock)())
     }
 
-    /// 取消：此后不再发出授权，监听与公告随之撤销。
+    /// 取消：此后不再发出授权。同步等发码端线程停掉监听、撤销公告后才返回（一次轮询之内；
+    /// 握手中的连接最多再等 [`IO_TIMEOUT`]，且闸门已关、拿不到授权）——紧接着再开的新窗口的公告
+    /// 不会被旧窗口迟到的下线抹掉。
     pub fn close(&self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
         self.shared.finish(WindowState::Closed);
+        if let Some(h) = lock(&self.host).take() {
+            let _ = h.join();
+        }
     }
 }
 

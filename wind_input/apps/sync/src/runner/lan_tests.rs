@@ -291,3 +291,38 @@ fn without_lan_nothing_starts() {
     assert!(r.clip.is_none());
     assert!(command(&mut r, Op::PairOpen, Value::Null).is_err());
 }
+
+/// 再开配对窗口（换新码）后，加入方仍能看见发码端并凭新码加入：旧窗口的下线不得抹掉新公告。
+#[test]
+fn reopened_window_stays_visible_and_joinable() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _core_a, _rxa) = device(da.path(), Some(&dek), false, true);
+    a.state.device = "pc-a".into();
+    a.set_lan(LanEnv::fake(net.clone()));
+    let (mut b, _core_b, _rxb) = device(db.path(), None, false, true);
+    b.state.device = "pc-b".into();
+    b.set_lan(LanEnv::fake(net.clone()));
+
+    let sees_a = |b: &mut Runner| {
+        devs(&command(b, Op::ClipPeers, Value::Null).unwrap()["pairing"])
+            .contains(&"pc-a".to_string())
+    };
+    command(&mut a, Op::PairOpen, Value::Null).unwrap();
+    wait_until("b 发现 a", || sees_a(&mut b));
+    let code = command(&mut a, Op::PairOpen, Value::Null).unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // 旧窗口的收尾（若是异步的）会在这段时间里到达
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sees_a(&mut b), "重开后仍应看见发码端");
+    command(
+        &mut b,
+        Op::PairJoin,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert_eq!(b.secrets.dek, Some(dek.to_base64()));
+}

@@ -260,3 +260,76 @@ fn debug_of_input_hides_clip_text() {
     };
     assert!(!format!("{i:?}").contains("top-secret"));
 }
+
+fn clip(id: &str, from: &str, text: &str) -> Msg {
+    Msg::Clip(ClipItem {
+        id: id.into(),
+        from: from.into(),
+        ts: 1,
+        text: text.into(),
+    })
+}
+
+/// A 发出 X 后收到 Y（剪贴板被写成 Y），再复制 X：X 要重新发出。
+#[test]
+fn copy_again_after_receiving_other_text_is_sent() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (mut a, _) = engine(&net, "pc-a", &dek, ON);
+    let (_b, core_b) = engine(&net, "pc-b", &dek, ON);
+    wait_until("a 发现 b", || sees(&a, "pc-b"));
+    a.on_local_copy("X", PLAIN);
+    wait_until("b 收到 X", || received(&core_b).len() == 1);
+    a.on_inbound("pc-b", clip("pc-b-1-0001", "pc-b", "Y"));
+    a.written_by_us("Y");
+    a.on_local_copy("Y", PLAIN);
+    a.on_local_copy("X", PLAIN);
+    wait_until("b 再收到 X", || received(&core_b).len() == 2);
+    assert_eq!(texts(&core_b), ["X", "X"]);
+}
+
+/// 收到 X 后本机复制 Z，再从别处复制 X：X 要发出。
+#[test]
+fn copy_received_text_after_other_copy_is_sent() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (_a, core_a) = engine(&net, "pc-a", &dek, ON);
+    let (mut b, _) = engine(&net, "pc-b", &dek, ON);
+    wait_until("b 发现 a", || sees(&b, "pc-a"));
+    b.on_inbound("pc-a", clip("pc-a-1-0001", "pc-a", "X"));
+    b.on_local_copy("Z", PLAIN);
+    b.on_local_copy("X", PLAIN);
+    wait_until("a 收到两条", || received(&core_a).len() == 2);
+    assert_eq!(texts(&core_a), ["Z", "X"]);
+}
+
+/// 两条几乎同时收到并先后写入剪贴板：监听报上来的两条都不发回。
+#[test]
+fn two_received_texts_are_both_blocked_from_echo() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (_a, core_a) = engine(&net, "pc-a", &dek, ON);
+    let (mut b, _) = engine(&net, "pc-b", &dek, ON);
+    wait_until("b 发现 a", || sees(&b, "pc-a"));
+    b.on_inbound("pc-a", clip("pc-a-1-0001", "pc-a", "账号"));
+    b.on_inbound("pc-a", clip("pc-a-2-0002", "pc-a", "密码"));
+    b.on_local_copy("账号", PLAIN);
+    b.on_local_copy("密码", PLAIN);
+    b.on_local_copy("新的", PLAIN);
+    wait_until("a 收到新的", || !received(&core_a).is_empty());
+    assert_eq!(texts(&core_a), ["新的"]);
+}
+
+/// 没有在线对端时的复制不算「已发出」：对端上线后再复制同一内容要发出。
+#[test]
+fn copy_with_no_peers_does_not_block_later_send() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (mut a, _) = engine(&net, "pc-a", &dek, ON);
+    a.on_local_copy("X", PLAIN);
+    let (_b, core_b) = engine(&net, "pc-b", &dek, ON);
+    wait_until("a 发现 b", || sees(&a, "pc-b"));
+    a.on_local_copy("X", PLAIN);
+    wait_until("b 收到 X", || received(&core_b).len() == 1);
+    assert_eq!(texts(&core_b), ["X"]);
+}
