@@ -21,6 +21,9 @@ wind-supervise = { path = "../../crates/wind-supervise" }
 # 局域网剪贴板通道与配对（帧、Noise PSK、PAKE、mDNS）
 wind-lan = { path = "../../crates/wind-lan" }
 getrandom = { workspace = true }
+# 剪贴板图片：缓存文件用进程内临时密钥加密；缩略图与平台位图格式转换
+chacha20poly1305 = { workspace = true }
+png = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -45,10 +48,14 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSString",
     "NSArray",
     "NSEnumerator",
+    "NSData",
+    "NSDictionary",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "NSPasteboard",
+    "NSImageRep",
+    "NSBitmapImageRep",
 ] }
 
 [dev-dependencies]

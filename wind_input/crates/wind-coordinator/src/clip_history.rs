@@ -3,7 +3,17 @@
 //! 只在内存：不落盘、不写日志（正文可能是密码），`Debug` 也不打正文。同步进程已按 id 去重过一次，
 //! 这里再去重一次，是因为同步进程重启后它的去重表是空的。
 
-/// 一条收到的剪贴板文本。
+use wind_cmdbar::SyncClip;
+
+/// 收到的图片预告（只有元数据；原图在来源设备，用户选中后由同步进程去取）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipImage {
+    pub from_dev: String,
+    /// 原图字节数。
+    pub size: u32,
+}
+
+/// 一条收到的剪贴板：文本，或图片（`image` 为 Some、`text` 为空）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClipEntry {
     pub id: String,
@@ -12,6 +22,7 @@ pub struct ClipEntry {
     pub from_name: Option<String>,
     /// 收到时刻（Unix 毫秒）。
     pub ts: u64,
+    pub image: Option<ClipImage>,
 }
 
 impl std::fmt::Debug for ClipEntry {
@@ -21,6 +32,7 @@ impl std::fmt::Debug for ClipEntry {
             .field("len", &self.text.len())
             .field("from_name", &self.from_name)
             .field("ts", &self.ts)
+            .field("image", &self.image)
             .finish()
     }
 }
@@ -123,20 +135,24 @@ impl ReceivedClips {
         self.shown = None;
     }
 
-    fn pair(e: &ClipEntry) -> (String, String) {
-        (e.from_name.clone().unwrap_or_default(), e.text.clone())
+    fn pair(e: &ClipEntry) -> SyncClip {
+        SyncClip {
+            from: e.from_name.clone().unwrap_or_default(),
+            text: e.text.clone(),
+            image_size: e.image.as_ref().map(|i| i.size),
+        }
     }
 
-    fn by_id(&self, id: &str) -> Option<(String, String)> {
-        self.history
-            .list()
-            .iter()
-            .find(|e| e.id == id)
-            .map(Self::pair)
+    fn entry_by_id(&self, id: &str) -> Option<&ClipEntry> {
+        self.history.list().iter().find(|e| e.id == id)
+    }
+
+    fn by_id(&self, id: &str) -> Option<SyncClip> {
+        self.entry_by_id(id).map(Self::pair)
     }
 
     /// 候选显示用：第 n 条（1 起，新的在前）。本轮构建在该编码下第一次问时取快照，之后都按快照答。
-    pub(crate) fn for_display(&mut self, input: &str, n: i64) -> Option<(String, String)> {
+    pub(crate) fn for_display(&mut self, input: &str, n: i64) -> Option<SyncClip> {
         if self.shown.as_ref().is_none_or(|s| s.input != input) {
             self.shown = Some(Shown {
                 input: input.to_string(),
@@ -148,12 +164,23 @@ impl ReceivedClips {
     }
 
     /// 上屏用：同一编码下显示过就取显示时的那一条，否则按当前位次。
-    pub(crate) fn for_commit(&self, input: &str, n: i64) -> Option<(String, String)> {
+    pub(crate) fn for_commit(&self, input: &str, n: i64) -> Option<SyncClip> {
+        self.entry_for_commit(input, n).map(Self::pair)
+    }
+
+    fn entry_for_commit(&self, input: &str, n: i64) -> Option<&ClipEntry> {
         let i = index_of(n)?;
         match &self.shown {
-            Some(s) if s.input == input => self.by_id(s.ids.get(i)?),
-            _ => self.history.list().get(i).map(Self::pair),
+            Some(s) if s.input == input => self.entry_by_id(s.ids.get(i)?),
+            _ => self.history.list().get(i),
         }
+    }
+
+    /// 选中的第 n 条若是图片，回它的 id（取法同 [`Self::for_commit`]）。
+    pub(crate) fn image_for_commit(&self, input: &str, n: i64) -> Option<String> {
+        self.entry_for_commit(input, n)
+            .filter(|e| e.image.is_some())
+            .map(|e| e.id.clone())
     }
 }
 
@@ -181,13 +208,27 @@ impl crate::coordinator::Coordinator {
     }
 
     /// 短语 display 侧的 `sync.clip*`：只读内存。
-    pub(crate) fn sync_clip_for_display(&self, input: &str, n: i64) -> Option<(String, String)> {
+    pub(crate) fn sync_clip_for_display(&self, input: &str, n: i64) -> Option<SyncClip> {
         self.received_clips_lock().for_display(input, n)
     }
 
     /// 命令执行侧的 `sync.clip*`：取显示时的那一条。
-    pub(crate) fn sync_clip_for_commit(&self, input: &str, n: i64) -> Option<(String, String)> {
+    pub(crate) fn sync_clip_for_commit(&self, input: &str, n: i64) -> Option<SyncClip> {
         self.received_clips_lock().for_commit(input, n)
+    }
+
+    /// 接上取图：用户选中同步来的图片时以其 id 调用（宿主转给同步进程，不得阻塞按键线程）。
+    /// 重复设置静默忽略。
+    pub fn set_clip_image_fetch(&self, f: Box<dyn Fn(&str) + Send + Sync>) {
+        let _ = self.clip_image_fetch.set(f);
+    }
+
+    /// 命令执行侧：选中的第 n 条是图片就请宿主去取。没接宿主时什么都不做。
+    pub(crate) fn fetch_received_image(&self, input: &str, n: i64) {
+        let id = self.received_clips_lock().image_for_commit(input, n);
+        if let (Some(id), Some(f)) = (id, self.clip_image_fetch.get()) {
+            f(&id);
+        }
     }
 }
 

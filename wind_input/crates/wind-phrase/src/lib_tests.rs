@@ -1211,7 +1211,7 @@ fn sync_clip_commands_list_newest_first_and_drop_absent() {
     let items = [("手机", "密码"), ("手机", "账号")];
     let sync_clip = |n: i64| {
         let i = usize::try_from(n).ok()?.checked_sub(1)?;
-        items.get(i).map(|(f, t)| (f.to_string(), t.to_string()))
+        items.get(i).map(|(f, t)| wind_cmdbar::SyncClip::text(f, t))
     };
     let host = PhraseHost {
         sync_clip: &sync_clip,

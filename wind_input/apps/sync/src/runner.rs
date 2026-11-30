@@ -74,6 +74,8 @@ pub enum Input {
     LocalDirty(Box<(u64, Vec<String>)>),
     /// 本机剪贴板变成了这段文本（由剪贴板监听送来）；`excluded` 为来源标了「不要同步」（密码管理器等）。
     ClipChanged { text: String, excluded: bool },
+    /// 本机复制了图片（PNG；只在开了图片同步时由监听送来）。
+    ClipImageChanged { png: Vec<u8> },
     /// 宿主把这段文本写进了系统剪贴板（移动端点选同步来的条目等）：监听随后报上来同一内容时不发出。
     ClipWrittenByUs(String),
     /// 剪贴板引擎是否该运行（移动端：键盘显示期间为真）。
@@ -98,6 +100,10 @@ impl std::fmt::Debug for Input {
                 .debug_struct("ClipChanged")
                 .field("text_len", &text.len())
                 .field("excluded", excluded)
+                .finish(),
+            Input::ClipImageChanged { png } => f
+                .debug_struct("ClipImageChanged")
+                .field("len", &png.len())
                 .finish(),
             Input::ClipWrittenByUs(text) => f
                 .debug_struct("ClipWrittenByUs")
@@ -1197,6 +1203,11 @@ impl Runner {
                 self.report();
             }
             Input::Core(ToSync::Settings(s)) => self.on_settings(s),
+            Input::Core(ToSync::Command {
+                id,
+                op: Op::ClipFetchImage,
+                args,
+            }) => self.fetch_clip_image(id, &args),
             Input::Core(ToSync::Command { id, op, args }) => {
                 let r = self.command(op, &args);
                 // 先报状态再回执：core 收到回执时已见到命令带来的状态变化
@@ -1226,6 +1237,11 @@ impl Runner {
             Input::ClipChanged { text, excluded } => {
                 if let Some(e) = &mut self.clip {
                     e.on_local_copy(&text, CopyFlags { excluded });
+                }
+            }
+            Input::ClipImageChanged { png } => {
+                if let Some(e) = &mut self.clip {
+                    e.on_local_image(&png, CopyFlags::default());
                 }
             }
             Input::ClipWrittenByUs(text) => {
@@ -1927,6 +1943,8 @@ impl Runner {
             Op::PairClose => self.cmd_pair_close(),
             Op::PairJoin => self.cmd_pair_join(args),
             Op::ClipPeers => self.cmd_clip_peers(),
+            // 在 handle 里另起线程处理，不走这里
+            Op::ClipFetchImage => Err("取图片须异步处理".into()),
         }
     }
 }

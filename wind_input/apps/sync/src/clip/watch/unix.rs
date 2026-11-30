@@ -2,8 +2,9 @@
 //! 写入时本进程的隐藏窗口成为 CLIPBOARD 所有者，由监听线程应答粘贴请求。
 //!
 //! Wayland 会话经 XWayland 的 DISPLAY 工作（KWin / Mutter 会在两边同步剪贴板）；没有 DISPLAY 时
-//! 报 Unsupported，引擎只收不发。超过一次请求大小、走 INCR 分段传输的内容本来就超出 16 KB 上限，
-//! 按「不可发送」处理。
+//! 报 Unsupported，引擎只收不发。文本走 INCR 分段传输的本来就超出 16 KB 上限，按「不可发送」处理；
+//! 图片（开了图片同步、没有文本而有 `image/png`）按 INCR 逐段收齐。我们持有图片时整块应答
+//! （X 服务器的 BIG-REQUESTS 上限远大于 10 MB），不做 INCR 发送。
 //!
 //! 手工验证（本机单测连不上真实 X 服务器）：
 //! 1. 图形会话里开同步剪贴板，另一台同圈设备在线；在任一应用复制一段文字，对端历史应出现该条。
@@ -13,6 +14,8 @@
 //!    且本机不会把它再发回去（对端日志没有来自本机的「收到剪贴板」）。
 //! 4. `env -u DISPLAY` 启动同步进程（或纯 Wayland 会话无 XWayland）：日志一条「只收不发」，进程不崩，
 //!    对端发来的内容仍进历史。
+//! 5. 开图片同步：截图工具复制截图，对端 `cojt` 出现「[图片] 来自 …」；本机点选对端的图片后
+//!    `xclip -o -selection clipboard -t image/png > a.png` 得到原图，GIMP / 浏览器里 Ctrl+V 能贴。
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -25,15 +28,16 @@ use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-    SelectionNotifyEvent, SelectionRequestEvent, Timestamp, Window, WindowClass,
+    Property, SelectionNotifyEvent, SelectionRequestEvent, Timestamp, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
 
 use super::formats::{self, X11_PASSWORD_HINT};
-use super::{ClipWatcher, WatchError, report};
+use super::{ClipWatcher, MAX_IMAGE_SOURCE, Seen, WatchError, report};
 use crate::clip::filter::MAX_TEXT;
+use crate::clip::image::{is_png, png_trim};
 use crate::local::lock;
 use crate::runner::Input;
 
@@ -85,6 +89,7 @@ struct Atoms {
     text_plain: Atom,
     hint: Atom,
     incr: Atom,
+    png: Atom,
     /// 取数时让所有者写到我们窗口上的属性，轮换使用：迟到的应答写进的是它那次请求的属性，
     /// 碰不到当前这次。
     props: [Atom; PROPS],
@@ -108,6 +113,7 @@ impl Atoms {
             text_plain: get("text/plain;charset=utf-8")?,
             hint: get(X11_PASSWORD_HINT)?,
             incr: get("INCR")?,
+            png: get(formats::X11_PNG)?,
             props: [
                 get("WIND_INPUT_CLIP_0")?,
                 get("WIND_INPUT_CLIP_1")?,
@@ -124,11 +130,18 @@ struct Shared {
     conn: RustConnection,
     win: Window,
     atoms: Atoms,
-    /// 我们持有 CLIPBOARD 时提供的文本。
-    owned: Mutex<Option<String>>,
+    /// 我们持有 CLIPBOARD 时提供的内容。
+    owned: Mutex<Option<Owned>>,
     stop: AtomicBool,
+    /// 读不读图片（图片同步开关）。
+    images: Arc<AtomicBool>,
     /// 下一次取数用哪个属性（只有监听线程用）。
     next_prop: AtomicUsize,
+}
+
+enum Owned {
+    Text(String),
+    Png(Vec<u8>),
 }
 
 pub struct X11Watcher {
@@ -151,7 +164,7 @@ impl X11Watcher {
         }
     }
 
-    fn open(&self) -> Result<Shared, WatchError> {
+    fn open(&self, images: Arc<AtomicBool>) -> Result<Shared, WatchError> {
         let name = x11_display(self.display.as_deref(), self.wayland.as_deref())?;
         let unsupported = |e: String| WatchError::Unsupported(format!("X 显示 {name}: {e}"));
         let (conn, screen) = x11rb::connect(Some(&name)).map_err(|e| unsupported(e.to_string()))?;
@@ -191,17 +204,18 @@ impl X11Watcher {
             atoms,
             owned: Mutex::new(None),
             stop: AtomicBool::new(false),
+            images,
             next_prop: AtomicUsize::new(0),
         })
     }
 }
 
 impl ClipWatcher for X11Watcher {
-    fn start(&mut self, tx: Sender<Input>) -> Result<(), WatchError> {
+    fn start(&mut self, tx: Sender<Input>, images: Arc<AtomicBool>) -> Result<(), WatchError> {
         if self.running.is_some() {
             return Ok(());
         }
-        let shared = Arc::new(self.open()?);
+        let shared = Arc::new(self.open(images)?);
         let s = shared.clone();
         let handle = std::thread::Builder::new()
             .name("sync-clip-x11".into())
@@ -227,7 +241,14 @@ impl ClipWatcher for X11Watcher {
         let Some((s, _)) = &self.running else {
             return Err(WatchError::Unsupported("剪贴板监听没有运行".into()));
         };
-        s.write(text)
+        s.write(Owned::Text(text.to_string()))
+    }
+
+    fn write_image(&self, png: &[u8]) -> Result<(), WatchError> {
+        let Some((s, _)) = &self.running else {
+            return Err(WatchError::Unsupported("剪贴板监听没有运行".into()));
+        };
+        s.write(Owned::Png(png.to_vec()))
     }
 }
 
@@ -242,8 +263,8 @@ fn os(e: impl std::fmt::Display) -> WatchError {
 }
 
 impl Shared {
-    fn write(&self, text: &str) -> Result<(), WatchError> {
-        *lock(&self.owned) = Some(text.to_string());
+    fn write(&self, content: Owned) -> Result<(), WatchError> {
+        *lock(&self.owned) = Some(content);
         self.conn
             .set_selection_owner(self.win, self.atoms.clipboard, CURRENT_TIME)
             .map_err(os)?;
@@ -303,8 +324,8 @@ impl Shared {
     fn on_change(&self, tx: &Sender<Input>, mut time: Timestamp) -> bool {
         loop {
             let mut changed = None;
-            let text = self.read_text(time, &mut changed);
-            if !report(tx, text) {
+            let seen = self.read(time, &mut changed);
+            if !report(tx, seen) {
                 return false;
             }
             // 取数期间又换了一次：再读一遍
@@ -315,30 +336,49 @@ impl Shared {
         }
     }
 
-    fn read_text(&self, time: Timestamp, changed: &mut Option<Timestamp>) -> Option<String> {
+    fn read(&self, time: Timestamp, changed: &mut Option<Timestamp>) -> Seen {
+        let Some(names) = self.targets(time, changed) else {
+            return Seen::Unsendable;
+        };
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let a = &self.atoms;
-        let raw = self.fetch(a.targets, time, changed)?;
+        let hint = if formats::x11_needs_hint(&names) {
+            self.fetch(a.hint, time, changed, MAX_TEXT)
+        } else {
+            None
+        };
+        if formats::classify_x11(&names, hint.as_deref()).excluded {
+            return Seen::Unsendable;
+        }
+        if let Some(t) = formats::x11_text_target(&names) {
+            let target = if t == "UTF8_STRING" {
+                a.utf8
+            } else {
+                a.text_plain
+            };
+            return self
+                .fetch(target, time, changed, MAX_TEXT)
+                .and_then(|b| formats::utf8_text(&b))
+                .map_or(Seen::Unsendable, Seen::Text);
+        }
+        if self.images.load(Ordering::SeqCst) && names.contains(&formats::X11_PNG) {
+            return self
+                .fetch(a.png, time, changed, MAX_IMAGE_SOURCE)
+                .filter(|b| is_png(b))
+                .map_or(Seen::Unsendable, |b| Seen::Image(png_trim(&b).to_vec()));
+        }
+        Seen::Unsendable
+    }
+
+    fn targets(&self, time: Timestamp, changed: &mut Option<Timestamp>) -> Option<Vec<String>> {
+        let raw = self.fetch(self.atoms.targets, time, changed, MAX_TEXT)?;
         let atoms: Vec<Atom> = raw
             .as_chunks::<4>()
             .0
             .iter()
             .map(|c| u32::from_ne_bytes(*c))
             .collect();
-        let names: Vec<String> = atoms.iter().filter_map(|&t| self.atom_name(t)).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let hint = if formats::x11_needs_hint(&names) {
-            self.fetch(a.hint, time, changed)
-        } else {
-            None
-        };
-        if formats::classify_x11(&names, hint.as_deref()).excluded {
-            return None;
-        }
-        let target = match formats::x11_text_target(&names)? {
-            "UTF8_STRING" => a.utf8,
-            _ => a.text_plain,
-        };
-        formats::utf8_text(&self.fetch(target, time, changed)?)
+        Some(atoms.iter().filter_map(|&t| self.atom_name(t)).collect())
     }
 
     fn atom_name(&self, atom: Atom) -> Option<String> {
@@ -346,13 +386,15 @@ impl Shared {
         String::from_utf8(r.name).ok()
     }
 
-    /// 请所有者把 `target` 转换到我们窗口的属性上，等它应答后读出（并删掉属性）。
+    /// 请所有者把 `target` 转换到我们窗口的属性上，等它应答后读出（并删掉属性）。超过 `max` 字节
+    /// 为 None。`max` 超过 16 KiB 时（图片）接受 INCR 分段传输。
     /// 期间到来的粘贴请求照常应答，CLIPBOARD 再次换主记入 `changed`。
     fn fetch(
         &self,
         target: Atom,
         time: Timestamp,
         changed: &mut Option<Timestamp>,
+        max: usize,
     ) -> Option<Vec<u8>> {
         let a = &self.atoms;
         let prop = a.props[self.next_prop.fetch_add(1, Ordering::Relaxed) % PROPS];
@@ -386,17 +428,69 @@ impl Shared {
             return None;
         }
         // 长度单位是 32 位；多要一点以便判断「超长」
-        let words = (MAX_TEXT / 4 + 2) as u32;
+        let words = (max / 4 + 2) as u32;
         let r = self
             .conn
             .get_property(true, self.win, prop, AtomEnum::ANY, 0, words)
             .ok()?
             .reply()
             .ok()?;
-        if r.type_ == a.incr || r.bytes_after > 0 {
+        if r.type_ == a.incr && max > MAX_TEXT {
+            return self.fetch_incr(prop, changed, max);
+        }
+        if r.type_ == a.incr || r.bytes_after > 0 || r.value.len() > max {
             return None;
         }
         Some(r.value)
+    }
+
+    /// INCR：读走（删掉）属性即请所有者写下一段，长度为 0 的一段表示结束。
+    /// 属性已在 [`Self::fetch`] 里随读取删掉，所有者此时开始写第一段。
+    fn fetch_incr(
+        &self,
+        prop: Atom,
+        changed: &mut Option<Timestamp>,
+        max: usize,
+    ) -> Option<Vec<u8>> {
+        self.conn.flush().ok()?;
+        let mut out = Vec::new();
+        loop {
+            let deadline = Instant::now() + FETCH_TIMEOUT;
+            loop {
+                match self.conn.poll_for_event().ok()? {
+                    Some(Event::PropertyNotify(p))
+                        if p.window == self.win
+                            && p.atom == prop
+                            && p.state == Property::NEW_VALUE =>
+                    {
+                        break;
+                    }
+                    Some(ev) => self.dispatch(ev, changed),
+                    None => {
+                        if Instant::now() >= deadline || self.stop.load(Ordering::SeqCst) {
+                            return None;
+                        }
+                        std::thread::sleep(FETCH_POLL);
+                    }
+                }
+            }
+            let words = ((max - out.len()) / 4 + 2) as u32;
+            let r = self
+                .conn
+                .get_property(true, self.win, prop, AtomEnum::ANY, 0, words)
+                .ok()?
+                .reply()
+                .ok()?;
+            self.conn.flush().ok()?;
+            if r.value.is_empty() {
+                return Some(out);
+            }
+            if r.bytes_after > 0 || out.len() + r.value.len() > max {
+                // 超长：不再取下一段（所有者等不到删除会自行放弃）
+                return None;
+            }
+            out.extend_from_slice(&r.value);
+        }
     }
 
     /// 我们持有 CLIPBOARD 时应答别的应用的粘贴请求。
@@ -408,9 +502,29 @@ impl Shared {
         } else {
             r.property
         };
-        let owned = lock(&self.owned).clone();
-        let ok = match owned {
-            Some(text) if r.selection == a.clipboard => {
+        let owned = lock(&self.owned);
+        let ok = match owned.as_ref() {
+            Some(Owned::Png(png)) if r.selection == a.clipboard => {
+                if r.target == a.targets {
+                    let list = [a.targets, a.png];
+                    self.conn
+                        .change_property32(
+                            PropMode::REPLACE,
+                            r.requestor,
+                            prop,
+                            AtomEnum::ATOM,
+                            &list,
+                        )
+                        .is_ok()
+                } else if r.target == a.png {
+                    self.conn
+                        .change_property8(PropMode::REPLACE, r.requestor, prop, a.png, png)
+                        .is_ok()
+                } else {
+                    false
+                }
+            }
+            Some(Owned::Text(text)) if r.selection == a.clipboard => {
                 if r.target == a.targets {
                     let list = [a.targets, a.utf8, a.text_plain];
                     self.conn
@@ -438,6 +552,7 @@ impl Shared {
             }
             _ => false,
         };
+        drop(owned);
         let reply = SelectionNotifyEvent {
             response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
             sequence: 0,

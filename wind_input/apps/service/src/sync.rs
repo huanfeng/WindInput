@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{error, info, warn};
 use wind_config::Config;
-use wind_coordinator::clip_history::ClipEntry;
+use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_supervise::backoff::Decision;
 use wind_supervise::{Event, Job, Supervisor};
 use wind_sync_ipc::{
@@ -230,6 +230,8 @@ pub enum ClipEvent {
 
 /// 这么久之内连到的几条只提示一次。
 pub(crate) const CLIP_TOAST_MERGE: Duration = Duration::from_secs(3);
+/// 取图等回执的上限：10 MB 经局域网一般几秒内完成。
+const CLIP_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -782,37 +784,97 @@ impl SyncHost {
                 id,
                 text,
             } => {
-                let (current, enabled) = {
-                    let inner = lock(&self.inner);
-                    (
-                        inner.link.as_ref().map(|l| l.epoch) == Some(epoch),
-                        inner.settings.clip.enabled,
-                    )
-                };
-                if !current {
-                    info!("丢弃旧同步进程迟到的剪贴板 {id}（{} 字节）", text.len());
-                    return;
-                }
-                if !enabled {
-                    info!("剪贴板同步未开，丢弃 {id}（{} 字节）", text.len());
+                if !self.clip_accepts(epoch, &id, text.len()) {
                     return;
                 }
                 info!("收到剪贴板 {id}（来自 {from_dev}，{} 字节）", text.len());
-                let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
-                let shown_name = from_name.clone().unwrap_or(from_dev);
-                if let Some(h) = self.clip_hook.get() {
-                    h(ClipEvent::Received(ClipEntry {
-                        id,
-                        text,
-                        from_name,
-                        ts: unix_ms(),
-                    }));
-                }
-                self.toast_clip_received(shown_name);
+                self.clip_to_core(id, text, from_name, from_dev, None);
             }
+            // 只有元数据：原图留在来源设备，用户在 `cojt` 里选中后才经 `clip_fetch_image` 去取。
+            // 缩略图桌面候选用不上，不进 core。
             FromSync::ClipImageOffer {
-                from_dev, id, size, ..
-            } => info!("收到图片预告 {id}（来自 {from_dev}，{size} 字节）"),
+                from_dev,
+                from_name,
+                id,
+                size,
+                ..
+            } => {
+                if !self.clip_accepts(epoch, &id, size as usize) {
+                    return;
+                }
+                info!("收到图片预告 {id}（来自 {from_dev}，{size} 字节）");
+                let image = ClipImage {
+                    from_dev: from_dev.clone(),
+                    size,
+                };
+                self.clip_to_core(id, String::new(), from_name, from_dev, Some(image));
+            }
+            FromSync::ClipNotice { kind } => self.notify_now(SyncNotice::Clip(kind)),
+        }
+    }
+
+    /// 剪贴板内容只收当前同步进程发来的、且剪贴板同步开着时的。日志只记 id 与长度。
+    fn clip_accepts(&self, epoch: u64, id: &str, len: usize) -> bool {
+        let (current, enabled) = {
+            let inner = lock(&self.inner);
+            (
+                inner.link.as_ref().map(|l| l.epoch) == Some(epoch),
+                inner.settings.clip.enabled,
+            )
+        };
+        if !current {
+            info!("丢弃旧同步进程迟到的剪贴板 {id}（{len} 字节）");
+        } else if !enabled {
+            info!("剪贴板同步未开，丢弃 {id}（{len} 字节）");
+        }
+        current && enabled
+    }
+
+    fn clip_to_core(
+        &self,
+        id: String,
+        text: String,
+        from_name: String,
+        from_dev: String,
+        image: Option<ClipImage>,
+    ) {
+        let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
+        let shown_name = from_name.clone().unwrap_or(from_dev);
+        if let Some(h) = self.clip_hook.get() {
+            h(ClipEvent::Received(ClipEntry {
+                id,
+                text,
+                from_name,
+                ts: unix_ms(),
+                image,
+            }));
+        }
+        self.toast_clip_received(shown_name);
+    }
+
+    /// 用户在候选里选中了同步来的图片：后台线程请同步进程取原图写进剪贴板，结果以 toast 告知。
+    /// 在按键线程上调用，立即返回。
+    pub fn fetch_clip_image(&self, id: &str) {
+        let Some(me) = self.me.upgrade() else { return };
+        let id = id.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("sync-clip-fetch".into())
+            .spawn(move || {
+                let r = me.forward(
+                    Op::ClipFetchImage,
+                    json!({ "id": id }),
+                    Some(CLIP_FETCH_TIMEOUT),
+                );
+                me.notify_now(match r {
+                    Ok(_) => SyncNotice::ClipImageReady,
+                    Err(e) => {
+                        info!("取图片 {id} 失败: {e}");
+                        SyncNotice::ClipImageFailed(e)
+                    }
+                });
+            });
+        if let Err(e) = spawned {
+            warn!("取图片的线程没能启动: {e}");
         }
     }
 

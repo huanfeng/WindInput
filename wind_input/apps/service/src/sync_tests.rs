@@ -2197,3 +2197,85 @@ fn turning_clip_off_clears_core_history() {
         .unwrap();
     assert_eq!(lock(&got).len(), 1);
 }
+
+fn image_offer(id: &str, size: u32) -> FromSync {
+    FromSync::ClipImageOffer {
+        from_dev: "d2".into(),
+        from_name: "书房".into(),
+        id: id.into(),
+        size,
+        thumb_png: vec![0x89, b'P'],
+    }
+}
+
+/// 收到的图片预告进 core 历史（带大小、不带正文），同样提示去 `cojt` 取；关着时丢弃。
+#[test]
+fn received_image_offer_reaches_core_as_image_entry() {
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    r.stub.send(image_offer("img-1", 2048));
+    flush(&mut r);
+    let got = received_entries(&got);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id, "img-1");
+    assert!(got[0].text.is_empty());
+    assert_eq!(
+        got[0].image,
+        Some(ClipImage {
+            from_dev: "d2".into(),
+            size: 2048
+        })
+    );
+    assert_eq!(clip_notices(&r).len(), 1);
+
+    let (mut r, got) = rig_with_clip_hook(webdav(true));
+    r.stub.send(image_offer("img-2", 10));
+    flush(&mut r);
+    assert!(lock(&got).is_empty());
+}
+
+/// 同步进程的图片提示原样成为 toast。
+#[test]
+fn clip_image_notices_become_toasts() {
+    let (mut r, _got) = rig_with_clip_hook(clip_only());
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::ImageLanOnly,
+    });
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::ImageTooLarge,
+    });
+    flush(&mut r);
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(
+        texts,
+        ["图片仅在同一局域网内同步", "图片超过 10 MB，未同步"]
+    );
+}
+
+/// 选中图片：转成 `clip_fetch_image{id}` 发给同步进程，不阻塞调用方；结果成为 toast。
+#[test]
+fn fetch_clip_image_forwards_and_toasts_result() {
+    let (mut r, _got) = rig_with_clip_hook(clip_only());
+    for (reply, want) in [
+        (Ok(json!({ "ok": true, "size": 10 })), "图片已放入剪贴板"),
+        (
+            Err("对方设备不在线".to_string()),
+            "图片获取失败：对方设备不在线",
+        ),
+    ] {
+        let before = notices(&r).len();
+        let t = Instant::now();
+        r.host.fetch_clip_image("img-1");
+        assert!(t.elapsed() < Duration::from_millis(500), "不阻塞按键线程");
+        let (id, op, args) = loop {
+            if let ToSync::Command { id, op, args } = r.stub.next() {
+                break (id, op, args);
+            }
+        };
+        assert_eq!(op, Op::ClipFetchImage);
+        assert_eq!(args, json!({ "id": "img-1" }));
+        r.stub.send(FromSync::command_reply(id, reply));
+        wait_for(|| notices(&r).len() > before);
+        let text = notice_text(&notices(&r)[before]);
+        assert!(text.starts_with(want), "{text}");
+    }
+}

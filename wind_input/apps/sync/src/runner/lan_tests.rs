@@ -1,5 +1,6 @@
 //! 局域网剪贴板与配对的 Runner 级用例：经假网络 + 本机回环，两台「设备」各一个 Runner。
 
+use super::lan::CLIP_IMAGE_DIR;
 use super::*;
 use crate::clip::watch::{ClipWatcher, WatchError};
 use crate::secrets::FileSecretStore;
@@ -336,14 +337,18 @@ struct FakeWatch {
     started: Arc<AtomicUsize>,
     stopped: Arc<AtomicUsize>,
     written: Arc<Mutex<Vec<String>>>,
+    written_images: Arc<Mutex<Vec<Vec<u8>>>>,
     announce: Option<String>,
+    /// 最近一次 `start` 拿到的图片开关。
+    images: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl ClipWatcher for FakeWatch {
-    fn start(&mut self, tx: Sender<Input>) -> Result<(), WatchError> {
+    fn start(&mut self, tx: Sender<Input>, images: Arc<AtomicBool>) -> Result<(), WatchError> {
         if self.unsupported {
             return Err(WatchError::Unsupported("测试".into()));
         }
+        *self.images.lock().unwrap() = Some(images);
         self.started.fetch_add(1, Ordering::SeqCst);
         if let Some(t) = &self.announce {
             let _ = tx.send(Input::ClipChanged {
@@ -359,6 +364,16 @@ impl ClipWatcher for FakeWatch {
     fn write_text(&self, text: &str) -> Result<(), WatchError> {
         self.written.lock().unwrap().push(text.to_string());
         Ok(())
+    }
+    fn write_image(&self, png: &[u8]) -> Result<(), WatchError> {
+        self.written_images.lock().unwrap().push(png.to_vec());
+        Ok(())
+    }
+}
+
+impl FakeWatch {
+    fn images_written(&self) -> Vec<Vec<u8>> {
+        self.written_images.lock().unwrap().clone()
     }
 }
 
@@ -457,6 +472,103 @@ fn auto_write_goes_through_the_watcher() {
     });
     wait_until("a 写入", || !w.written.lock().unwrap().is_empty());
     assert_eq!(*w.written.lock().unwrap(), ["写进 a 的剪贴板"]);
+}
+
+impl FakeWatch {
+    fn images_on(&self) -> Option<bool> {
+        self.images
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|f| f.load(Ordering::SeqCst))
+    }
+}
+
+/// 图片：A 复制 → B 收到预告（不自动取）→ B 点选（`clip_fetch_image`）→ 原图经 B 的监听写入剪贴板；
+/// 缓存只在 A 的同步状态目录，不在用户目录；监听的图片开关随设置走。
+#[test]
+fn image_offer_and_fetch_through_runner() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let with_images = |r: &mut Runner| {
+        let mut s = r.settings.clone();
+        s.clip.images = true;
+        r.handle(Input::Core(ToSync::Settings(s)));
+    };
+    let (mut a, core_a, _rxa) = device(da.path(), Some(&dek), false, true);
+    a.state.device = "pc-a".into();
+    with_images(&mut a);
+    let wa = FakeWatch::default();
+    a.set_lan(env_with(net.clone(), &wa));
+    assert_eq!(wa.images_on(), Some(true));
+    let (mut b, core_b, _rxb) = device(db.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    with_images(&mut b);
+    let wb = FakeWatch::default();
+    b.set_lan(env_with(net, &wb));
+    wait_until("a 发现 b", || {
+        devs(&command(&mut a, Op::ClipPeers, Value::Null).unwrap()["peers"])
+            .contains(&"pc-b".to_string())
+    });
+    let px: Vec<u8> = (0..32 * 32 * 4).map(|i| (i * 7) as u8).collect();
+    let png =
+        crate::clip::image::encode_png(&crate::clip::image::Rgba { w: 32, h: 32, px }).unwrap();
+    a.handle(Input::ClipImageChanged { png: png.clone() });
+    let offer = || {
+        core_b.sent.lock().unwrap().iter().find_map(|m| match m {
+            FromSync::ClipImageOffer { id, size, .. } => Some((id.clone(), *size)),
+            _ => None,
+        })
+    };
+    wait_until("b 收到预告", || offer().is_some());
+    let (id, size) = offer().unwrap();
+    assert_eq!(size as usize, png.len());
+    assert!(wb.images_written().is_empty(), "预告不自动拉取");
+    let cache = da.path().join("state").join(CLIP_IMAGE_DIR);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    assert!(!da.path().join("user").join(CLIP_IMAGE_DIR).exists());
+    b.handle(Input::Core(ToSync::Command {
+        id: 77,
+        op: Op::ClipFetchImage,
+        args: json!({ "id": id }),
+    }));
+    let reply = || {
+        core_b.sent.lock().unwrap().iter().find_map(|m| match m {
+            FromSync::CommandReply {
+                id: 77,
+                result,
+                error,
+            } => Some((result.clone(), error.clone())),
+            _ => None,
+        })
+    };
+    wait_until("取图回执", || reply().is_some());
+    let (result, error) = reply().unwrap();
+    assert_eq!(error, None);
+    assert_eq!(result.unwrap()["size"], png.len());
+    assert_eq!(wb.images_written(), [png]);
+    // 关掉图片同步：监听不再读图片；没有引擎时取图直接报错
+    let mut s = b.settings.clone();
+    s.clip.images = false;
+    b.handle(Input::Core(ToSync::Settings(s.clone())));
+    assert_eq!(wb.images_on(), Some(false));
+    s.clip.enabled = false;
+    b.handle(Input::Core(ToSync::Settings(s)));
+    b.handle(Input::Core(ToSync::Command {
+        id: 78,
+        op: Op::ClipFetchImage,
+        args: json!({ "id": "x" }),
+    }));
+    assert!(core_b.sent.lock().unwrap().iter().any(|m| matches!(
+        m,
+        FromSync::CommandReply {
+            id: 78,
+            error: Some(_),
+            ..
+        }
+    )));
+    let _ = core_a;
 }
 
 /// 状态里的 `has_key` 只看有没有密钥：无存储时 `joined` 恒假，界面不能靠它判断「本机已有密钥」。

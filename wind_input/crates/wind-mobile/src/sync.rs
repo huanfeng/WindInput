@@ -20,14 +20,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use wind_coordinator::clip_history::ClipEntry;
+use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_coordinator::external_files;
 use wind_sync::DeviceClass;
 pub use wind_sync_host::DeviceHint;
 use wind_sync_host::clip::{ClipWriter, LanEnv};
 use wind_sync_host::secrets;
 use wind_sync_host::{BackendFactory, Config, CoreLink, Input, NetFactory, Runner, Timing};
-use wind_sync_ipc::{FromSync, Op, Status, SyncSettings, ToSync};
+use wind_sync_ipc::{ClipNotice, FromSync, Op, Status, SyncSettings, ToSync};
 
 use crate::MobileCore;
 
@@ -65,6 +65,13 @@ pub trait ClipSink: Send + Sync {
     /// `clip.auto_write` 时把收到的内容写进系统剪贴板。调用前引擎已登记其指纹，
     /// 写入随即触发的本机复制不会被发回去。
     fn write_clipboard(&self, text: &str) -> Result<(), String>;
+    /// 收到一张图片的预告（只有缩略图，≤ 16 KiB PNG，只放内存）。原图在用户点选后经
+    /// [`MobileSync::fetch_image`] 取回、交给 [`Self::write_image`]。`notify` 同 [`Self::received`]。
+    fn received_image(&self, id: &str, from_name: &str, size: u32, thumb_png: &[u8], notify: bool);
+    /// 用户点选的图片取回来了（PNG）：插入当前输入框或写进系统剪贴板。调用前引擎已登记其指纹。
+    fn write_image(&self, png: &[u8]) -> Result<(), String>;
+    /// 给用户的一句提示（图片只在局域网同步、超过上限等），不含内容。
+    fn notice(&self, text: &str);
 }
 
 fn now_unix() -> i64 {
@@ -97,6 +104,13 @@ impl ClipWriter for SinkWriter {
         match sink {
             Some(s) => s.write_clipboard(text),
             None => Ok(()),
+        }
+    }
+    fn write_image(&self, png: &[u8]) -> Result<(), String> {
+        let sink = lock(&self.0.clip_sink).clone();
+        match sink {
+            Some(s) => s.write_image(png),
+            None => Err("输入法没有接上剪贴板".into()),
         }
     }
 }
@@ -252,7 +266,22 @@ impl CoreLink for InProcLink {
                 id,
                 text,
             } => self.clip_received(from_name, from_dev, id, text),
-            FromSync::ClipImageOffer { .. } => {}
+            FromSync::ClipImageOffer {
+                from_dev,
+                from_name,
+                id,
+                size,
+                thumb_png,
+            } => self.image_offered(from_name, from_dev, id, size, thumb_png),
+            FromSync::ClipNotice { kind } => {
+                let text = match kind {
+                    ClipNotice::ImageLanOnly => "图片仅在同一局域网内同步",
+                    ClipNotice::ImageTooLarge => "图片超过 10 MB，未同步",
+                };
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.notice(text);
+                }
+            }
         }
     }
 }
@@ -271,24 +300,60 @@ impl InProcLink {
             text: text.clone(),
             from_name,
             ts: now_ms(),
+            image: None,
         });
         if !fresh {
             return;
         }
         tracing::info!("收到剪贴板 {id}（来自 {shown}，{} 字节）", text.len());
-        let notify = {
-            let now = Instant::now();
-            let mut at = lock(&self.shared.clip_toast_at);
-            let merged = at.is_some_and(|t| now.saturating_duration_since(t) < CLIP_TOAST_MERGE);
-            if !merged {
-                *at = Some(now);
-            }
-            !merged
-        };
+        let notify = self.clip_notify();
         let sink = lock(&self.shared.clip_sink).clone();
         if let Some(s) = sink {
             s.received(&id, &shown, &text, notify);
         }
+    }
+
+    /// 收到的图片预告：核心历史记一条图片（`cojt` 列出），缩略图交给宿主的剪贴板面板。不取原图。
+    fn image_offered(
+        &self,
+        from_name: String,
+        from_dev: String,
+        id: String,
+        size: u32,
+        thumb: Vec<u8>,
+    ) {
+        if !lock(&self.shared.settings).clip.enabled {
+            tracing::info!("剪贴板同步未开，丢弃图片 {id}（{size} 字节）");
+            return;
+        }
+        let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
+        let shown = from_name.clone().unwrap_or_else(|| from_dev.clone());
+        let fresh = self.core.coord.push_received_clip(ClipEntry {
+            id: id.clone(),
+            text: String::new(),
+            from_name,
+            ts: now_ms(),
+            image: Some(ClipImage { from_dev, size }),
+        });
+        if !fresh {
+            return;
+        }
+        tracing::info!("收到图片预告 {id}（来自 {shown}，{size} 字节）");
+        let notify = self.clip_notify();
+        if let Some(s) = lock(&self.shared.clip_sink).clone() {
+            s.received_image(&id, &shown, size, &thumb, notify);
+        }
+    }
+
+    /// [`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
+    fn clip_notify(&self) -> bool {
+        let now = Instant::now();
+        let mut at = lock(&self.shared.clip_toast_at);
+        let merged = at.is_some_and(|t| now.saturating_duration_since(t) < CLIP_TOAST_MERGE);
+        if !merged {
+            *at = Some(now);
+        }
+        !merged
     }
 }
 
@@ -389,7 +454,7 @@ impl MobileSync {
             .spawn(move || runner.run(rx))
             .map_err(|e| tracing::error!("同步线程启动失败: {e}"))
             .ok();
-        Arc::new(MobileSync {
+        let me = Arc::new(MobileSync {
             shared,
             core,
             import_timeout_ms: AtomicU64::new(IMPORT_TIMEOUT.as_millis() as u64),
@@ -397,7 +462,23 @@ impl MobileSync {
             handle: Mutex::new(handle),
             next_id: AtomicU64::new(1),
             last_attempt: Mutex::new(None),
-        })
+        });
+        // 在 `cojt` 里选中同步来的图片：后台线程去取，失败提示一句
+        let weak = Arc::downgrade(&me);
+        me.core.coord.set_clip_image_fetch(Box::new(move |id| {
+            let (weak, id) = (weak.clone(), id.to_string());
+            let _ = std::thread::Builder::new()
+                .name("wind-clip-fetch".into())
+                .spawn(move || {
+                    let Some(s) = weak.upgrade() else { return };
+                    if let Err(e) = s.fetch_image(&id)
+                        && let Some(sink) = lock(&s.shared.clip_sink).clone()
+                    {
+                        sink.notice(&format!("图片获取失败：{e}"));
+                    }
+                });
+        }));
+        me
     }
 
     /// `{settings, installed, has_secret}`（同桌面 `sync.getSettings`）。绝不含机密。
@@ -590,6 +671,19 @@ impl MobileSync {
             text: text.to_string(),
             excluded,
         });
+    }
+
+    /// 本机复制了图片（PNG，≤ 10 MB；宿主读剪贴板时已转好）。开了图片同步且引擎在运行时
+    /// 缓存原图并向局域网同圈设备发预告。字节不落明文、不写日志。
+    pub fn on_local_image_copy(&self, png: Vec<u8>) {
+        let _ = self.tx.send(Input::ClipImageChanged { png });
+    }
+
+    /// 用户点选了同步来的图片：向来源设备取原图，成功后交给宿主的 [`ClipSink::write_image`]。
+    /// 阻塞到取完（最多 60 秒），宿主应在后台线程调用。
+    pub fn fetch_image(&self, id: &str) -> Result<(), String> {
+        self.send_command(Op::ClipFetchImage, json!({ "id": id }))
+            .map(|_| ())
     }
 
     /// 宿主自己把这段文本写进了系统剪贴板（点选同步来的条目等）：随后报上来的同一内容不发出。

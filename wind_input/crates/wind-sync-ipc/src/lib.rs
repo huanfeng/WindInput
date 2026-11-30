@@ -507,6 +507,9 @@ pub enum Op {
     /// `pairing` 为正开着配对窗口的设备（首次调用起开始浏览，稍后再取才有结果），
     /// `window` 为本机配对窗口 `{state: "open"|"paired"|"exhausted"|"expired"|"closed", attempts_left}`，没开过为 null。
     ClipPeers,
+    /// 用户点选了同步来的图片：`{id}`（[`FromSync::ClipImageOffer`] 的 id）。同步进程向来源设备取原图、
+    /// 写进系统剪贴板图片，回 `{ok, size}`；不在线、已过期、超限等回错误。从不自动发起。
+    ClipFetchImage,
 }
 
 impl Op {
@@ -795,6 +798,16 @@ pub struct RoundStats {
     pub forced: bool,
 }
 
+/// 剪贴板同步给用户的一次性提示（同步进程发起，core 弹 toast）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipNotice {
+    /// 复制了图片但局域网里没有同圈设备在线：不发，本次引擎运行期间只提示一次。
+    ImageLanOnly,
+    /// 复制的图片超过单张上限：不发。
+    ImageTooLarge,
+}
+
 /// 同步进程 → core。`Debug` 不打剪贴板正文与缩略图。
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -829,6 +842,9 @@ pub enum FromSync {
         id: String,
         size: u32,
         thumb_png: Vec<u8>,
+    },
+    ClipNotice {
+        kind: ClipNotice,
     },
 }
 
@@ -874,6 +890,9 @@ impl std::fmt::Debug for FromSync {
                 .field("size", size)
                 .field("thumb_len", &thumb_png.len())
                 .finish(),
+            FromSync::ClipNotice { kind } => {
+                f.debug_struct("ClipNotice").field("kind", kind).finish()
+            }
         }
     }
 }

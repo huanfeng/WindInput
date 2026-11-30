@@ -47,7 +47,7 @@ impl EvalContext for QuickCtx<'_> {
         // 放开只会让人写出依赖词库状态的格式（同一串数字在不同方案下出不同结果）。
         String::new()
     }
-    fn sync_clip(&self, _n: i64) -> Option<(String, String)> {
+    fn sync_clip(&self, _n: i64) -> Option<wind_cmdbar::SyncClip> {
         // 同 clip：与格式表无关。
         None
     }

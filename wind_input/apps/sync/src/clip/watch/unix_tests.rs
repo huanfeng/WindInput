@@ -1,4 +1,9 @@
 use super::*;
+use crate::clip::image::{Rgba, encode_png};
+
+fn flag(on: bool) -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(on))
+}
 
 #[test]
 fn display_choice() {
@@ -24,7 +29,10 @@ fn display_choice() {
 fn unreachable_display_is_unsupported() {
     let mut w = X11Watcher::with_display(Some(":4321".into()), None);
     let (tx, _rx) = std::sync::mpsc::channel();
-    assert!(matches!(w.start(tx), Err(WatchError::Unsupported(_))));
+    assert!(matches!(
+        w.start(tx, flag(false)),
+        Err(WatchError::Unsupported(_))
+    ));
     assert!(w.write_text("x").is_err());
     w.stop();
 }
@@ -34,7 +42,10 @@ fn unreachable_display_is_unsupported() {
 fn no_session_is_unsupported() {
     let mut w = X11Watcher::with_display(None, None);
     let (tx, _rx) = std::sync::mpsc::channel();
-    assert!(matches!(w.start(tx), Err(WatchError::Unsupported(_))));
+    assert!(matches!(
+        w.start(tx, flag(false)),
+        Err(WatchError::Unsupported(_))
+    ));
 }
 
 /// 真实 X 服务器上的用例共用同一个 CLIPBOARD，不能并行。
@@ -50,8 +61,8 @@ fn x11_roundtrip_on_real_display() {
     let (txb, rxb) = std::sync::mpsc::channel();
     let mut a = X11Watcher::from_env();
     let mut b = X11Watcher::from_env();
-    a.start(txa).unwrap();
-    b.start(txb).unwrap();
+    a.start(txa, flag(false)).unwrap();
+    b.start(txb, flag(false)).unwrap();
     for text in ["第一条 clip", "second"] {
         a.write_text(text).unwrap();
         match rxb.recv_timeout(Duration::from_secs(3)).unwrap() {
@@ -177,7 +188,7 @@ fn x11_password_hint_on_real_display() {
     let _g = REAL_DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
     let (tx, rx) = std::sync::mpsc::channel();
     let mut w = X11Watcher::from_env();
-    w.start(tx).unwrap();
+    w.start(tx, flag(false)).unwrap();
     let cases: Vec<(OwnerItems, Option<&str>)> = vec![
         (
             vec![
@@ -224,7 +235,7 @@ fn x11_late_reply_does_not_answer_next_fetch() {
     let _g = REAL_DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
     let (tx, rx) = std::sync::mpsc::channel();
     let mut w = X11Watcher::from_env();
-    w.start(tx).unwrap();
+    w.start(tx, flag(false)).unwrap();
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let first = slow_owner(
         vec![("UTF8_STRING", b"plain".to_vec())],
@@ -303,4 +314,177 @@ fn reply_matching() {
     for n in wrong {
         assert!(!req.answered_by(&n), "{n:?}");
     }
+}
+
+/// 不可压缩的 PNG（约 `w*h*4` 字节）：大到要走 BIG-REQUESTS / INCR。
+fn big_png(w: u32, h: u32) -> Vec<u8> {
+    let mut x = 0x9e37_79b9u32;
+    let px = (0..w * h * 4)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect();
+    encode_png(&Rgba { w, h, px }).unwrap()
+}
+
+fn expect_image(rx: &std::sync::mpsc::Receiver<Input>) -> Vec<u8> {
+    match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        Input::ClipImageChanged { png } => png,
+        other => panic!("意外输入 {other:?}"),
+    }
+}
+
+/// 真实 X 服务器上的图片往返：开了图片同步的 B 读到 A 写入的 PNG（约 1 MB，整块应答）；
+/// 图片同步关着时同一张报为不可发送；A 不报自己的写入。
+#[test]
+#[ignore]
+fn x11_image_roundtrip_on_real_display() {
+    let _g = REAL_DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let (txa, rxa) = std::sync::mpsc::channel();
+    let (txb, rxb) = std::sync::mpsc::channel();
+    let mut a = X11Watcher::from_env();
+    let mut b = X11Watcher::from_env();
+    let b_images = flag(true);
+    a.start(txa, flag(true)).unwrap();
+    b.start(txb, b_images.clone()).unwrap();
+    let img = big_png(512, 512);
+    assert!(img.len() > 1_000_000);
+    a.write_image(&img).unwrap();
+    assert_eq!(expect_image(&rxb), img);
+    b_images.store(false, Ordering::SeqCst);
+    a.write_text("换一下").unwrap();
+    let _ = rxb.recv_timeout(Duration::from_secs(3)).unwrap();
+    a.write_image(&img).unwrap();
+    match rxb.recv_timeout(Duration::from_secs(3)).unwrap() {
+        Input::ClipChanged { text, excluded } => assert!(excluded && text.is_empty()),
+        other => panic!("意外输入 {other:?}"),
+    }
+    assert!(rxa.recv_timeout(Duration::from_millis(300)).is_err());
+    a.stop();
+    b.stop();
+}
+
+/// 别的应用用 INCR 分段给图片：逐段收齐。
+#[test]
+#[ignore]
+fn x11_image_via_incr_on_real_display() {
+    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, SELECTION_NOTIFY_EVENT};
+    let _g = REAL_DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut w = X11Watcher::from_env();
+    w.start(tx, flag(true)).unwrap();
+    let img = big_png(300, 200);
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let atom = |n: &str| {
+        conn.intern_atom(false, n.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom
+    };
+    let (clipboard, targets, png, incr) = (
+        atom("CLIPBOARD"),
+        atom("TARGETS"),
+        atom("image/png"),
+        atom("INCR"),
+    );
+    let root = conn.setup().roots[screen].root;
+    let win = conn.generate_id().unwrap();
+    conn.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        win,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap();
+    conn.set_selection_owner(win, clipboard, CURRENT_TIME)
+        .unwrap();
+    conn.flush().unwrap();
+    let data = img.clone();
+    let owner = std::thread::spawn(move || {
+        // (请求方, 属性, 已发字节数)
+        let mut sending: Option<(Window, Atom, usize)> = None;
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end {
+            let Some(ev) = conn.poll_for_event().unwrap() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            match ev {
+                Event::SelectionRequest(r) => {
+                    if r.target == targets {
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            r.requestor,
+                            r.property,
+                            AtomEnum::ATOM,
+                            &[targets, png],
+                        )
+                        .unwrap();
+                    } else {
+                        conn.change_window_attributes(
+                            r.requestor,
+                            &ChangeWindowAttributesAux::new()
+                                .event_mask(EventMask::PROPERTY_CHANGE),
+                        )
+                        .unwrap();
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            r.requestor,
+                            r.property,
+                            incr,
+                            &[data.len() as u32],
+                        )
+                        .unwrap();
+                        sending = Some((r.requestor, r.property, 0));
+                    }
+                    let ev = SelectionNotifyEvent {
+                        response_type: SELECTION_NOTIFY_EVENT,
+                        sequence: 0,
+                        time: r.time,
+                        requestor: r.requestor,
+                        selection: r.selection,
+                        target: r.target,
+                        property: r.property,
+                    };
+                    conn.send_event(false, r.requestor, EventMask::NO_EVENT, ev)
+                        .unwrap();
+                    conn.flush().unwrap();
+                }
+                Event::PropertyNotify(p) if p.state == Property::DELETE => {
+                    let Some((req, prop, sent)) = sending else {
+                        continue;
+                    };
+                    if p.window != req || p.atom != prop {
+                        continue;
+                    }
+                    let n = (data.len() - sent).min(64 * 1024);
+                    conn.change_property8(PropMode::REPLACE, req, prop, png, &data[sent..sent + n])
+                        .unwrap();
+                    conn.flush().unwrap();
+                    if n == 0 {
+                        // 立刻断开连接时，Xvfb 上这条零长写入偶尔不产生通知；真实应用不会写完就退出
+                        std::thread::sleep(Duration::from_millis(500));
+                        return;
+                    }
+                    sending = Some((req, prop, sent + n));
+                }
+                _ => {}
+            }
+        }
+        panic!("INCR 传输没有完成");
+    });
+    assert_eq!(expect_image(&rx), img);
+    owner.join().unwrap();
+    w.stop();
 }

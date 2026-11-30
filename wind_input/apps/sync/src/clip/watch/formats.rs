@@ -21,6 +21,13 @@ const MAC_MARKERS: [&str; 3] = [MAC_CONCEALED, MAC_TRANSIENT, MAC_AUTO_GENERATED
 
 /// KDE / KeePassXC：此 target 的值为 `secret` 时排除。
 pub const X11_PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+/// X11 上读写图片用的 target。
+pub const X11_PNG: &str = "image/png";
+/// Windows 上 PNG 的注册格式名（浏览器、Office、截图工具等都放它；有则优先于 DIB）。
+pub const WIN_PNG: &str = "PNG";
+/// macOS 图片类型。
+pub const MAC_PNG: &str = "public.png";
+pub const MAC_TIFF: &str = "public.tiff";
 /// X11 上读文本用的 target，按优先序。`STRING`（Latin-1）不读。
 const X11_TEXT_TARGETS: [&str; 2] = ["UTF8_STRING", "text/plain;charset=utf-8"];
 

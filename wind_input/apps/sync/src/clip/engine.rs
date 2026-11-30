@@ -7,6 +7,9 @@
 //!   失败的对端静默忽略（本期没有服务器兜底）。
 //! - 设备表线程：见 [`super::peers`]。
 //!
+//! 图片（§7）：本机复制的图片进 [`ImageCache`]，只向在线同圈设备发预告（缩略图）；接收方交给 core 列出，
+//! 用户点选后才经 [`ImageFetcher`] 建一条连接取原图、写进系统剪贴板。图片绝不自动拉取。
+//!
 //! 日志只记 id 与长度，绝不记正文。
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -17,13 +20,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wind_lan::{
-    Announce, BrowseFilter, ClipItem, Discovery, LanError, LanPsk, Msg, Peer, SecureChannel,
-    ServiceKind, group_tag,
+    Announce, BrowseFilter, ClipItem, Discovery, ImageOffer, LanError, LanPsk, Msg, Peer,
+    SecureChannel, ServiceKind, group_tag,
 };
 use wind_sync::crypto::Dek;
-use wind_sync_ipc::{ClipSettings, FromSync};
+use wind_sync_ipc::{ClipNotice, ClipSettings, FromSync};
 
 use super::filter::{self, CopyFlags, MAX_TEXT};
+use super::image::{is_png, thumbnail};
+use super::image_cache::{ImageCache, MAX_IMAGE};
 use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
@@ -51,6 +56,10 @@ pub(crate) const POLL: Duration = Duration::from_millis(50);
 /// 把收到的内容写入系统剪贴板（`clip.auto_write` 时）。由剪贴板监听一侧实现。
 pub trait ClipWriter: Send + Sync {
     fn write_text(&self, text: &str) -> Result<(), String>;
+    /// 把 PNG 写成系统剪贴板图片（用户点选了同步来的图片）。不支持的平台返回错误。
+    fn write_image(&self, _png: &[u8]) -> Result<(), String> {
+        Err("本机不支持写入剪贴板图片".into())
+    }
 }
 
 /// 没有剪贴板监听时的占位：什么都不写。
@@ -90,11 +99,20 @@ struct InboxState {
     received: VecDeque<u64>,
     /// 上一次发出的内容；收到别处的内容后清掉（剪贴板已被换过，再复制同文是新的一次）。
     last_sent: Option<String>,
+    /// 上一次预告出去的图片指纹（同一张重复复制不再发）。
+    last_image: Option<u64>,
+    /// 收到的图片预告：(id, 来源设备号, 声明的大小)，新的在后，至多 [`RECENT_IDS`] 条。
+    offers: VecDeque<(String, String, u32)>,
+    /// 本次运行已提示过「图片仅在同一局域网内同步」。
+    lan_only_noted: bool,
 }
 
 impl InboxState {
     fn remember(&mut self, text: &str) {
-        let h = filter::text_hash(text);
+        self.remember_hash(filter::text_hash(text));
+    }
+
+    fn remember_hash(&mut self, h: u64) {
         if !self.received.contains(&h) {
             self.received.push_back(h);
         }
@@ -111,6 +129,18 @@ struct Inbox {
     writer: Arc<dyn ClipWriter>,
     state: Mutex<InboxState>,
     stopped: AtomicBool,
+    /// 本机复制的图片；没设缓存（移动端未接、测试）时不发图片。
+    images: Mutex<Option<ImageCache>>,
+    /// 应答过的取图请求数（测试看「从不自动拉取」）。
+    served: AtomicUsize,
+}
+
+/// 图片内容指纹（只在本进程内比对）。
+fn bytes_hash(b: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    b.hash(&mut h);
+    h.finish()
 }
 
 /// 对一条入站消息的处理结论。
@@ -133,10 +163,75 @@ impl Inbox {
                 self.accept(item);
                 Verdict::Reply(Msg::Ack { id })
             }
+            Msg::ImageOffer(o) => {
+                if !self.valid_offer(from, &o) {
+                    log!("拒收来自 {from} 的图片预告（格式不符）");
+                    return Verdict::Reject;
+                }
+                let id = o.id.clone();
+                self.accept_offer(o);
+                Verdict::Reply(Msg::Ack { id })
+            }
+            Msg::ImageGet { id } => self.serve_image(from, id),
             Msg::Ping => Verdict::Ignore,
-            // 图片在后续接入；Ack 只该出现在发送方等回执时
-            Msg::ImageOffer(_) | Msg::ImageGet { .. } | Msg::ImageData { .. } | Msg::Ack { .. } => {
-                Verdict::Ignore
+            // 原图只在本机主动取图的连接上出现；Ack 只该出现在发送方等回执时
+            Msg::ImageData { .. } | Msg::Ack { .. } => Verdict::Ignore,
+        }
+    }
+
+    fn valid_offer(&self, from: &str, o: &ImageOffer) -> bool {
+        o.from == from
+            && from != self.dev
+            && !o.id.is_empty()
+            && o.id.len() <= MAX_ID
+            && o.size > 0
+            && o.size as usize <= MAX_IMAGE
+    }
+
+    /// 记下预告并交给 core 列出；图片开关关着时只回执、不列出。不拉取原图。
+    fn accept_offer(&self, o: ImageOffer) {
+        {
+            let mut st = lock(&self.state);
+            if !st.settings.images || st.seen.contains(&o.id) {
+                return;
+            }
+            st.seen.insert(o.id.clone());
+            st.recent.push_back(o.id.clone());
+            while st.recent.len() > RECENT_IDS {
+                if let Some(old) = st.recent.pop_front() {
+                    st.seen.remove(&old);
+                }
+            }
+            st.offers.push_back((o.id.clone(), o.from.clone(), o.size));
+            while st.offers.len() > RECENT_IDS {
+                st.offers.pop_front();
+            }
+        }
+        log!("收到图片预告 {}（来自 {}，{} 字节）", o.id, o.from, o.size);
+        self.link.send(FromSync::ClipImageOffer {
+            from_name: o.from.clone(),
+            from_dev: o.from,
+            id: o.id,
+            size: o.size,
+            thumb_png: o.thumb_png,
+        });
+    }
+
+    /// 同圈设备（通道已认证）来取原图：只给缓存里有的；图片开关关了或没有该 id 就关连接。
+    fn serve_image(&self, from: &str, id: String) -> Verdict {
+        if !lock(&self.state).settings.images {
+            return Verdict::Reject;
+        }
+        let bytes = lock(&self.images).as_ref().and_then(|c| c.get(&id));
+        match bytes {
+            Some(bytes) => {
+                self.served.fetch_add(1, Ordering::SeqCst);
+                log!("向 {from} 发送图片 {id}（{} 字节）", bytes.len());
+                Verdict::Reply(Msg::ImageData { id, bytes })
+            }
+            None => {
+                log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
+                Verdict::Reject
             }
         }
     }
@@ -196,8 +291,18 @@ pub struct ClipEngine {
     inbox: Arc<Inbox>,
     disc: Box<dyn Discovery + Send>,
     peers: PeerTable,
-    outbox: Option<Sender<ClipItem>>,
+    outbox: Option<Sender<Msg>>,
     port: Option<u16>,
+    psk: LanPsk,
+}
+
+/// 用户点选图片后取原图：可移到工作线程里用（取图要几秒，不占 Runner 主循环）。
+#[derive(Clone)]
+pub struct ImageFetcher {
+    dev: String,
+    inbox: Arc<Inbox>,
+    peers: PeerTable,
+    psk: LanPsk,
 }
 
 impl ClipEngine {
@@ -230,8 +335,13 @@ impl ClipEngine {
                 seen: HashSet::new(),
                 received: VecDeque::new(),
                 last_sent: None,
+                last_image: None,
+                offers: VecDeque::new(),
+                lan_only_noted: false,
             }),
             stopped: AtomicBool::new(false),
+            images: Mutex::new(None),
+            served: AtomicUsize::new(0),
         });
         let mut e = ClipEngine {
             dev,
@@ -240,11 +350,17 @@ impl ClipEngine {
             peers: PeerTable::default(),
             outbox: None,
             port: None,
+            psk: dek.lan_psk(),
         };
         if settings.enabled {
-            e.start(dek.lan_psk());
+            e.start(e.psk.clone());
         }
         e
+    }
+
+    /// 接上本机图片缓存（桌面同步进程建引擎后调用）；没接时复制图片不发。
+    pub fn set_image_cache(&mut self, c: ImageCache) {
+        *lock(&self.inbox.images) = Some(c);
     }
 
     fn start(&mut self, psk: LanPsk) {
@@ -322,6 +438,7 @@ impl ClipEngine {
                 return;
             }
             st.last_sent = Some(text.to_string());
+            st.last_image = None;
         }
         let ts = now_ms();
         let item = ClipItem {
@@ -331,7 +448,93 @@ impl ClipEngine {
             text: text.to_string(),
         };
         log!("发出剪贴板 {}（{} 字节）", item.id, item.text.len());
-        let _ = outbox.send(item);
+        let _ = outbox.send(Msg::Clip(item));
+    }
+
+    /// 监听到本机复制了图片（PNG）。开了图片同步才处理：缓存原图、向在线同圈设备发预告。
+    /// 超过单张上限、没有在线对端时不发并提示（后者本次运行只提示一次）。
+    pub fn on_local_image(&mut self, png: &[u8], flags: CopyFlags) {
+        let Some(outbox) = &self.outbox else {
+            return;
+        };
+        let h = bytes_hash(png);
+        {
+            let mut st = lock(&self.inbox.state);
+            if !st.settings.enabled || !st.settings.images {
+                return;
+            }
+            let echo = st.received.contains(&h);
+            if !echo {
+                st.received.clear();
+            }
+            // 剪贴板已换成图片：之后再复制同一段文字是新的一次
+            st.last_sent = None;
+            if flags.excluded || echo || st.last_image == Some(h) || !is_png(png) {
+                return;
+            }
+            if png.len() > MAX_IMAGE {
+                drop(st);
+                log!("复制的图片 {} 字节，超过上限，不发", png.len());
+                self.inbox.link.send(FromSync::ClipNotice {
+                    kind: ClipNotice::ImageTooLarge,
+                });
+                return;
+            }
+            if self.peers.clip().is_empty() {
+                let first = !std::mem::replace(&mut st.lan_only_noted, true);
+                drop(st);
+                if first {
+                    self.inbox.link.send(FromSync::ClipNotice {
+                        kind: ClipNotice::ImageLanOnly,
+                    });
+                }
+                return;
+            }
+            st.last_image = Some(h);
+        }
+        let ts = now_ms();
+        let id = new_id(&self.dev, ts);
+        {
+            let mut cache = lock(&self.inbox.images);
+            let Some(cache) = cache.as_mut() else {
+                return;
+            };
+            cache.purge_expired(Instant::now());
+            if let Err(e) = cache.put(&id, png) {
+                log!("图片 {id} 未能缓存，不发: {e}");
+                return;
+            }
+        }
+        let offer = ImageOffer {
+            id,
+            from: self.dev.clone(),
+            ts,
+            size: png.len() as u32,
+            thumb_png: thumbnail(png),
+        };
+        log!(
+            "发出图片预告 {}（{} 字节，缩略图 {} 字节）",
+            offer.id,
+            offer.size,
+            offer.thumb_png.len()
+        );
+        let _ = outbox.send(Msg::ImageOffer(offer));
+    }
+
+    /// 取原图用的句柄。
+    pub fn image_fetcher(&self) -> ImageFetcher {
+        ImageFetcher {
+            dev: self.dev.clone(),
+            inbox: self.inbox.clone(),
+            peers: self.peers.clone(),
+            psk: self.psk.clone(),
+        }
+    }
+
+    /// 应答过的取图请求数。
+    #[cfg(test)]
+    pub(crate) fn images_served(&self) -> usize {
+        self.inbox.served.load(Ordering::SeqCst)
     }
 
     /// 一条入站消息（监听线程走同一处理）；回应该回给对端的消息。
@@ -438,13 +641,76 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk) {
     }
 }
 
-fn send_loop(
-    rx: Receiver<ClipItem>,
-    peers: PeerTable,
-    psk: LanPsk,
-    dev: String,
-    inbox: Arc<Inbox>,
-) {
+impl ImageFetcher {
+    /// 向预告它的设备取原图并写进系统剪贴板，回原图字节数。只在用户点选时调用。
+    pub fn fetch(&self, id: &str) -> Result<usize, String> {
+        let (from, size) = {
+            let st = lock(&self.inbox.state);
+            if !st.settings.enabled || !st.settings.images {
+                return Err("未开启图片同步".into());
+            }
+            st.offers
+                .iter()
+                .find(|(i, _, _)| i == id)
+                .map(|(_, f, s)| (f.clone(), *s))
+                .ok_or("这张图片已不在列表里")?
+        };
+        let peer = self
+            .peers
+            .clip()
+            .into_iter()
+            .find(|p| p.dev == from)
+            .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
+        let bytes = self
+            .get(&peer, id)
+            .map_err(|e| format!("从 {from} 取图片失败（可能已过期）: {e}"))?;
+        if bytes.len() > size as usize || bytes.len() > MAX_IMAGE || !is_png(&bytes) {
+            log!(
+                "{from} 发来的图片 {id} 与预告不符（{} 字节，预告 {size}），丢弃",
+                bytes.len()
+            );
+            return Err("对方发来的图片与预告不符".into());
+        }
+        // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
+        {
+            let mut st = lock(&self.inbox.state);
+            st.remember_hash(bytes_hash(&bytes));
+            st.last_sent = None;
+            st.last_image = None;
+        }
+        self.inbox.writer.write_image(&bytes)?;
+        log!("图片 {id} 已写入系统剪贴板（{} 字节）", bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn get(&self, peer: &Peer, id: &str) -> Result<Vec<u8>, LanError> {
+        let mut ch = open(peer, &self.psk, &self.dev)?;
+        ch.send(&Msg::ImageGet { id: id.into() })?;
+        match ch.recv()? {
+            Msg::ImageData { id: got, bytes } if got == id => Ok(bytes),
+            _ => Err(LanError::Frame),
+        }
+    }
+
+    /// 这段内容的指纹是否已登记为「刚写入」（测试看写入前是否已登记）。
+    #[cfg(test)]
+    pub(crate) fn remembers(&self, bytes: &[u8]) -> bool {
+        lock(&self.inbox.state)
+            .received
+            .contains(&bytes_hash(bytes))
+    }
+}
+
+fn msg_id(m: &Msg) -> &str {
+    match m {
+        Msg::Clip(c) => &c.id,
+        Msg::ImageOffer(o) => &o.id,
+        Msg::ImageGet { id } | Msg::ImageData { id, .. } | Msg::Ack { id } => id,
+        Msg::Ping => "",
+    }
+}
+
+fn send_loop(rx: Receiver<Msg>, peers: PeerTable, psk: LanPsk, dev: String, inbox: Arc<Inbox>) {
     let mut chans: HashMap<String, (SecureChannel, Instant)> = HashMap::new();
     while let Ok(item) = rx.recv() {
         if inbox.stopped.load(Ordering::SeqCst) {
@@ -454,7 +720,7 @@ fn send_loop(
         chans.retain(|d, _| online.iter().any(|p| &p.dev == d));
         for p in &online {
             if let Err(e) = deliver(&mut chans, p, &item, &psk, &dev) {
-                log!("剪贴板 {} 发往 {} 失败: {e}", item.id, p.dev);
+                log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(&item), p.dev);
             }
         }
     }
@@ -464,7 +730,7 @@ fn send_loop(
 fn deliver(
     chans: &mut HashMap<String, (SecureChannel, Instant)>,
     p: &Peer,
-    item: &ClipItem,
+    item: &Msg,
     psk: &LanPsk,
     dev: &str,
 ) -> Result<(), LanError> {
@@ -488,11 +754,11 @@ fn open(p: &Peer, psk: &LanPsk, dev: &str) -> Result<SecureChannel, LanError> {
     SecureChannel::connect(s, psk, dev)
 }
 
-fn push(ch: &mut SecureChannel, item: &ClipItem) -> Result<(), LanError> {
-    ch.send(&Msg::Clip(item.clone()))?;
+fn push(ch: &mut SecureChannel, item: &Msg) -> Result<(), LanError> {
+    ch.send(item)?;
     loop {
         match ch.recv()? {
-            Msg::Ack { id } if id == item.id => return Ok(()),
+            Msg::Ack { id } if id == msg_id(item) => return Ok(()),
             Msg::Ping => {}
             _ => return Err(LanError::Frame),
         }
@@ -502,3 +768,7 @@ fn push(ch: &mut SecureChannel, item: &ClipItem) -> Result<(), LanError> {
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "engine_image_tests.rs"]
+mod image_tests;

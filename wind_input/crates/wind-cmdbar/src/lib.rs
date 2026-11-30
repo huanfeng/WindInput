@@ -21,7 +21,7 @@ pub mod services;
 
 pub use action::{ActionKind, ResolvedAction};
 pub use ast::{ArrayPhrase, CommandPhrase, Expr, ModValue, Modifiers, OnError, Phrase};
-pub use context::{EvalContext, History, MemoryContext};
+pub use context::{EvalContext, History, MemoryContext, SyncClip};
 pub use error::{CmdbarError, Result};
 pub use eval::{ArrayElement, ArrayExpansion, Evaluated, evaluate, expand_array};
 pub use funcs::action::validate_toast_args;

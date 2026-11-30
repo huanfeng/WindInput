@@ -784,6 +784,23 @@ fn lan_clip_op_wire_names() {
     assert_eq!(Op::parse("pair_close"), Some(Op::PairClose));
     assert_eq!(Op::parse("pair_join"), Some(Op::PairJoin));
     assert_eq!(Op::parse("clip_peers"), Some(Op::ClipPeers));
+    assert_eq!(Op::parse("clip_fetch_image"), Some(Op::ClipFetchImage));
+}
+
+#[test]
+fn clip_notice_wire_form() {
+    let m = FromSync::ClipNotice {
+        kind: ClipNotice::ImageLanOnly,
+    };
+    roundtrip(m.clone());
+    let wire = serde_json::to_value(&m).unwrap();
+    assert_eq!(wire["type"], "clip_notice");
+    assert_eq!(wire["kind"], "image_lan_only");
+    let t = serde_json::to_value(FromSync::ClipNotice {
+        kind: ClipNotice::ImageTooLarge,
+    })
+    .unwrap();
+    assert_eq!(t["kind"], "image_too_large");
 }
 
 #[test]

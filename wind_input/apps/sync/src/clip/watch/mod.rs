@@ -9,6 +9,9 @@
 //! 不可发送的变化（带密码管理器标记、超长、不是文本）报成 `excluded = true`、空文本：
 //! 正文根本不读出来，但引擎仍能知道剪贴板已经换过（防回弹的记忆随之作废）。
 //!
+//! 图片（设计 §7）只在开了图片同步时读：剪贴板里没有文本而有图片时，转成 PNG 报成
+//! [`Input::ClipImageChanged`]；用户点选同步来的图片时经 [`ClipWatcher::write_image`] 写回。
+//!
 //! 写入（`clip.auto_write`）也经监听一侧：X11 必须由持有选区的窗口应答粘贴请求，
 //! Windows 由消息窗口当剪贴板所有者。防回弹由引擎负责——它在调用写入之前已登记该内容的指纹。
 
@@ -21,6 +24,7 @@ mod unix;
 mod windows;
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -45,13 +49,32 @@ impl fmt::Display for WatchError {
     }
 }
 
+/// 读图片时允许的源数据上限：远超单张上限的不读进内存（引擎对 > 10 MB 的另行提示）。
+#[cfg(not(target_os = "android"))]
+pub(crate) const MAX_IMAGE_SOURCE: usize = 64 * 1024 * 1024;
+
+/// 一次变化读到的内容。
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) enum Seen {
+    Text(String),
+    /// PNG。
+    Image(Vec<u8>),
+    /// 带排除标记、超长、不是文本（图片同步关着时的图片也算）。
+    Unsendable,
+}
+
 pub trait ClipWatcher: Send {
-    /// 起监听线程；之后每次变化送一条 [`Input::ClipChanged`]。
-    fn start(&mut self, tx: Sender<Input>) -> Result<(), WatchError>;
+    /// 起监听线程；之后每次变化送一条 [`Input::ClipChanged`]（或图片的 [`Input::ClipImageChanged`]）。
+    /// `images` 为假时不读图片（随设置变化，监听线程每次读时看它）。
+    fn start(&mut self, tx: Sender<Input>, images: Arc<AtomicBool>) -> Result<(), WatchError>;
     /// 停监听线程并等它退出；可重复调用。
     fn stop(&mut self);
     /// 把文本写进系统剪贴板。需先 `start`。
     fn write_text(&self, text: &str) -> Result<(), WatchError>;
+    /// 把 PNG 写成系统剪贴板图片。需先 `start`；不支持的平台报 Unsupported。
+    fn write_image(&self, _png: &[u8]) -> Result<(), WatchError> {
+        Err(WatchError::Unsupported("此平台未实现剪贴板图片".into()))
+    }
 }
 
 /// 造监听实例（引擎每次建起时一个）。
@@ -76,7 +99,7 @@ struct NoWatcher;
 
 #[cfg(any(target_os = "android", not(any(windows, unix))))]
 impl ClipWatcher for NoWatcher {
-    fn start(&mut self, _: Sender<Input>) -> Result<(), WatchError> {
+    fn start(&mut self, _: Sender<Input>, _: Arc<AtomicBool>) -> Result<(), WatchError> {
         Err(WatchError::Unsupported("此平台未实现剪贴板监听".into()))
     }
     fn stop(&mut self) {}
@@ -86,36 +109,57 @@ impl ClipWatcher for NoWatcher {
 }
 
 /// 已启动的监听，同时充当引擎的 [`ClipWriter`]（引擎的收件线程与 Runner 共享它）。
-pub struct SharedWatcher(Mutex<Box<dyn ClipWatcher>>);
+pub struct SharedWatcher {
+    w: Mutex<Box<dyn ClipWatcher>>,
+    images: Arc<AtomicBool>,
+}
 
 impl SharedWatcher {
     pub fn start(
         mut w: Box<dyn ClipWatcher>,
         tx: Sender<Input>,
+        images: bool,
     ) -> Result<Arc<SharedWatcher>, WatchError> {
-        w.start(tx)?;
-        Ok(Arc::new(SharedWatcher(Mutex::new(w))))
+        let images = Arc::new(AtomicBool::new(images));
+        w.start(tx, images.clone())?;
+        Ok(Arc::new(SharedWatcher {
+            w: Mutex::new(w),
+            images,
+        }))
+    }
+
+    /// 图片同步开关变了。
+    pub fn set_images(&self, on: bool) {
+        self.images.store(on, Ordering::SeqCst);
     }
 
     pub fn stop(&self) {
-        lock(&self.0).stop();
+        lock(&self.w).stop();
     }
 }
 
 impl ClipWriter for SharedWatcher {
     fn write_text(&self, text: &str) -> Result<(), String> {
-        lock(&self.0).write_text(text).map_err(|e| e.to_string())
+        lock(&self.w).write_text(text).map_err(|e| e.to_string())
+    }
+    fn write_image(&self, png: &[u8]) -> Result<(), String> {
+        lock(&self.w).write_image(png).map_err(|e| e.to_string())
     }
 }
 
-/// 监听线程报一次变化；`text` 为 None 表示这次的内容不可发送（见模块说明）。
-/// 返回 false 表示 Runner 已不在，线程该退出了。
+/// 监听线程报一次变化（见模块说明）。返回 false 表示 Runner 已不在，线程该退出了。
 #[cfg(not(target_os = "android"))]
-fn report(tx: &Sender<Input>, text: Option<String>) -> bool {
-    let excluded = text.is_none();
-    tx.send(Input::ClipChanged {
-        text: text.unwrap_or_default(),
-        excluded,
-    })
-    .is_ok()
+fn report(tx: &Sender<Input>, seen: Seen) -> bool {
+    let i = match seen {
+        Seen::Text(text) => Input::ClipChanged {
+            text,
+            excluded: false,
+        },
+        Seen::Image(png) => Input::ClipImageChanged { png },
+        Seen::Unsendable => Input::ClipChanged {
+            text: String::new(),
+            excluded: true,
+        },
+    };
+    tx.send(i).is_ok()
 }

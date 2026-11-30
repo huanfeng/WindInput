@@ -12,7 +12,7 @@
 use crate::coordinator::Coordinator;
 use chrono::{DateTime, Local};
 use std::process::Command;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use tracing::warn;
 use wind_cmdbar::{
     CliSpawn, ClipboardService, ConfigService, DictService, EvalContext, ImeController,
@@ -82,6 +82,7 @@ impl Coordinator {
             services,
             host: self.host_services().clone(),
             coord: self,
+            image_fetch: ImageFetch::Run(Mutex::new(Vec::new())),
         };
         let reg = wind_cmdbar::default_registry();
         let (actions, on_error) = match wind_cmdbar::evaluate_phrase(src, &ctx, reg) {
@@ -220,6 +221,8 @@ impl Coordinator {
             services,
             host: self.host_services().clone(),
             coord: self,
+            // 这里也被用来试探「是不是纯文本命令」（鼠标、顶码、自动上屏都会问），不能有取图这种副作用
+            image_fetch: ImageFetch::Probe,
         };
         let reg = wind_cmdbar::default_registry();
         let actions = match wind_cmdbar::evaluate_phrase(src, &ctx, reg) {
@@ -260,6 +263,15 @@ struct CmdbarCtx<'a> {
     /// 协调器自身（`dict.rev` 的反查渲染需要引擎与反查表）。两个构造点都在
     /// `impl Coordinator` 里，直接借 `&self` 即可，无需 Weak 升级。
     coord: &'a Coordinator,
+    image_fetch: ImageFetch,
+}
+
+/// 选中同步来的图片时取不取原图。
+enum ImageFetch {
+    /// 只是求值试探：不取。
+    Probe,
+    /// 真正执行（异步命令线程）：每条只取一次——同一次执行里取值可能被求值不止一遍。
+    Run(Mutex<Vec<i64>>),
 }
 
 impl EvalContext for CmdbarCtx<'_> {
@@ -285,8 +297,18 @@ impl EvalContext for CmdbarCtx<'_> {
         }
         self.coord.reverse_render_min(text, format, min_len)
     }
-    fn sync_clip(&self, n: i64) -> Option<(String, String)> {
+    fn sync_clip(&self, n: i64) -> Option<wind_cmdbar::SyncClip> {
         self.coord.sync_clip_for_commit(&self.input, n)
+    }
+    fn fetch_sync_image(&self, n: i64) {
+        let ImageFetch::Run(done) = &self.image_fetch else {
+            return;
+        };
+        let mut done = done.lock().unwrap_or_else(|e| e.into_inner());
+        if !done.contains(&n) {
+            done.push(n);
+            self.coord.fetch_received_image(&self.input, n);
+        }
     }
     fn sel(&self) -> String {
         self.front_sel.clone()

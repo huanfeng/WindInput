@@ -4,12 +4,12 @@
 //! `builtin_reverse_phrase.rs`），自带临时码表方案，不依赖词库数据。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use wind_bridge::handler::{KeyAction, KeyEventData, MessageHandler};
 use wind_config::Config;
 use wind_coordinator::Coordinator;
-use wind_coordinator::clip_history::ClipEntry;
+use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_coordinator::host_services::HostServices;
 use wind_ipc::protocol::EVENT_KEY_DOWN;
 
@@ -118,7 +118,84 @@ fn receive(coord: &Coordinator, id: &str, text: &str) {
         text: text.into(),
         from_name: Some("手机".into()),
         ts: 0,
+        image: None,
     }));
+}
+
+fn receive_image(coord: &Coordinator, id: &str, size: u32) {
+    assert!(coord.push_received_clip(ClipEntry {
+        id: id.into(),
+        text: String::new(),
+        from_name: Some("书房".into()),
+        ts: 0,
+        image: Some(ClipImage {
+            from_dev: "pc-a".into(),
+            size,
+        }),
+    }));
+}
+
+/// 等取图请求到达（命令在独立线程执行）；再多等一会儿，确认没有多发。
+fn settled_fetches(got: &Mutex<Vec<String>>, want: usize) -> Vec<String> {
+    let t = std::time::Instant::now();
+    while got.lock().unwrap().len() < want {
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "等不到取图请求"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    got.lock().unwrap().clone()
+}
+
+/// 记下请求取图的 id。
+fn watch_fetches(coord: &Coordinator) -> Arc<Mutex<Vec<String>>> {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    coord.set_clip_image_fetch(Box::new(move |id: &str| {
+        g.lock().unwrap().push(id.to_string());
+    }));
+    got
+}
+
+/// 收到的图片在 `cojt` 里列出「[图片] 来自 设备（大小）」；选中不上屏任何文字、不碰剪贴板写入，
+/// 只发一次取图请求（带的是选中的那条的 id）。文字条目照旧上屏。
+#[test]
+fn received_image_is_listed_and_picking_it_fetches_without_text() {
+    let f = fixture("image");
+    let fetched = watch_fetches(&f.coord);
+    receive(&f.coord, "a", "文字");
+    receive_image(&f.coord, "img-1", 1_572_864);
+    type_keys(&f.coord, "cojt");
+    assert_eq!(
+        f.coord.debug_all_candidate_texts(),
+        ["[图片] 来自 书房（1.5 MB）", "来自 手机：文字"]
+    );
+    assert!(fetched.lock().unwrap().is_empty(), "显示候选不取图");
+    let act = press(&f.coord, 0x31);
+    assert!(
+        !matches!(act, KeyAction::InsertText { .. }),
+        "选图片不上屏文字：{act:?}"
+    );
+    assert_eq!(settled_fetches(&fetched, 1), ["img-1"], "只取一次");
+    assert_eq!(f.writes.load(Ordering::SeqCst), 0);
+    esc(&f.coord);
+    type_keys(&f.coord, "cojt");
+    assert_eq!(pick(&f.coord, 1), "文字");
+    assert_eq!(settled_fetches(&fetched, 1).len(), 1);
+}
+
+/// 显示后又到一张图：选中的仍是看到的那张。
+#[test]
+fn image_arriving_while_shown_does_not_shift_the_fetch() {
+    let f = fixture("image_race");
+    let fetched = watch_fetches(&f.coord);
+    receive_image(&f.coord, "img-1", 100);
+    type_keys(&f.coord, "cojt");
+    receive_image(&f.coord, "img-2", 200);
+    press(&f.coord, 0x31);
+    assert_eq!(settled_fetches(&fetched, 1), ["img-1"]);
 }
 
 /// 选中第 `idx` 项（0 起），返回上屏文本。

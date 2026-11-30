@@ -7,11 +7,17 @@ use wind_sync::Dek;
 use wind_sync_host::clip::{ClipEngine, CopyFlags, LanEnv};
 use wind_sync_ipc::ClipSettings;
 
+/// 收到的图片预告：(id, 来源, 大小, 缩略图长度, 是否提示)。
+type ImageGot = (String, String, u32, usize, bool);
+
 /// 宿主侧记录：收到了什么、提示了几次、写过哪些系统剪贴板。
 #[derive(Default)]
 struct Sink {
     got: Mutex<Vec<(String, String, String, bool)>>,
     writes: Mutex<Vec<String>>,
+    images: Mutex<Vec<ImageGot>>,
+    image_writes: Mutex<Vec<Vec<u8>>>,
+    notices: Mutex<Vec<String>>,
     /// 模拟 Android：写入系统剪贴板会立刻触发本机的复制监听。
     echo_to: Mutex<Option<std::sync::Weak<MobileSync>>>,
 }
@@ -33,9 +39,23 @@ impl ClipSink for Sink {
         }
         Ok(())
     }
+    fn received_image(&self, id: &str, from_name: &str, size: u32, thumb: &[u8], notify: bool) {
+        lock(&self.images).push((id.into(), from_name.into(), size, thumb.len(), notify));
+    }
+    fn write_image(&self, png: &[u8]) -> Result<(), String> {
+        lock(&self.image_writes).push(png.to_vec());
+        // 模拟 Android：写剪贴板立刻触发本机复制监听
+        if let Some(s) = lock(&self.echo_to).as_ref().and_then(|w| w.upgrade()) {
+            s.on_local_image_copy(png.to_vec());
+        }
+        Ok(())
+    }
+    fn notice(&self, text: &str) {
+        lock(&self.notices).push(text.into());
+    }
 }
 
-/// 对端（桌面）引擎收到的正文。
+/// 对端（桌面）引擎收到的正文；图片预告记为 `[图片 id]`。
 #[derive(Default)]
 struct PeerLink(Mutex<Vec<String>>);
 
@@ -50,8 +70,10 @@ impl CoreLink for PeerLink {
         Err("不支持".into())
     }
     fn send(&self, msg: FromSync) {
-        if let FromSync::ClipReceived { text, .. } = msg {
-            lock(&self.0).push(text);
+        match msg {
+            FromSync::ClipReceived { text, .. } => lock(&self.0).push(text),
+            FromSync::ClipImageOffer { id, .. } => lock(&self.0).push(format!("[图片 {id}]")),
+            _ => {}
         }
     }
 }
@@ -222,6 +244,7 @@ fn received_item_reaches_store_once() {
                     text: text.into(),
                     from_name: None,
                     ts: 0,
+                    image: None,
                 })
         );
     }
@@ -272,6 +295,7 @@ fn turning_clip_off_clears_core_history() {
         text: "t".into(),
         from_name: None,
         ts: 0,
+        image: None,
     };
     assert!(p.core.coord.push_received_clip(entry()));
     p.sync
@@ -280,4 +304,62 @@ fn turning_clip_off_clears_core_history() {
     assert!(p.core.coord.push_received_clip(entry()), "关掉后历史已清空");
     drop(p.sync);
     cleanup(&p.user);
+}
+
+fn test_png(seed: u8) -> Vec<u8> {
+    use wind_sync_host::clip::image::{Rgba, encode_png};
+    let px = (0..8 * 8 * 4)
+        .map(|i: u32| (i as u8).wrapping_mul(seed))
+        .collect();
+    encode_png(&Rgba { w: 8, h: 8, px }).unwrap()
+}
+
+/// 桌面复制图片 → 手机面板收到缩略图预告（核心历史里也有一条图片）、不自动取；点选后取回原图交给宿主，
+/// 宿主写剪贴板引起的本机「复制」不回弹；手机复制的图片桌面收到预告。
+#[test]
+fn image_offer_reaches_sink_and_fetch_writes_image() {
+    let net = FakeNet::new();
+    let p = phone("clip_image", &net, false);
+    p.sync
+        .set_settings(&json!({ "clip": { "enabled": true, "images": true } }).to_string())
+        .unwrap();
+    *lock(&p.sink.echo_to) = Some(Arc::downgrade(&p.sync));
+    let (mut desk, desk_got) = desktop(&net, &p.dek);
+    desk.set_settings(ClipSettings {
+        enabled: true,
+        images: true,
+        ..ClipSettings::default()
+    });
+    let cache_dir = p.user.with_extension("deskcache");
+    desk.set_image_cache(wind_sync_host::clip::image_cache::ImageCache::new(
+        cache_dir.clone(),
+        1 << 30,
+        Duration::from_secs(3600),
+    ));
+    p.sync.clip_start();
+    until("桌面发现手机", || desk.peers().contains(&p.dev));
+    until("手机发现桌面", || {
+        p.sync.on_local_copy("探路", false);
+        desk_got.has("探路")
+    });
+    let img = test_png(3);
+    desk.on_local_image(&img, CopyFlags::default());
+    until("手机收到预告", || !lock(&p.sink.images).is_empty());
+    let (id, from, size, thumb_len, notify) = lock(&p.sink.images)[0].clone();
+    assert_eq!((from.as_str(), size as usize), ("desk", img.len()));
+    assert!(thumb_len > 0 && notify);
+    never("自动取图", || !lock(&p.sink.image_writes).is_empty());
+    p.sync.fetch_image(&id).unwrap();
+    assert_eq!(*lock(&p.sink.image_writes), std::slice::from_ref(&img));
+    never("取回的图回弹给桌面", || {
+        lock(&desk_got.0).iter().any(|t| t.starts_with("[图片"))
+    });
+    p.sync.on_local_image_copy(test_png(5));
+    until("桌面收到手机的图", || {
+        lock(&desk_got.0).iter().any(|t| t.starts_with("[图片"))
+    });
+    assert!(p.sync.fetch_image("nope").is_err());
+    drop(p.sync);
+    cleanup(&p.user);
+    let _ = std::fs::remove_dir_all(cache_dir);
 }

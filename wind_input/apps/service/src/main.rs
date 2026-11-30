@@ -429,7 +429,8 @@ fn main() {
                 let kind = match n {
                     sync::SyncNotice::Failed(_)
                     | sync::SyncNotice::BackgroundFailed(_)
-                    | sync::SyncNotice::BackgroundConflict(_) => "error",
+                    | sync::SyncNotice::BackgroundConflict(_)
+                    | sync::SyncNotice::ClipImageFailed(_) => "error",
                     _ => "info",
                 };
                 toast(&weak, &sync::notice_text(&n), kind);
@@ -452,6 +453,15 @@ fn main() {
             move |n| {
                 if let Some(c) = weak.upgrade() {
                     c.set_sync_local_changes(n);
+                }
+            }
+        }));
+        // 选中同步来的图片：交给同步进程去取（后台线程，不阻塞按键）
+        coordinator.set_clip_image_fetch(Box::new({
+            let sync = Arc::downgrade(&sync_host);
+            move |id| {
+                if let Some(s) = sync.upgrade() {
+                    s.fetch_clip_image(id);
                 }
             }
         }));

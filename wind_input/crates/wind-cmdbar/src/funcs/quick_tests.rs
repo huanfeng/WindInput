@@ -33,7 +33,7 @@ impl EvalContext for QuickTestCtx {
     fn reverse_lookup(&self, text: &str, format: &str, min_len: usize) -> String {
         self.inner.reverse_lookup(text, format, min_len)
     }
-    fn sync_clip(&self, n: i64) -> Option<(String, String)> {
+    fn sync_clip(&self, n: i64) -> Option<crate::context::SyncClip> {
         self.inner.sync_clip(n)
     }
     fn now(&self) -> chrono::DateTime<chrono::Local> {

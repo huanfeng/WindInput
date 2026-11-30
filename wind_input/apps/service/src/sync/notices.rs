@@ -16,6 +16,11 @@ pub enum SyncNotice {
     ClipReceived {
         from: String,
     },
+    /// 同步进程的剪贴板图片提示（只在局域网、超过上限）。
+    Clip(wind_sync_ipc::ClipNotice),
+    /// 选中的图片已写进系统剪贴板。
+    ClipImageReady,
+    ClipImageFailed(String),
 }
 
 pub fn notice_text(n: &SyncNotice) -> String {
@@ -44,6 +49,21 @@ pub fn notice_text(n: &SyncNotice) -> String {
         SyncNotice::BackgroundFailed(r) => format!("数据同步出错：{r}"),
         SyncNotice::BackgroundConflict(k) => format!("同步产生 {k} 个冲突，请到设置页处理"),
         SyncNotice::ClipReceived { from } => format!("收到来自 {from} 的剪贴板，输入 cojt 上屏"),
+        SyncNotice::Clip(wind_sync_ipc::ClipNotice::ImageLanOnly) => {
+            "图片仅在同一局域网内同步".into()
+        }
+        SyncNotice::Clip(wind_sync_ipc::ClipNotice::ImageTooLarge) => {
+            "图片超过 10 MB，未同步".into()
+        }
+        SyncNotice::ClipImageReady => {
+            let paste = if cfg!(target_os = "macos") {
+                "⌘V"
+            } else {
+                "Ctrl+V"
+            };
+            format!("图片已放入剪贴板，可按 {paste} 粘贴")
+        }
+        SyncNotice::ClipImageFailed(e) => format!("图片获取失败：{e}"),
     }
 }
 

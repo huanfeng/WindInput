@@ -1,8 +1,12 @@
 //! 局域网剪贴板与配对：引擎启停、配对窗口、加入（设计 docs/design/sync-clipboard.md §3.1、§5.3）。
 
 use super::*;
+use crate::clip::image_cache::{self, ImageCache};
 use crate::clip::pairing;
 use wind_lan::{BrowseFilter, Discovery};
+
+/// 图片缓存在同步状态目录下的子目录名。
+pub(super) const CLIP_IMAGE_DIR: &str = "clip-images";
 
 /// 加入方多久没查设备列表就停止浏览配对服务。
 const PAIR_SCAN_IDLE: Duration = Duration::from_secs(5 * 60);
@@ -57,14 +61,21 @@ impl Runner {
                 match Dek::from_base64(&b64) {
                     Ok(dek) => {
                         let writer = self.start_clip_watch(&env);
-                        self.clip = Some(ClipEngine::with_writer(
+                        let mut engine = ClipEngine::with_writer(
                             dev.clone(),
                             &dek,
                             self.settings.clip,
                             (env.discovery)(),
                             self.cfg.link.clone(),
                             writer,
+                        );
+                        // 本机状态目录（不在用户目录、不进同步范围）；文件加密，见 ImageCache
+                        engine.set_image_cache(ImageCache::new(
+                            self.cfg.state_dir.join(CLIP_IMAGE_DIR),
+                            image_cache::DEFAULT_MAX_TOTAL,
+                            image_cache::DEFAULT_TTL,
                         ));
+                        self.clip = Some(engine);
                         self.clip_key = Some((dev, b64));
                         if !std::mem::replace(&mut self.clip_state_saved, true) {
                             self.save_state();
@@ -75,6 +86,9 @@ impl Runner {
             }
         } else if let Some(e) = &mut self.clip {
             e.set_settings(self.settings.clip);
+            if let Some(w) = &self.clip_watch {
+                w.set_images(self.settings.clip.images);
+            }
         }
         if self
             .pair_scan
@@ -91,7 +105,7 @@ impl Runner {
         let Some(factory) = &env.watcher else {
             return env.writer.clone();
         };
-        match SharedWatcher::start(factory(), self.tx.clone()) {
+        match SharedWatcher::start(factory(), self.tx.clone(), self.settings.clip.images) {
             Ok(w) => {
                 self.clip_watch = Some(w.clone());
                 w
@@ -108,6 +122,31 @@ impl Runner {
     pub(super) fn stop_clip_watch(&mut self) {
         if let Some(w) = self.clip_watch.take() {
             w.stop();
+        }
+    }
+
+    /// 用户点选了同步来的图片：另起线程取原图、写剪贴板，完了再回执（取图要几秒，不占主循环）。
+    pub(super) fn fetch_clip_image(&mut self, cmd: u64, args: &Value) {
+        let link = self.cfg.link.clone();
+        let id = str_arg(args, "id").unwrap_or_default().to_string();
+        let Some(f) = self.clip.as_ref().map(|e| e.image_fetcher()) else {
+            link.send(FromSync::command_reply(
+                cmd,
+                Err("剪贴板同步没有运行".into()),
+            ));
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("sync-clip-fetch".into())
+            .spawn(move || {
+                let r = f.fetch(&id).map(|n| json!({ "ok": true, "size": n }));
+                link.send(FromSync::command_reply(cmd, r));
+            });
+        if spawned.is_err() {
+            self.cfg.link.send(FromSync::command_reply(
+                cmd,
+                Err("取图片的线程没能启动".into()),
+            ));
         }
     }
 

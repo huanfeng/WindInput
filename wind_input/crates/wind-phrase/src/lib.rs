@@ -809,9 +809,10 @@ pub struct PhraseHost<'a> {
     /// 反查渲染：`(待查文本, format 模板) -> 渲染结果`；查不到返回空串。
     /// 供 `dict.rev(...)` 使用。模板语法与候选注释段一致，渲染在宿主侧完成。
     pub reverse: &'a dyn Fn(&str, &str, usize) -> String,
-    /// 同步来的剪贴板第 n 条（1 起，新的在前）：`(来源设备名, 正文)`，越界 `None`。
+    /// 同步来的剪贴板第 n 条（1 起，新的在前），越界 `None`。
     /// 供 `sync.clip(n)` / `sync.clip_label(n)`；实现方只读内存，不得读盘。
-    pub sync_clip: &'a dyn Fn(i64) -> Option<(String, String)>,
+    /// 短语求值只做显示，不取图片原图（`fetch_sync_image` 用默认的空操作）。
+    pub sync_clip: &'a dyn Fn(i64) -> Option<wind_cmdbar::SyncClip>,
 }
 
 impl PhraseHost<'static> {
@@ -819,7 +820,7 @@ impl PhraseHost<'static> {
     pub fn empty() -> Self {
         const CLIP: &dyn Fn(i64) -> String = &|_| String::new();
         const REVERSE: &dyn Fn(&str, &str, usize) -> String = &|_, _, _| String::new();
-        const SYNC_CLIP: &dyn Fn(i64) -> Option<(String, String)> = &|_| None;
+        const SYNC_CLIP: &dyn Fn(i64) -> Option<wind_cmdbar::SyncClip> = &|_| None;
         PhraseHost {
             clip: CLIP,
             reverse: REVERSE,
@@ -853,7 +854,7 @@ impl wind_cmdbar::EvalContext for PhraseCtx<'_> {
     fn reverse_lookup(&self, text: &str, format: &str, min_len: usize) -> String {
         (self.host.reverse)(text, format, min_len)
     }
-    fn sync_clip(&self, n: i64) -> Option<(String, String)> {
+    fn sync_clip(&self, n: i64) -> Option<wind_cmdbar::SyncClip> {
         (self.host.sync_clip)(n)
     }
     fn sel(&self) -> String {
@@ -905,7 +906,7 @@ impl wind_cmdbar::EvalContext for NavCtx<'_> {
         // display 本就依赖剪贴板等瞬时状态，列举阶段给不出真值。
         String::new()
     }
-    fn sync_clip(&self, _n: i64) -> Option<(String, String)> {
+    fn sync_clip(&self, _n: i64) -> Option<wind_cmdbar::SyncClip> {
         // 同 clip：列举阶段给不出瞬时内容，首条靠 `default(...)` 显示命令名，其余整条不出。
         None
     }
