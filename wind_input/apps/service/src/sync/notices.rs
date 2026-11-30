@@ -62,6 +62,9 @@ pub fn notice_text(n: &SyncNotice) -> String {
         SyncNotice::Clip(wind_sync_ipc::ClipNotice::ImageTooLarge) => {
             "图片超过 10 MB，未同步".into()
         }
+        SyncNotice::Clip(wind_sync_ipc::ClipNotice::IdConflict) => {
+            wind_sync_ipc::ID_CONFLICT_TEXT.into()
+        }
         SyncNotice::ClipImageReady => {
             let paste = if cfg!(target_os = "macos") {
                 "⌘V"

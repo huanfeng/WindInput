@@ -10,6 +10,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use wind_lan::ClipItem;
@@ -53,9 +54,14 @@ impl Inner {
 }
 
 #[derive(Default)]
-pub struct ClipBacklog(Mutex<Inner>);
+pub struct ClipBacklog(Mutex<Inner>, AtomicBool);
 
 impl ClipBacklog {
+    /// 第一次调用回真，之后都回假：撞号提示每进程只给一次（跨引擎重建）。
+    pub fn note_conflict(&self) -> bool {
+        !self.1.swap(true, Ordering::SeqCst)
+    }
+
     /// 排进一条要发的本机复制（已过滤）。满了丢最旧的，顺带清掉过期的。
     pub fn push(&self, item: ClipItem, now: Instant) {
         let mut g = lock(&self.0);

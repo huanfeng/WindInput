@@ -276,6 +276,7 @@ impl CoreLink for InProcLink {
             FromSync::ClipNotice { kind } => {
                 let text = match kind {
                     ClipNotice::ImageLanOnly => "图片仅在同一局域网内同步",
+                    ClipNotice::IdConflict => wind_sync_ipc::ID_CONFLICT_TEXT,
                     ClipNotice::ImageTooLarge => "图片超过 10 MB，未同步",
                 };
                 if let Some(s) = lock(&self.shared.clip_sink).clone() {

@@ -194,8 +194,28 @@ fn received_from_name_reaches_core_sanitized() {
 fn same_dev_peer_is_reported_as_conflict() {
     let net = FakeNet::new();
     let dek = Dek::generate();
-    let (a, _) = fresh(&net, "pixel", &dek);
+    let (a, core) = fresh(&net, "pixel", &dek);
     assert!(!a.id_conflict());
     let (_b, _) = fresh(&net, "pixel", &dek);
     wait_until("a 看到撞号", || a.id_conflict());
+    let conflicts = || {
+        core.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m,
+                    FromSync::ClipNotice {
+                        kind: ClipNotice::IdConflict
+                    }
+                )
+            })
+            .count()
+    };
+    wait_until("提示撞号", || conflicts() == 1);
+    // 同号设备重新上线不再重复提示
+    let (_c, _) = fresh(&net, "pixel", &dek);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(conflicts(), 1);
 }

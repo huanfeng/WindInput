@@ -811,7 +811,12 @@ pub enum ClipNotice {
     ImageLanOnly,
     /// 复制的图片超过单张上限：不发。
     ImageTooLarge,
+    /// 同圈里另有一台设备号与本机相同的设备（同型号手机常见）：会互相收不全。每进程只提示一次。
+    IdConflict,
 }
+
+/// 撞号提示文案（桌面 toast 与移动端提示共用）。
+pub const ID_CONFLICT_TEXT: &str = "局域网里另有一台设备与本机设备号相同，剪贴板会收不全；在其中一台上「加入设备」加入另一台即可自动换号";
 
 /// 同步进程 → core。`Debug` 不打剪贴板正文与缩略图。
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

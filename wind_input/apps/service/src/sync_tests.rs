@@ -2318,11 +2318,18 @@ fn clip_image_notices_become_toasts() {
     r.stub.send(FromSync::ClipNotice {
         kind: wind_sync_ipc::ClipNotice::ImageTooLarge,
     });
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::IdConflict,
+    });
     flush(&mut r);
     let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
     assert_eq!(
         texts,
-        ["图片仅在同一局域网内同步", "图片超过 10 MB，未同步"]
+        [
+            "图片仅在同一局域网内同步",
+            "图片超过 10 MB，未同步",
+            wind_sync_ipc::ID_CONFLICT_TEXT
+        ]
     );
 }
 

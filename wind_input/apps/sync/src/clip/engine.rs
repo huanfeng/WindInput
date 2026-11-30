@@ -418,10 +418,13 @@ impl ClipEngine {
         match self.disc.browse(BrowseFilter { own_tag: Some(tag) }) {
             Ok(ev) => {
                 // 同圈设备上线：补发它还没确认的
-                let (up, own, noted) = (tx.clone(), self.dev.clone(), AtomicBool::new(false));
+                let (up, own, inbox) = (tx.clone(), self.dev.clone(), self.inbox.clone());
                 self.peers = PeerTable::follow_notify(ev, move |p| {
-                    if p.dev == own && !noted.swap(true, Ordering::SeqCst) {
+                    if p.dev == own && inbox.backlog().note_conflict() {
                         log!("局域网里另有一台设备号也是 {own} 的设备（{}）", p.addr);
+                        inbox.link.send(FromSync::ClipNotice {
+                            kind: ClipNotice::IdConflict,
+                        });
                     }
                     let _ = up.send(Out::Flush(Some(p.dev.clone())));
                 });
