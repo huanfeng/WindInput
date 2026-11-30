@@ -290,9 +290,15 @@ fn caret_switches_are_read_in_the_factory_config() {
     match enter_add_word(&c) {
         // 出厂 false ⇒ 完全不碰 composition。不能退而发空组合区：对 composition
         // 做任何操作都可能清空选中内容（与宿主有关）。
-        KeyAction::Consumed => {}
+        KeyAction::Consumed if !cfg!(target_os = "macos") => {}
+        // macOS 出厂为 true：发占位组合（Electron 宿主里确认回车不再发送消息）。
+        KeyAction::UpdateComposition { text, .. } if cfg!(target_os = "macos") => assert_eq!(
+            text,
+            wind_bridge::handler::COMPOSITION_PLACEHOLDER,
+            "macOS 出厂加词须发占位组合"
+        ),
         other => {
-            panic!("出厂加词应不建任何组合区（否则仍会吃掉选中的文字），实际: {other:?}")
+            panic!("出厂加词的组合区行为与平台默认不符，实际: {other:?}")
         }
     }
 

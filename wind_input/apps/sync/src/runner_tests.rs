@@ -269,9 +269,14 @@ fn default_id_and_name_come_from_host_hint() {
         };
         assert_eq!(r.status().same_id_default, want, "{id}");
     }
+    // 型号、设置名、设备名都派生不出时才轮到主机名、再不行才随机；主机名由运行机器决定，
+    // 所以随机这一支走注入主机名的纯函数钉，不经 runner_hinted。
+    let (id, source) =
+        default_device_id_with_host(&SyncSettings::default(), &hint("小米", "小米"), false, None);
+    assert_eq!(id.len(), 4, "派生不出时随机");
+    assert_eq!(source, Random);
     let d = tempfile::tempdir().unwrap();
     let r = runner_hinted(d.path(), "", hint("小米", "小米"));
-    assert_eq!(r.state.device.len(), 4, "派生不出时随机");
     r.save_state();
     let again = runner_hinted(d.path(), "", hint("Pixel", "Pixel"));
     assert_eq!(again.state.device, r.state.device, "已有状态不改号");

@@ -187,6 +187,19 @@ impl Reloads {
 }
 
 impl FsLocal {
+    /// 写 / 删失败后撤回先行登记的回声，恢复成登记前的样子。
+    fn restore_echo(&self, rel: &str, prev: Option<String>) {
+        let mut echo = lock(&self.echo);
+        match prev {
+            Some(v) => {
+                echo.insert(rel.to_string(), v);
+            }
+            None => {
+                echo.remove(rel);
+            }
+        }
+    }
+
     pub fn new(root: PathBuf, link: Arc<dyn CoreLink>, echo: Echo) -> FsLocal {
         FsLocal {
             root,
@@ -563,9 +576,11 @@ impl FsLocal {
                 failure = Some(LocalError("同步已取消".into()));
                 break;
             }
+            // 回声要先于落盘登记：监听线程在文件替换后立刻就能送来事件，登记晚了会把自己写的
+            // 内容当成本地改动再跑一轮。写失败则还原。
+            let prev = lock(&self.echo).insert(p.clone(), content_hash(bytes));
             match self.write_atomic(p, bytes, exec.contains(p)) {
                 Ok(()) => {
-                    lock(&self.echo).insert(p.clone(), content_hash(bytes));
                     reloads.note(p);
                     // 新建的词库文件没开会话：整体重扫纳入
                     if edit_target(p).is_some_and(|t| !begun.contains(&t)) {
@@ -573,6 +588,7 @@ impl FsLocal {
                     }
                 }
                 Err(e) => {
+                    self.restore_echo(p, prev);
                     failure = Some(LocalError(format!("写入 {p} 失败: {e}")));
                     break;
                 }
@@ -584,12 +600,13 @@ impl FsLocal {
                     failure = Some(LocalError("同步已取消".into()));
                     break;
                 }
+                let prev = lock(&self.echo).insert(p.clone(), String::new());
                 match self.remove(p) {
                     Ok(()) => {
-                        lock(&self.echo).insert(p.clone(), String::new());
                         reloads.note(p);
                     }
                     Err(e) => {
+                        self.restore_echo(p, prev);
                         failure = Some(LocalError(format!("删除 {p} 失败: {e}")));
                         break;
                     }

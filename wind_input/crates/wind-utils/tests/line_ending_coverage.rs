@@ -31,6 +31,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "crates/wind-sync/src/learn/table.rs",
         "入口 parse / token_of 已过 normalize_input，parse_columns 只收归一后的头部",
     ),
+    (
+        "crates/wind-sync/src/net/official/loopback.rs",
+        "读的是本机回环上浏览器发来的 HTTP 请求头，行尾由 HTTP 规定为 CRLF，不是用户文件",
+    ),
     // ---- 构建期工具：读的是我们从上游拉下来的数据，不是用户文件 ----
     // 上游（rime / opencc / unicode 数据）用 LF 或 CRLF，不会是孤立 \r；
     // 且构建期解析异常会当场让构建失败或产出明显异常，不存在「运行时静默」。

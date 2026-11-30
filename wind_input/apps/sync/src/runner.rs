@@ -428,12 +428,26 @@ fn default_device_id(
     hint: &DeviceHint,
     portable: bool,
 ) -> (String, IdSource) {
-    let host = crate::hostname::real_host_name();
+    default_device_id_with_host(
+        settings,
+        hint,
+        portable,
+        crate::hostname::real_host_name().as_deref(),
+    )
+}
+
+/// [`default_device_id`] 的纯函数形态：主机名由调用方给，测试不依赖运行机器。
+fn default_device_id_with_host(
+    settings: &SyncSettings,
+    hint: &DeviceHint,
+    portable: bool,
+    host: Option<&str>,
+) -> (String, IdSource) {
     let candidates = [
         (Some(hint.model.trim()), IdSource::Model),
         (Some(settings.device_name.trim()), IdSource::Name),
         (Some(hint.name.trim()), IdSource::DeviceName),
-        (host.as_deref(), IdSource::Host),
+        (host, IdSource::Host),
     ];
     for (name, source) in candidates {
         if let Some(n) = name.filter(|n| ids::id_from_name(n).is_some()) {
