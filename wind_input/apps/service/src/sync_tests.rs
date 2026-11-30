@@ -2225,7 +2225,12 @@ fn received_image_offer_reaches_core_as_image_entry() {
             size: 2048
         })
     );
-    assert_eq!(clip_notices(&r).len(), 1);
+    let shown = clip_notices(&r);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        notice_text(&shown[0]),
+        "收到来自 书房 的图片，输入 cojt 取用"
+    );
 
     let (mut r, got) = rig_with_clip_hook(webdav(true));
     r.stub.send(image_offer("img-2", 10));

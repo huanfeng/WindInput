@@ -6,6 +6,7 @@ mod engine;
 pub mod filter;
 pub mod image;
 pub mod image_cache;
+pub mod image_share;
 pub mod pairing;
 mod peers;
 pub mod watch;

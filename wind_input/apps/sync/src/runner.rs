@@ -306,6 +306,8 @@ pub struct Runner {
     lan: Option<LanEnv>,
     /// 剪贴板引擎暂停（移动端键盘收起时）：引擎不运行，配对照常可用。
     clip_paused: bool,
+    /// 图片缓存与收到的预告，跨引擎重建保留（见 `lan::clip_images`）。
+    clip_images: Option<Arc<crate::clip::image_share::ImageShare>>,
     /// 本进程已把引擎所用的设备号落过盘：移动端每次弹出键盘都重建引擎，不必每次写盘。
     clip_state_saved: bool,
     /// 运行中的剪贴板引擎及其建起时的 (设备号, 同步密钥)：二者变了就重建。
@@ -819,6 +821,7 @@ impl Runner {
             login_seq: 0,
             lan: None,
             clip_paused: false,
+            clip_images: None,
             clip_state_saved: false,
             clip: None,
             clip_key: None,

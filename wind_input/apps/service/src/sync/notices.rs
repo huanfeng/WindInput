@@ -15,6 +15,8 @@ pub enum SyncNotice {
     /// 收到别的设备同步来的剪贴板（只带设备名，不带正文）。
     ClipReceived {
         from: String,
+        /// 收到的是图片预告（要选中后才取原图）。
+        image: bool,
     },
     /// 同步进程的剪贴板图片提示（只在局域网、超过上限）。
     Clip(wind_sync_ipc::ClipNotice),
@@ -48,7 +50,12 @@ pub fn notice_text(n: &SyncNotice) -> String {
         SyncNotice::Disabled => "数据同步未启用".into(),
         SyncNotice::BackgroundFailed(r) => format!("数据同步出错：{r}"),
         SyncNotice::BackgroundConflict(k) => format!("同步产生 {k} 个冲突，请到设置页处理"),
-        SyncNotice::ClipReceived { from } => format!("收到来自 {from} 的剪贴板，输入 cojt 上屏"),
+        SyncNotice::ClipReceived { from, image: false } => {
+            format!("收到来自 {from} 的剪贴板，输入 cojt 上屏")
+        }
+        SyncNotice::ClipReceived { from, image: true } => {
+            format!("收到来自 {from} 的图片，输入 cojt 取用")
+        }
         SyncNotice::Clip(wind_sync_ipc::ClipNotice::ImageLanOnly) => {
             "图片仅在同一局域网内同步".into()
         }

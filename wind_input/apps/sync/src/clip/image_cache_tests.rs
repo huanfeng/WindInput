@@ -66,3 +66,20 @@ fn files_on_disk_are_not_plaintext_and_leftovers_are_cleared() {
     let _c = ImageCache::new(dir.clone(), DEFAULT_MAX_TOTAL, DEFAULT_TTL);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
+
+#[test]
+fn file_names_are_prefixed_per_instance() {
+    let d = tempfile::tempdir().unwrap();
+    let name = |sub: &str| {
+        let dir = d.path().join(sub);
+        let mut c = ImageCache::new(dir.clone(), DEFAULT_MAX_TOTAL, DEFAULT_TTL);
+        c.put("a", b"x").unwrap();
+        let n = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap();
+        std::mem::forget(c);
+        n.file_name().into_string().unwrap()
+    };
+    let (a, b) = (name("one"), name("two"));
+    // 文件名不可预测：别的程序猜不到下一个，两个实例也不会撞名
+    assert_ne!(a, b);
+    assert!(a.len() > "1.bin".len(), "{a}");
+}

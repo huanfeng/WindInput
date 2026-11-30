@@ -28,7 +28,8 @@ use wind_sync_ipc::{ClipNotice, ClipSettings, FromSync};
 
 use super::filter::{self, CopyFlags, MAX_TEXT};
 use super::image::{is_png, thumbnail};
-use super::image_cache::{ImageCache, MAX_IMAGE};
+use super::image_cache::MAX_IMAGE;
+use super::image_share::ImageShare;
 use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
@@ -50,6 +51,8 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// 出站连接空闲多久后不再复用（短于对端的 [`IDLE_TIMEOUT`]，免得撞上对端正在关）。
 const REUSE_FOR: Duration = Duration::from_secs(45);
+/// 取一张图的总时限：略短于宿主等回执的 60 秒，免得宿主已报失败、剪贴板随后又被改写。
+const FETCH_DEADLINE: Duration = Duration::from_secs(55);
 /// 非阻塞 accept 的轮询间隔（也是停止的最大延迟）。
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 
@@ -101,10 +104,6 @@ struct InboxState {
     last_sent: Option<String>,
     /// 上一次预告出去的图片指纹（同一张重复复制不再发）。
     last_image: Option<u64>,
-    /// 收到的图片预告：(id, 来源设备号, 声明的大小)，新的在后，至多 [`RECENT_IDS`] 条。
-    offers: VecDeque<(String, String, u32)>,
-    /// 本次运行已提示过「图片仅在同一局域网内同步」。
-    lan_only_noted: bool,
 }
 
 impl InboxState {
@@ -129,8 +128,8 @@ struct Inbox {
     writer: Arc<dyn ClipWriter>,
     state: Mutex<InboxState>,
     stopped: AtomicBool,
-    /// 本机复制的图片；没设缓存（移动端未接、测试）时不发图片。
-    images: Mutex<Option<ImageCache>>,
+    /// 图片缓存与收到的预告：Runner 持有、跨引擎重建保留；没注入时是空的一份（复制图片不发）。
+    images: Mutex<Arc<ImageShare>>,
     /// 应答过的取图请求数（测试看「从不自动拉取」）。
     served: AtomicUsize,
 }
@@ -179,6 +178,10 @@ impl Inbox {
         }
     }
 
+    fn share(&self) -> Arc<ImageShare> {
+        lock(&self.images).clone()
+    }
+
     fn valid_offer(&self, from: &str, o: &ImageOffer) -> bool {
         o.from == from
             && from != self.dev
@@ -202,11 +205,8 @@ impl Inbox {
                     st.seen.remove(&old);
                 }
             }
-            st.offers.push_back((o.id.clone(), o.from.clone(), o.size));
-            while st.offers.len() > RECENT_IDS {
-                st.offers.pop_front();
-            }
         }
+        lock(&self.share().offers).push(&o.id, &o.from, o.size, Instant::now());
         log!("收到图片预告 {}（来自 {}，{} 字节）", o.id, o.from, o.size);
         self.link.send(FromSync::ClipImageOffer {
             from_name: o.from.clone(),
@@ -222,7 +222,7 @@ impl Inbox {
         if !lock(&self.state).settings.images {
             return Verdict::Reject;
         }
-        let bytes = lock(&self.images).as_ref().and_then(|c| c.get(&id));
+        let bytes = lock(&self.share().cache).as_ref().and_then(|c| c.get(&id));
         match bytes {
             Some(bytes) => {
                 self.served.fetch_add(1, Ordering::SeqCst);
@@ -303,6 +303,8 @@ pub struct ImageFetcher {
     inbox: Arc<Inbox>,
     peers: PeerTable,
     psk: LanPsk,
+    /// 取一张图的总时限；过了就不再写剪贴板（宿主那头的等待已放弃）。
+    deadline: Duration,
 }
 
 impl ClipEngine {
@@ -336,11 +338,9 @@ impl ClipEngine {
                 received: VecDeque::new(),
                 last_sent: None,
                 last_image: None,
-                offers: VecDeque::new(),
-                lan_only_noted: false,
             }),
             stopped: AtomicBool::new(false),
-            images: Mutex::new(None),
+            images: Mutex::new(ImageShare::new(None)),
             served: AtomicUsize::new(0),
         });
         let mut e = ClipEngine {
@@ -358,9 +358,9 @@ impl ClipEngine {
         e
     }
 
-    /// 接上本机图片缓存（桌面同步进程建引擎后调用）；没接时复制图片不发。
-    pub fn set_image_cache(&mut self, c: ImageCache) {
-        *lock(&self.inbox.images) = Some(c);
+    /// 接上 Runner 持有的图片状态（建引擎后调用）；没接时复制图片不发。
+    pub fn set_image_share(&mut self, s: Arc<ImageShare>) {
+        *lock(&self.inbox.images) = s;
     }
 
     fn start(&mut self, psk: LanPsk) {
@@ -481,9 +481,8 @@ impl ClipEngine {
                 return;
             }
             if self.peers.clip().is_empty() {
-                let first = !std::mem::replace(&mut st.lan_only_noted, true);
                 drop(st);
-                if first {
+                if self.inbox.share().note_lan_only() {
                     self.inbox.link.send(FromSync::ClipNotice {
                         kind: ClipNotice::ImageLanOnly,
                     });
@@ -495,7 +494,8 @@ impl ClipEngine {
         let ts = now_ms();
         let id = new_id(&self.dev, ts);
         {
-            let mut cache = lock(&self.inbox.images);
+            let share = self.inbox.share();
+            let mut cache = lock(&share.cache);
             let Some(cache) = cache.as_mut() else {
                 return;
             };
@@ -528,6 +528,7 @@ impl ClipEngine {
             inbox: self.inbox.clone(),
             peers: self.peers.clone(),
             psk: self.psk.clone(),
+            deadline: FETCH_DEADLINE,
         }
     }
 
@@ -644,17 +645,16 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk) {
 impl ImageFetcher {
     /// 向预告它的设备取原图并写进系统剪贴板，回原图字节数。只在用户点选时调用。
     pub fn fetch(&self, id: &str) -> Result<usize, String> {
-        let (from, size) = {
+        let end = Instant::now() + self.deadline;
+        {
             let st = lock(&self.inbox.state);
             if !st.settings.enabled || !st.settings.images {
                 return Err("未开启图片同步".into());
             }
-            st.offers
-                .iter()
-                .find(|(i, _, _)| i == id)
-                .map(|(_, f, s)| (f.clone(), *s))
-                .ok_or("这张图片已不在列表里")?
-        };
+        }
+        let (from, size) = lock(&self.inbox.share().offers)
+            .get(id, Instant::now())
+            .ok_or("这张图片已不在列表里")?;
         let peer = self
             .peers
             .clip()
@@ -662,8 +662,12 @@ impl ImageFetcher {
             .find(|p| p.dev == from)
             .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
         let bytes = self
-            .get(&peer, id)
+            .get(&peer, id, end)
             .map_err(|e| format!("从 {from} 取图片失败（可能已过期）: {e}"))?;
+        if Instant::now() >= end {
+            log!("图片 {id} 到得太晚（超过 {:?}），不写剪贴板", self.deadline);
+            return Err("取图片超时".into());
+        }
         if bytes.len() > size as usize || bytes.len() > MAX_IMAGE || !is_png(&bytes) {
             log!(
                 "{from} 发来的图片 {id} 与预告不符（{} 字节，预告 {size}），丢弃",
@@ -683,13 +687,33 @@ impl ImageFetcher {
         Ok(bytes.len())
     }
 
-    fn get(&self, peer: &Peer, id: &str) -> Result<Vec<u8>, LanError> {
-        let mut ch = open(peer, &self.psk, &self.dev)?;
+    fn get(&self, peer: &Peer, id: &str, end: Instant) -> Result<Vec<u8>, LanError> {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(LanError::Io(std::io::ErrorKind::TimedOut.into()));
+        }
+        let mut ch = open_within(peer, &self.psk, &self.dev, left.min(IO_TIMEOUT))?;
+        // 发现到的设备号须与握手认证的一致：同圈的别台设备不能冒名应答
+        if ch.peer_dev() != peer.dev {
+            log!(
+                "取图片时对端自报 {}，与发现的 {} 不符，放弃",
+                ch.peer_dev(),
+                peer.dev
+            );
+            return Err(LanError::Frame);
+        }
         ch.send(&Msg::ImageGet { id: id.into() })?;
         match ch.recv()? {
             Msg::ImageData { id: got, bytes } if got == id => Ok(bytes),
             _ => Err(LanError::Frame),
         }
+    }
+
+    /// 改总时限（测试用短时限看迟到的原图不被写入）。
+    #[cfg(test)]
+    pub(crate) fn with_deadline(mut self, d: Duration) -> Self {
+        self.deadline = d;
+        self
     }
 
     /// 这段内容的指纹是否已登记为「刚写入」（测试看写入前是否已登记）。
@@ -748,8 +772,13 @@ fn deliver(
 }
 
 fn open(p: &Peer, psk: &LanPsk, dev: &str) -> Result<SecureChannel, LanError> {
-    let s = TcpStream::connect_timeout(&p.addr, CONNECT_TIMEOUT)?;
-    set_timeouts(&s, IO_TIMEOUT)?;
+    open_within(p, psk, dev, IO_TIMEOUT)
+}
+
+/// 连接并握手，连接与每次读写都不超过 `io`。
+fn open_within(p: &Peer, psk: &LanPsk, dev: &str, io: Duration) -> Result<SecureChannel, LanError> {
+    let s = TcpStream::connect_timeout(&p.addr, CONNECT_TIMEOUT.min(io))?;
+    set_timeouts(&s, io)?;
     let _ = s.set_nodelay(true);
     SecureChannel::connect(s, psk, dev)
 }

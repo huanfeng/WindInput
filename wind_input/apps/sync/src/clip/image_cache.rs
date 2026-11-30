@@ -37,6 +37,8 @@ pub struct ImageCache {
     cipher: ChaCha20Poly1305,
     /// 旧的在前。
     entries: VecDeque<Entry>,
+    /// 本实例文件名的随机前缀：别的程序猜不到文件名，两个实例也不撞名。
+    prefix: String,
     next: u64,
 }
 
@@ -69,6 +71,7 @@ impl ImageCache {
             ttl,
             cipher: ChaCha20Poly1305::new(Key::from_slice(&key)),
             entries: VecDeque::new(),
+            prefix: random::<8>().iter().map(|b| format!("{b:02x}")).collect(),
             next: 0,
         }
     }
@@ -93,7 +96,7 @@ impl ImageCache {
                 .map_err(|_| "图片缓存加密失败".to_string())?,
         );
         self.next += 1;
-        let file = self.dir.join(format!("{}.bin", self.next));
+        let file = self.dir.join(format!("{}-{}.bin", self.prefix, self.next));
         std::fs::write(&file, out).map_err(|e| format!("写图片缓存失败: {e}"))?;
         self.entries.push_back(Entry {
             id: id.to_string(),

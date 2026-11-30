@@ -431,7 +431,7 @@ impl SyncHost {
     }
 
     /// 提示「收到了、去哪儿取」，不带正文；[`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
-    fn toast_clip_received(&self, from: String) {
+    fn toast_clip_received(&self, from: String, image: bool) {
         let now = self.now();
         {
             let mut at = lock(&self.clip_toast_at);
@@ -440,7 +440,7 @@ impl SyncHost {
             }
             *at = Some(now);
         }
-        self.notify_now(SyncNotice::ClipReceived { from });
+        self.notify_now(SyncNotice::ClipReceived { from, image });
     }
 
     /// 剪贴板同步从开到关：让 core 清掉已收到的内容。
@@ -840,6 +840,7 @@ impl SyncHost {
     ) {
         let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
         let shown_name = from_name.clone().unwrap_or(from_dev);
+        let is_image = image.is_some();
         if let Some(h) = self.clip_hook.get() {
             h(ClipEvent::Received(ClipEntry {
                 id,
@@ -849,7 +850,7 @@ impl SyncHost {
                 image,
             }));
         }
-        self.toast_clip_received(shown_name);
+        self.toast_clip_received(shown_name, is_image);
     }
 
     /// 用户在候选里选中了同步来的图片：后台线程请同步进程取原图写进剪贴板，结果以 toast 告知。

@@ -487,7 +487,7 @@ impl FakeWatch {
 /// 图片：A 复制 → B 收到预告（不自动取）→ B 点选（`clip_fetch_image`）→ 原图经 B 的监听写入剪贴板；
 /// 缓存只在 A 的同步状态目录，不在用户目录；监听的图片开关随设置走。
 #[test]
-fn image_offer_and_fetch_through_runner() {
+fn image_offer_and_fetch_through_runner_across_engine_rebuild() {
     let net = FakeNet::new();
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let dek = Dek::generate();
@@ -528,6 +528,17 @@ fn image_offer_and_fetch_through_runner() {
     let cache = da.path().join("state").join(CLIP_IMAGE_DIR);
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
     assert!(!da.path().join("user").join(CLIP_IMAGE_DIR).exists());
+    // 两端引擎都停掉再建（移动端键盘收起又弹出）：缓存文件不删、收到的预告仍可取
+    for r in [&mut a, &mut b] {
+        r.handle(Input::ClipActive(false));
+        assert!(r.clip.is_none());
+        r.handle(Input::ClipActive(true));
+    }
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    wait_until("b 重新发现 a", || {
+        devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["peers"])
+            .contains(&"pc-a".to_string())
+    });
     b.handle(Input::Core(ToSync::Command {
         id: 77,
         op: Op::ClipFetchImage,

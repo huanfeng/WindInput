@@ -62,11 +62,7 @@ fn node(net: &FakeNet, dev: &str, dek: &Dek, s: ClipSettings) -> Node {
         w.clone(),
     );
     let dir = tempfile::tempdir().unwrap();
-    e.set_image_cache(ImageCache::new(
-        dir.path().join("img"),
-        DEFAULT_MAX_TOTAL,
-        DEFAULT_TTL,
-    ));
+    e.set_image_share(share_in(&dir));
     Node {
         e,
         core,
@@ -315,4 +311,218 @@ fn excluded_or_duplicate_image_is_not_offered() {
     std::thread::sleep(Duration::from_millis(100));
     let sizes: Vec<usize> = offers(&b.core).iter().map(|o| o.2 as usize).collect();
     assert_eq!(sizes, [png(14).len(), png(15).len()]);
+}
+
+// ── 跨引擎重建（移动端键盘收起 / 弹出）与取图的边界 ──
+
+use crate::clip::image_share::ImageShare;
+use wind_lan::{Announce, Discovery, FakeDiscovery, ServiceKind, group_tag};
+
+/// 同一份跨重建状态上再建一个引擎（模拟键盘收起后再弹出）。
+fn rebuild(net: &FakeNet, dev: &str, dek: &Dek, share: &Arc<ImageShare>) -> Node {
+    let core = Arc::new(FakeCore::default());
+    let w = Arc::new(ImgRecorder::default());
+    let mut e = ClipEngine::with_writer(
+        dev.into(),
+        dek,
+        IMG,
+        Box::new(net.node()),
+        core.clone(),
+        w.clone(),
+    );
+    e.set_image_share(share.clone());
+    Node {
+        e,
+        core,
+        w,
+        _dir: tempfile::tempdir().unwrap(),
+    }
+}
+
+fn share_in(dir: &tempfile::TempDir) -> Arc<ImageShare> {
+    ImageShare::new(Some(ImageCache::new(
+        dir.path().join("img"),
+        DEFAULT_MAX_TOTAL,
+        DEFAULT_TTL,
+    )))
+}
+
+#[test]
+fn offer_received_before_engine_rebuild_can_still_be_fetched() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, IMG);
+    let dir = tempfile::tempdir().unwrap();
+    let share = share_in(&dir);
+    let b = rebuild(&net, "pc-b", &dek, &share);
+    wait_until("a 发现 b", || sees(&a.e, "pc-b"));
+    let img = png(21);
+    a.e.on_local_image(&img, PLAIN);
+    wait_until("b 收到预告", || offers(&b.core).len() == 1);
+    let (_, id, _, _) = offers(&b.core).remove(0);
+    drop(b);
+    let b2 = rebuild(&net, "pc-b", &dek, &share);
+    wait_until("b2 发现 a", || sees(&b2.e, "pc-a"));
+    assert_eq!(b2.e.image_fetcher().fetch(&id), Ok(img.len()));
+    assert_eq!(*b2.w.images.lock().unwrap(), [img]);
+}
+
+#[test]
+fn sender_cache_survives_engine_rebuild() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let share = share_in(&dir);
+    let mut a = rebuild(&net, "pc-a", &dek, &share);
+    let b = node(&net, "pc-b", &dek, IMG);
+    wait_until("a 发现 b", || sees(&a.e, "pc-b"));
+    let img = png(22);
+    a.e.on_local_image(&img, PLAIN);
+    wait_until("b 收到预告", || offers(&b.core).len() == 1);
+    let (_, id, _, _) = offers(&b.core).remove(0);
+    drop(a);
+    let a2 = rebuild(&net, "pc-a", &dek, &share);
+    wait_until("b 发现重建后的 a", || {
+        sees(&b.e, "pc-a") && a2.e.port().is_some()
+    });
+    // b 的设备表可能还留着旧端口：重试到新端口生效
+    let t = Instant::now();
+    let got = loop {
+        match b.e.image_fetcher().fetch(&id) {
+            Ok(n) => break n,
+            Err(e) => {
+                assert!(t.elapsed() < Duration::from_secs(10), "{e}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    assert_eq!(got, img.len());
+}
+
+#[test]
+fn lan_only_notice_is_once_across_rebuilds() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let share = share_in(&dir);
+    let mut a = rebuild(&net, "pc-a", &dek, &share);
+    a.e.on_local_image(&png(23), PLAIN);
+    assert_eq!(notices(&a.core), [ClipNotice::ImageLanOnly]);
+    drop(a);
+    let mut a2 = rebuild(&net, "pc-a", &dek, &share);
+    a2.e.on_local_image(&png(24), PLAIN);
+    assert!(notices(&a2.core).is_empty(), "重建后不再提示");
+}
+
+/// 假对端：以 `announce_dev` 公告剪贴板服务，握手时自称 `handshake_dev`，收到取图请求后等 `delay` 再给 `bytes`。
+fn fake_peer(
+    net: &FakeNet,
+    dek: &Dek,
+    announce_dev: &str,
+    handshake_dev: &'static str,
+    delay: Duration,
+    bytes: Vec<u8>,
+) -> FakeDiscovery {
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let psk = dek.lan_psk();
+    std::thread::spawn(move || {
+        let Ok((s, _)) = l.accept() else { return };
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let Ok(mut ch) = SecureChannel::accept(s, &psk, handshake_dev) else {
+            return;
+        };
+        if let Ok(Msg::ImageGet { id }) = ch.recv() {
+            std::thread::sleep(delay);
+            let _ = ch.send(&Msg::ImageData { id, bytes });
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+    let mut d = net.node();
+    d.announce(&Announce {
+        dev: announce_dev.into(),
+        port,
+        kind: ServiceKind::Clip {
+            tag: group_tag(&dek.lan_psk()),
+        },
+    })
+    .unwrap();
+    d
+}
+
+fn inject_offer(n: &mut Node, from: &str, id: &str, size: u32) {
+    n.e.on_inbound(
+        from,
+        Msg::ImageOffer(wind_lan::ImageOffer {
+            id: id.into(),
+            from: from.into(),
+            ts: 1,
+            size,
+            thumb_png: Vec::new(),
+        }),
+    );
+}
+
+#[test]
+fn image_data_after_deadline_is_not_written() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let img = png(25);
+    let _peer = fake_peer(
+        &net,
+        &dek,
+        "pc-a",
+        "pc-a",
+        Duration::from_millis(700),
+        img.clone(),
+    );
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
+    wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
+    let f =
+        b.e.image_fetcher()
+            .with_deadline(Duration::from_millis(300));
+    assert!(f.fetch("pc-a-1-0001").is_err());
+    assert!(
+        b.w.images.lock().unwrap().is_empty(),
+        "超时后迟到的原图不写剪贴板"
+    );
+}
+
+#[test]
+fn image_from_peer_with_other_identity_is_rejected() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let img = png(26);
+    // 同圈密钥，但握手自报的设备号与发现到的不符
+    let _peer = fake_peer(&net, &dek, "pc-a", "pc-x", Duration::ZERO, img.clone());
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
+    wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
+    assert!(b.e.image_fetcher().fetch("pc-a-1-0001").is_err());
+    assert!(b.w.images.lock().unwrap().is_empty());
+}
+
+#[test]
+fn other_key_device_cannot_fetch_images() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, IMG);
+    let b = node(&net, "pc-b", &dek, IMG);
+    wait_until("a 发现 b", || sees(&a.e, "pc-b"));
+    a.e.on_local_image(&png(27), PLAIN);
+    wait_until("b 收到预告", || offers(&b.core).len() == 1);
+    let (_, id, _, _) = offers(&b.core).remove(0);
+    // 另一把密钥的设备直连 a 要这张图：握手即失败，a 一次都没应答
+    let s = TcpStream::connect(("127.0.0.1", a.e.port().unwrap())).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let other = Dek::generate();
+    match SecureChannel::connect(s, &other.lan_psk(), "pc-evil") {
+        Err(_) => {}
+        Ok(mut ch) => {
+            let _ = ch.send(&Msg::ImageGet { id });
+            assert!(ch.recv().is_err());
+        }
+    }
+    assert_eq!(a.e.images_served(), 0);
 }

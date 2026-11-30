@@ -63,6 +63,8 @@
 - 变化：别的设备复制了图片。前：`cojt` 里没有它 → 后：与文字按到达顺序混排，显示
   「[图片] 来自 设备（大小）」；选中**不上屏任何文字**，由同步进程经局域网向来源设备取原图写进系统剪贴板，
   完成后提示「图片已放入剪贴板，可按 Ctrl+V 粘贴」（失败提示原因）。显示候选从不取图；同一次选中只取一次。
+  已知局限：码表顶码（满码后再按键把首选顶上屏）若首选恰是图片条目，走的是只求文本的路径，
+  上屏空文本、不取图；要取图须用选择键选中。
 - 触发条件：需开「同步剪贴板」与「同步图片」，且收到过图片预告。
 - 回退旧行为：关闭「同步图片」。
 - 钉住的测试：`wind-coordinator/tests/sync_clip_candidates.rs::{received_image_is_listed_and_picking_it_fetches_without_text, image_arriving_while_shown_does_not_shift_the_fetch}`、

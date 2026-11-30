@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::clip::image_cache::{self, ImageCache};
+use crate::clip::image_share::ImageShare;
 use crate::clip::pairing;
 use wind_lan::{BrowseFilter, Discovery};
 
@@ -33,7 +34,23 @@ impl Runner {
     /// 接上局域网能力（桌面同步进程启动时；测试给假网络），随即按设置启停引擎。
     pub fn set_lan(&mut self, env: LanEnv) {
         self.lan = Some(env);
+        // 上次进程留下的缓存文件在这里清掉（密钥已随进程消失，本就读不出）
+        self.clip_images();
         self.reconcile_clip();
+    }
+
+    /// 跨引擎重建保留的图片状态，每个 Runner（每进程）建一次：缓存目录只在这时清空，
+    /// 引擎停掉再建（移动端键盘收起又弹出）不清不删，收到的预告与「仅局域网」提示也都留着。
+    fn clip_images(&mut self) -> &Arc<ImageShare> {
+        let dir = self.cfg.state_dir.join(CLIP_IMAGE_DIR);
+        self.clip_images.get_or_insert_with(|| {
+            // 本机状态目录（不在用户目录、不进同步范围）；文件加密，见 ImageCache
+            ImageShare::new(Some(ImageCache::new(
+                dir,
+                image_cache::DEFAULT_MAX_TOTAL,
+                image_cache::DEFAULT_TTL,
+            )))
+        })
     }
 
     /// 暂停 / 恢复剪贴板引擎（移动端在启动时先暂停，键盘显示期间再经 [`Input::ClipActive`] 恢复）。
@@ -69,12 +86,7 @@ impl Runner {
                             self.cfg.link.clone(),
                             writer,
                         );
-                        // 本机状态目录（不在用户目录、不进同步范围）；文件加密，见 ImageCache
-                        engine.set_image_cache(ImageCache::new(
-                            self.cfg.state_dir.join(CLIP_IMAGE_DIR),
-                            image_cache::DEFAULT_MAX_TOTAL,
-                            image_cache::DEFAULT_TTL,
-                        ));
+                        engine.set_image_share(self.clip_images().clone());
                         self.clip = Some(engine);
                         self.clip_key = Some((dev, b64));
                         if !std::mem::replace(&mut self.clip_state_saved, true) {

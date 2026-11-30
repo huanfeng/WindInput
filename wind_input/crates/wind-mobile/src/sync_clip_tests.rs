@@ -331,11 +331,13 @@ fn image_offer_reaches_sink_and_fetch_writes_image() {
         ..ClipSettings::default()
     });
     let cache_dir = p.user.with_extension("deskcache");
-    desk.set_image_cache(wind_sync_host::clip::image_cache::ImageCache::new(
-        cache_dir.clone(),
-        1 << 30,
-        Duration::from_secs(3600),
-    ));
+    desk.set_image_share(wind_sync_host::clip::image_share::ImageShare::new(Some(
+        wind_sync_host::clip::image_cache::ImageCache::new(
+            cache_dir.clone(),
+            1 << 30,
+            Duration::from_secs(3600),
+        ),
+    )));
     p.sync.clip_start();
     until("桌面发现手机", || desk.peers().contains(&p.dev));
     until("手机发现桌面", || {
@@ -349,7 +351,10 @@ fn image_offer_reaches_sink_and_fetch_writes_image() {
     assert_eq!((from.as_str(), size as usize), ("desk", img.len()));
     assert!(thumb_len > 0 && notify);
     never("自动取图", || !lock(&p.sink.image_writes).is_empty());
-    p.sync.fetch_image(&id).unwrap();
+    // 键盘收起又弹出（引擎停掉再建）：先前收到的预告仍取得到
+    p.sync.clip_stop();
+    p.sync.clip_start();
+    until("重建后取图", || p.sync.fetch_image(&id).is_ok());
     assert_eq!(*lock(&p.sink.image_writes), std::slice::from_ref(&img));
     never("取回的图回弹给桌面", || {
         lock(&desk_got.0).iter().any(|t| t.starts_with("[图片"))
