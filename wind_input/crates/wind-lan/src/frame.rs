@@ -13,8 +13,11 @@ use crate::LanError;
 /// 帧体上限（12 MiB）：单张图片 ≤ 10 MB 加头部的余量。
 pub const MAX_FRAME: usize = 12 * 1024 * 1024;
 
-/// 一条剪贴板文本。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 缩略图上限（16 KiB）。
+pub const MAX_THUMB: usize = 16 * 1024;
+
+/// 一条剪贴板文本。`Debug` 只打 id、来源与长度，绝不打正文。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipItem {
     pub id: String,
     pub from: String,
@@ -22,8 +25,8 @@ pub struct ClipItem {
     pub text: String,
 }
 
-/// 图片预告：只带缩略图（≤ 16 KB），原图由接收方点选时用 [`Msg::ImageGet`] 拉取。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 图片预告：只带缩略图（≤ [`MAX_THUMB`]），原图由接收方点选时用 [`Msg::ImageGet`] 拉取。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageOffer {
     pub id: String,
     pub from: String,
@@ -32,8 +35,8 @@ pub struct ImageOffer {
     pub thumb_png: Vec<u8>,
 }
 
-/// 局域网通道上的消息。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 局域网通道上的消息。`Debug` 不打正文与二进制内容。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Msg {
     Clip(ClipItem),
     ImageOffer(ImageOffer),
@@ -41,6 +44,44 @@ pub enum Msg {
     ImageData { id: String, bytes: Vec<u8> },
     Ack { id: String },
     Ping,
+}
+
+impl std::fmt::Debug for ClipItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipItem")
+            .field("id", &self.id)
+            .field("from", &self.from)
+            .field("text_len", &self.text.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ImageOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageOffer")
+            .field("id", &self.id)
+            .field("from", &self.from)
+            .field("size", &self.size)
+            .field("thumb_len", &self.thumb_png.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Msg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Msg::Clip(c) => f.debug_tuple("Clip").field(c).finish(),
+            Msg::ImageOffer(o) => f.debug_tuple("ImageOffer").field(o).finish(),
+            Msg::ImageGet { id } => f.debug_struct("ImageGet").field("id", id).finish(),
+            Msg::ImageData { id, bytes } => f
+                .debug_struct("ImageData")
+                .field("id", id)
+                .field("len", &bytes.len())
+                .finish(),
+            Msg::Ack { id } => f.debug_struct("Ack").field("id", id).finish(),
+            Msg::Ping => f.write_str("Ping"),
+        }
+    }
 }
 
 /// 线上 JSON 部分：与 [`Msg`] 一一对应，二进制字段挪到附件。
@@ -95,6 +136,7 @@ fn join(w: Wire, att: &[u8]) -> Result<Msg, LanError> {
     };
     match w {
         Wire::Clip(c) => no_att(Msg::Clip(c)),
+        Wire::ImageOffer { .. } if att.len() > MAX_THUMB => Err(LanError::Frame),
         Wire::ImageOffer { id, from, ts, size } => Ok(Msg::ImageOffer(ImageOffer {
             id,
             from,

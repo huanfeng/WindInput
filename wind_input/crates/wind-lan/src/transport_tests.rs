@@ -135,3 +135,18 @@ fn peer_close_is_io_error() {
     drop(client.unwrap());
     assert!(matches!(server.recv(), Err(LanError::Io(_))));
 }
+
+#[test]
+fn empty_chunk_rejected() {
+    // 已认证的对端发空片：拒收，否则可无限喂空片拖住接收方。
+    let psk = Dek::generate().lan_psk();
+    let (server, client) = pair(&psk, &psk, "a", "b");
+    let (mut server, mut client) = (server.unwrap(), client.unwrap());
+    let frame = crate::frame::encode(&Msg::Ping).unwrap();
+    client.write_plain(&frame[..4]).unwrap();
+    let mut buf = vec![0u8; MAX_NOISE];
+    let n = client.noise.write_message(&[], &mut buf).unwrap();
+    write_noise(&mut client.stream, &buf[..n]).unwrap();
+    client.write_plain(&frame[4..]).unwrap();
+    assert!(matches!(server.recv(), Err(LanError::Frame)));
+}

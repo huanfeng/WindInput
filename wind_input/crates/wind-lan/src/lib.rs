@@ -7,7 +7,7 @@ pub mod frame;
 pub mod pair;
 pub mod transport;
 
-pub use frame::{ClipItem, ImageOffer, MAX_FRAME, Msg};
+pub use frame::{ClipItem, ImageOffer, MAX_FRAME, MAX_THUMB, Msg};
 pub use transport::SecureChannel;
 pub use wind_sync::crypto::LanPsk;
 

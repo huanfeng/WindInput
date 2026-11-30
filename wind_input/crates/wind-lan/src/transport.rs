@@ -26,7 +26,8 @@ const MAX_CHUNK: usize = MAX_NOISE - TAG;
 /// 设备号上限（字节）。
 const MAX_DEV: usize = 256;
 
-/// 已认证的加密通道。阻塞 I/O；超时等套接字选项由调用方在传入前设好。
+/// 已认证的加密通道。阻塞 I/O，内部不设超时：调用方须在传入前给套接字设好读写超时；
+/// `send`/`recv` 任一出错后通道状态不再可信，丢弃整个通道、重新握手。
 pub struct SecureChannel {
     stream: TcpStream,
     noise: TransportState,
@@ -126,7 +127,8 @@ impl SecureChannel {
         })
     }
 
-    /// 对端设备号（握手中经认证）。
+    /// 对端设备号：由持有同一把 PSK 的一方自报，只说明它在同一互通圈内，
+    /// 不能当作设备的唯一身份（同圈任何设备都能报任意设备号）。
     pub fn peer_dev(&self) -> &str {
         &self.peer
     }
@@ -172,6 +174,10 @@ impl SecureChannel {
         let msg = read_noise(&mut self.stream)?;
         let mut out = vec![0u8; msg.len()];
         let n = self.noise.read_message(&msg, &mut out).map_err(noise_err)?;
+        // 发送端从不发空片；放行会让对端无限喂空片而不推进。
+        if n == 0 {
+            return Err(LanError::Frame);
+        }
         out.truncate(n);
         Ok(out)
     }

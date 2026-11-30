@@ -99,3 +99,56 @@ fn truncated_body_is_io_error() {
         Err(LanError::Io(_))
     ));
 }
+
+/// 手工拼一帧（绕过 encode 的检查）。
+fn raw_frame(json: &[u8], att: &[u8]) -> Vec<u8> {
+    let body = 4 + json.len() + att.len();
+    let mut out = (body as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    out.extend_from_slice(json);
+    out.extend_from_slice(att);
+    out
+}
+
+#[test]
+fn oversize_thumbnail_rejected() {
+    let json = br#"{"t":"image_offer","id":"i","from":"d","ts":1,"size":9}"#;
+    let ok = raw_frame(json, &vec![1u8; MAX_THUMB]);
+    assert!(read_frame(&mut Cursor::new(ok)).is_ok());
+    let big = raw_frame(json, &vec![1u8; MAX_THUMB + 1]);
+    assert!(matches!(
+        read_frame(&mut Cursor::new(big)),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn debug_never_prints_content() {
+    let c = ClipItem {
+        id: "id1".into(),
+        from: "d1".into(),
+        ts: 1,
+        text: "secret".into(),
+    };
+    let s = format!("{c:?}");
+    assert!(!s.contains("secret"), "{s}");
+    assert!(s.contains("id1") && s.contains("d1"), "{s}");
+    let s = format!("{:?}", Msg::Clip(c));
+    assert!(!s.contains("secret"), "{s}");
+
+    let data = Msg::ImageData {
+        id: "i".into(),
+        bytes: vec![0xAB; 3],
+    };
+    let s = format!("{data:?}");
+    assert!(!s.contains("171") && !s.contains("AB"), "{s}");
+    let offer = ImageOffer {
+        id: "i".into(),
+        from: "d".into(),
+        ts: 1,
+        size: 3,
+        thumb_png: vec![0xAB; 3],
+    };
+    let s = format!("{offer:?}");
+    assert!(!s.contains("171") && !s.contains("AB"), "{s}");
+}
