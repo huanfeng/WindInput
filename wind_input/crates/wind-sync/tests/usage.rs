@@ -205,3 +205,35 @@ fn cancel_stops_the_scan() {
     let e = wind_sync::usage::compute_with(&b, &dek, &|| true).unwrap_err();
     assert!(e.to_string().contains(wind_sync::usage::CANCELLED));
 }
+
+fn blob_size(b: &MemBackend, dek: &Dek, body: &str) -> u64 {
+    let k = manifest::blob_key(&blob_id(&dek.files_key(), &content_hash(body.as_bytes())));
+    b.stat(&k).unwrap().unwrap().size
+}
+
+#[test]
+fn resource_blobs_are_attributed_to_their_category() {
+    let b = MemBackend::new();
+    let dek = remote::init_remote(&b).unwrap();
+    let (mut local, mut state) = (MemLocal::new(), SyncState::new("pc"));
+    local.set("themes/a/theme.toml", "theme-body-aaaa\n");
+    local.set("extensions/k/extension.toml", "ext-body-bbbbbbbb\n");
+    local.set("schemas/w.schema.yaml", "schema-body-c\n");
+    local.set("data/w/user.dict.yaml", "word-body\n");
+    sync(&b, &mut local, &mut state, &dek);
+    let r = compute(&b, &dek).unwrap().resources.unwrap();
+    assert_eq!(r.themes, blob_size(&b, &dek, "theme-body-aaaa\n"));
+    assert_eq!(r.extensions, blob_size(&b, &dek, "ext-body-bbbbbbbb\n"));
+    assert_eq!(r.schemas, blob_size(&b, &dek, "schema-body-c\n"));
+}
+
+#[test]
+fn blob_shared_with_non_resource_path_is_not_counted_as_resource() {
+    let b = MemBackend::new();
+    let dek = remote::init_remote(&b).unwrap();
+    let (mut local, mut state) = (MemLocal::new(), SyncState::new("pc"));
+    local.set("themes/a/theme.toml", "same\n");
+    local.set("data/w/user.dict.yaml", "same\n");
+    sync(&b, &mut local, &mut state, &dek);
+    assert_eq!(compute(&b, &dek).unwrap().resources.unwrap().themes, 0);
+}

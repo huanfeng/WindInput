@@ -8,6 +8,7 @@ use crate::error::SyncError;
 use crate::learn::lane;
 use crate::manifest::{self, ROOT};
 use crate::remote;
+use crate::scope::{self, Resource};
 
 /// 一台设备在学习通道下的占用。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -31,6 +32,16 @@ pub struct RemoteUsage {
     pub devices: Vec<DeviceUsage>,
     /// 其余：`meta.json`、`devices/<dev>/` 下的清单与设备信息，以及同步根下不认识的对象。
     pub other: u64,
+    /// `blobs` 中被最新清单引用且仅由某资源类别引用的部分；清单解不开时为 None。
+    pub resources: Option<ResourceUsage>,
+}
+
+/// 引用 blob 的路径全属于某资源类别时，按类别归集的体量（字节）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResourceUsage {
+    pub themes: u64,
+    pub extensions: u64,
+    pub schemas: u64,
 }
 
 /// 统计中途收到取消时的错误文案。
@@ -61,7 +72,7 @@ pub fn compute_with(
         .filter(|o| manifest::listed_within(&o.key, &root))
         .collect();
     stop()?;
-    let referenced = match remote::referenced_blobs(b, dek, objs.iter().map(|o| o.key.as_str())) {
+    let by_path = match remote::referenced_blob_paths(b, dek, objs.iter().map(|o| o.key.as_str())) {
         Ok(r) => Some(r),
         Err(SyncError::Backend(e)) => return Err(e.into()),
         Err(e) => {
@@ -69,9 +80,13 @@ pub fn compute_with(
             None
         }
     };
+    let referenced = by_path
+        .as_ref()
+        .map(|m| m.keys().cloned().collect::<std::collections::BTreeSet<_>>());
     let (blobs_prefix, learn_root) = (manifest::blobs_prefix(), manifest::learn_root());
     let mut u = RemoteUsage {
         blobs_unreferenced: referenced.as_ref().map(|_| 0),
+        resources: by_path.as_ref().map(|_| ResourceUsage::default()),
         ..Default::default()
     };
     let mut learn: BTreeMap<&str, Vec<&ObjMeta>> = BTreeMap::new();
@@ -83,6 +98,21 @@ pub fn compute_with(
                 && !r.contains(&o.key)
             {
                 *n += o.size;
+            }
+            if let (Some(m), Some(r)) = (&by_path, u.resources.as_mut())
+                && let Some(paths) = m.get(&o.key)
+            {
+                let mut it = paths.iter().map(|p| scope::resource_of_remote(p));
+                // 同内容被非资源路径也引用时算数据，不算进资源类别
+                if let Some(Some(first)) = it.next()
+                    && it.all(|x| x == Some(first))
+                {
+                    match first {
+                        Resource::Themes => r.themes += o.size,
+                        Resource::Extensions => r.extensions += o.size,
+                        Resource::Schemas => r.schemas += o.size,
+                    }
+                }
             }
         } else if let Some(dev) = o
             .key

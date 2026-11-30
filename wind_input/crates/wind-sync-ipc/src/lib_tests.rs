@@ -387,6 +387,11 @@ fn status_carries_usage() {
                 stats: 200,
             }],
             other: 100,
+            resources: Some(ResourceUsage {
+                themes: 1500,
+                extensions: 0,
+                schemas: 10,
+            }),
             provider: Some(ProviderUsage {
                 used: 5000,
                 available: Some(10),
@@ -630,4 +635,33 @@ fn op_parse_login() {
     for op in [Op::LoginStart, Op::LoginCallback, Op::LoginCancel] {
         assert!(!allowed_while_importing(op));
     }
+}
+
+#[test]
+fn resource_switches_default_on_and_map_to_skip_prefixes() {
+    assert!(SyncContent::default().skip_prefixes().is_empty());
+    let s: SyncSettings = serde_json::from_str(r#"{"content":{"themes":false}}"#).unwrap();
+    assert!(s.content.extensions && s.content.schemas && s.content.learned);
+    assert_eq!(s.content.skip_prefixes(), ["themes", "mobile/skins"]);
+    let all = SyncContent {
+        themes: false,
+        extensions: false,
+        schemas: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        all.skip_prefixes(),
+        ["themes", "mobile/skins", "extensions", "schemas"]
+    );
+}
+
+#[test]
+fn resource_switches_do_not_gate_the_learn_round() {
+    let c = SyncContent {
+        learned: false,
+        completion: false,
+        stats: false,
+        ..Default::default()
+    };
+    assert!(!c.any_learn());
 }

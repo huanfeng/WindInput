@@ -38,7 +38,7 @@ use crate::backup;
 use crate::errors::{backend_error, crypto_error, sync_error};
 use crate::learn_round;
 use crate::link::CoreLink;
-use crate::local::{Echo, FsLocal, RETRY_TAG, local_skips, lock};
+use crate::local::{Echo, FsLocal, RETRY_TAG, local_skips, lock, skipped};
 use crate::log::{log, now_unix};
 use crate::secrets::{SecretStore, Secrets};
 use crate::statefile;
@@ -1061,7 +1061,10 @@ impl Runner {
 
     /// 文件事件：与已同步内容或我们刚写的内容一致的（回声）忽略。
     fn on_fs(&mut self, rel: &str) {
-        if !self.runnable() || !in_scope(rel) {
+        if !self.runnable()
+            || !in_scope(rel)
+            || skipped(&self.settings.content.skip_prefixes(), rel)
+        {
             return;
         }
         let hash = std::fs::read(self.abs(rel))
@@ -1083,6 +1086,13 @@ impl Runner {
         self.debounce_until = Some(Instant::now() + self.cfg.timing.debounce);
     }
 
+    /// 本机目录前缀加上被关闭的资源类前缀：同步引擎当范围外处理。
+    pub(super) fn effective_skips(&self) -> Vec<String> {
+        let mut v = self.skips.clone();
+        v.extend(self.settings.content.skip_prefixes());
+        v
+    }
+
     fn abs(&self, rel: &str) -> std::path::PathBuf {
         rel.split('/')
             .fold(self.cfg.userdata_dir.clone(), |p, s| p.join(s))
@@ -1095,9 +1105,9 @@ impl Runner {
         force || (now >= self.learn_last_ok + LEARN_INTERVAL_SECS && now >= self.learn_retry_at)
     }
 
-    /// 学习数据轮的最终判定：三项内容任一开启，且到期。
+    /// 学习数据轮的最终判定：学习类三项任一开启，且到期。
     fn learn_wanted(&self, now: u64, force: bool) -> bool {
-        self.settings.content.any() && self.learn_due(now, force)
+        self.settings.content.any_learn() && self.learn_due(now, force)
     }
 
     /// 起工作线程跑一轮；结果经 `Input::RoundDone` 回主循环。
@@ -1140,7 +1150,7 @@ impl Runner {
             self.echo.clone(),
         )
         .with_cancel(self.cancel.clone())
-        .with_skips(self.skips.clone());
+        .with_skips(self.effective_skips());
         let library_id = library_id(self.settings.backend.as_ref());
         // 被退避跳过或停止态的轮次不跑学习数据（§4.5 第 1 步）
         let learn_lib = learn_library(&self.settings, &self.secrets).filter(|_| {

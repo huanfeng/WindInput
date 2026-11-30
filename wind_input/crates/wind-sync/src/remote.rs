@@ -77,6 +77,15 @@ pub fn referenced_blobs<'a>(
     dek: &Dek,
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<BTreeSet<String>, SyncError> {
+    Ok(referenced_blob_paths(b, dek, keys)?.into_keys().collect())
+}
+
+/// 同 [`referenced_blobs`]，并带上引用它的远端逻辑路径（同内容的多个路径都列出）。
+pub fn referenced_blob_paths<'a>(
+    b: &dyn Backend,
+    dek: &Dek,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<std::collections::BTreeMap<String, BTreeSet<String>>, SyncError> {
     let files = dek.files_key();
     let mut gens: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
     for k in keys {
@@ -84,7 +93,7 @@ pub fn referenced_blobs<'a>(
             gens.entry(d).or_default().push(g);
         }
     }
-    let mut referenced = BTreeSet::new();
+    let mut referenced: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
     for (dev, mut gs) in gens {
         gs.sort_unstable_by(|a, b| b.cmp(a));
         for g in gs.into_iter().take(manifest::KEEP_GENS as usize) {
@@ -92,8 +101,11 @@ pub fn referenced_blobs<'a>(
                 continue;
             };
             let m = Manifest::decode(&files, &dev, g, &raw)?;
-            for e in m.files.values().filter(|e| !e.deleted) {
-                referenced.insert(manifest::blob_key(&crate::crypto::blob_id(&files, &e.hash)));
+            for (path, e) in m.files.iter().filter(|(_, e)| !e.deleted) {
+                referenced
+                    .entry(manifest::blob_key(&crate::crypto::blob_id(&files, &e.hash)))
+                    .or_default()
+                    .insert(path.clone());
             }
         }
     }

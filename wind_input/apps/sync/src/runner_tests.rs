@@ -1379,6 +1379,7 @@ fn learn_round_runs_when_any_content_on() {
         learned: false,
         completion: true,
         stats: false,
+        ..Default::default()
     };
     assert!(r.learn_wanted(LEARN_INTERVAL_SECS, false));
 }
@@ -1391,6 +1392,7 @@ fn learn_round_never_runs_when_all_content_off() {
         learned: false,
         completion: false,
         stats: false,
+        ..Default::default()
     };
     assert!(!r.learn_wanted(u64::MAX / 2, true));
 }
@@ -2845,4 +2847,83 @@ fn unknown_backend_at_startup_keeps_secrets() {
     let r = Runner::new(cfg, tx);
     assert_eq!(Secrets::load(&*r.cfg.secrets).unwrap(), saved);
     assert_eq!(r.status().phase, "error");
+}
+
+fn pc_with_themes(d: &std::path::Path) -> (Runner, Receiver<Input>) {
+    let (mut r, rx) = runner_with(d, Box::new(MemFactory(MemBackend::new())), None, "pc");
+    setup_pc(&mut r);
+    std::fs::create_dir_all(d.join("user/themes/t")).unwrap();
+    std::fs::write(d.join("user/themes/t/theme.toml"), "a = 1\n").unwrap();
+    std::fs::write(d.join("user/config.toml"), "a = 1\n").unwrap();
+    (r, rx)
+}
+
+const THEME_REMOTE: &str = "desktop/themes/t/theme.toml";
+
+#[test]
+fn disabled_category_is_neither_uploaded_nor_tracked() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = pc_with_themes(d.path());
+    r.settings.content.themes = false;
+    round(&mut r, &rx);
+    assert_eq!(
+        r.status().last_round.unwrap().uploaded,
+        1,
+        "只传 config.toml"
+    );
+    assert!(!r.state.files.contains_key(THEME_REMOTE));
+    assert!(d.path().join("user/themes/t/theme.toml").exists());
+}
+
+#[test]
+fn turning_a_category_off_drops_it_from_state_without_deleting_anything() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = pc_with_themes(d.path());
+    round(&mut r, &rx);
+    assert!(r.state.files.contains_key(THEME_REMOTE));
+    r.settings.content.themes = false;
+    round(&mut r, &rx);
+    assert!(!r.state.files.contains_key(THEME_REMOTE), "出状态出清单");
+    assert!(d.path().join("user/themes/t/theme.toml").exists());
+}
+
+#[test]
+fn re_enabling_a_category_does_not_publish_deletes_for_missing_local_files() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = pc_with_themes(d.path());
+    round(&mut r, &rx);
+    r.settings.content.themes = false;
+    round(&mut r, &rx);
+    // 关闭期间本机删了主题；重新打开不能把它当作「我删了」传出去
+    std::fs::remove_dir_all(d.path().join("user/themes")).unwrap();
+    r.settings.content.themes = true;
+    round(&mut r, &rx);
+    let e = r.state.files.get(THEME_REMOTE);
+    assert!(e.is_none_or(|e| !e.deleted), "不应发布删除标记: {e:?}");
+}
+
+/// 开关映射的前缀必须与按路径判类别的函数一致：每个开关关闭后，该类别的探针路径都落在跳过前缀内。
+#[test]
+fn content_skip_prefixes_agree_with_resource_categories() {
+    use wind_sync::Resource;
+    use wind_sync::local::under_skip;
+    let probes = [
+        (Resource::Themes, "themes/a/theme.toml"),
+        (Resource::Themes, "mobile/skins/x/skin.toml"),
+        (Resource::Extensions, "extensions/k/extension.toml"),
+        (Resource::Schemas, "schemas/w.schema.yaml"),
+    ];
+    let off = |r: Resource| wind_sync_ipc::SyncContent {
+        themes: r != Resource::Themes,
+        extensions: r != Resource::Extensions,
+        schemas: r != Resource::Schemas,
+        ..Default::default()
+    };
+    for (res, path) in probes {
+        assert_eq!(wind_sync::scope::resource_of(path), Some(res));
+        for other in [Resource::Themes, Resource::Extensions, Resource::Schemas] {
+            let skipped = under_skip(&off(other).skip_prefixes(), path);
+            assert_eq!(skipped, other == res, "{path} 在关闭 {other:?} 时");
+        }
+    }
 }

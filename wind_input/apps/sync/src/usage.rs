@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use wind_sync::{AccountStatus, Backend, Dek};
-use wind_sync_ipc::{DeviceUsage, ProviderUsage, Usage};
+use wind_sync_ipc::{DeviceUsage, ProviderUsage, ResourceUsage, Usage};
 
 use crate::errors::{backend_error, sync_error};
 use crate::log::{log, now_unix};
@@ -81,6 +81,11 @@ pub fn measure(b: &dyn Backend, dek: &Dek, cancelled: &dyn Fn() -> bool) -> Resu
             })
             .collect(),
         other: r.other,
+        resources: r.resources.map(|x| ResourceUsage {
+            themes: x.themes,
+            extensions: x.extensions,
+            schemas: x.schemas,
+        }),
         provider,
     })
 }

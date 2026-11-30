@@ -115,6 +115,33 @@ pub fn classify(local: &str) -> Class {
     }
 }
 
+/// 体量大、允许整类退出同步的资源类别（开关见 `wind_sync_ipc::SyncContent`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resource {
+    Themes,
+    Extensions,
+    Schemas,
+}
+
+/// 本机路径所属的资源类别；不属于这三类返回 `None`。
+pub fn resource_of(local: &str) -> Option<Resource> {
+    match local.split('/').collect::<Vec<_>>().as_slice() {
+        ["themes", ..] | ["mobile", "skins", ..] => Some(Resource::Themes),
+        ["extensions", ..] => Some(Resource::Extensions),
+        ["schemas", ..] => Some(Resource::Schemas),
+        _ => None,
+    }
+}
+
+/// 远端逻辑路径所属的资源类别（先去掉设备类别前缀）。
+pub fn resource_of_remote(remote: &str) -> Option<Resource> {
+    let rest = match remote.split_once('/') {
+        Some((head, rest)) if DeviceClass::parse(head).is_some() => rest,
+        _ => remote,
+    };
+    resource_of(rest)
+}
+
 /// 本机所在的远端命名空间：类别（主题）与设备组（设置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Namespace {
@@ -197,6 +224,39 @@ mod tests {
 
     fn ns(class: &str, group: &str) -> Namespace {
         Namespace::new(DeviceClass::parse(class).unwrap(), group)
+    }
+
+    #[test]
+    fn resource_categories_cover_local_and_remote_paths() {
+        assert_eq!(resource_of("themes/a/t.toml"), Some(Resource::Themes));
+        assert_eq!(resource_of("mobile/skins/x/s.toml"), Some(Resource::Themes));
+        assert_eq!(resource_of("mobile/keyboard.toml"), None);
+        assert_eq!(
+            resource_of("extensions/k/extension.toml"),
+            Some(Resource::Extensions)
+        );
+        assert_eq!(
+            resource_of("schemas/wubi86.schema.yaml"),
+            Some(Resource::Schemas)
+        );
+        assert_eq!(resource_of("data/wubi86/user.dict.yaml"), None);
+        assert_eq!(
+            resource_of_remote("desktop/themes/a/t.toml"),
+            Some(Resource::Themes)
+        );
+        assert_eq!(
+            resource_of_remote("mobile/mobile/skins/x/s.toml"),
+            Some(Resource::Themes)
+        );
+        assert_eq!(
+            resource_of_remote("desktop/extensions/k/e.toml"),
+            Some(Resource::Extensions)
+        );
+        assert_eq!(
+            resource_of_remote("schemas/a.yaml"),
+            Some(Resource::Schemas)
+        );
+        assert_eq!(resource_of_remote("groups/g/config.toml"), None);
     }
 
     #[test]

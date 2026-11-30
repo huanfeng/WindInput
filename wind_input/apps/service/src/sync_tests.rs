@@ -261,6 +261,10 @@ fn status_carries_usage() {
             stats: 200,
         }],
         other: 100,
+        resources: Some(wind_sync_ipc::ResourceUsage {
+            themes: 1500,
+            ..Default::default()
+        }),
         provider: Some(wind_sync_ipc::ProviderUsage {
             used: 9000,
             available: Some(1000),

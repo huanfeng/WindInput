@@ -100,6 +100,8 @@ fn on() -> bool {
 }
 
 /// 同步内容开关：各类内容是否参与同步，缺省全开。
+///
+/// 前三项管学习类数据；后三项管体量大的资源类文件，关闭即整类退出同步（本机文件保留，远端对象原样留给其他设备）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncContent {
@@ -112,6 +114,15 @@ pub struct SyncContent {
     /// 输入统计。
     #[serde(default = "on")]
     pub stats: bool,
+    /// 主题：`themes/` 与移动端 `mobile/skins/`。
+    #[serde(default = "on")]
+    pub themes: bool,
+    /// 扩展：`extensions/`（含扩展本体的可执行文件）。
+    #[serde(default = "on")]
+    pub extensions: bool,
+    /// 方案：`schemas/`。
+    #[serde(default = "on")]
+    pub schemas: bool,
 }
 
 impl Default for SyncContent {
@@ -120,14 +131,32 @@ impl Default for SyncContent {
             learned: true,
             completion: true,
             stats: true,
+            themes: true,
+            extensions: true,
+            schemas: true,
         }
     }
 }
 
 impl SyncContent {
-    /// 三项内容是否有任一开启。
-    pub fn any(&self) -> bool {
+    /// 学习类三项是否有任一开启（决定学习数据轮要不要跑）。
+    pub fn any_learn(&self) -> bool {
         self.learned || self.completion || self.stats
+    }
+
+    /// 被关闭的资源类对应的用户目录相对路径前缀，同步引擎当范围外处理。
+    pub fn skip_prefixes(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if !self.themes {
+            v.extend(["themes".to_string(), "mobile/skins".to_string()]);
+        }
+        if !self.extensions {
+            v.push("extensions".to_string());
+        }
+        if !self.schemas {
+            v.push("schemas".to_string());
+        }
+        v
     }
 
     fn is_all_on(&self) -> bool {
@@ -614,9 +643,21 @@ pub struct Usage {
     pub devices: Vec<DeviceUsage>,
     /// 其余：`meta.json`、设备清单与设备信息，以及同步根下不认识的对象。
     pub other: u64,
+    /// `blobs` 中仅由某资源类别引用的部分，用来看谁占空间；清单解不开时为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<ResourceUsage>,
     /// 服务端给出的用量与配额（WebDAV RFC 4331、官方服务的计费口径）；给不出为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderUsage>,
+}
+
+/// 远端各资源类别（主题、扩展、方案）占的字节数。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceUsage {
+    pub themes: u64,
+    pub extensions: u64,
+    pub schemas: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
