@@ -587,6 +587,9 @@ pub struct Status {
     pub has_secret: bool,
     /// 本机已持有同步密钥（已生成或已粘贴加入）。
     pub joined: bool,
+    /// 本机持有同步密钥（含没配存储时本地生成的、配对得来的）；`joined` 还要求在当前存储上核对过，
+    /// 无存储时恒为假，判断「本机已有密钥」要看这个。
+    pub has_key: bool,
     /// 本机设备号。
     pub device: String,
     /// 本机在名册里的显示名：设置里的设备名，为空时同步进程取的默认名（主机名 / 宿主给的设备名）。
@@ -690,6 +693,7 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
         "conflict_paths": st.conflict_paths,
         "has_secret": st.has_secret,
         "joined": st.joined,
+        "has_key": st.has_key,
         "device": st.device,
         "device_name": st.device_name,
         "same_id_default": st.same_id_default,

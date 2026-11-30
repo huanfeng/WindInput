@@ -138,6 +138,7 @@ fn save_settings(path: &Path, s: &SyncSettings) -> Result<(), String> {
 struct IdentitySnapshot {
     has_secret: bool,
     joined: bool,
+    has_key: bool,
     device: String,
     device_name: String,
     group: String,
@@ -149,6 +150,7 @@ impl IdentitySnapshot {
         IdentitySnapshot {
             has_secret: s.has_secret,
             joined: s.joined,
+            has_key: s.has_key,
             device: s.device.clone(),
             device_name: s.device_name.clone(),
             group: s.group.clone(),
@@ -161,6 +163,7 @@ impl IdentitySnapshot {
         Status {
             has_secret: self.has_secret,
             joined: self.joined,
+            has_key: self.has_key,
             device: self.device.clone(),
             device_name: self.device_name.clone(),
             group: self.group.clone(),

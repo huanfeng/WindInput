@@ -922,6 +922,7 @@ impl Runner {
                 .collect(),
             has_secret: self.ready(),
             joined: self.joined(),
+            has_key: self.secrets.dek.is_some(),
             device: self.state.device.clone(),
             device_name: display_name(&self.settings, &self.cfg.device_hint),
             same_id_default: same_id_default(self.state.id_source).into(),

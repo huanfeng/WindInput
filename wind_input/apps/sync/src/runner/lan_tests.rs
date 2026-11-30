@@ -458,3 +458,30 @@ fn auto_write_goes_through_the_watcher() {
     wait_until("a 写入", || !w.written.lock().unwrap().is_empty());
     assert_eq!(*w.written.lock().unwrap(), ["写进 a 的剪贴板"]);
 }
+
+/// 状态里的 `has_key` 只看有没有密钥：无存储时 `joined` 恒假，界面不能靠它判断「本机已有密钥」。
+#[test]
+fn status_has_key_reflects_local_key_without_storage() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _core, _rx) = device(d.path(), None, false, true);
+    r.set_lan(LanEnv::fake(FakeNet::new()));
+    assert!(!r.status().has_key, "还没有密钥");
+    r.handle(Input::Core(ToSync::Command {
+        id: 1,
+        op: Op::CreateKeyLocal,
+        args: Value::Null,
+    }));
+    let st = r.status();
+    assert!(st.has_key && !st.joined, "本地密钥：has_key 真、joined 假");
+    let v = wind_sync_ipc::status_view(
+        &st,
+        &wind_sync_ipc::StatusHost {
+            installed: true,
+            enabled: false,
+            running: true,
+            phase: "idle",
+            last_error: None,
+        },
+    );
+    assert_eq!(v["has_key"], true, "状态视图要带出 has_key");
+}
