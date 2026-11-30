@@ -219,3 +219,47 @@ fn same_dev_peer_is_reported_as_conflict() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(conflicts(), 1);
 }
+
+/// 取原图的连接第一条就是 ImageGet，回复（最大 10 MB）在慢网上要很久：一收到合规的第一条消息就算握手完成，
+/// 不能被握手时限切断（这里时限 300 ms，接收方 1 秒后才开始读）。
+#[test]
+fn slow_image_reply_is_not_cut_by_handshake_deadline() {
+    use crate::clip::image_cache::{DEFAULT_MAX_TOTAL, DEFAULT_TTL, ImageCache};
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let dir = tempfile::tempdir().unwrap();
+    let share = ImageShare::new(Some(ImageCache::new(
+        dir.path().join("img"),
+        DEFAULT_MAX_TOTAL,
+        DEFAULT_TTL,
+    )));
+    let big: Vec<u8> = (0..8 * 1024 * 1024).map(|i| (i * 31 % 251) as u8).collect();
+    lock(&share.cache)
+        .as_mut()
+        .unwrap()
+        .put("pc-a-1-0001", &big)
+        .unwrap();
+    let mut a = ClipEngine::build(
+        "pc-a".into(),
+        &dek,
+        ClipSettings { images: true, ..ON },
+        Box::new(net.node()),
+        Arc::new(FakeCore::default()),
+        Arc::new(NoWriter),
+        None,
+        Duration::from_millis(300),
+    );
+    a.set_image_share(share);
+    let s = TcpStream::connect(("127.0.0.1", a.port().unwrap())).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "pc-b").unwrap();
+    ch.send(&Msg::ImageGet {
+        id: "pc-a-1-0001".into(),
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    match ch.recv() {
+        Ok(Msg::ImageData { bytes, .. }) => assert_eq!(bytes.len(), big.len()),
+        other => panic!("原图被切断: {other:?}"),
+    }
+}

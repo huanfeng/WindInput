@@ -680,6 +680,12 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
         if inbox.stopped.load(Ordering::SeqCst) {
             break;
         }
+        // 能发出合规密文即证明握手不是重放：先置就绪、放宽空闲，再处理——回复可能是 10 MB 原图，
+        // 慢网上要传很久，不能被握手时限切断
+        if !ready.swap(true, Ordering::SeqCst) && ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err()
+        {
+            break;
+        }
         match inbox.handle(&peer, m) {
             Verdict::Reply(r) => {
                 if ch.send(&r).is_err() {
@@ -688,11 +694,6 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
             }
             Verdict::Ignore => {}
             Verdict::Reject => break,
-        }
-        // 对端已证明握手不是重放（能发出合规密文）：放宽空闲，供复用连接
-        if !ready.swap(true, Ordering::SeqCst) && ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err()
-        {
-            break;
         }
     }
 }
@@ -822,7 +823,7 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
                     .iter()
                     .filter(|p| target.as_ref().is_none_or(|t| *t == p.dev))
                 {
-                    for item in backlog.pending_for(&p.dev, Instant::now()) {
+                    for item in backlog.pending_for(&p.dev, &dev, Instant::now()) {
                         let id = item.id.clone();
                         match deliver(&mut chans, p, &Msg::Clip(item), &psk, &dev) {
                             Ok(()) => backlog.ack(&id, &p.dev),

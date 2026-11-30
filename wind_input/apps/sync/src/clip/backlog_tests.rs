@@ -19,11 +19,11 @@ fn pending_is_in_order_and_per_peer() {
     let now = Instant::now();
     b.push(item("1", "a"), now);
     b.push(item("2", "b"), now);
-    assert_eq!(ids(&b.pending_for("pc-b", now)), ["1", "2"]);
+    assert_eq!(ids(&b.pending_for("pc-b", "pc-a", now)), ["1", "2"]);
     b.ack("1", "pc-b");
-    assert_eq!(ids(&b.pending_for("pc-b", now)), ["2"]);
+    assert_eq!(ids(&b.pending_for("pc-b", "pc-a", now)), ["2"]);
     // 别的设备不受影响
-    assert_eq!(ids(&b.pending_for("pc-c", now)), ["1", "2"]);
+    assert_eq!(ids(&b.pending_for("pc-c", "pc-a", now)), ["1", "2"]);
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn keeps_at_most_ten_newest() {
     for i in 0..=MAX_ITEMS {
         b.push(item(&i.to_string(), "t"), now);
     }
-    let p = b.pending_for("pc-b", now);
+    let p = b.pending_for("pc-b", "pc-a", now);
     assert_eq!(p.len(), MAX_ITEMS);
     assert_eq!(p[0].id, "1", "满了丢最旧的");
 }
@@ -45,7 +45,7 @@ fn items_older_than_ttl_are_dropped() {
     b.push(item("old", "t"), t0);
     b.push(item("new", "t"), t0 + Duration::from_secs(5 * 60));
     let later = t0 + TTL + Duration::from_secs(1);
-    assert_eq!(ids(&b.pending_for("pc-b", later)), ["new"]);
+    assert_eq!(ids(&b.pending_for("pc-b", "pc-a", later)), ["new"]);
     assert!(!b.contains("old"));
 }
 
@@ -63,7 +63,7 @@ fn queue_local_filters_like_the_engine() {
     // 刚写入系统剪贴板的（收到的）内容不排（防回弹）
     b.note_received(filter::text_hash("收到的"));
     assert!(!b.queue_local("pc-a", "收到的", plain, now));
-    let p = b.pending_for("pc-b", now);
+    let p = b.pending_for("pc-b", "pc-a", now);
     assert_eq!(p.len(), 1);
     assert_eq!(p[0].text, "正常");
     assert_eq!(p[0].from, "pc-a");
@@ -87,6 +87,16 @@ fn clear_drops_items_and_filter_state() {
     let now = Instant::now();
     assert!(b.queue_local("pc-a", "一", CopyFlags::default(), now));
     b.clear();
-    assert!(b.pending_for("pc-b", now).is_empty());
+    assert!(b.pending_for("pc-b", "pc-a", now).is_empty());
     assert!(b.queue_local("pc-a", "一", CopyFlags::default(), now));
+}
+
+/// 本机换了设备号：旧号发出的条目不再补发（对端会按来源与通道身份不符拒收，堵住后面的新条目）。
+#[test]
+fn items_from_old_device_id_are_not_pending() {
+    let b = ClipBacklog::default();
+    let now = Instant::now();
+    b.push(item("old", "旧号的"), now);
+    assert_eq!(ids(&b.pending_for("pc-b", "pc-a", now)), ["old"]);
+    assert!(b.pending_for("pc-b", "pc-a-7", now).is_empty());
 }

@@ -69,8 +69,8 @@ impl Runner {
             }
             _ => None,
         };
-        // 关掉开关或没了密钥：待补发的复制一并清掉；换了密钥（另一个互通圈）也不再发旧的
-        let key_changed = matches!((&self.clip_key, &want), (Some((_, a)), Some((_, b))) if a != b);
+        // 关掉开关或没了密钥：待补发的复制一并清掉；换了密钥（另一个互通圈）或设备号（旧号的条目对端会拒收）也不再发旧的
+        let key_changed = matches!((&self.clip_key, &want), (Some(a), Some(b)) if a != b);
         if !self.settings.clip.enabled || self.secrets.dek.is_none() || key_changed {
             self.clip_backlog.clear();
         }

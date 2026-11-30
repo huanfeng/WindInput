@@ -823,3 +823,34 @@ fn turning_clip_off_drops_backlog() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(clip_texts(&core_pc).is_empty());
 }
+
+/// 换号（配对加入撞号、改名）后：旧号排着的条目不再发，换号后的新复制照常送达；不换号时照旧。
+#[test]
+fn device_rename_drops_old_backlog_and_new_copies_flow() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut phone, _, _rx) = clip_device(da.path(), &dek, "phone", &net);
+    phone.handle(Input::ClipChanged {
+        text: "旧号复制的".into(),
+        excluded: false,
+    });
+    phone.state.device = "phone-5".into();
+    phone.reconcile_clip();
+    let (_pc, core_pc, _rxpc) = clip_device(db.path(), &dek, "pc", &net);
+    wait_until("phone 发现 pc", || {
+        phone
+            .clip
+            .as_ref()
+            .unwrap()
+            .peers()
+            .contains(&"pc".to_string())
+    });
+    phone.handle(Input::ClipChanged {
+        text: "新号复制的".into(),
+        excluded: false,
+    });
+    wait_until("pc 收到新的", || !clip_texts(&core_pc).is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(clip_texts(&core_pc), ["新号复制的"]);
+}

@@ -149,7 +149,9 @@ fn own_item_coming_back_is_ignored() {
         HANDSHAKE_DEADLINE,
     );
     a.on_local_copy("本机的", PLAIN);
-    let id = backlog.pending_for("x", Instant::now())[0].id.clone();
+    let id = backlog.pending_for("x", "pc-a", Instant::now())[0]
+        .id
+        .clone();
     a.on_inbound("pc-a", clip(&id, "pc-a", "本机的"));
     assert!(texts(&core).is_empty());
 }

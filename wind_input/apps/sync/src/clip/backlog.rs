@@ -105,13 +105,14 @@ impl ClipBacklog {
         true
     }
 
-    /// `peer` 还没确认收到的条目，按复制顺序。
-    pub fn pending_for(&self, peer: &str, now: Instant) -> Vec<ClipItem> {
+    /// `peer` 还没确认收到的条目，按复制顺序。来源不是本机当前设备号 `own` 的（换号前排的）不给：
+    /// 对端按来源与通道身份不符拒收，会堵住后面的条目。
+    pub fn pending_for(&self, peer: &str, own: &str, now: Instant) -> Vec<ClipItem> {
         let mut g = lock(&self.0);
         g.purge(now);
         g.items
             .iter()
-            .filter(|e| !e.acked.contains(peer))
+            .filter(|e| e.item.from == own && !e.acked.contains(peer))
             .map(|e| e.item.clone())
             .collect()
     }
