@@ -748,7 +748,6 @@ fn status_view_carries_update_notice_only_when_set() {
 #[test]
 fn validate_allows_clip_only_without_backend() {
     let s = SyncSettings {
-        enabled: true,
         clip: ClipSettings {
             enabled: true,
             ..Default::default()
@@ -758,6 +757,49 @@ fn validate_allows_clip_only_without_backend() {
     assert!(s.validate().is_ok());
     assert!(!s.files_enabled());
     assert!(s.clip_active());
+}
+
+/// 没有存储时「启用」规范化为关：只开剪贴板合法，之后关掉剪贴板也不会卡在校验不过的状态。
+#[test]
+fn normalize_turns_off_enabled_without_backend() {
+    let mut s = SyncSettings {
+        enabled: true,
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    s.normalize();
+    assert!(!s.enabled);
+    assert!(s.validate().is_ok());
+    s.clip.enabled = false;
+    s.normalize();
+    assert!(s.validate().is_ok(), "关掉剪贴板仍能保存");
+    // 有存储时不动
+    let mut w = SyncSettings {
+        enabled: true,
+        backend: Some(Backend::Webdav {
+            url: "https://dav.example.com/x".into(),
+            user: "u".into(),
+        }),
+        ..Default::default()
+    };
+    w.normalize();
+    assert!(w.enabled);
+}
+
+#[test]
+fn validate_rejects_enabled_without_backend_even_with_clip() {
+    let s = SyncSettings {
+        enabled: true,
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(s.validate().is_err());
 }
 
 #[test]

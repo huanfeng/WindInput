@@ -260,8 +260,13 @@ pub fn normalize_url(url: &str) -> String {
 }
 
 impl SyncSettings {
-    /// 写盘前规范化存储地址（见 [`normalize_url`]）。
+    /// 写盘前规范化：存储地址（见 [`normalize_url`]）；只开剪贴板、没有存储时「启用」（文件同步）
+    /// 规范为关——留着会卡在关掉剪贴板后校验不过、改不回来的状态。剪贴板也关着时不动，照常由
+    /// [`Self::validate`] 报「须先配置存储」。
     pub fn normalize(&mut self) {
+        if self.backend.is_none() && self.clip.enabled {
+            self.enabled = false;
+        }
         match &mut self.backend {
             Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
@@ -302,7 +307,7 @@ impl SyncSettings {
             return Err(format!("设备名不能超过 {MAX_DEVICE_NAME_CHARS} 个字符"));
         }
         match &self.backend {
-            None if self.enabled && !self.clip_active() => {
+            None if self.enabled => {
                 return Err("启用同步前须先配置存储后端".into());
             }
             None => {}
