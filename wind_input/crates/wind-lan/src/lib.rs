@@ -3,10 +3,15 @@
 //! 互通圈 = 持有同一把 DEK 的设备；通道以 `lan` 子密钥（[`LanPsk`]）为 PSK 双向认证，
 //! 持有别的 DEK 的设备握手即失败，拿不到任何明文。
 
+pub mod discover;
 pub mod frame;
 pub mod pair;
 pub mod transport;
 
+pub use discover::{
+    Announce, BrowseFilter, Discovery, FakeDiscovery, FakeNet, MdnsDiscovery, Peer, PeerEvent,
+    ServiceKind, group_tag,
+};
 pub use frame::{ClipItem, ImageOffer, MAX_FRAME, MAX_THUMB, Msg};
 pub use transport::SecureChannel;
 pub use wind_sync::crypto::LanPsk;

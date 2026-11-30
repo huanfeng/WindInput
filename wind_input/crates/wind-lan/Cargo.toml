@@ -19,6 +19,8 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 hkdf = { workspace = true }
 getrandom = { workspace = true }
+# mDNS 发现（纯 Rust，自带线程，不依赖异步运行时）
+mdns-sd = "0.22"
 
 [lints]
 workspace = true
