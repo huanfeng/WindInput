@@ -218,7 +218,8 @@ type EnabledHook = Box<dyn Fn(bool) + Send + Sync>;
 /// 同步进程报的本机未同步改动数变了。
 type ChangesHook = Box<dyn Fn(u32) + Send + Sync>;
 
-type ClipHook = Box<dyn Fn(ClipEvent) + Send + Sync>;
+/// 回值只对 `Received` 有意义：core 历史里是新的（不是同 id 的重复）。
+type ClipHook = Box<dyn Fn(ClipEvent) -> bool + Send + Sync>;
 
 /// 交给 core 剪贴板历史的事件。
 #[derive(Debug, Clone, PartialEq)]
@@ -226,6 +227,8 @@ pub enum ClipEvent {
     Received(ClipEntry),
     /// 剪贴板同步被关掉：清空内存历史。
     Cleared,
+    /// 剪贴板同步开关（接上时一次，之后每次变化一次）：core 据此选空历史时的提示措辞。
+    Switch(bool),
 }
 
 /// 这么久之内连到的几条只提示一次。
@@ -427,7 +430,11 @@ impl SyncHost {
 
     /// 接上剪贴板收件：同步进程报来的内容交给 core 的内存历史，关掉剪贴板同步时让它清空。
     pub fn set_clip_hook(&self, f: ClipHook) {
-        let _ = self.clip_hook.set(f);
+        if self.clip_hook.set(f).is_ok()
+            && let Some(h) = self.clip_hook.get()
+        {
+            h(ClipEvent::Switch(lock(&self.inner).settings.clip.enabled));
+        }
     }
 
     /// 提示「收到了、去哪儿取」，不带正文；[`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
@@ -443,12 +450,15 @@ impl SyncHost {
         self.notify_now(SyncNotice::ClipReceived { from, image });
     }
 
-    /// 剪贴板同步从开到关：让 core 清掉已收到的内容。
-    fn clip_turned_off(&self, was: bool, now: bool) {
-        if was
-            && !now
-            && let Some(h) = self.clip_hook.get()
-        {
+    /// 剪贴板同步开关变了：告知 core；从开到关时让它清掉已收到的内容。
+    fn clip_switched(&self, was: bool, now: bool) {
+        let Some(h) = self.clip_hook.get() else {
+            return;
+        };
+        if was != now {
+            h(ClipEvent::Switch(now));
+        }
+        if was && !now {
             h(ClipEvent::Cleared);
         }
     }
@@ -841,16 +851,19 @@ impl SyncHost {
         let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
         let shown_name = from_name.clone().unwrap_or(from_dev);
         let is_image = image.is_some();
-        if let Some(h) = self.clip_hook.get() {
+        let fresh = self.clip_hook.get().is_none_or(|h| {
             h(ClipEvent::Received(ClipEntry {
                 id,
                 text,
                 from_name,
                 ts: unix_ms(),
                 image,
-            }));
+            }))
+        });
+        // 同 id 已在 core 历史里（补发、同步进程重启后重复送到）：不再提示
+        if fresh {
+            self.toast_clip_received(shown_name, is_image);
         }
-        self.toast_clip_received(shown_name, is_image);
     }
 
     /// 用户在候选里选中了同步来的图片：后台线程请同步进程取原图写进剪贴板，结果以 toast 告知。
@@ -1065,7 +1078,7 @@ impl SyncHost {
         {
             h(now_enabled);
         }
-        self.clip_turned_off(was_clip, now_clip);
+        self.clip_switched(was_clip, now_clip);
         self.emit_status();
         Ok(())
     }
@@ -1264,7 +1277,7 @@ impl SyncHost {
             inner.track = Track::default();
             (was, was_clip)
         };
-        self.clip_turned_off(was_clip, false);
+        self.clip_switched(was_clip, false);
         // 收到清除前的状态帧时可能刚写过快照
         if let Some(p) = &self.paths {
             match std::fs::remove_file(IdentitySnapshot::file(&p.state_dir)) {

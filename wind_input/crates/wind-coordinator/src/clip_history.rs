@@ -100,6 +100,8 @@ struct Shown {
 pub(crate) struct ReceivedClips {
     history: ClipHistory,
     shown: Option<Shown>,
+    /// 剪贴板同步开着（宿主在设置变化时告知）：只决定空历史时的提示措辞。
+    enabled: bool,
 }
 
 impl Default for ReceivedClips {
@@ -107,6 +109,7 @@ impl Default for ReceivedClips {
         ReceivedClips {
             history: ClipHistory::new(DESKTOP_CLIP_CAP),
             shown: None,
+            enabled: false,
         }
     }
 }
@@ -194,6 +197,15 @@ impl crate::coordinator::Coordinator {
     /// 剪贴板同步关掉时清空内存历史。
     pub fn clear_received_clips(&self) {
         self.received_clips_lock().clear();
+    }
+
+    /// 宿主告知剪贴板同步开关（设置变化时）。只存内存，按键路径读它不碰盘。
+    pub fn set_sync_clip_enabled(&self, on: bool) {
+        self.received_clips_lock().enabled = on;
+    }
+
+    pub(crate) fn sync_clip_enabled(&self) -> bool {
+        self.received_clips_lock().enabled
     }
 
     fn received_clips_lock(&self) -> std::sync::MutexGuard<'_, ReceivedClips> {

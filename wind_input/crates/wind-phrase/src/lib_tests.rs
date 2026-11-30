@@ -200,6 +200,7 @@ fn clipboard_reverse_renders_and_drops_when_nothing_found() {
         clip: &clip,
         reverse: &reverse,
         sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     let hits = layer.lookup_at("cofc", fixed(), &[], &host, &PhraseScope::ALL);
     assert_eq!(hits.len(), 1);
@@ -215,6 +216,7 @@ fn clipboard_reverse_renders_and_drops_when_nothing_found() {
         clip: &empty_clip,
         reverse: &reverse,
         sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     assert!(
         layer
@@ -244,6 +246,7 @@ fn reverse_group_drops_tail_when_clipboard_is_shorter() {
         clip: &clip,
         reverse: &reverse,
         sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     let texts: Vec<String> = layer
         .lookup_at("cofc", fixed(), &[], &host, &PhraseScope::ALL)
@@ -496,6 +499,7 @@ fn dict_value_clipboard_reverse_both_outcomes() {
         clip: &clip,
         reverse: &ok,
         sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     assert_eq!(
         expand_dict_value("{dict.rev(clip())}", "fc", fixed(), &[], &host),
@@ -512,6 +516,7 @@ fn dict_value_clipboard_reverse_both_outcomes() {
         clip: &clip,
         reverse: &miss,
         sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     assert_eq!(
         expand_dict_value("{dict.rev(clip())}", "fc", fixed(), &[], &host),
@@ -1215,6 +1220,7 @@ fn sync_clip_commands_list_newest_first_and_drop_absent() {
     };
     let host = PhraseHost {
         sync_clip: &sync_clip,
+        sync_clip_on: &|| false,
         ..PhraseHost::empty()
     };
     let hits = layer.lookup_at("cojt", fixed(), &[], &host, &PhraseScope::ALL);

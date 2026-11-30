@@ -25,6 +25,7 @@ pub fn specs() -> Vec<FuncSpec> {
         "env"  : Value (1, 1) pure => fn_env,   "读取环境变量", "env(\"HOME\")";
         "sync.clip"      : Clip (0, 1) pure => fn_sync_clip,       "同步来的剪贴板第 n 条 (1 起, 省略=最新) 的全文, 越界返回空串; 图片返回空串并在执行时请宿主取原图写入剪贴板", "type(sync.clip(1))";
         "sync.clip_label": Clip (0, 1) pure => fn_sync_clip_label, "同步来的剪贴板第 n 条的标签「来自 设备：预览」(图片为「[图片] 来自 设备（大小）」), 预览只取首行并截短, 越界返回空串", "sync.clip_label(1)";
+        "sync.clip_empty": Value (0, 0) pure => fn_sync_clip_empty, "还没收到同步剪贴板时的提示：开关开着为「暂无同步内容」，关着写明要开开关", "default(sync.clip_label(1), sync.clip_empty())";
         "uuid" : Value (0, 1) pure => fn_uuid,  "随机 UUID (v4); flags 含 'n' 去横杠、'u' 转大写, 可组合", "uuid(\"n\")";
     }
 }
@@ -85,6 +86,15 @@ fn fn_sync_clip(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
         Some(c) => Ok(c.text),
         None => Ok(String::new()),
     }
+}
+
+fn fn_sync_clip_empty(ctx: &dyn EvalContext, _args: &[String]) -> Result<String> {
+    Ok(if ctx.sync_clip_enabled() {
+        "同步来的剪贴板（暂无同步内容）"
+    } else {
+        "同步来的剪贴板（暂无，需开启「同步剪贴板」）"
+    }
+    .into())
 }
 
 /// 图片大小的显示：B / KB / MB。

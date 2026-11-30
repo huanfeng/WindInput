@@ -813,6 +813,8 @@ pub struct PhraseHost<'a> {
     /// 供 `sync.clip(n)` / `sync.clip_label(n)`；实现方只读内存，不得读盘。
     /// 短语求值只做显示，不取图片原图（`fetch_sync_image` 用默认的空操作）。
     pub sync_clip: &'a dyn Fn(i64) -> Option<wind_cmdbar::SyncClip>,
+    /// 剪贴板同步开着（内存开关）：供 `sync.clip_empty()` 选提示措辞。
+    pub sync_clip_on: &'a dyn Fn() -> bool,
 }
 
 impl PhraseHost<'static> {
@@ -821,10 +823,12 @@ impl PhraseHost<'static> {
         const CLIP: &dyn Fn(i64) -> String = &|_| String::new();
         const REVERSE: &dyn Fn(&str, &str, usize) -> String = &|_, _, _| String::new();
         const SYNC_CLIP: &dyn Fn(i64) -> Option<wind_cmdbar::SyncClip> = &|_| None;
+        const SYNC_CLIP_ON: &dyn Fn() -> bool = &|| false;
         PhraseHost {
             clip: CLIP,
             reverse: REVERSE,
             sync_clip: SYNC_CLIP,
+            sync_clip_on: SYNC_CLIP_ON,
         }
     }
 }
@@ -856,6 +860,9 @@ impl wind_cmdbar::EvalContext for PhraseCtx<'_> {
     }
     fn sync_clip(&self, n: i64) -> Option<wind_cmdbar::SyncClip> {
         (self.host.sync_clip)(n)
+    }
+    fn sync_clip_enabled(&self) -> bool {
+        (self.host.sync_clip_on)()
     }
     fn sel(&self) -> String {
         String::new()

@@ -222,3 +222,17 @@ fn sync_clip_on_image_inserts_nothing_and_requests_fetch() {
     let _ = fn_sync_clip_label(&ctx, &["2".into()]).unwrap();
     assert_eq!(ctx.image_fetches.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn sync_clip_empty_wording_follows_switch() {
+    let mut ctx = MemoryContext::default();
+    assert_eq!(
+        fn_sync_clip_empty(&ctx, &[]).unwrap(),
+        "同步来的剪贴板（暂无，需开启「同步剪贴板」）"
+    );
+    ctx.sync_clip_on = true;
+    assert_eq!(
+        fn_sync_clip_empty(&ctx, &[]).unwrap(),
+        "同步来的剪贴板（暂无同步内容）"
+    );
+}

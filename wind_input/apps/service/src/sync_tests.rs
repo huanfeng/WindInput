@@ -2093,9 +2093,79 @@ fn rig_with_clip_hook(settings: SyncSettings) -> (Rig, Arc<Mutex<Vec<ClipEvent>>
     let got = Arc::new(Mutex::new(Vec::new()));
     {
         let got = got.clone();
-        r.host.set_clip_hook(Box::new(move |e| lock(&got).push(e)));
+        r.host.set_clip_hook(Box::new(move |e| {
+            let mut g = lock(&got);
+            // 同 core 的历史：同 id 已有即不算新的
+            let fresh = match &e {
+                ClipEvent::Received(c) => !g
+                    .iter()
+                    .any(|x| matches!(x, ClipEvent::Received(o) if o.id == c.id)),
+                _ => true,
+            };
+            g.push(e);
+            fresh
+        }));
     }
     (r, got)
+}
+
+fn without_switch(got: &Mutex<Vec<ClipEvent>>) -> Vec<ClipEvent> {
+    lock(got)
+        .iter()
+        .filter(|e| !matches!(e, ClipEvent::Switch(_)))
+        .cloned()
+        .collect()
+}
+
+fn switches(got: &Mutex<Vec<ClipEvent>>) -> Vec<bool> {
+    lock(got)
+        .iter()
+        .filter_map(|e| match e {
+            ClipEvent::Switch(on) => Some(*on),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 同一条重复送到（补发、同步进程重启后去重表为空）：core 认出是旧的，不再提示。
+#[test]
+fn duplicate_clip_is_not_toasted_again() {
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    assert_eq!(clip_notices(&r).len(), 1);
+    *lock(&offset) = CLIP_TOAST_MERGE + Duration::from_millis(1);
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    assert_eq!(clip_notices(&r).len(), 1, "重复的不再提示");
+    assert_eq!(received_entries(&got).len(), 2, "照样交给 core 去重");
+}
+
+/// 剪贴板开关告知 core（只用来选空历史时的提示措辞）：接上时一次，之后每次变化一次。
+#[test]
+fn clip_switch_is_told_to_core() {
+    let (r, got) = rig_with_clip_hook(webdav(true));
+    assert_eq!(switches(&got), [false]);
+    let on = SyncSettings {
+        clip: wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..webdav(true)
+    };
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": on }))
+        .unwrap();
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(switches(&got), [false, true, false]);
 }
 
 fn received_entries(got: &Mutex<Vec<ClipEvent>>) -> Vec<ClipEntry> {
@@ -2103,7 +2173,7 @@ fn received_entries(got: &Mutex<Vec<ClipEvent>>) -> Vec<ClipEntry> {
         .iter()
         .filter_map(|e| match e {
             ClipEvent::Received(c) => Some(c.clone()),
-            ClipEvent::Cleared => None,
+            ClipEvent::Cleared | ClipEvent::Switch(_) => None,
         })
         .collect()
 }
@@ -2148,7 +2218,7 @@ fn received_clips_are_dropped_while_clip_is_disabled() {
     let (mut r, got) = rig_with_clip_hook(webdav(true));
     r.stub.send(clip_msg("a", "账号"));
     flush(&mut r);
-    assert!(lock(&got).is_empty(), "剪贴板同步关着时不收");
+    assert!(without_switch(&got).is_empty(), "剪贴板同步关着时不收");
     assert!(clip_notices(&r).is_empty(), "关着时不提示");
 }
 
@@ -2190,12 +2260,12 @@ fn turning_clip_off_clears_core_history() {
     r.host
         .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
         .unwrap();
-    assert_eq!(*lock(&got), vec![ClipEvent::Cleared]);
+    assert_eq!(without_switch(&got), vec![ClipEvent::Cleared]);
     // 再存一次同样的设置不再重复清
     r.host
         .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
         .unwrap();
-    assert_eq!(lock(&got).len(), 1);
+    assert_eq!(without_switch(&got).len(), 1);
 }
 
 fn image_offer(id: &str, size: u32) -> FromSync {
@@ -2235,7 +2305,7 @@ fn received_image_offer_reaches_core_as_image_entry() {
     let (mut r, got) = rig_with_clip_hook(webdav(true));
     r.stub.send(image_offer("img-2", 10));
     flush(&mut r);
-    assert!(lock(&got).is_empty());
+    assert!(without_switch(&got).is_empty());
 }
 
 /// 同步进程的图片提示原样成为 toast。

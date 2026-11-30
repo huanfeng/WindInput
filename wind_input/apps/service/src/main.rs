@@ -469,12 +469,18 @@ fn main() {
         sync_host.set_clip_hook(Box::new({
             let weak = weak.clone();
             move |e| {
-                if let Some(c) = weak.upgrade() {
-                    match e {
-                        sync::ClipEvent::Received(entry) => {
-                            c.push_received_clip(entry);
-                        }
-                        sync::ClipEvent::Cleared => c.clear_received_clips(),
+                let Some(c) = weak.upgrade() else {
+                    return false;
+                };
+                match e {
+                    sync::ClipEvent::Received(entry) => c.push_received_clip(entry),
+                    sync::ClipEvent::Cleared => {
+                        c.clear_received_clips();
+                        true
+                    }
+                    sync::ClipEvent::Switch(on) => {
+                        c.set_sync_clip_enabled(on);
+                        true
                     }
                 }
             }

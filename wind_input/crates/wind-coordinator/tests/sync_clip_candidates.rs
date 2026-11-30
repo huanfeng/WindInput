@@ -259,6 +259,25 @@ fn nothing_received_shows_hint_only() {
     );
 }
 
+/// 开关开着、只是还没收到：提示「暂无同步内容」，不再说要开开关；关掉后恢复原提示。
+#[test]
+fn nothing_received_while_enabled_says_empty() {
+    let f = fixture("empty_on");
+    f.coord.set_sync_clip_enabled(true);
+    type_keys(&f.coord, "cojt");
+    assert_eq!(
+        f.coord.debug_all_candidate_texts(),
+        ["同步来的剪贴板（暂无同步内容）"]
+    );
+    esc(&f.coord);
+    f.coord.set_sync_clip_enabled(false);
+    type_keys(&f.coord, "cojt");
+    assert_eq!(
+        f.coord.debug_all_candidate_texts(),
+        ["同步来的剪贴板（暂无，需开启「同步剪贴板」）"]
+    );
+}
+
 fn esc(coord: &Coordinator) {
     press(coord, 0x1B);
 }

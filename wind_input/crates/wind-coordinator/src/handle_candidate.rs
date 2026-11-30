@@ -1245,6 +1245,7 @@ impl Coordinator {
             clip: &clip,
             reverse: &reverse,
             sync_clip: &|n| self.sync_clip_for_display(input, n),
+            sync_clip_on: &|| self.sync_clip_enabled(),
         };
         let mut expanded: Vec<Candidate> = Vec::with_capacity(raw.len());
         for cand in raw.into_iter() {
@@ -1542,6 +1543,7 @@ impl Coordinator {
                 clip: &clip,
                 reverse: &reverse,
                 sync_clip: &|n| self.sync_clip_for_display(&state.input_buffer, n),
+                sync_clip_on: &|| self.sync_clip_enabled(),
             };
             for hit in phrases.lookup(&state.input_buffer, &recent, &host, &phrase_scope) {
                 exact_phrase_shown = true;

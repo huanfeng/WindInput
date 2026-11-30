@@ -46,6 +46,11 @@ pub trait EvalContext {
     /// **默认什么都不做**：只有执行命令（选中上屏）的上下文该取图；短语显示、前缀列举、
     /// 快捷输入这些求值上下文漏接时「不取」才是对的——显示一下候选就去拉 10 MB 原图是错的。
     fn fetch_sync_image(&self, _n: i64) {}
+    /// 剪贴板同步开着（宿主内存里的一个开关，不读盘）。只用来选空历史时的提示措辞；
+    /// 默认 `false`：没接时仍提示「需开启」，与接之前一致。
+    fn sync_clip_enabled(&self) -> bool {
+        false
+    }
     /// 当前时间（测试可注入固定时钟）。
     fn now(&self) -> DateTime<Local>;
     /// 副作用服务束；纯求值场景可为 None，动作函数须自行防御。
@@ -178,6 +183,8 @@ pub struct MemoryContext {
     pub clip_stack: Vec<String>,
     /// 同步来的剪贴板，index 0 为最新。
     pub sync_clips: Vec<SyncClip>,
+    /// 剪贴板同步开着。
+    pub sync_clip_on: bool,
     /// 收到的取图请求（第几条），供测试断言。
     pub image_fetches: std::sync::Mutex<Vec<i64>>,
     pub sel: String,
@@ -257,6 +264,9 @@ impl EvalContext for MemoryContext {
     fn sync_clip(&self, n: i64) -> Option<SyncClip> {
         let i = usize::try_from(n).ok()?.checked_sub(1)?;
         self.sync_clips.get(i).cloned()
+    }
+    fn sync_clip_enabled(&self) -> bool {
+        self.sync_clip_on
     }
     fn fetch_sync_image(&self, n: i64) {
         self.image_fetches

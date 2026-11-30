@@ -518,11 +518,11 @@ weight = 2000
 # 同步来的剪贴板（设置里开了「同步剪贴板」才会有）：打 cojt 列出别的设备发来的内容，
 # 新的在前，显示「来自 设备：预览」，选中上屏全文；不写系统剪贴板。
 # 只预置 5 条；想列更多就照抄一行把 5 改成 6、7……
-# 首条用 default(...) 兜底：还没收到时显示命令名并写明要开开关，免得与「功能坏了」同形；其余几条没有内容时整条不出。
+# 首条用 default(...) 兜底：还没收到时显示命令名，开关开着写「暂无同步内容」、关着写明要开开关，免得与「功能坏了」同形；其余几条没有内容时整条不出。
 # {prefix: false}：不进前缀列举。列举时取不到内容，选中后执行的那一刻历史可能已变，上屏的会与看到的对不上。
 [[phrases]]
 code = 'cojt'
-text = '$CC(default(sync.clip_label(1), "同步来的剪贴板（暂无，需开启「同步剪贴板」）"), type(sync.clip(1)), {prefix: false})'
+text = '$CC(default(sync.clip_label(1), sync.clip_empty()), type(sync.clip(1)), {prefix: false})'
 platform = 'desktop'
 weight = 2000
 position = 1

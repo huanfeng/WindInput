@@ -300,6 +300,9 @@ impl EvalContext for CmdbarCtx<'_> {
     fn sync_clip(&self, n: i64) -> Option<wind_cmdbar::SyncClip> {
         self.coord.sync_clip_for_commit(&self.input, n)
     }
+    fn sync_clip_enabled(&self) -> bool {
+        self.coord.sync_clip_enabled()
+    }
     fn fetch_sync_image(&self, n: i64) {
         let ImageFetch::Run(done) = &self.image_fetch else {
             return;
