@@ -123,7 +123,7 @@ impl Runner {
     /// 存储位置的可读文字（给「目录不存在」提示用）；只有 WebDAV 地址有意义。
     fn base_label(&self) -> String {
         match &self.settings.backend {
-            Some(Target::Webdav { url, .. }) => url.trim().trim_end_matches('/').to_string(),
+            Some(Target::Webdav { url, .. }) => wind_sync::net::webdav_effective_url(url),
             _ => String::new(),
         }
     }
@@ -135,7 +135,14 @@ impl Runner {
             if args.get("create_base").and_then(Value::as_bool) != Some(true) {
                 return Err(format!("{BASE_MISSING}：{}", self.base_label()));
             }
-            b.create_base().map_err(|e| backend_error(&e))?;
+            b.create_base().map_err(|e| {
+                let why = backend_error(&e);
+                if self.base_label().contains("jianguoyun.com") {
+                    format!("无法创建目录：坚果云可能不允许在根下创建文件夹，请先在坚果云网页端建好同名文件夹后重试（{why}）")
+                } else {
+                    why
+                }
+            })?;
             log!("已创建存储目录：{}", self.base_label());
         }
         b.test_connection().map_err(|e| backend_error(&e))?;

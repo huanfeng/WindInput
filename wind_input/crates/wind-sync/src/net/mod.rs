@@ -14,7 +14,7 @@ mod s3;
 mod webdav;
 
 pub use s3::{S3Backend, S3Config};
-pub use webdav::{WebDavBackend, WebDavConfig};
+pub use webdav::{WebDavBackend, WebDavConfig, effective_url as webdav_effective_url};
 
 use crate::backend::BackendError;
 use std::io::Read;

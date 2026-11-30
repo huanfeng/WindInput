@@ -215,6 +215,23 @@ fn parse_quota(xml: &str) -> Option<ProviderUsage> {
     })
 }
 
+/// 坚果云根（`/dav`）下只能放它的同步文件夹，直接把文件放进去会 409；用户只填到根时落到这个子目录。
+const JIANGUOYUN_DEFAULT_DIR: &str = "WindInput";
+
+/// 实际使用的 WebDAV 地址：去首尾空白与末尾 `/`；坚果云只填到根（`…/dav`）时补上 [`JIANGUOYUN_DEFAULT_DIR`]。
+pub fn effective_url(url: &str) -> String {
+    let base = url.trim().trim_end_matches('/').to_string();
+    let at_root = host_of(&base).eq_ignore_ascii_case("dav.jianguoyun.com")
+        && decode(url_path(&base))
+            .trim_matches('/')
+            .eq_ignore_ascii_case("dav");
+    if at_root {
+        format!("{base}/{JIANGUOYUN_DEFAULT_DIR}")
+    } else {
+        base
+    }
+}
+
 /// 对象不存在：404；部分服务（坚果云）在上级目录缺失时对读取回 409，同样表示没有这个对象。
 fn is_missing(e: &BackendError) -> bool {
     match e {
@@ -226,7 +243,7 @@ fn is_missing(e: &BackendError) -> bool {
 
 impl WebDavBackend {
     pub fn new(cfg: &WebDavConfig) -> Result<Self, BackendError> {
-        let base = cfg.url.trim().trim_end_matches('/').to_string();
+        let base = effective_url(&cfg.url);
         if !(base.starts_with("http://") || base.starts_with("https://")) {
             return Err(BackendError::Fatal(format!("WebDAV 地址无效: {}", cfg.url)));
         }
@@ -647,6 +664,38 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn jianguoyun_root_gets_default_dir() {
+        for (input, want) in [
+            (
+                "https://dav.jianguoyun.com/dav",
+                "https://dav.jianguoyun.com/dav/WindInput",
+            ),
+            (
+                "https://dav.jianguoyun.com/dav/",
+                "https://dav.jianguoyun.com/dav/WindInput",
+            ),
+            (
+                " https://DAV.jianguoyun.com/dav// ",
+                "https://DAV.jianguoyun.com/dav/WindInput",
+            ),
+            (
+                "https://dav.jianguoyun.com/dav/我的",
+                "https://dav.jianguoyun.com/dav/我的",
+            ),
+            (
+                "https://dav.jianguoyun.com/dav/WindInput/",
+                "https://dav.jianguoyun.com/dav/WindInput",
+            ),
+            (
+                "https://nextcloud.example/dav/",
+                "https://nextcloud.example/dav",
+            ),
+        ] {
+            assert_eq!(effective_url(input), want, "{input}");
+        }
     }
 
     /// 模拟坚果云的 WebDAV：`/dav` 是服务入口（已存在、不能建）；上级目录缺失时读写都回 409。
