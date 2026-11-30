@@ -117,12 +117,41 @@ fn duplicate_id_processed_once() {
     forged.id = "pc-c-1-0000".into();
     forged.from = "pc-c".into();
     assert_eq!(b.on_inbound("pc-a", Msg::Clip(forged)), None);
-    // 自称是本机的不收
-    let mut own = item.clone();
-    own.id = "pc-b-1-0000".into();
-    own.from = "pc-b".into();
-    assert_eq!(b.on_inbound("pc-b", Msg::Clip(own)), None);
     assert_eq!(received(&core_b).len(), 1);
+}
+
+/// 设备号与本机相同的别台设备（同型号撞号）：通道已认证、本机从不连自己，照收；
+/// 本机自己发出的 id 绕回来不收。
+#[test]
+fn same_dev_id_from_other_device_is_accepted() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (mut b, core_b) = engine(&net, "phone", &dek, ON);
+    let other = clip("phone-1-0000", "phone", "撞号设备发来的");
+    assert!(b.on_inbound("phone", other).is_some());
+    assert_eq!(texts(&core_b), ["撞号设备发来的"]);
+}
+
+#[test]
+fn own_item_coming_back_is_ignored() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let backlog = Arc::new(ClipBacklog::default());
+    let core = Arc::new(FakeCore::default());
+    let mut a = ClipEngine::build(
+        "pc-a".into(),
+        &dek,
+        ON,
+        Box::new(net.node()),
+        core.clone(),
+        Arc::new(NoWriter),
+        Some(backlog.clone()),
+        HANDSHAKE_DEADLINE,
+    );
+    a.on_local_copy("本机的", PLAIN);
+    let id = backlog.pending_for("x", Instant::now())[0].id.clone();
+    a.on_inbound("pc-a", clip(&id, "pc-a", "本机的"));
+    assert!(texts(&core).is_empty());
 }
 
 #[test]

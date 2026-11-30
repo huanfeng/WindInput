@@ -12,20 +12,36 @@ fn is_pair(k: ServiceKind) -> bool {
     matches!(k, ServiceKind::Pair)
 }
 
-/// 按（设备号, 服务种类）记录；同一设备可同时有剪贴板与配对两项服务。
+/// 按（实例, 服务种类）记录；同一设备可同时有剪贴板与配对两项服务。设备号可能撞（同型号设备），
+/// 所以设备号相同而实例不同、地址也不同的两项分开记。
 #[derive(Clone, Default)]
 pub struct PeerTable(Arc<Mutex<Vec<Peer>>>);
 
 impl PeerTable {
     /// 起线程跟随事件；浏览停止（发送端被丢弃）时线程退出。
     pub fn follow(rx: Receiver<PeerEvent>) -> PeerTable {
+        Self::follow_notify(rx, |_| {})
+    }
+
+    /// 同 [`PeerTable::follow`]，另在每次剪贴板服务上线（记进表之后）时调用 `on_up`。
+    pub fn follow_notify(
+        rx: Receiver<PeerEvent>,
+        on_up: impl Fn(&Peer) + Send + 'static,
+    ) -> PeerTable {
         let t = PeerTable::default();
         let me = t.clone();
         let spawned = std::thread::Builder::new()
             .name("sync-lan-peers".into())
             .spawn(move || {
                 while let Ok(ev) = rx.recv() {
+                    let up = match &ev {
+                        PeerEvent::Up(p) if !is_pair(p.kind) => Some(p.clone()),
+                        _ => None,
+                    };
                     me.apply(ev);
+                    if let Some(p) = up {
+                        on_up(&p);
+                    }
                 }
             });
         if let Err(e) = spawned {
@@ -38,11 +54,15 @@ impl PeerTable {
         let mut v = lock(&self.0);
         match ev {
             PeerEvent::Up(p) => {
-                v.retain(|x| !(x.dev == p.dev && is_pair(x.kind) == is_pair(p.kind)));
+                // 同一实例重新公告（换了端口），或同一设备换了进程（同号同地址）：替换旧项
+                v.retain(|x| {
+                    !(is_pair(x.kind) == is_pair(p.kind)
+                        && (x.inst == p.inst || (x.dev == p.dev && x.addr.ip() == p.addr.ip())))
+                });
                 v.push(p);
             }
-            PeerEvent::Down { dev, kind } => {
-                v.retain(|x| !(x.dev == dev && is_pair(x.kind) == is_pair(kind)));
+            PeerEvent::Down { dev, kind, inst } => {
+                v.retain(|x| !(x.dev == dev && x.inst == inst && is_pair(x.kind) == is_pair(kind)));
             }
         }
     }

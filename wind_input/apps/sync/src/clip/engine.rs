@@ -3,8 +3,9 @@
 //!
 //! 线程：
 //! - 监听线程：在临时端口上接受连接，每个连接一个处理线程（握手 → 收消息 → 回 Ack）。
-//! - 发送线程：按复制顺序逐条推给每个在线同圈设备，等对方 Ack；连接复用，出错即丢弃重连一次。
-//!   失败的对端静默忽略（本期没有服务器兜底）。
+//! - 发送线程：本机复制先排进 [`ClipBacklog`]（Runner 持有，跨引擎重建保留），再按复制顺序推给每个在线
+//!   同圈设备，等对方 Ack 后记为该设备已收到；连接复用，出错即丢弃重连一次。发现到某台同圈设备上线时，
+//!   把它还没确认的条目按序补发（最近 10 条、10 分钟内）。没有服务器兜底。
 //! - 设备表线程：见 [`super::peers`]。
 //!
 //! 图片（§7）：本机复制的图片进 [`ImageCache`]，只向在线同圈设备发预告（缩略图）；接收方交给 core 列出，
@@ -12,10 +13,10 @@
 //!
 //! 日志只记 id 与长度，绝不记正文。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ use wind_lan::{
 use wind_sync::crypto::Dek;
 use wind_sync_ipc::{ClipNotice, ClipSettings, FromSync};
 
+use super::backlog::ClipBacklog;
 use super::filter::{self, CopyFlags, MAX_TEXT};
 use super::image::{is_png, thumbnail};
 use super::image_cache::MAX_IMAGE;
@@ -37,8 +39,6 @@ use crate::log::log;
 
 /// 去重记住的最近 id 数。
 pub const RECENT_IDS: usize = 256;
-/// 防回弹记住的最近收到 / 写入条数：几条接近同时到达、先后写入剪贴板时都要挡住。
-const RECENT_WRITES: usize = 8;
 /// id 长度上限（设备号 + 时间戳 + 随机，远小于此）。
 const MAX_ID: usize = 160;
 /// 同时处理的入站连接上限：局域网里的陌生设备不能靠开连接耗尽线程。
@@ -47,8 +47,14 @@ const MAX_INBOUND: usize = 16;
 pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// 建连超时。
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// 入站连接空闲多久后关闭。
+/// 入站连接空闲多久后关闭（已收到过一条合规消息之后）。
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// 入站连接从接受到收到第一条合规消息的总时限：没有密钥的设备慢吐字节、重放握手都占不住名额。
+pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
+/// 取图时等预告方出现在设备表里的上限（引擎刚重建、对端还没被重新发现）。
+const FETCH_PEER_WAIT: Duration = Duration::from_secs(5);
+/// 来源设备名显示长度上限（字符）。
+const MAX_NAME: usize = 24;
 /// 出站连接空闲多久后不再复用（短于对端的 [`IDLE_TIMEOUT`]，免得撞上对端正在关）。
 const REUSE_FOR: Duration = Duration::from_secs(45);
 /// 取一张图的总时限：略短于宿主等回执的 60 秒，免得宿主已报失败、剪贴板随后又被改写。
@@ -74,14 +80,14 @@ impl ClipWriter for NoWriter {
     }
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// `<dev>-<毫秒时间戳>-<4 位随机 hex>`。
-fn new_id(dev: &str, ms: u64) -> String {
+pub(super) fn new_id(dev: &str, ms: u64) -> String {
     let mut b = [0u8; 2];
     if getrandom::getrandom(&mut b).is_err() {
         // 随机源不可用时退回时间的低位：只用于区分同一毫秒内的两条，不涉及安全
@@ -95,30 +101,21 @@ fn new_id(dev: &str, ms: u64) -> String {
 
 struct InboxState {
     settings: ClipSettings,
-    recent: VecDeque<String>,
-    seen: HashSet<String>,
-    /// 最近收到或写入系统剪贴板的内容指纹（至多 [`RECENT_WRITES`] 条）：监听随后报上来同一内容时
-    /// 不发回（防回弹）。本机复制到不在其中的内容即清空：剪贴板已不再是收到的那些。
-    received: VecDeque<u64>,
-    /// 上一次发出的内容；收到别处的内容后清掉（剪贴板已被换过，再复制同文是新的一次）。
-    last_sent: Option<String>,
     /// 上一次预告出去的图片指纹（同一张重复复制不再发）。
     last_image: Option<u64>,
 }
 
-impl InboxState {
-    fn remember(&mut self, text: &str) {
-        self.remember_hash(filter::text_hash(text));
-    }
-
-    fn remember_hash(&mut self, h: u64) {
-        if !self.received.contains(&h) {
-            self.received.push_back(h);
-        }
-        while self.received.len() > RECENT_WRITES {
-            self.received.pop_front();
-        }
-    }
+/// 对端自报的设备号拿来显示前的清洗：去掉控制字符、换行与双向文本控制符，截到 [`MAX_NAME`] 个字符。
+/// 它会进 toast、`cojt` 候选与 Android 提示，不能让对端插入换行或倒转显示方向。
+pub fn display_name(raw: &str) -> String {
+    let bidi = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let s: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !bidi(*c))
+        .take(MAX_NAME)
+        .collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "?".into() } else { s }
 }
 
 /// 收件处理：监听线程与 [`ClipEngine::on_inbound`] 共用。
@@ -130,6 +127,8 @@ struct Inbox {
     stopped: AtomicBool,
     /// 图片缓存与收到的预告：Runner 持有、跨引擎重建保留；没注入时是空的一份（复制图片不发）。
     images: Mutex<Arc<ImageShare>>,
+    /// 待补发队列、发送过滤与去重：Runner 持有、跨引擎重建保留；没注入时是引擎自己的一份。
+    backlog: Mutex<Arc<ClipBacklog>>,
     /// 应答过的取图请求数（测试看「从不自动拉取」）。
     served: AtomicUsize,
 }
@@ -182,9 +181,14 @@ impl Inbox {
         lock(&self.images).clone()
     }
 
+    fn backlog(&self) -> Arc<ClipBacklog> {
+        lock(&self.backlog).clone()
+    }
+
+    /// 设备号可以与本机相同（同型号设备撞号）：通道已认证且本机从不连自己（浏览按实例号排除自己），
+    /// 认证过的对端就是别的设备。本机发出的 id 回到这里才算自己的（见 [`Inbox::own_id`]）。
     fn valid_offer(&self, from: &str, o: &ImageOffer) -> bool {
         o.from == from
-            && from != self.dev
             && !o.id.is_empty()
             && o.id.len() <= MAX_ID
             && o.size > 0
@@ -193,23 +197,13 @@ impl Inbox {
 
     /// 记下预告并交给 core 列出；图片开关关着时只回执、不列出。不拉取原图。
     fn accept_offer(&self, o: ImageOffer) {
-        {
-            let mut st = lock(&self.state);
-            if !st.settings.images || st.seen.contains(&o.id) {
-                return;
-            }
-            st.seen.insert(o.id.clone());
-            st.recent.push_back(o.id.clone());
-            while st.recent.len() > RECENT_IDS {
-                if let Some(old) = st.recent.pop_front() {
-                    st.seen.remove(&old);
-                }
-            }
+        if !lock(&self.state).settings.images || !self.backlog().first_sight(&o.id) {
+            return;
         }
         lock(&self.share().offers).push(&o.id, &o.from, o.size, Instant::now());
         log!("收到图片预告 {}（来自 {}，{} 字节）", o.id, o.from, o.size);
         self.link.send(FromSync::ClipImageOffer {
-            from_name: o.from.clone(),
+            from_name: display_name(&o.from),
             from_dev: o.from,
             id: o.id,
             size: o.size,
@@ -236,10 +230,10 @@ impl Inbox {
         }
     }
 
-    /// 条目自报的来源须与通道认证的设备号一致；正文与 id 在限额内。
+    /// 条目自报的来源须与通道认证的设备号一致；正文与 id 在限额内。设备号与本机相同的也收（见
+    /// [`Inbox::valid_offer`]）。
     fn valid(&self, from: &str, item: &ClipItem) -> bool {
         item.from == from
-            && from != self.dev
             && !item.id.is_empty()
             && item.id.len() <= MAX_ID
             && !item.text.trim().is_empty()
@@ -247,24 +241,15 @@ impl Inbox {
     }
 
     fn accept(&self, item: ClipItem) {
-        let auto_write = {
-            let mut st = lock(&self.state);
-            if st.seen.contains(&item.id) {
-                log!("重复的剪贴板 {}，已忽略", item.id);
-                return;
-            }
-            st.seen.insert(item.id.clone());
-            st.recent.push_back(item.id.clone());
-            while st.recent.len() > RECENT_IDS {
-                if let Some(old) = st.recent.pop_front() {
-                    st.seen.remove(&old);
-                }
-            }
-            // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
-            st.remember(&item.text);
-            st.last_sent = None;
-            st.settings.auto_write
-        };
+        let backlog = self.backlog();
+        // 本机发出的条目绕回来（撞号的设备转不回来，只防万一）：当作重复
+        if backlog.contains(&item.id) || !backlog.first_sight(&item.id) {
+            log!("重复的剪贴板 {}，已忽略", item.id);
+            return;
+        }
+        // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
+        backlog.note_received(filter::text_hash(&item.text));
+        let auto_write = lock(&self.state).settings.auto_write;
         log!(
             "收到剪贴板 {}（来自 {}，{} 字节）",
             item.id,
@@ -273,7 +258,7 @@ impl Inbox {
         );
         let text = auto_write.then(|| item.text.clone());
         self.link.send(FromSync::ClipReceived {
-            from_name: item.from.clone(),
+            from_name: display_name(&item.from),
             from_dev: item.from,
             id: item.id,
             text: item.text,
@@ -286,14 +271,23 @@ impl Inbox {
     }
 }
 
+/// 发送线程的工作。
+enum Out {
+    /// 把待补发队列里对方还没确认的推过去；`None` = 所有在线同圈设备。
+    Flush(Option<String>),
+    /// 一条不进队列的消息（图片预告），推给当时在线的同圈设备。
+    Msg(Msg),
+}
+
 pub struct ClipEngine {
     dev: String,
     inbox: Arc<Inbox>,
     disc: Box<dyn Discovery + Send>,
     peers: PeerTable,
-    outbox: Option<Sender<Msg>>,
+    outbox: Option<Sender<Out>>,
     port: Option<u16>,
     psk: LanPsk,
+    hs_deadline: Duration,
 }
 
 /// 用户点选图片后取原图：可移到工作线程里用（取图要几秒，不占 Runner 主循环）。
@@ -305,6 +299,8 @@ pub struct ImageFetcher {
     psk: LanPsk,
     /// 取一张图的总时限；过了就不再写剪贴板（宿主那头的等待已放弃）。
     deadline: Duration,
+    /// 等预告方出现在设备表里的上限。
+    peer_wait: Duration,
 }
 
 impl ClipEngine {
@@ -327,20 +323,41 @@ impl ClipEngine {
         link: Arc<dyn CoreLink>,
         writer: Arc<dyn ClipWriter>,
     ) -> ClipEngine {
+        Self::build(
+            dev,
+            dek,
+            settings,
+            disc,
+            link,
+            writer,
+            None,
+            HANDSHAKE_DEADLINE,
+        )
+    }
+
+    /// `backlog` 在启动前接上：引擎一起来就要按它补发。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        dev: String,
+        dek: &Dek,
+        settings: ClipSettings,
+        disc: Box<dyn Discovery + Send>,
+        link: Arc<dyn CoreLink>,
+        writer: Arc<dyn ClipWriter>,
+        backlog: Option<Arc<ClipBacklog>>,
+        hs_deadline: Duration,
+    ) -> ClipEngine {
         let inbox = Arc::new(Inbox {
             dev: dev.clone(),
             link,
             writer,
             state: Mutex::new(InboxState {
                 settings,
-                recent: VecDeque::new(),
-                seen: HashSet::new(),
-                received: VecDeque::new(),
-                last_sent: None,
                 last_image: None,
             }),
             stopped: AtomicBool::new(false),
             images: Mutex::new(ImageShare::new(None)),
+            backlog: Mutex::new(backlog.unwrap_or_default()),
             served: AtomicUsize::new(0),
         });
         let mut e = ClipEngine {
@@ -351,6 +368,7 @@ impl ClipEngine {
             outbox: None,
             port: None,
             psk: dek.lan_psk(),
+            hs_deadline,
         };
         if settings.enabled {
             e.start(e.psk.clone());
@@ -363,6 +381,11 @@ impl ClipEngine {
         *lock(&self.inbox.images) = s;
     }
 
+    /// 同圈里有设备号与本机相同的别台设备（同型号 Android 等）。
+    pub fn id_conflict(&self) -> bool {
+        self.peers.clip().iter().any(|p| p.dev == self.dev)
+    }
+
     fn start(&mut self, psk: LanPsk) {
         let tag = group_tag(&psk);
         match TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|l| {
@@ -370,10 +393,10 @@ impl ClipEngine {
             Ok((l.local_addr()?.port(), l))
         }) {
             Ok((port, l)) => {
-                let (inbox, psk) = (self.inbox.clone(), psk.clone());
+                let (inbox, psk, hs) = (self.inbox.clone(), psk.clone(), self.hs_deadline);
                 let spawned = std::thread::Builder::new()
                     .name("sync-clip-listen".into())
-                    .spawn(move || listen(l, inbox, psk));
+                    .spawn(move || listen(l, inbox, psk, hs));
                 match spawned {
                     Ok(_) => self.port = Some(port),
                     Err(e) => log!("剪贴板监听线程启动失败: {e}"),
@@ -391,14 +414,20 @@ impl ClipEngine {
                 log!("公告剪贴板服务失败: {e}");
             }
         }
-        match self.disc.browse(BrowseFilter {
-            own_dev: self.dev.clone(),
-            own_tag: Some(tag),
-        }) {
-            Ok(rx) => self.peers = PeerTable::follow(rx),
+        let (tx, rx) = mpsc::channel();
+        match self.disc.browse(BrowseFilter { own_tag: Some(tag) }) {
+            Ok(ev) => {
+                // 同圈设备上线：补发它还没确认的
+                let (up, own, noted) = (tx.clone(), self.dev.clone(), AtomicBool::new(false));
+                self.peers = PeerTable::follow_notify(ev, move |p| {
+                    if p.dev == own && !noted.swap(true, Ordering::SeqCst) {
+                        log!("局域网里另有一台设备号也是 {own} 的设备（{}）", p.addr);
+                    }
+                    let _ = up.send(Out::Flush(Some(p.dev.clone())));
+                });
+            }
             Err(e) => log!("浏览局域网设备失败: {e}"),
         }
-        let (tx, rx) = mpsc::channel();
         let (peers, dev, inbox) = (self.peers.clone(), self.dev.clone(), self.inbox.clone());
         let spawned = std::thread::Builder::new()
             .name("sync-clip-send".into())
@@ -415,7 +444,7 @@ impl ClipEngine {
         lock(&self.inbox.state).settings = s;
     }
 
-    /// 监听到本机复制。
+    /// 监听到本机复制：过了发送过滤就排进待补发队列，推给在线的同圈设备；不在线的上线时补发。
     pub fn on_local_copy(&mut self, text: &str, flags: CopyFlags) {
         let Some(outbox) = &self.outbox else {
             return;
@@ -425,30 +454,17 @@ impl ClipEngine {
             if !st.settings.enabled {
                 return;
             }
-            let h = filter::text_hash(text);
-            let echo = st.received.contains(&h);
-            if !echo {
-                st.received.clear();
-            }
-            if !filter::should_send(text, flags, st.last_sent.as_deref(), echo.then_some(h)) {
-                return;
-            }
-            // 没有在线对端就不算发出过：对端上线后再复制同一内容仍要发
-            if self.peers.clip().is_empty() {
-                return;
-            }
-            st.last_sent = Some(text.to_string());
             st.last_image = None;
         }
-        let ts = now_ms();
-        let item = ClipItem {
-            id: new_id(&self.dev, ts),
-            from: self.dev.clone(),
-            ts,
-            text: text.to_string(),
-        };
-        log!("发出剪贴板 {}（{} 字节）", item.id, item.text.len());
-        let _ = outbox.send(Msg::Clip(item));
+        if !self
+            .inbox
+            .backlog()
+            .queue_local(&self.dev, text, flags, Instant::now())
+        {
+            return;
+        }
+        log!("发出剪贴板（{} 字节）", text.len());
+        let _ = outbox.send(Out::Flush(None));
     }
 
     /// 监听到本机复制了图片（PNG）。开了图片同步才处理：缓存原图、向在线同圈设备发预告。
@@ -463,12 +479,10 @@ impl ClipEngine {
             if !st.settings.enabled || !st.settings.images {
                 return;
             }
-            let echo = st.received.contains(&h);
-            if !echo {
-                st.received.clear();
-            }
+            let backlog = self.inbox.backlog();
+            let echo = backlog.check_echo(h);
             // 剪贴板已换成图片：之后再复制同一段文字是新的一次
-            st.last_sent = None;
+            backlog.forget_last_sent();
             if flags.excluded || echo || st.last_image == Some(h) || !is_png(png) {
                 return;
             }
@@ -518,7 +532,7 @@ impl ClipEngine {
             offer.size,
             offer.thumb_png.len()
         );
-        let _ = outbox.send(Msg::ImageOffer(offer));
+        let _ = outbox.send(Out::Msg(Msg::ImageOffer(offer)));
     }
 
     /// 取原图用的句柄。
@@ -529,6 +543,7 @@ impl ClipEngine {
             peers: self.peers.clone(),
             psk: self.psk.clone(),
             deadline: FETCH_DEADLINE,
+            peer_wait: FETCH_PEER_WAIT,
         }
     }
 
@@ -548,7 +563,7 @@ impl ClipEngine {
 
     /// 登记刚写入系统剪贴板的内容：监听随后报上来同一内容时不发出。
     pub fn written_by_us(&mut self, text: &str) {
-        lock(&self.inbox.state).remember(text);
+        self.inbox.backlog().note_written(filter::text_hash(text));
     }
 
     /// 在线的同圈设备号。
@@ -575,24 +590,56 @@ fn set_timeouts(s: &TcpStream, t: Duration) -> std::io::Result<()> {
     s.set_write_timeout(Some(t))
 }
 
-fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk) {
+/// 还没收到第一条合规消息的入站连接：到期由监听线程强行关掉。
+struct Pending {
+    sock: TcpStream,
+    until: Instant,
+    ready: Arc<AtomicBool>,
+}
+
+fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk, hs_deadline: Duration) {
     let active = Arc::new(AtomicUsize::new(0));
+    let mut pending: Vec<Pending> = Vec::new();
     while !inbox.stopped.load(Ordering::SeqCst) {
+        // 握手（含第一条消息）超过总时限的连接：关掉，阻塞在读上的处理线程随即出错退出、让出名额
+        let now = Instant::now();
+        pending.retain(|p| {
+            if p.ready.load(Ordering::SeqCst) {
+                return false;
+            }
+            if now >= p.until {
+                let _ = p.sock.shutdown(std::net::Shutdown::Both);
+                return false;
+            }
+            true
+        });
         match l.accept() {
             Ok((s, addr)) => {
                 if active.load(Ordering::SeqCst) >= MAX_INBOUND {
                     continue;
                 }
+                let Ok(sock) = s.try_clone() else {
+                    continue;
+                };
+                let ready = Arc::new(AtomicBool::new(false));
                 active.fetch_add(1, Ordering::SeqCst);
-                let (inbox, psk, active2) = (inbox.clone(), psk.clone(), active.clone());
+                let (inbox, psk, active2, ready2) =
+                    (inbox.clone(), psk.clone(), active.clone(), ready.clone());
                 let spawned = std::thread::Builder::new()
                     .name("sync-clip-conn".into())
                     .spawn(move || {
-                        serve(s, addr, &inbox, &psk);
+                        serve(s, addr, &inbox, &psk, &ready2);
+                        ready2.store(true, Ordering::SeqCst);
                         active2.fetch_sub(1, Ordering::SeqCst);
                     });
                 if spawned.is_err() {
                     active.fetch_sub(1, Ordering::SeqCst);
+                } else {
+                    pending.push(Pending {
+                        sock,
+                        until: Instant::now() + hs_deadline,
+                        ready,
+                    });
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
@@ -602,10 +649,14 @@ fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk) {
             }
         }
     }
+    for p in pending {
+        let _ = p.sock.shutdown(std::net::Shutdown::Both);
+    }
 }
 
-/// 一条入站连接：握手、逐条收、回 Ack。任何错误即关闭连接。
-fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk) {
+/// 一条入站连接：握手、逐条收、回 Ack。任何错误即关闭连接。收到第一条合规消息前置 `ready` 为假，
+/// 由监听线程按总时限兜底；之后才放宽到 [`IDLE_TIMEOUT`] 供对端复用连接。
+fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &AtomicBool) {
     let ctl = match s
         .set_nonblocking(false)
         .and_then(|()| set_timeouts(&s, IO_TIMEOUT))
@@ -621,10 +672,6 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk) {
             return;
         }
     };
-    // 握手后允许长一些的空闲，供对端复用连接
-    if ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err() {
-        return;
-    }
     let peer = ch.peer_dev().to_string();
     while let Ok(m) = ch.recv() {
         if inbox.stopped.load(Ordering::SeqCst) {
@@ -638,6 +685,11 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk) {
             }
             Verdict::Ignore => {}
             Verdict::Reject => break,
+        }
+        // 对端已证明握手不是重放（能发出合规密文）：放宽空闲，供复用连接
+        if !ready.swap(true, Ordering::SeqCst) && ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err()
+        {
+            break;
         }
     }
 }
@@ -656,10 +708,7 @@ impl ImageFetcher {
             .get(id, Instant::now())
             .ok_or("这张图片已不在列表里")?;
         let peer = self
-            .peers
-            .clip()
-            .into_iter()
-            .find(|p| p.dev == from)
+            .wait_peer(&from, end)
             .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
         let bytes = self
             .get(&peer, id, end)
@@ -676,15 +725,25 @@ impl ImageFetcher {
             return Err("对方发来的图片与预告不符".into());
         }
         // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
-        {
-            let mut st = lock(&self.inbox.state);
-            st.remember_hash(bytes_hash(&bytes));
-            st.last_sent = None;
-            st.last_image = None;
-        }
+        self.inbox.backlog().note_received(bytes_hash(&bytes));
+        lock(&self.inbox.state).last_image = None;
         self.inbox.writer.write_image(&bytes)?;
         log!("图片 {id} 已写入系统剪贴板（{} 字节）", bytes.len());
         Ok(bytes.len())
+    }
+
+    /// 预告方可能刚因引擎重建还没被重新发现：在总时限内至多等 [`FETCH_PEER_WAIT`]。
+    fn wait_peer(&self, from: &str, end: Instant) -> Option<Peer> {
+        let until = end.min(Instant::now() + self.peer_wait);
+        loop {
+            if let Some(p) = self.peers.clip().into_iter().find(|p| p.dev == from) {
+                return Some(p);
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     fn get(&self, peer: &Peer, id: &str, end: Instant) -> Result<Vec<u8>, LanError> {
@@ -719,9 +778,14 @@ impl ImageFetcher {
     /// 这段内容的指纹是否已登记为「刚写入」（测试看写入前是否已登记）。
     #[cfg(test)]
     pub(crate) fn remembers(&self, bytes: &[u8]) -> bool {
-        lock(&self.inbox.state)
-            .received
-            .contains(&bytes_hash(bytes))
+        self.inbox.backlog().remembers(bytes_hash(bytes))
+    }
+
+    /// 改等对端出现的上限（测试用）。
+    #[cfg(test)]
+    pub(crate) fn with_peer_wait(mut self, d: Duration) -> Self {
+        self.peer_wait = d;
+        self
     }
 }
 
@@ -734,17 +798,46 @@ fn msg_id(m: &Msg) -> &str {
     }
 }
 
-fn send_loop(rx: Receiver<Msg>, peers: PeerTable, psk: LanPsk, dev: String, inbox: Arc<Inbox>) {
-    let mut chans: HashMap<String, (SecureChannel, Instant)> = HashMap::new();
-    while let Ok(item) = rx.recv() {
+/// 发送线程。引擎停掉后至多一个轮询周期退出（设备表线程还握着发送端，不能只等通道关闭）。
+fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbox: Arc<Inbox>) {
+    let mut chans: HashMap<SocketAddr, (SecureChannel, Instant)> = HashMap::new();
+    loop {
+        let job = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(j) => j,
+            Err(RecvTimeoutError::Timeout) if !inbox.stopped.load(Ordering::SeqCst) => continue,
+            Err(_) => break,
+        };
         if inbox.stopped.load(Ordering::SeqCst) {
             break;
         }
         let online = peers.clip();
-        chans.retain(|d, _| online.iter().any(|p| &p.dev == d));
-        for p in &online {
-            if let Err(e) = deliver(&mut chans, p, &item, &psk, &dev) {
-                log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(&item), p.dev);
+        chans.retain(|a, _| online.iter().any(|p| &p.addr == a));
+        match job {
+            Out::Flush(target) => {
+                let backlog = inbox.backlog();
+                for p in online
+                    .iter()
+                    .filter(|p| target.as_ref().is_none_or(|t| *t == p.dev))
+                {
+                    for item in backlog.pending_for(&p.dev, Instant::now()) {
+                        let id = item.id.clone();
+                        match deliver(&mut chans, p, &Msg::Clip(item), &psk, &dev) {
+                            Ok(()) => backlog.ack(&id, &p.dev),
+                            Err(e) => {
+                                // 余下的等它下次上线或下一次复制再补，保持顺序
+                                log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Out::Msg(m) => {
+                for p in &online {
+                    if let Err(e) = deliver(&mut chans, p, &m, &psk, &dev) {
+                        log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(&m), p.dev);
+                    }
+                }
             }
         }
     }
@@ -752,22 +845,22 @@ fn send_loop(rx: Receiver<Msg>, peers: PeerTable, psk: LanPsk, dev: String, inbo
 
 /// 推一条给一个设备：先试复用的连接，失败（对端可能已关）再新建一次。
 fn deliver(
-    chans: &mut HashMap<String, (SecureChannel, Instant)>,
+    chans: &mut HashMap<SocketAddr, (SecureChannel, Instant)>,
     p: &Peer,
     item: &Msg,
     psk: &LanPsk,
     dev: &str,
 ) -> Result<(), LanError> {
-    if let Some((mut ch, used)) = chans.remove(&p.dev)
+    if let Some((mut ch, used)) = chans.remove(&p.addr)
         && used.elapsed() < REUSE_FOR
         && push(&mut ch, item).is_ok()
     {
-        chans.insert(p.dev.clone(), (ch, Instant::now()));
+        chans.insert(p.addr, (ch, Instant::now()));
         return Ok(());
     }
     let mut ch = open(p, psk, dev)?;
     push(&mut ch, item)?;
-    chans.insert(p.dev.clone(), (ch, Instant::now()));
+    chans.insert(p.addr, (ch, Instant::now()));
     Ok(())
 }
 
@@ -801,3 +894,7 @@ mod tests;
 #[cfg(test)]
 #[path = "engine_image_tests.rs"]
 mod image_tests;
+
+#[cfg(test)]
+#[path = "engine_backlog_tests.rs"]
+mod backlog_tests;

@@ -3,6 +3,9 @@
 //! 窗口只在用户主动打开时存在：此时才监听、才公告 `Pair` 服务；关闭（用掉、错满 3 次、5 分钟
 //! 到期、用户取消）即停止监听并撤销公告。码从打开时起 5 分钟有效，握手跨过到期时刻的连接
 //! 在发授权前被闸门拦下，拿不到 DEK。连接逐个处理，3 次尝试由同一窗口的所有连接共用。
+//!
+//! 每条配对连接（两端）都有总时限 [`HANDSHAKE_DEADLINE`]：没有码的人慢吐字节占不住窗口，
+//! 也拖不住取消；取消时还会直接关掉进行中的连接。
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,11 +13,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wind_lan::pair::{self, AttemptBudget, CODE_TTL, MAX_ATTEMPTS, PairError, PairGrant};
-use wind_lan::{Announce, Discovery, ServiceKind};
+use wind_lan::{Announce, DeadlineStream, Discovery, ServiceKind};
 
 use super::engine::{CONNECT_TIMEOUT, IO_TIMEOUT, POLL};
 use crate::local::lock;
 use crate::log::log;
+
+/// 一条配对连接（发码端每条、加入端那一条）的总时限。
+pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(15);
+/// 加入端的总时限（连接 + 握手）。
+pub const JOIN_DEADLINE: Duration = HANDSHAKE_DEADLINE;
 
 /// 可注入的时钟（测试快进用）。
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -48,9 +56,17 @@ struct Shared {
     state: Mutex<(WindowState, u8)>,
     /// 用户取消。
     cancel: AtomicBool,
+    /// 正在处理的连接（克隆的句柄）：取消时直接关掉，不等对端。
+    conn: Mutex<Option<TcpStream>>,
 }
 
 impl Shared {
+    fn cut(&self) {
+        if let Some(c) = lock(&self.conn).as_ref() {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
     fn finish(&self, end: WindowState) {
         let mut st = lock(&self.state);
         if st.0 == WindowState::Open {
@@ -74,8 +90,19 @@ impl PairWindow {
     pub fn open(
         dev: &str,
         dek_b64: String,
+        disc: Box<dyn Discovery + Send>,
+        clock: Clock,
+    ) -> Result<PairWindow, String> {
+        Self::open_with(dev, dek_b64, disc, clock, HANDSHAKE_DEADLINE)
+    }
+
+    /// 同 [`PairWindow::open`]，另指定每条连接的总时限（测试用短时限）。
+    pub(crate) fn open_with(
+        dev: &str,
+        dek_b64: String,
         mut disc: Box<dyn Discovery + Send>,
         clock: Clock,
+        conn_deadline: Duration,
     ) -> Result<PairWindow, String> {
         let code = pair::new_code();
         let deadline = clock() + CODE_TTL;
@@ -92,6 +119,7 @@ impl PairWindow {
         let shared = Arc::new(Shared {
             state: Mutex::new((WindowState::Open, MAX_ATTEMPTS)),
             cancel: AtomicBool::new(false),
+            conn: Mutex::new(None),
         });
         let host = Host {
             code: code.clone(),
@@ -101,6 +129,7 @@ impl PairWindow {
                 host_device: dev.to_string(),
             },
             deadline,
+            conn_deadline,
             clock: clock.clone(),
             shared: shared.clone(),
         };
@@ -128,12 +157,12 @@ impl PairWindow {
         self.deadline.saturating_duration_since((self.clock)())
     }
 
-    /// 取消：此后不再发出授权。同步等发码端线程停掉监听、撤销公告后才返回（一次轮询之内；
-    /// 握手中的连接最多再等 [`IO_TIMEOUT`]，且闸门已关、拿不到授权）——紧接着再开的新窗口的公告
-    /// 不会被旧窗口迟到的下线抹掉。
+    /// 取消：此后不再发出授权。进行中的连接直接关掉，再同步等发码端线程停掉监听、撤销公告后才返回
+    /// （一次轮询之内）——紧接着再开的新窗口的公告不会被旧窗口迟到的下线抹掉。
     pub fn close(&self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
         self.shared.finish(WindowState::Closed);
+        self.shared.cut();
         if let Some(h) = lock(&self.host).take() {
             let _ = h.join();
         }
@@ -152,6 +181,8 @@ struct Host {
     dek_b64: String,
     assign: PairGrant,
     deadline: Instant,
+    /// 每条连接的总时限。
+    conn_deadline: Duration,
     clock: Clock,
     shared: Arc<Shared>,
 }
@@ -182,20 +213,23 @@ impl Host {
                     continue;
                 }
             };
-            if s.set_nonblocking(false).is_err()
-                || s.set_read_timeout(Some(IO_TIMEOUT)).is_err()
-                || s.set_write_timeout(Some(IO_TIMEOUT)).is_err()
-            {
+            let Ok(ctl) = s.set_nonblocking(false).and_then(|()| s.try_clone()) else {
                 continue;
+            };
+            *lock(&self.shared.conn) = Some(ctl);
+            // 登记之后再看一次取消：close() 可能恰在登记前关过（那时还没有连接可关）
+            if self.shared.cancel.load(Ordering::SeqCst) {
+                self.shared.cut();
             }
             let r = pair::host_gated(
-                s,
+                DeadlineStream::new(s, self.conn_deadline, IO_TIMEOUT),
                 &self.code,
                 &self.dek_b64,
                 &self.assign,
                 &mut budget,
                 &|| self.open(),
             );
+            *lock(&self.shared.conn) = None;
             lock(&self.shared.state).1 = budget.left();
             match r {
                 Ok(()) => {
@@ -228,15 +262,23 @@ pub fn valid_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// 新设备：连到发码端并凭码取得授权。
+/// 新设备：连到发码端并凭码取得授权。总时限 [`JOIN_DEADLINE`]：对方慢或恶意也不会拖得更久。
 pub fn join(addr: SocketAddr, code: &str) -> Result<PairGrant, String> {
-    let s = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+    join_within(addr, code, JOIN_DEADLINE)
+}
+
+pub(crate) fn join_within(
+    addr: SocketAddr,
+    code: &str,
+    total: Duration,
+) -> Result<PairGrant, String> {
+    let s = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT.min(total))
         .map_err(|e| format!("连接配对设备失败: {e}"))?;
-    s.set_read_timeout(Some(IO_TIMEOUT))
-        .and_then(|()| s.set_write_timeout(Some(IO_TIMEOUT)))
-        .map_err(|e| format!("连接配对设备失败: {e}"))?;
-    pair::join(s, code).map_err(|e| match e {
+    pair::join(DeadlineStream::new(s, total, IO_TIMEOUT), code).map_err(|e| match e {
         PairError::BadCode => "配对码不对，或对方的配对窗口已关闭".to_string(),
+        PairError::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => {
+            "配对超时，请确认两台设备在同一网络后重试".to_string()
+        }
         e => format!("配对失败: {e}"),
     })
 }

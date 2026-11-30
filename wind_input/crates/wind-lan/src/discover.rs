@@ -1,7 +1,8 @@
 //! 局域网设备发现（设计 docs/design/sync-clipboard.md §3.1、§5）。
 //!
 //! 剪贴板服务 `_windinput-clip._tcp.local.` 在 TXT 里带 `dev`（设备号）与 `tag`（[`group_tag`] 的 hex）；
-//! 同圈判定 = 标签相同，浏览端丢弃标签不同的服务，也不报告自己。配对服务
+//! 同圈判定 = 标签相同，浏览端丢弃标签不同的服务，也不报告自己。「自己」按实例号认（每进程一个随机号，
+//! 进 TXT `inst`），不按设备号：同型号的 Android 设备号可能相同，撞号的别台设备必须看得见。配对服务
 //! `_windinput-pair._tcp.local.` 不带标签（新设备尚无 DEK），不过滤，由用户在界面上挑。
 //!
 //! 后端：[`MdnsDiscovery`]（`mdns-sd`，自带线程，经转发线程接到 `std::sync::mpsc`）与
@@ -46,6 +47,8 @@ pub struct Peer {
     pub dev: String,
     pub addr: SocketAddr,
     pub kind: ServiceKind,
+    /// 对端进程的实例号：区分设备号相同的两台设备、认出自己。
+    pub inst: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,22 +59,19 @@ pub enum PeerEvent {
     Down {
         dev: String,
         kind: ServiceKind,
+        inst: String,
     },
 }
 
-/// 浏览端的过滤依据：自己的设备号（不报告自己）与自己的同圈标签。
+/// 浏览端的过滤依据：自己的同圈标签。不报告自己由后端按实例号负责，不看设备号。
 /// `own_tag` 为 `None`（如尚未有 DEK 的加入方）时不接受任何 `Clip` 服务，只看 `Pair`。
 #[derive(Debug, Clone)]
 pub struct BrowseFilter {
-    pub own_dev: String,
     pub own_tag: Option<[u8; 8]>,
 }
 
 impl BrowseFilter {
     pub fn accepts(&self, p: &Peer) -> bool {
-        if p.dev == self.own_dev {
-            return false;
-        }
         match p.kind {
             ServiceKind::Pair => true,
             ServiceKind::Clip { tag } => self.own_tag == Some(tag),
@@ -96,6 +96,41 @@ pub fn group_tag(psk: &LanPsk) -> [u8; 8] {
     let mut t = [0u8; 8];
     t.copy_from_slice(&out[..8]);
     t
+}
+
+/// 本进程的实例号（8 位 hex，进程内固定）：公告进 TXT `inst`，浏览时据此认出自己。
+pub fn instance_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let mut b = [0u8; 4];
+        if getrandom::getrandom(&mut b).is_err() {
+            // 随机源不可用：退回时间与进程号，只用于区分实例，不涉及安全
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            b = (t ^ std::process::id()).to_le_bytes();
+        }
+        to_hex(&b)
+    })
+}
+
+/// 是不是本进程公告的服务。
+pub fn is_own_instance(inst: &str) -> bool {
+    inst == instance_id()
+}
+
+/// mDNS 实例名：设备号加实例号，设备号相同的两台设备不会抢同一个名字。不超过 63 字节。
+pub fn instance_name(a: &Announce) -> String {
+    let suffix = format!("-{}", instance_id());
+    let mut dev = a.dev.as_str();
+    while dev.len() + suffix.len() > 63 {
+        let mut cut = dev.len() - 1;
+        while !dev.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        dev = &dev[..cut];
+    }
+    format!("{dev}{suffix}")
 }
 
 fn to_hex(b: &[u8]) -> String {
@@ -126,11 +161,12 @@ struct Bus {
 }
 
 impl Bus {
-    fn peer_of(a: &Announce) -> Peer {
+    fn peer_of(owner: usize, a: &Announce) -> Peer {
         Peer {
             dev: a.dev.clone(),
             addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.port),
             kind: a.kind,
+            inst: format!("fake{owner}"),
         }
     }
 }
@@ -165,7 +201,7 @@ impl Discovery for FakeDiscovery {
     fn announce(&mut self, a: &Announce) -> Result<(), LanError> {
         let mut bus = self.net.0.lock().unwrap();
         bus.announced.insert(self.id, a.clone());
-        let peer = Bus::peer_of(a);
+        let peer = Bus::peer_of(self.id, a);
         for (owner, (f, tx)) in &bus.subs {
             if *owner != self.id && f.accepts(&peer) {
                 let _ = tx.send(PeerEvent::Up(peer.clone()));
@@ -178,7 +214,7 @@ impl Discovery for FakeDiscovery {
         let (tx, rx) = channel();
         let mut bus = self.net.0.lock().unwrap();
         for (owner, a) in &bus.announced {
-            let peer = Bus::peer_of(a);
+            let peer = Bus::peer_of(*owner, a);
             if *owner != self.id && filter.accepts(&peer) {
                 let _ = tx.send(PeerEvent::Up(peer));
             }
@@ -191,12 +227,13 @@ impl Discovery for FakeDiscovery {
         let mut bus = self.net.0.lock().unwrap();
         bus.subs.retain(|(owner, _)| *owner != self.id);
         if let Some(a) = bus.announced.remove(&self.id) {
-            let peer = Bus::peer_of(&a);
+            let peer = Bus::peer_of(self.id, &a);
             for (_, (f, tx)) in &bus.subs {
                 if f.accepts(&peer) {
                     let _ = tx.send(PeerEvent::Down {
                         dev: a.dev.clone(),
                         kind: a.kind,
+                        inst: peer.inst.clone(),
                     });
                 }
             }
@@ -246,9 +283,10 @@ impl Discovery for MdnsDiscovery {
             ServiceKind::Pair => (PAIR_TYPE, Vec::new()),
         };
         props.push(("dev".to_string(), a.dev.clone()));
-        // 实例名用设备号；主机名加前缀避免与别的主机名冲突，地址交给 mdns-sd 自动填。
-        let host = format!("wind-{}.local.", to_hex(a.dev.as_bytes()));
-        let info = mdns_sd::ServiceInfo::new(ty, &a.dev, &host, "", a.port, &props[..])
+        props.push(("inst".to_string(), instance_id().to_string()));
+        // 实例名、主机名都带实例号：设备号相同的两台设备不抢同一个名字；地址交给 mdns-sd 自动填。
+        let host = format!("wind-{}.local.", instance_id());
+        let info = mdns_sd::ServiceInfo::new(ty, &instance_name(a), &host, "", a.port, &props[..])
             .map_err(io_err)?
             .enable_addr_auto();
         let full = info.get_fullname().to_string();
@@ -296,14 +334,21 @@ fn forward(
     tx: Sender<PeerEvent>,
 ) {
     use mdns_sd::ServiceEvent;
-    // 全名 → (设备号, 种类)，供 Removed 事件回查（Removed 只带全名）。
-    let mut known: HashMap<String, (String, ServiceKind)> = HashMap::new();
+    // 全名 → (设备号, 种类, 实例号)，供 Removed 事件回查（Removed 只带全名）。
+    let mut known: HashMap<String, (String, ServiceKind, String)> = HashMap::new();
     while let Ok(ev) = src.recv() {
         match ev {
             ServiceEvent::ServiceResolved(info) => {
                 let Some(dev) = info.get_property_val_str("dev").map(str::to_owned) else {
                     continue;
                 };
+                let inst = info
+                    .get_property_val_str("inst")
+                    .unwrap_or_default()
+                    .to_owned();
+                if is_own_instance(&inst) {
+                    continue;
+                }
                 let kind = if info.ty_domain == CLIP_TYPE {
                     match info.get_property_val_str("tag").and_then(tag_from_hex) {
                         Some(tag) => ServiceKind::Clip { tag },
@@ -325,18 +370,19 @@ fn forward(
                     dev: dev.clone(),
                     addr: SocketAddr::new(ip.to_ip_addr(), info.get_port()),
                     kind,
+                    inst: inst.clone(),
                 };
                 if !filter.accepts(&peer) {
                     continue;
                 }
-                known.insert(info.get_fullname().to_string(), (dev, kind));
+                known.insert(info.get_fullname().to_string(), (dev, kind, inst));
                 if tx.send(PeerEvent::Up(peer)).is_err() {
                     return;
                 }
             }
             ServiceEvent::ServiceRemoved(_, full) => {
-                if let Some((dev, kind)) = known.remove(&full)
-                    && tx.send(PeerEvent::Down { dev, kind }).is_err()
+                if let Some((dev, kind, inst)) = known.remove(&full)
+                    && tx.send(PeerEvent::Down { dev, kind, inst }).is_err()
                 {
                     return;
                 }

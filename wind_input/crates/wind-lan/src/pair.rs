@@ -12,9 +12,10 @@
 //! 三把密钥都由 HKDF-SHA256 从会话密钥派生（salt = transcript），transcript 为两条
 //! SPAKE2 消息按序拼接后的 SHA-256。
 //!
-//! 本模块不设任何超时：调用方须在传入前给套接字设好读写超时，任何错误后丢弃连接。
+//! 本模块不设任何超时：调用方须传入带总时限的流（[`crate::DeadlineStream`]），任何错误后丢弃连接。
+//! 只设单次读超时不够：慢吐字节能把一次配对拖上几分钟。
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -234,8 +235,8 @@ pub fn host(
 
 /// 同 [`host`]，另带窗口闸门 `open`：连接开始时与发出确认标签（及其后的授权）之前各查一次，
 /// 关着就返回 `Closed`、不再写任何字节。握手跨过窗口到期时刻的连接因此拿不到 DEK。
-pub fn host_gated(
-    mut stream: TcpStream,
+pub fn host_gated<S: Read + Write>(
+    mut stream: S,
     code: &str,
     dek_b64: &str,
     assign: &PairGrant,
@@ -296,7 +297,7 @@ pub fn host_gated(
 /// 加入端：用户输入的码连到发码端，成功则拿到 [`PairGrant`]。
 ///
 /// 码错时发码端不发确认标签、直接断开，这里返回 `BadCode`。
-pub fn join(mut stream: TcpStream, code: &str) -> Result<PairGrant, PairError> {
+pub fn join<S: Read + Write>(mut stream: S, code: &str) -> Result<PairGrant, PairError> {
     let (spake, join_msg) = start(code);
     write_noise(&mut stream, &join_msg)?;
     let host_msg = read_noise(&mut stream)?;

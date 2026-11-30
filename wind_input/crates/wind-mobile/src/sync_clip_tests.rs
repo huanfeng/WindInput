@@ -157,7 +157,6 @@ fn phone_addr(net: &FakeNet, p: &Phone) -> std::net::SocketAddr {
     let mut node = net.node();
     let rx = node
         .browse(BrowseFilter {
-            own_dev: "probe".into(),
             own_tag: Some(wind_lan::group_tag(&p.dek.lan_psk())),
         })
         .unwrap();
@@ -190,11 +189,27 @@ fn clip_start_stop_gates_listener() {
     desk.on_local_copy("二", CopyFlags::default());
     never("键盘收起后还收到", || p.sink.texts().len() > 1);
 
-    // 再弹出：恢复
+    // 再弹出：恢复；收起期间电脑上复制的「二」随即补到，顺序不乱
     p.sync.clip_start();
     until("再次发现手机", || desk.peers().contains(&p.dev));
     desk.on_local_copy("三", CopyFlags::default());
-    until("恢复接收", || p.sink.texts() == ["一", "三"]);
+    until("恢复接收", || p.sink.texts() == ["一", "二", "三"]);
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
+/// 键盘收起时在别的应用里复制：排队，键盘弹出、发现到电脑后发出；密码管理器标记的不发。
+#[test]
+fn copy_while_keyboard_hidden_is_sent_after_clip_start() {
+    let net = FakeNet::new();
+    let p = phone("clip_hidden_copy", &net, false);
+    let (_desk, link) = desktop(&net, &p.dek);
+    p.sync.on_local_copy("密码", true);
+    p.sync.on_local_copy("收起时复制的", false);
+    never("键盘收起时发出", || !lock(&link.0).is_empty());
+    p.sync.clip_start();
+    until("电脑收到", || link.has("收起时复制的"));
+    never("密码不发", || link.has("密码"));
     drop(p.sync);
     cleanup(&p.user);
 }

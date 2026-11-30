@@ -4,6 +4,7 @@ use super::*;
 use crate::clip::image_cache::{self, ImageCache};
 use crate::clip::image_share::ImageShare;
 use crate::clip::pairing;
+use wind_lan::pair::PairGrant;
 use wind_lan::{BrowseFilter, Discovery};
 
 /// 图片缓存在同步状态目录下的子目录名。
@@ -68,6 +69,11 @@ impl Runner {
             }
             _ => None,
         };
+        // 关掉开关或没了密钥：待补发的复制一并清掉；换了密钥（另一个互通圈）也不再发旧的
+        let key_changed = matches!((&self.clip_key, &want), (Some((_, a)), Some((_, b))) if a != b);
+        if !self.settings.clip.enabled || self.secrets.dek.is_none() || key_changed {
+            self.clip_backlog.clear();
+        }
         if want != self.clip_key {
             if self.clip.take().is_some() {
                 log!("剪贴板同步已停止");
@@ -78,13 +84,15 @@ impl Runner {
                 match Dek::from_base64(&b64) {
                     Ok(dek) => {
                         let writer = self.start_clip_watch(&env);
-                        let mut engine = ClipEngine::with_writer(
+                        let mut engine = ClipEngine::build(
                             dev.clone(),
                             &dek,
                             self.settings.clip,
                             (env.discovery)(),
                             self.cfg.link.clone(),
                             writer,
+                            Some(self.clip_backlog.clone()),
+                            crate::clip::engine::HANDSHAKE_DEADLINE,
                         );
                         engine.set_image_share(self.clip_images().clone());
                         self.clip = Some(engine);
@@ -128,6 +136,21 @@ impl Runner {
                 }
                 env.writer.clone()
             }
+        }
+    }
+
+    /// 本机复制而引擎没在运行：移动端键盘收起（暂停）时照样排进待补发队列（过发送过滤，密码管理器
+    /// 标记的不排），引擎下次启动、发现到同圈设备时发出。开关关着、没有密钥或没有局域网能力时丢弃。
+    pub(super) fn queue_paused_copy(&mut self, text: &str, flags: CopyFlags) {
+        if self.clip_paused
+            && self.lan.is_some()
+            && self.secrets.dek.is_some()
+            && self.settings.clip.enabled
+            && self
+                .clip_backlog
+                .queue_local(&self.state.device, text, flags, Instant::now())
+        {
+            log!("引擎暂停中，复制（{} 字节）已排队待发", text.len());
         }
     }
 
@@ -196,10 +219,7 @@ impl Runner {
         if self.pair_scan.is_none() {
             let mut disc = (self.lan_env()?.discovery)();
             let rx = disc
-                .browse(BrowseFilter {
-                    own_dev: self.state.device.clone(),
-                    own_tag: None,
-                })
+                .browse(BrowseFilter { own_tag: None })
                 .map_err(|e| format!("浏览局域网设备失败: {e}"))?;
             self.pair_scan = Some(PairScan {
                 disc,
@@ -221,6 +241,7 @@ impl Runner {
             .into_iter()
             .map(|dev| json!({ "dev": dev }))
             .collect();
+        let id_conflict = self.clip.as_ref().is_some_and(|e| e.id_conflict());
         let pairing: Vec<Value> = self
             .pair_scan()?
             .table
@@ -236,11 +257,44 @@ impl Runner {
                 "expires_in": secs_up(w.expires_in()),
             })
         });
-        Ok(json!({ "peers": peers, "pairing": pairing, "window": window }))
+        Ok(json!({
+            "peers": peers,
+            "pairing": pairing,
+            "window": window,
+            "id_conflict": id_conflict,
+        }))
     }
 
-    /// 凭配对码从 `peer`（`clip_peers` 里的配对设备）取得同步密钥。
-    pub(super) fn cmd_pair_join(&mut self, args: &Value) -> Result<Value, String> {
+    /// 凭配对码从 `peer`（`clip_peers` 里的配对设备）取得同步密钥。握手在工作线程里做（对方慢或恶意时
+    /// 至多 [`pairing::JOIN_DEADLINE`]），不占主循环；完了经 [`Input::PairJoined`] 回到
+    /// [`Runner::finish_pair_join`] 落地并回执。
+    pub(super) fn start_pair_join(&mut self, cmd: u64, args: &Value) {
+        let r = self.pair_join_target(args).and_then(|(addr, code)| {
+            let tx = self.tx.clone();
+            std::thread::Builder::new()
+                .name("sync-pair-join".into())
+                .spawn(move || {
+                    let r = pairing::join(addr, &code);
+                    let _ = tx.send(Input::PairJoined {
+                        cmd,
+                        result: Box::new(r),
+                    });
+                })
+                .map_err(|e| format!("配对线程没能启动: {e}"))
+        });
+        match r {
+            Ok(_) => self.pair_joining = true,
+            Err(e) => self.cfg.link.send(FromSync::command_reply(cmd, Err(e))),
+        }
+    }
+
+    fn pair_join_target(&mut self, args: &Value) -> Result<(std::net::SocketAddr, String), String> {
+        if self.syncing || self.usage_busy {
+            return Err(BUSY_MSG.into());
+        }
+        if self.pair_joining {
+            return Err("正在加入，请稍候".into());
+        }
         let code = str_arg(args, "code").unwrap_or_default().trim().to_string();
         let peer = str_arg(args, "peer").unwrap_or_default().to_string();
         if !pairing::valid_code(&code) {
@@ -250,6 +304,7 @@ impl Runner {
         if self.secrets.dek.is_some() && self.settings.files_enabled() {
             return Err("本机已开启文件同步，请用同步密钥或配置文本加入".into());
         }
+        self.cleared = false;
         let addr = self
             .pair_scan()?
             .table
@@ -258,8 +313,27 @@ impl Runner {
             .find(|p| p.dev == peer)
             .map(|p| p.addr)
             .ok_or("没找到该设备，请确认对方已打开配对窗口")?;
-        let grant = pairing::join(addr, &code)?;
+        Ok((addr, code))
+    }
+
+    /// 配对握手结束：拿到授权就落地，然后先报状态再回执。
+    pub(super) fn finish_pair_join(&mut self, cmd: u64, r: Result<PairGrant, String>) {
+        self.pair_joining = false;
+        let r = r.and_then(|g| self.adopt_grant(g));
+        self.report();
+        self.cfg.link.send(FromSync::command_reply(cmd, r));
+    }
+
+    /// 采用配对拿到的密钥。发码端设备号与本机相同（同型号设备撞号）时本机改用带随机后缀的新号，
+    /// 否则两台设备互相把对方的内容当成自己的。
+    fn adopt_grant(&mut self, grant: PairGrant) -> Result<Value, String> {
         let dek = Dek::from_base64(&grant.dek_b64).map_err(|e| crypto_error(&e))?;
+        if grant.host_device == self.state.device && self.settings.files_enabled() {
+            return Err(format!(
+                "本机设备号与对方相同（{}），请先在设备列表里给本机改名再加入",
+                self.state.device
+            ));
+        }
         if self.secrets.dek.as_deref() != Some(dek.to_base64().as_str()) {
             // 换了密钥：之前在某个存储上的核对结论不再适用，与密钥一并写入
             let prev_bound = self.secrets.dek_backend_id.take();
@@ -269,6 +343,15 @@ impl Runner {
             }
         }
         log!("已凭配对码从 {} 取得同步密钥", grant.host_device);
+        let renamed = grant.host_device == self.state.device;
+        if renamed {
+            let old = std::mem::take(&mut self.state.device);
+            self.state.device = distinct_id(&old);
+            if self.state.group == old {
+                self.state.group = self.state.device.clone();
+            }
+            log!("本机设备号与发码端相同，改用 {}", self.state.device);
+        }
         self.pair_scan = None;
         // 设备号随状态落盘；引擎按新密钥启动
         self.save_state();
@@ -276,7 +359,20 @@ impl Runner {
         Ok(json!({
             "ok": true,
             "host_device": grant.host_device,
+            "device": self.state.device,
+            "renamed": renamed,
             "key_check": Meta::new(&dek).check,
         }))
     }
+}
+
+/// 撞号时的新设备号：原号加 2–99 的随机后缀，短而可读。
+fn distinct_id(base: &str) -> String {
+    let mut b = [0u8; 1];
+    let n = if getrandom::getrandom(&mut b).is_ok() {
+        2 + u32::from(b[0]) % 98
+    } else {
+        2
+    };
+    wind_sync::ids::with_suffix(base, n)
 }

@@ -94,6 +94,42 @@ fn command(r: &mut Runner, op: Op, args: Value) -> Result<Value, String> {
     r.command(op, &args)
 }
 
+fn reply_of(core: &FakeCore, cmd: u64) -> Option<Result<Value, String>> {
+    core.sent.lock().unwrap().iter().find_map(|m| match m {
+        FromSync::CommandReply { id, result, error } if *id == cmd => Some(match error {
+            Some(e) => Err(e.clone()),
+            None => Ok(result.clone().unwrap_or_default()),
+        }),
+        _ => None,
+    })
+}
+
+/// 经主循环同一条路径发 `pair_join`（握手在工作线程），把工作线程送回的输入交回 Runner，等回执。
+fn pair_join(
+    r: &mut Runner,
+    core: &FakeCore,
+    rx: &Receiver<Input>,
+    args: Value,
+) -> Result<Value, String> {
+    static NEXT: AtomicUsize = AtomicUsize::new(90_000);
+    let cmd = NEXT.fetch_add(1, Ordering::SeqCst) as u64;
+    r.handle(Input::Core(ToSync::Command {
+        id: cmd,
+        op: Op::PairJoin,
+        args,
+    }));
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(rep) = reply_of(core, cmd) {
+            return rep;
+        }
+        assert!(Instant::now() < end, "等 pair_join 回执超时");
+        if let Ok(i) = rx.recv_timeout(Duration::from_millis(20)) {
+            r.handle(i);
+        }
+    }
+}
+
 /// 新设备（无存储、开了剪贴板）凭配对码加入：拿到同一把密钥、设备号落盘、剪贴板开关不变、
 /// 引擎随即启动并能与发码端互通；发码端除窗口关闭外什么都不变。
 #[test]
@@ -106,7 +142,7 @@ fn pair_join_adopts_key_persists_device_and_starts_engine() {
     a.set_lan(LanEnv::fake(net.clone()));
     let a_secrets = (a.secrets.dek.clone(), a.secrets.dek_backend_id.clone());
 
-    let (mut b, _core_b, _rxb) = device(db.path(), None, false, true);
+    let (mut b, core_b, rxb) = device(db.path(), None, false, true);
     b.state.device = "pc-b".into();
     b.set_lan(LanEnv::fake(net.clone()));
     assert!(b.clip.is_none(), "没有密钥时不起引擎");
@@ -120,13 +156,15 @@ fn pair_join_adopts_key_persists_device_and_starts_engine() {
         devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["pairing"])
             .contains(&"pc-a".to_string())
     });
-    let rep = command(
+    let rep = pair_join(
         &mut b,
-        Op::PairJoin,
+        &core_b,
+        &rxb,
         json!({ "code": code, "peer": "pc-a" }),
     )
     .unwrap();
     assert_eq!(rep["host_device"], "pc-a");
+    assert_eq!(rep["renamed"], false);
     assert_eq!(rep["key_check"], json!(Meta::new(&dek).check));
 
     assert_eq!(b.secrets.dek, Some(dek.to_base64()));
@@ -253,33 +291,18 @@ fn pair_join_rejections() {
     let net = FakeNet::new();
     let d = tempfile::tempdir().unwrap();
     let dek = Dek::generate();
-    let (mut r, _core, _rx) = device(d.path(), Some(&dek), true, true);
+    let (mut r, core, rx) = device(d.path(), Some(&dek), true, true);
     r.set_lan(LanEnv::fake(net.clone()));
-    let e = command(
-        &mut r,
-        Op::PairJoin,
-        json!({ "code": "123456", "peer": "x" }),
-    )
-    .unwrap_err();
+    let e = pair_join(&mut r, &core, &rx, json!({ "code": "123456", "peer": "x" })).unwrap_err();
     assert!(e.contains("文件同步"), "{e}");
     assert_eq!(r.secrets.dek, Some(dek.to_base64()));
 
     let d2 = tempfile::tempdir().unwrap();
-    let (mut r, _core, _rx) = device(d2.path(), None, false, true);
+    let (mut r, core, rx) = device(d2.path(), None, false, true);
     r.set_lan(LanEnv::fake(net));
-    let e = command(
-        &mut r,
-        Op::PairJoin,
-        json!({ "code": "12a456", "peer": "x" }),
-    )
-    .unwrap_err();
+    let e = pair_join(&mut r, &core, &rx, json!({ "code": "12a456", "peer": "x" })).unwrap_err();
     assert!(e.contains("6 位"), "{e}");
-    let e = command(
-        &mut r,
-        Op::PairJoin,
-        json!({ "code": "123456", "peer": "x" }),
-    )
-    .unwrap_err();
+    let e = pair_join(&mut r, &core, &rx, json!({ "code": "123456", "peer": "x" })).unwrap_err();
     assert!(e.contains("没找到"), "{e}");
     assert!(r.secrets.dek.is_none());
 }
@@ -304,7 +327,7 @@ fn reopened_window_stays_visible_and_joinable() {
     let (mut a, _core_a, _rxa) = device(da.path(), Some(&dek), false, true);
     a.state.device = "pc-a".into();
     a.set_lan(LanEnv::fake(net.clone()));
-    let (mut b, _core_b, _rxb) = device(db.path(), None, false, true);
+    let (mut b, core_b, rxb) = device(db.path(), None, false, true);
     b.state.device = "pc-b".into();
     b.set_lan(LanEnv::fake(net.clone()));
 
@@ -321,9 +344,10 @@ fn reopened_window_stays_visible_and_joinable() {
     // 旧窗口的收尾（若是异步的）会在这段时间里到达
     std::thread::sleep(Duration::from_millis(300));
     assert!(sees_a(&mut b), "重开后仍应看见发码端");
-    command(
+    pair_join(
         &mut b,
-        Op::PairJoin,
+        &core_b,
+        &rxb,
         json!({ "code": code, "peer": "pc-a" }),
     )
     .unwrap();
@@ -607,4 +631,195 @@ fn status_has_key_reflects_local_key_without_storage() {
         },
     );
     assert_eq!(v["has_key"], true, "状态视图要带出 has_key");
+}
+
+/// 一台只开剪贴板、已有密钥的设备，设备号 `dev`。
+fn clip_device(
+    dir: &Path,
+    dek: &Dek,
+    dev: &str,
+    net: &FakeNet,
+) -> (Runner, Arc<FakeCore>, Receiver<Input>) {
+    let (mut r, core, rx) = device(dir, Some(dek), false, true);
+    r.state.device = dev.into();
+    r.set_lan(LanEnv::fake(net.clone()));
+    (r, core, rx)
+}
+
+/// 一个公告了配对服务、连上来后只慢吐字节的假发码端。
+fn rogue_pair_host(net: &FakeNet, dev: &str) -> wind_lan::FakeDiscovery {
+    use std::io::Write;
+    use wind_lan::{Announce, Discovery, ServiceKind};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = l.accept() {
+            std::thread::spawn(move || {
+                let _ = s.write_all(&[0, 33]);
+                while s.write_all(&[1]).is_ok() {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        }
+    });
+    let mut d = net.node();
+    d.announce(&Announce {
+        dev: dev.into(),
+        port,
+        kind: ServiceKind::Pair,
+    })
+    .unwrap();
+    d
+}
+
+/// 加入方连到慢吞吞的发码端：握手在工作线程里，主循环照常处理别的命令。
+#[test]
+fn pair_join_with_slow_host_does_not_block_runner() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let _rogue = rogue_pair_host(&net, "rogue");
+    let (mut b, core, _rx) = device(d.path(), None, false, true);
+    b.set_lan(LanEnv::fake(net.clone()));
+    wait_until("发现假发码端", || {
+        devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["pairing"])
+            .contains(&"rogue".to_string())
+    });
+    let t = Instant::now();
+    b.handle(Input::Core(ToSync::Command {
+        id: 7,
+        op: Op::PairJoin,
+        args: json!({ "code": "123456", "peer": "rogue" }),
+    }));
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(command(&mut b, Op::ClipPeers, Value::Null).is_ok());
+    assert!(reply_of(&core, 7).is_none(), "握手还没完");
+    // 同时再来一个加入：直接回「正在加入」
+    b.handle(Input::Core(ToSync::Command {
+        id: 8,
+        op: Op::PairJoin,
+        args: json!({ "code": "123456", "peer": "rogue" }),
+    }));
+    let e = reply_of(&core, 8).unwrap().unwrap_err();
+    assert!(e.contains("正在加入"), "{e}");
+}
+
+/// 发码端与本机设备号相同（同型号设备）：加入后本机改用带后缀的新号并落盘，两台互相能收到。
+#[test]
+fn pair_join_with_same_device_id_renames_joiner() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, core_a, _rxa) = clip_device(da.path(), &dek, "pixel", &net);
+    let (mut b, core_b, rxb) = device(db.path(), None, false, true);
+    b.state.device = "pixel".into();
+    b.set_lan(LanEnv::fake(net.clone()));
+    let code = command(&mut a, Op::PairOpen, Value::Null).unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_until("b 看见同号的发码端", || {
+        devs(&command(&mut b, Op::ClipPeers, Value::Null).unwrap()["pairing"])
+            .contains(&"pixel".to_string())
+    });
+    let rep = pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pixel" }),
+    )
+    .unwrap();
+    assert_eq!(rep["renamed"], true);
+    let new = b.state.device.clone();
+    assert_ne!(new, "pixel");
+    assert!(new.starts_with("pixel-"), "{new}");
+    assert_eq!(rep["device"], json!(new));
+    assert_eq!(persisted_device(db.path()), Some(new.clone()));
+    // 改号后双方互通
+    wait_until("a 发现 b", || {
+        a.clip.as_ref().unwrap().peers().contains(&new)
+    });
+    a.handle(Input::ClipChanged {
+        text: "给新号".into(),
+        excluded: false,
+    });
+    wait_until("b 收到", || clip_texts(&core_b) == ["给新号"]);
+    let _ = core_a;
+}
+
+/// 同圈里两台设备号相同：`clip_peers` 报撞号。
+#[test]
+fn clip_peers_reports_id_conflict() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _, _rxa) = clip_device(da.path(), &dek, "pixel", &net);
+    assert_eq!(
+        command(&mut a, Op::ClipPeers, Value::Null).unwrap()["id_conflict"],
+        false
+    );
+    let (_b, _, _rxb) = clip_device(db.path(), &dek, "pixel", &net);
+    wait_until("a 报撞号", || {
+        command(&mut a, Op::ClipPeers, Value::Null).unwrap()["id_conflict"] == true
+    });
+}
+
+/// 移动端键盘收起（引擎暂停）时的复制排进队列，键盘弹出、发现到电脑后发出；密码管理器标记的不发。
+#[test]
+fn copy_while_paused_is_sent_after_clip_start() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut phone, _, _rx) = clip_device(da.path(), &dek, "phone", &net);
+    phone.set_clip_paused(true);
+    assert!(phone.clip.is_none());
+    phone.handle(Input::ClipActive(false));
+    phone.handle(Input::ClipChanged {
+        text: "密码".into(),
+        excluded: true,
+    });
+    phone.handle(Input::ClipChanged {
+        text: "收起时复制的".into(),
+        excluded: false,
+    });
+    let (_pc, core_pc, _rxpc) = clip_device(db.path(), &dek, "pc", &net);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(clip_texts(&core_pc).is_empty(), "暂停时不发");
+    phone.handle(Input::ClipActive(true));
+    assert!(phone.clip.is_some());
+    wait_until("pc 收到", || !clip_texts(&core_pc).is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(clip_texts(&core_pc), ["收起时复制的"]);
+}
+
+/// 关掉同步剪贴板：排队待发的一并清掉，再打开也不会发出。
+#[test]
+fn turning_clip_off_drops_backlog() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut phone, _, _rx) = clip_device(da.path(), &dek, "phone", &net);
+    phone.set_clip_paused(true);
+    phone.handle(Input::ClipChanged {
+        text: "关掉前复制的".into(),
+        excluded: false,
+    });
+    phone.settings.clip.enabled = false;
+    phone.reconcile_clip();
+    phone.settings.clip.enabled = true;
+    let (_pc, core_pc, _rxpc) = clip_device(db.path(), &dek, "pc", &net);
+    phone.set_clip_paused(false);
+    wait_until("phone 发现 pc", || {
+        phone
+            .clip
+            .as_ref()
+            .unwrap()
+            .peers()
+            .contains(&"pc".to_string())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(clip_texts(&core_pc).is_empty());
 }

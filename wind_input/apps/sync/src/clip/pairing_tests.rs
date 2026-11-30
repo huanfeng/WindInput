@@ -26,12 +26,7 @@ impl FakeClock {
 /// 新设备一侧：只看配对服务。
 fn browse_pair(net: &FakeNet) -> (Box<dyn Discovery + Send>, Receiver<PeerEvent>) {
     let mut d: Box<dyn Discovery + Send> = Box::new(net.node());
-    let rx = d
-        .browse(BrowseFilter {
-            own_dev: "joiner".into(),
-            own_tag: None,
-        })
-        .unwrap();
+    let rx = d.browse(BrowseFilter { own_tag: None }).unwrap();
     (d, rx)
 }
 
@@ -199,4 +194,95 @@ fn valid_code_is_six_digits() {
     assert!(!valid_code("1234567"));
     assert!(!valid_code("12345a"));
     assert!(!valid_code("１２３４５６"));
+}
+
+/// 慢吐字节的连接：只发长度头，之后每 100 ms 一个字节，永远凑不满一条消息。
+fn trickle(addr: std::net::SocketAddr) -> (TcpStream, Arc<AtomicBool>) {
+    let s = TcpStream::connect(addr).unwrap();
+    let mut w = s.try_clone().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    std::thread::spawn(move || {
+        let _ = w.write_all(&[0, 33]);
+        while !stop2.load(Ordering::SeqCst) && w.write_all(&[7]).is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    (s, stop)
+}
+
+/// 没有码的人慢吐字节占着连接：取消照样在一秒内返回。
+#[test]
+fn trickling_peer_cannot_hold_close() {
+    let net = FakeNet::new();
+    let clock = FakeClock::new();
+    let (_d, rx) = browse_pair(&net);
+    let w = open(&net, &clock);
+    let p = up(&rx);
+    let (_s, stop) = trickle(p.addr);
+    std::thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    w.close();
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    stop.store(true, Ordering::SeqCst);
+}
+
+/// 一条连接超过总时限即被断开，窗口仍开着，有码的设备随后照常加入。
+#[test]
+fn handshake_beyond_total_deadline_is_dropped() {
+    let net = FakeNet::new();
+    let clock = FakeClock::new();
+    let (_d, rx) = browse_pair(&net);
+    let w = PairWindow::open_with(
+        "host",
+        DEK.into(),
+        Box::new(net.node()),
+        clock.clock(),
+        Duration::from_millis(600),
+    )
+    .unwrap();
+    let p = up(&rx);
+    let (mut s, stop) = trickle(p.addr);
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let t = Instant::now();
+    // 发码端断开：读到 EOF 或连接被重置
+    let mut b = [0u8; 64];
+    match s.read(&mut b) {
+        Ok(0) | Err(_) => {}
+        Ok(n) => {
+            // 发码端的 SPAKE2 消息不会在凑满之前发出
+            panic!("不该收到 {n} 字节");
+        }
+    }
+    assert!(
+        t.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        t.elapsed()
+    );
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(w.state().0, WindowState::Open);
+    let g = join(p.addr, &w.code).unwrap();
+    assert_eq!(g.dek_b64, DEK);
+}
+
+/// 加入端连到一个慢吞吞的假发码端：总时限内报错，不会一直挂着。
+#[test]
+fn join_against_slow_host_times_out() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let _ = s.write_all(&[0, 33]);
+        while s.write_all(&[1]).is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let t = Instant::now();
+    let e = join_within(addr, "123456", Duration::from_millis(700)).unwrap_err();
+    assert!(e.contains("超时"), "{e}");
+    assert!(
+        t.elapsed() < Duration::from_millis(2000),
+        "{:?}",
+        t.elapsed()
+    );
 }

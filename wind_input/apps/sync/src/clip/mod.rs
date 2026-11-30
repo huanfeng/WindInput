@@ -2,7 +2,8 @@
 //!
 //! 剪贴板内容只在内存里经过本进程：不落盘、不写日志（日志只记 id 与长度）。
 
-mod engine;
+pub mod backlog;
+pub(crate) mod engine;
 pub mod filter;
 pub mod image;
 pub mod image_cache;
@@ -16,7 +17,8 @@ use std::time::Instant;
 
 use wind_lan::{Discovery, FakeNet, MdnsDiscovery};
 
-pub use engine::{ClipEngine, ClipWriter, NoWriter, RECENT_IDS};
+pub use backlog::ClipBacklog;
+pub use engine::{ClipEngine, ClipWriter, NoWriter, RECENT_IDS, display_name};
 pub use filter::CopyFlags;
 pub use pairing::{Clock, PairWindow, WindowState};
 pub use peers::PeerTable;

@@ -14,11 +14,8 @@ fn clip(dev: &str, t: [u8; 8]) -> Announce {
     }
 }
 
-fn filter(dev: &str, t: [u8; 8]) -> BrowseFilter {
-    BrowseFilter {
-        own_dev: dev.into(),
-        own_tag: Some(t),
-    }
+fn filter(_dev: &str, t: [u8; 8]) -> BrowseFilter {
+    BrowseFilter { own_tag: Some(t) }
 }
 
 fn next(rx: &Receiver<PeerEvent>) -> Option<PeerEvent> {
@@ -69,13 +66,14 @@ fn down_event_on_stop() {
     b.announce(&clip("b", tag(1))).unwrap();
     assert!(matches!(next(&rx_a), Some(PeerEvent::Up(_))));
     b.stop();
-    assert_eq!(
-        next(&rx_a),
-        Some(PeerEvent::Down {
-            dev: "b".into(),
-            kind: ServiceKind::Clip { tag: tag(1) }
-        })
-    );
+    match next(&rx_a) {
+        Some(PeerEvent::Down { dev, kind, inst }) => {
+            assert_eq!(dev, "b");
+            assert_eq!(kind, ServiceKind::Clip { tag: tag(1) });
+            assert!(!inst.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -91,12 +89,7 @@ fn self_is_not_reported() {
 fn pair_peers_reported_unfiltered() {
     let net = FakeNet::new();
     let (mut host, mut joiner) = (net.node(), net.node());
-    let rx = joiner
-        .browse(BrowseFilter {
-            own_dev: "j".into(),
-            own_tag: None,
-        })
-        .unwrap();
+    let rx = joiner.browse(BrowseFilter { own_tag: None }).unwrap();
     host.announce(&Announce {
         dev: "h".into(),
         port: 7001,
@@ -134,11 +127,70 @@ fn filter_logic_matches_spec() {
         dev: dev.into(),
         addr: "127.0.0.1:1".parse().unwrap(),
         kind,
+        inst: "other".into(),
     };
     assert!(f.accepts(&up("x", ServiceKind::Clip { tag: tag(1) })));
     assert!(!f.accepts(&up("x", ServiceKind::Clip { tag: tag(2) })));
-    assert!(!f.accepts(&up("me", ServiceKind::Clip { tag: tag(1) })));
+    // 设备号与本机相同的别台设备照样报告（撞号要能被看见）；认自己靠实例号
+    assert!(f.accepts(&up("me", ServiceKind::Clip { tag: tag(1) })));
     assert!(f.accepts(&up("x", ServiceKind::Pair)));
+}
+
+/// 两台设备号相同的设备（同型号 Android 等）：互相看得见，实例号不同。
+#[test]
+fn same_dev_on_other_instance_is_reported() {
+    let net = FakeNet::new();
+    let (mut a, mut b) = (net.node(), net.node());
+    let rx_a = a.browse(filter("same", tag(1))).unwrap();
+    a.announce(&clip("same", tag(1))).unwrap();
+    b.announce(&clip("same", tag(1))).unwrap();
+    match next(&rx_a) {
+        Some(PeerEvent::Up(p)) => {
+            assert_eq!(p.dev, "same");
+            assert!(!p.inst.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(next(&rx_a).is_none(), "自己不报告");
+    // 配对服务同理
+    let rx_pair = a.browse(BrowseFilter { own_tag: None }).unwrap();
+    b.stop();
+    let mut c = net.node();
+    c.announce(&Announce {
+        dev: "same".into(),
+        port: 7002,
+        kind: ServiceKind::Pair,
+    })
+    .unwrap();
+    assert!(matches!(next(&rx_pair), Some(PeerEvent::Up(p)) if p.dev == "same"));
+}
+
+/// 真 mDNS 后端按实例号认自己：本进程的实例号不报告，别的实例照报（不看设备号）。
+#[test]
+fn mdns_self_check_uses_instance() {
+    let me = instance_id();
+    assert_eq!(me.len(), 8);
+    assert_eq!(me, instance_id(), "每进程固定");
+    assert!(is_own_instance(me));
+    assert!(!is_own_instance("00000000"));
+    assert!(!is_own_instance(""));
+}
+
+#[test]
+fn mdns_instance_name_is_unique_per_process() {
+    let a = Announce {
+        dev: "pixel-7".into(),
+        port: 1,
+        kind: ServiceKind::Pair,
+    };
+    let name = instance_name(&a);
+    assert!(name.starts_with("pixel-7-"), "{name}");
+    assert!(name.ends_with(instance_id()), "{name}");
+    let long = Announce {
+        dev: "x".repeat(200),
+        ..a
+    };
+    assert!(instance_name(&long).len() <= 63);
 }
 
 /// 真网络用例（需要多播，默认忽略）。手动：

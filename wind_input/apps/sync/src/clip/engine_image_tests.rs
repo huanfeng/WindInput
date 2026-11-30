@@ -526,3 +526,34 @@ fn other_key_device_cannot_fetch_images() {
     }
     assert_eq!(a.e.images_served(), 0);
 }
+
+/// 点选时预告方还没被（重新）发现：在时限内等它出现再取，不立刻报「不在线」。
+#[test]
+fn fetch_waits_for_offering_peer_to_appear() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let img = png(28);
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
+    let f = b.e.image_fetcher();
+    let t = std::thread::spawn(move || f.fetch("pc-a-1-0001"));
+    std::thread::sleep(Duration::from_millis(500));
+    let _peer = fake_peer(&net, &dek, "pc-a", "pc-a", Duration::ZERO, img.clone());
+    assert_eq!(t.join().unwrap(), Ok(img.len()));
+}
+
+#[test]
+fn fetch_gives_up_when_peer_never_appears() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", 100);
+    let t = Instant::now();
+    let e =
+        b.e.image_fetcher()
+            .with_peer_wait(Duration::from_millis(300))
+            .fetch("pc-a-1-0001")
+            .unwrap_err();
+    assert!(e.contains("不在线"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(2));
+}

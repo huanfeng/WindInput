@@ -80,6 +80,11 @@ pub enum Input {
     ClipWrittenByUs(String),
     /// 剪贴板引擎是否该运行（移动端：键盘显示期间为真）。
     ClipActive(bool),
+    /// 配对加入的握手结束（工作线程送来）。
+    PairJoined {
+        cmd: u64,
+        result: Box<Result<wind_lan::pair::PairGrant, String>>,
+    },
 }
 
 impl std::fmt::Debug for Input {
@@ -110,6 +115,11 @@ impl std::fmt::Debug for Input {
                 .field("text_len", &text.len())
                 .finish(),
             Input::ClipActive(on) => f.debug_tuple("ClipActive").field(on).finish(),
+            Input::PairJoined { cmd, result } => f
+                .debug_struct("PairJoined")
+                .field("cmd", cmd)
+                .field("ok", &result.is_ok())
+                .finish(),
         }
     }
 }
@@ -321,6 +331,10 @@ pub struct Runner {
     pair_window: Option<PairWindow>,
     /// 加入方浏览配对服务：发现后端、设备表、最近一次被查询的时刻。
     pair_scan: Option<lan::PairScan>,
+    /// 配对加入的握手正在工作线程里进行。
+    pair_joining: bool,
+    /// 待补发的本机复制、发送过滤与去重，跨引擎重建保留（见 `clip::backlog`）。
+    clip_backlog: Arc<crate::clip::ClipBacklog>,
     _watch: Option<watch::Watch>,
 }
 
@@ -829,6 +843,8 @@ impl Runner {
             clip_watch_noted: false,
             pair_window: None,
             pair_scan: None,
+            pair_joining: false,
+            clip_backlog: Arc::default(),
             _watch: watch.flatten(),
         }
     }
@@ -1211,6 +1227,12 @@ impl Runner {
                 op: Op::ClipFetchImage,
                 args,
             }) => self.fetch_clip_image(id, &args),
+            Input::Core(ToSync::Command {
+                id,
+                op: Op::PairJoin,
+                args,
+            }) => self.start_pair_join(id, &args),
+            Input::PairJoined { cmd, result } => self.finish_pair_join(cmd, *result),
             Input::Core(ToSync::Command { id, op, args }) => {
                 let r = self.command(op, &args);
                 // 先报状态再回执：core 收到回执时已见到命令带来的状态变化
@@ -1240,6 +1262,8 @@ impl Runner {
             Input::ClipChanged { text, excluded } => {
                 if let Some(e) = &mut self.clip {
                     e.on_local_copy(&text, CopyFlags { excluded });
+                } else {
+                    self.queue_paused_copy(&text, CopyFlags { excluded });
                 }
             }
             Input::ClipImageChanged { png } => {
@@ -1250,6 +1274,9 @@ impl Runner {
             Input::ClipWrittenByUs(text) => {
                 if let Some(e) = &mut self.clip {
                     e.written_by_us(&text);
+                } else {
+                    self.clip_backlog
+                        .note_written(crate::clip::filter::text_hash(&text));
                 }
             }
             Input::ClipActive(on) => self.clip_paused = !on,
@@ -1944,7 +1971,8 @@ impl Runner {
             Op::LoginCancel => self.cmd_login_cancel(),
             Op::PairOpen => self.cmd_pair_open(),
             Op::PairClose => self.cmd_pair_close(),
-            Op::PairJoin => self.cmd_pair_join(args),
+            // 在 handle 里另起线程握手，不走这里
+            Op::PairJoin => Err("配对加入须异步处理".into()),
             Op::ClipPeers => self.cmd_clip_peers(),
             // 在 handle 里另起线程处理，不走这里
             Op::ClipFetchImage => Err("取图片须异步处理".into()),
