@@ -53,6 +53,9 @@ pub enum PairError {
     /// 尝试次数用尽：调用方须关闭配对窗口。
     #[error("配对码已作废")]
     Exhausted,
+    /// 配对窗口已关闭（到期或被取消）：没有发出授权。
+    #[error("配对窗口已关闭")]
+    Closed,
     #[error("配对 I/O 错误: {0}")]
     Io(#[from] std::io::Error),
     #[error("配对消息格式错误")]
@@ -220,14 +223,30 @@ fn start(code: &str) -> (Spake2<Ed25519Group>, Vec<u8>) {
 /// `attempts` 并返回 `BadCode`，对外不区分原因；`attempts` 已用尽时直接返回 `Exhausted`，
 /// 不读不写。返回 `Ok` 即码已用掉，调用方关闭窗口。
 pub fn host(
-    mut stream: TcpStream,
+    stream: TcpStream,
     code: &str,
     dek_b64: &str,
     assign: &PairGrant,
     attempts: &mut AttemptBudget,
 ) -> Result<(), PairError> {
+    host_gated(stream, code, dek_b64, assign, attempts, &|| true)
+}
+
+/// 同 [`host`]，另带窗口闸门 `open`：连接开始时与发出确认标签（及其后的授权）之前各查一次，
+/// 关着就返回 `Closed`、不再写任何字节。握手跨过窗口到期时刻的连接因此拿不到 DEK。
+pub fn host_gated(
+    mut stream: TcpStream,
+    code: &str,
+    dek_b64: &str,
+    assign: &PairGrant,
+    attempts: &mut AttemptBudget,
+    open: &dyn Fn() -> bool,
+) -> Result<(), PairError> {
     if attempts.exhausted() {
         return Err(PairError::Exhausted);
+    }
+    if !open() {
+        return Err(PairError::Closed);
     }
     let join_msg = read_noise(&mut stream)?;
     if join_msg.len() != SPAKE_MSG {
@@ -249,6 +268,9 @@ pub fn host(
         return Err(PairError::BadCode);
     };
 
+    if !open() {
+        return Err(PairError::Closed);
+    }
     let grant = PairGrant {
         dek_b64: dek_b64.to_string(),
         host_device: assign.host_device.clone(),

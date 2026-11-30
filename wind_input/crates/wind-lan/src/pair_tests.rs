@@ -38,6 +38,16 @@ fn run(
     join_code: &str,
     budget: &mut AttemptBudget,
 ) -> (Result<(), PairError>, Result<PairGrant, PairError>, Vec<u8>) {
+    run_gated(host_code, join_code, budget, &|| true)
+}
+
+/// 同 [`run`]，host 端带窗口闸门。
+fn run_gated(
+    host_code: &str,
+    join_code: &str,
+    budget: &mut AttemptBudget,
+    open: &dyn Fn() -> bool,
+) -> (Result<(), PairError>, Result<PairGrant, PairError>, Vec<u8>) {
     let host_l = TcpListener::bind("127.0.0.1:0").unwrap();
     let relay_l = TcpListener::bind("127.0.0.1:0").unwrap();
     let host_addr = host_l.local_addr().unwrap();
@@ -58,7 +68,7 @@ fn run(
     let code = join_code.to_string();
     let joiner = thread::spawn(move || join(TcpStream::connect(relay_addr).unwrap(), &code));
     let (s, _) = host_l.accept().unwrap();
-    let host_res = host(s, host_code, DEK, &grant(), budget);
+    let host_res = host_gated(s, host_code, DEK, &grant(), budget, open);
     let join_res = joiner.join().unwrap();
     relay.join().unwrap();
     let bytes = log.lock().unwrap().clone();
@@ -153,4 +163,28 @@ fn garbage_after_pake_counts_as_attempt() {
     assert!(matches!(r, Err(PairError::BadCode)), "{r:?}");
     assert_eq!(budget.left(), 2);
     assert!(peer.join().unwrap().is_empty());
+}
+
+#[test]
+fn window_closing_mid_handshake_sends_no_grant() {
+    // 闸门在连接开始时开着、到发授权前关上（如配对窗口恰在握手中途到期）。
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let open = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+    let mut budget = AttemptBudget::new();
+    let (h, j, bytes) = run_gated("123456", "123456", &mut budget, &open);
+    assert!(matches!(h, Err(PairError::Closed)), "{h:?}");
+    assert!(j.is_err(), "{j:?}");
+    assert!(!contains(&bytes, DEK.as_bytes()));
+    // 只发出了 SPAKE2 消息，没有确认标签与授权密文。
+    assert_eq!(bytes.len(), 2 + 33);
+}
+
+#[test]
+fn closed_window_reads_nothing() {
+    let mut budget = AttemptBudget::new();
+    let (h, j, bytes) = run_gated("123456", "123456", &mut budget, &|| false);
+    assert!(matches!(h, Err(PairError::Closed)), "{h:?}");
+    assert!(j.is_err());
+    assert!(bytes.is_empty());
+    assert_eq!(budget.left(), 3);
 }

@@ -69,7 +69,13 @@ fn down_event_on_stop() {
     b.announce(&clip("b", tag(1))).unwrap();
     assert!(matches!(next(&rx_a), Some(PeerEvent::Up(_))));
     b.stop();
-    assert_eq!(next(&rx_a), Some(PeerEvent::Down("b".into())));
+    assert_eq!(
+        next(&rx_a),
+        Some(PeerEvent::Down {
+            dev: "b".into(),
+            kind: ServiceKind::Clip { tag: tag(1) }
+        })
+    );
 }
 
 #[test]

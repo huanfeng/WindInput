@@ -51,8 +51,12 @@ pub struct Peer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerEvent {
     Up(Peer),
-    /// 对端消失（附设备号）。
-    Down(String),
+    /// 对端的某项服务消失。带种类：同一设备可同时公告剪贴板与配对服务，
+    /// 关掉配对窗口不等于这台设备下线。
+    Down {
+        dev: String,
+        kind: ServiceKind,
+    },
 }
 
 /// 浏览端的过滤依据：自己的设备号（不报告自己）与自己的同圈标签。
@@ -190,7 +194,10 @@ impl Discovery for FakeDiscovery {
             let peer = Bus::peer_of(&a);
             for (_, (f, tx)) in &bus.subs {
                 if f.accepts(&peer) {
-                    let _ = tx.send(PeerEvent::Down(a.dev.clone()));
+                    let _ = tx.send(PeerEvent::Down {
+                        dev: a.dev.clone(),
+                        kind: a.kind,
+                    });
                 }
             }
         }
@@ -289,8 +296,8 @@ fn forward(
     tx: Sender<PeerEvent>,
 ) {
     use mdns_sd::ServiceEvent;
-    // 全名 → 设备号，供 Removed 事件回查（Removed 只带全名）。
-    let mut known: HashMap<String, String> = HashMap::new();
+    // 全名 → (设备号, 种类)，供 Removed 事件回查（Removed 只带全名）。
+    let mut known: HashMap<String, (String, ServiceKind)> = HashMap::new();
     while let Ok(ev) = src.recv() {
         match ev {
             ServiceEvent::ServiceResolved(info) => {
@@ -322,14 +329,14 @@ fn forward(
                 if !filter.accepts(&peer) {
                     continue;
                 }
-                known.insert(info.get_fullname().to_string(), dev);
+                known.insert(info.get_fullname().to_string(), (dev, kind));
                 if tx.send(PeerEvent::Up(peer)).is_err() {
                     return;
                 }
             }
             ServiceEvent::ServiceRemoved(_, full) => {
-                if let Some(dev) = known.remove(&full)
-                    && tx.send(PeerEvent::Down(dev)).is_err()
+                if let Some((dev, kind)) = known.remove(&full)
+                    && tx.send(PeerEvent::Down { dev, kind }).is_err()
                 {
                     return;
                 }
