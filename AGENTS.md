@@ -192,6 +192,31 @@ AI 附加 trailer。
 以及含用户名或个人目录布局的本机路径（如 `/home/<用户名>/…`、`C:\Users\<用户名>\…`、
 `D:\Develop\…`）。引用文件一律写仓库相对路径。
 
+## 本机目录与磁盘约定（多会话共机）
+
+一次完整的测试编译就是几十 GB，各会话各自起目录又没人收尾，磁盘会在两周内重新占满
+（实际发生过：数百 GB 的 `target` 与缓存散落在家目录根下）。**新建任何目录前先按下表放，
+不要在家目录根下自创 `tmp-*` / `cargo-target-*` / `cache` / `wi-tgt-*`。**
+
+| 用途 | 位置 | 清理时机 |
+|---|---|---|
+| worktree | 本仓的平级目录 `wt-<任务名>/`（里面再放各仓同名子目录） | **分支合入 main 后当场** `git worktree remove` 并删其 target；分支本身留着 |
+| 编译缓存（`CARGO_TARGET_DIR`） | `$HOME/build-cache/<任务名>/` | 随 worktree 一起删 |
+| 测试临时目录（`TMPDIR`） | `$HOME/tmp/<任务名>/`，路径要短 | 任务结束即删 |
+| 一次性脚本 / 日志 / 评测输出 | 会话的 scratchpad | 不入库，不保证留存 |
+
+- `TMPDIR` 不用 scratchpad：路径过长会让 socket 类测试假红；所以走 `$HOME/tmp/`，
+  代价是**必须自己删**。
+- 同一份 target 不要给多个 worktree 共用，也不要每个会话各起一份：同一分支族共用
+  一份 `build-cache/<任务名>/`。
+- 测试里写出只读文件（如 WebDAV 模拟）的，收尾时 `chmod -R u+w` 再删；不要用 root 起容器往
+  `$HOME/tmp` 里写，普通用户删不掉。
+- 定期（或磁盘 >80% 时）跑 `scripts/clean-stale.sh`：默认只预览，`--apply` 才删；
+  它会列出陈旧的 `tmp` / `build-cache` 条目、`target/debug/build` 里陈旧的测试产物目录，
+  以及已合入 main 却还没移除的 worktree。
+- 开发机上若要缩小单个测试二进制，可在个人 `~/.cargo/config.toml` 里设
+  `[profile.dev] debug = "line-tables-only"`，不要改仓里的 profile。
+
 ## 格式化（强制）
 
 仓库自带 `.githooks/pre-commit`（提交前自动跑 `cargo fmt --check`），默认未激活，
