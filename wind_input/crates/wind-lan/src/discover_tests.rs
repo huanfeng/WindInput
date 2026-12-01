@@ -266,6 +266,7 @@ fn non_lan_interfaces_are_recognized() {
         "vEthernet (WSL)",
         "vEthernet (WSL (Hyper-V firewall))",
         "vEthernet (Default Switch)",
+        "VETHERNET (default switch)",
         "br-88fe53d49ffc",
     ] {
         assert!(is_non_lan_interface(n), "{n}");
@@ -291,6 +292,9 @@ fn non_lan_interfaces_are_recognized() {
         // Hyper-V 外部交换机：物理网卡的局域网地址就挂在这块上
         "vEthernet (External Switch)",
         "vEthernet (Intel(R) Ethernet)",
+        // 用户自建、名字带 WSL 的外部交换机（WSL 桥接模式常见）照用
+        "vEthernet (WSLBridge)",
+        "vEthernet (wsl-external)",
     ] {
         assert!(!is_non_lan_interface(n), "{n}");
     }
