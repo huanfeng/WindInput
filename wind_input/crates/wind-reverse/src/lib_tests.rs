@@ -384,6 +384,38 @@ fn cache_reused_until_source_changes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 同一个 `ReverseLookup` 原地重载：路径没变、文件内容变了（同步落地）也必须读到新内容，
+/// 不能因为「这个库我已经开着了」就复用旧映射；内容没变则仍复用。
+#[test]
+fn reload_same_path_rereads_changed_source() {
+    for cache in [false, true] {
+        let tag = if cache { "inplace_c" } else { "inplace_m" };
+        let (dir, paths) = write_libs(tag, &[&[("甲", "旧释义", "")]]);
+        let cache_dir = dir.join("cache");
+        let cd = cache.then_some(cache_dir.as_path());
+        let mut rl = ReverseLookup::default();
+        rl.reload_comments(&paths, cd);
+        assert_eq!(rl.comment_of("甲", None, ""), "旧释义");
+        // 内容没变：照旧
+        rl.reload_comments(&paths, cd);
+        assert_eq!(rl.comment_of("甲", None, ""), "旧释义");
+        // 长度不同的新内容（mtime 粒度粗时也靠长度判出）
+        std::fs::write(
+            &paths[0].0,
+            "name: t\ncolumns:\n  - text\n  - comment\n  - code\n...\n甲\t更长的新释义\t\n",
+        )
+        .unwrap();
+        rl.reload_comments(&paths, cd);
+        assert_eq!(
+            rl.comment_of("甲", None, ""),
+            "更长的新释义",
+            "cache={cache}：路径不变内容变了要重读"
+        );
+        drop(rl);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// `${dict:id}`：只在该 id 的库里查，不受挂载顺序影响；`${dict}` 仍取第一个命中的库。
 /// 方案白名单对按库取同样生效；未知 id 得空串；同一文件被两个 id 指到时两个都认。
 #[test]

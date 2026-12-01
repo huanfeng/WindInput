@@ -48,7 +48,15 @@ struct CommentSource {
     /// 只能按 id 取（`${dict:id}`），裸 `${dict}` / `${dict_all}` 不查它。随包内置的释义库
     /// 用：老模板里的 `${dict}` 不该因为升级就冒出英文释义。由 [`ReverseLookup::set_named_only`] 写入。
     named_only: bool,
+    /// 加载时源文件的（修改时间，长度）：重载时与现状比对，变了就不复用旧映射。
+    fp: Option<(std::time::SystemTime, u64)>,
     body: CommentBody,
+}
+
+/// 源文件指纹；读不到元数据为 `None`。
+fn source_fp(p: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 enum CommentBody {
@@ -581,6 +589,7 @@ fn load_comment_source(
             schemas: schemas.to_vec(),
             ids: Vec::new(),
             named_only: false,
+            fp: source_fp(src),
             body,
         })
     };
@@ -823,10 +832,15 @@ impl ReverseLookup {
             if let Some(i) = old.iter().position(|s| s.src == *p) {
                 // 顺序无所谓：`old` 之后只用于按路径查找
                 let mut reused = old.swap_remove(i);
-                // 复用的是映射，不是整份规格：白名单要换成新的，否则改了适用方案要重启才生效。
-                reused.schemas.clone_from(schemas);
-                self.comments.push(reused);
-                continue;
+                // 只 stat、不读内容；取不到元数据（文件暂时不在）时沿用旧映射，与此前行为一致。
+                if source_fp(p).is_none_or(|cur| reused.fp == Some(cur)) {
+                    // 复用的是映射，不是整份规格：白名单要换成新的，否则改了适用方案要重启才生效。
+                    reused.schemas.clone_from(schemas);
+                    self.comments.push(reused);
+                    continue;
+                }
+                // 源文件内容变了（如同步落地）：先放掉旧映射再重载，Windows 上覆盖被映射的缓存会被拒。
+                drop(reused);
             }
             match load_comment_source(p, schemas, cache_dir) {
                 Some(src) => {

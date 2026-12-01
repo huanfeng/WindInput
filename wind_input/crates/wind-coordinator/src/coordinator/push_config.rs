@@ -522,6 +522,8 @@ impl Coordinator {
     /// 活跃客户端（广播会污染 hostRenderAvail 位，见 [`Self::push_activation_status`]）。
     pub(crate) fn refresh_schema_derived_config(&self) {
         self.refresh_config_in_memory(|_| {});
+        // 外部（同步）改写了方案目录下的注释词库文件：内容指纹变了就重载，路径没变也一样。
+        self.sync_comment_dicts();
         // 方案级注释模板可能变了（`${chaizi}` 加上 / 去掉）：按需数据跟着收放。
         self.apply_data_needs();
         // 方案设置可能改了 `[engine.aux_code].files`（换了引用的码表方案），新来源的反查索引

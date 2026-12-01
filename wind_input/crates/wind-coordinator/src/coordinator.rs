@@ -1430,6 +1430,9 @@ pub struct Coordinator {
     /// 注释词库当前生效的 `(解析路径, 适用方案白名单)` 列表（顺序即优先级），
     /// reload 变更检测用。白名单也进判据，否则只改「适用方案」会被判成空操作。见 `sync_comment_dicts`。
     pub(crate) comment_dict_paths: Mutex<Vec<(std::path::PathBuf, Vec<String>)>>,
+    /// 与 `comment_dict_paths` 逐项对应的文件指纹（修改时间、长度）：同步落地等只改内容、不改路径
+    /// 的情形靠它判出要重载。
+    pub(crate) comment_dict_fp: Mutex<Vec<Option<(std::time::SystemTime, u64)>>>,
     /// 标点配对跟踪栈（用于智能跳过）；中/英配对表在 rt bundle 内。
     pub(crate) pair_tracker: Mutex<wind_transform::pair_tracker::PairTracker>,
     /// 最近一次有效光标坐标 (x,y,height)；用于无效坐标时回退，避免候选窗跑到左上角
@@ -2793,6 +2796,7 @@ impl Coordinator {
             }),
             // 空初值 + new() 里的 sync_comment_dicts 首次加载：构造期不做 IO，加载与热重载同一路径。
             comment_dict_paths: Mutex::new(Vec::new()),
+            comment_dict_fp: Mutex::new(Vec::new()),
             pair_tracker: Mutex::new(wind_transform::pair_tracker::PairTracker::new()),
             last_valid_caret: Mutex::new((0, 0, 0)),
             caret_independent: std::sync::atomic::AtomicBool::new(false),
@@ -4341,8 +4345,8 @@ impl Coordinator {
     /// 同步注释词库（`[[ui.comment_dicts]]`）到反查表：解析路径列表，与上次生效的比对，
     /// 变了才重载。调用点=启动、reload_user_config。
     ///
-    /// 变更检测比的是解析后的 `(路径, 适用方案)` 序列（含顺序，顺序即优先级），只改 `label`
-    /// 这类不影响加载的字段不重载。
+    /// 变更检测比的是解析后的 `(路径, 适用方案)` 序列（含顺序，顺序即优先级）加各文件的指纹
+    /// （修改时间、长度），只改 `label` 这类不影响加载的字段不重载；同步落地改了词库内容也会重载。
     ///
     /// 挂载不按方案过滤：`schemas` 白名单随 spec 交给 `ReverseLookup`，在
     /// [`wind_reverse::ReverseLookup::comment_of`] 查询时求值（临英背后是硬编码的 `english`
@@ -4363,11 +4367,23 @@ impl Coordinator {
         };
         let (paths, ids) = resolve_comment_mounts(&specs, data_dir.as_deref());
         let named_only = named_only_mounts(&specs, &ids);
+        let fp: Vec<Option<(std::time::SystemTime, u64)>> = paths
+            .iter()
+            .map(|(p, _)| {
+                std::fs::metadata(p)
+                    .ok()
+                    .and_then(|m| Some((m.modified().ok()?, m.len())))
+            })
+            .collect();
         let mut cur = self
             .comment_dict_paths
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if *cur == paths {
+        let mut cur_fp = self
+            .comment_dict_fp
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *cur == paths && *cur_fp == fp {
             // 挂载集合没变，id 仍可能改了（只改 id 不改路径）：只刷新 id，不重挂
             let mut rl = self.reverse.write().unwrap_or_else(|e| e.into_inner());
             rl.set_comment_ids(&ids);
@@ -4385,6 +4401,7 @@ impl Coordinator {
             rl.set_named_only(&named_only);
         }
         *cur = paths;
+        *cur_fp = fp;
     }
 
     /// 同步 emoji 扩展表（`[input.emoji]`）。调用点=启动、`reload_user_config`，与
