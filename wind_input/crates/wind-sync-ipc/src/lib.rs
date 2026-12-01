@@ -448,6 +448,10 @@ pub enum Op {
     /// 机密删不掉时什么都不删、回错误。宿主等回执超时回 [`CLEAR_UNKNOWN`]。
     /// 同步进行中回「正在同步」、导入配置文本进行中回 [`LINK_IMPORT_BUSY`]，都不清。
     ClearConfig,
+    /// 处理一份冲突副本：`{path, action}`，`path` 是冲突副本的用户目录相对路径（取自状态里的
+    /// `conflict_paths`），`action` 为 `keep_current`（保留当前文件、删掉副本）或 `use_copy`
+    /// （用副本内容覆盖当前文件，随后删掉副本；覆盖后的内容照常作为本机改动参与下一轮）。回 `{ok, conflicts}`。
+    ResolveConflict,
     /// 登录清风账号（官方同步）：`{method: "browser" | "device" | "app", expect_account?}`，
     /// 回执带这次登录的 `id`，进度与结果见 [`Status::login`]（`id` 相同的那份）。
     LoginStart,
@@ -526,6 +530,8 @@ pub struct Status {
     pub last_ok: Option<i64>,
     pub last_error: Option<String>,
     pub pending: u32,
+    /// 本机相对上次同步有多少个文件改过或删了（还没同步出去）。实时模式不统计（改动很快就同步），恒为 0。
+    pub local_changes: u32,
     pub conflicts: u32,
     /// 当前仍在本地的冲突副本（相对用户目录，`/` 分隔），新→旧，最多 [`MAX_CONFLICT_PATHS`] 条。
     pub conflict_paths: Vec<String>,
@@ -640,6 +646,9 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
         "group_name": st.group_name,
         "needs_identity": st.needs_identity,
     });
+    if st.local_changes > 0 {
+        v["local_changes"] = serde_json::json!(st.local_changes);
+    }
     if !st.removed_with_data.is_empty() {
         v["removed_with_data"] = serde_json::json!(st.removed_with_data);
     }

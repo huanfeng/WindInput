@@ -281,6 +281,38 @@ pub fn conflict_copy_name(path: &str, device: &str, date: &str) -> String {
     }
 }
 
+/// [`conflict_copy_name`] 的逆：冲突副本路径 → 原文件路径；不是冲突副本（或名字被改坏）返回 `None`。
+pub fn conflict_original(copy: &str) -> Option<String> {
+    let (dir, file) = match copy.rfind('/') {
+        Some(i) => (&copy[..=i], &copy[i + 1..]),
+        None => ("", copy),
+    };
+    const MARK: &str = ".conflict-";
+    let at = file.rfind(MARK)?;
+    if at == 0 {
+        return None;
+    }
+    let rest = &file[at + MARK.len()..];
+    // 标签末尾是 `YYYY-MM-DD`，其后要么结束要么是扩展名；设备号里也可能带日期样的片段，取最靠后的合格位置
+    let b = rest.as_bytes();
+    let is_date = |i: usize| {
+        i >= 2
+            && b.get(i - 1) == Some(&b'-')
+            && b.len() >= i + 10
+            && [0, 1, 2, 3, 5, 6, 8, 9]
+                .iter()
+                .all(|k| b[i + k].is_ascii_digit())
+            && b[i + 4] == b'-'
+            && b[i + 7] == b'-'
+            && b.get(i + 10).is_none_or(|c| *c == b'.')
+    };
+    let i = (0..rest.len())
+        .rev()
+        .find(|&i| rest.is_char_boundary(i) && is_date(i))?;
+    let ext = &rest[i + 10..];
+    Some(format!("{dir}{}{ext}", &file[..at]))
+}
+
 /// unix 秒 → `YYYY-MM-DD`（UTC，公历）。
 pub fn date_string(unix: u64) -> String {
     let z = (unix / 86400) as i64 + 719468;
@@ -440,5 +472,29 @@ mod tests {
         assert_eq!(conflict_copy_name("x", "d", "t"), "x.conflict-d-t");
         assert_eq!(date_string(0), "1970-01-01");
         assert_eq!(date_string(1_795_000_000), "2026-11-18");
+    }
+
+    #[test]
+    fn original_of_inverts_the_copy_name() {
+        let cases = [
+            ("themes/a/b.json", "dev1"),
+            ("config.toml", "pc-work"),
+            ("themes/a.tar.gz", "d"),
+            ("Makefile", "dev-2026-01-01-x"),
+            ("dir.d/file", "d"),
+            (".hidden", "d"),
+        ];
+        for (path, dev) in cases {
+            let copy = conflict_copy_name(path, dev, "2026-11-24");
+            assert_eq!(conflict_original(&copy).as_deref(), Some(path), "{copy}");
+        }
+        // 不是冲突副本、或名字被改坏：认不出就不给
+        assert_eq!(conflict_original("config.toml"), None);
+        assert_eq!(conflict_original("a.conflict-d.toml"), None, "缺日期");
+        assert_eq!(
+            conflict_original(".conflict-d-2026-11-24"),
+            None,
+            "没有原名"
+        );
     }
 }

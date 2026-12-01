@@ -229,6 +229,10 @@ impl FsLocal {
         std::fs::read(self.abs(rel)).ok().map(|b| content_hash(&b))
     }
 
+    pub(crate) fn abs_path(&self, rel: &str) -> PathBuf {
+        self.abs(rel)
+    }
+
     fn abs(&self, rel: &str) -> PathBuf {
         rel.split('/').fold(self.root.clone(), |p, s| p.join(s))
     }
@@ -254,7 +258,7 @@ impl FsLocal {
     }
 
     /// 用户目录下全部文件（跳过以 `.` 开头的项）；是否同步由 `in_scope` 再判。
-    fn all_files(&self) -> Vec<String> {
+    pub(crate) fn all_files(&self) -> Vec<String> {
         let mut out = Vec::new();
         let Ok(rd) = std::fs::read_dir(&self.root) else {
             return out;

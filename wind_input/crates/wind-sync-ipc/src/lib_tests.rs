@@ -697,3 +697,29 @@ fn mode_decides_what_triggers_a_round() {
     assert!(!SyncMode::Periodic.watches_files() && SyncMode::Periodic.schedules());
     assert!(!SyncMode::Manual.watches_files() && !SyncMode::Manual.schedules());
 }
+
+#[test]
+fn status_view_reports_local_changes_only_when_there_are_some() {
+    let host = StatusHost {
+        installed: true,
+        enabled: true,
+        running: true,
+        phase: "idle",
+        last_error: None,
+    };
+    let none = status_view(&Status::default(), &host);
+    assert!(none.get("local_changes").is_none());
+    let some = status_view(
+        &Status {
+            local_changes: 3,
+            ..Status::default()
+        },
+        &host,
+    );
+    assert_eq!(some["local_changes"], 3);
+}
+
+#[test]
+fn resolve_conflict_op_round_trips_by_name() {
+    assert_eq!(Op::parse("resolve_conflict"), Some(Op::ResolveConflict));
+}

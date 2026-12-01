@@ -3034,15 +3034,6 @@ fn manual_mode_never_schedules_by_itself_but_obeys_sync_now() {
     assert!(r.next_wake(Instant::now()).is_some(), "手动点击要立即跑");
 }
 
-/// 失败后的自动重试（退避）手动模式下也不做：等用户再点。
-#[test]
-fn manual_mode_does_not_retry_after_a_failed_round() {
-    let d = tempfile::tempdir().unwrap();
-    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
-    r.periodic_at = Instant::now();
-    assert!(r.next_wake(Instant::now()).is_none());
-}
-
 /// 只有实时模式把本机文件变化当触发；定时与手动忽略。
 #[test]
 fn only_realtime_mode_reacts_to_file_changes() {
@@ -3053,5 +3044,238 @@ fn only_realtime_mode_reacts_to_file_changes() {
         touch_user_file(&r, "config.toml");
         r.on_fs("config.toml");
         assert_eq!(r.debounce_until.is_some(), reacts, "{mode:?}");
+    }
+}
+
+/// 在用户目录里放一对「当前文件 + 冲突副本」。
+fn put_conflict(r: &Runner, orig: &str, current: &str, copy: &str) -> String {
+    let copy_path = wind_sync::merge::conflict_copy_name(orig, "pc-b", "2026-11-24");
+    for (p, body) in [(orig, current), (copy_path.as_str(), copy)] {
+        let abs = r.abs(p);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(abs, body).unwrap();
+    }
+    copy_path
+}
+
+#[test]
+fn resolve_conflict_keep_current_deletes_only_the_copy() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    let copy = put_conflict(&r, "themes/t/a.toml", "cur", "other");
+    let out = r
+        .command(
+            Op::ResolveConflict,
+            &json!({"path": copy, "action": "keep_current"}),
+        )
+        .unwrap();
+    assert_eq!(out["conflicts"], 0);
+    assert_eq!(
+        std::fs::read_to_string(r.abs("themes/t/a.toml")).unwrap(),
+        "cur"
+    );
+    assert!(!r.abs(&copy).exists());
+    assert_eq!(r.status().conflicts, 0, "状态里的冲突数同步更新");
+}
+
+#[test]
+fn resolve_conflict_use_copy_overwrites_original_and_counts_as_a_local_change() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    let copy = put_conflict(&r, "themes/t/a.toml", "cur", "other");
+    r.command(
+        Op::ResolveConflict,
+        &json!({"path": copy, "action": "use_copy"}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(r.abs("themes/t/a.toml")).unwrap(),
+        "other"
+    );
+    assert!(!r.abs(&copy).exists());
+}
+
+#[test]
+fn resolve_conflict_rejects_anything_that_is_not_a_listed_copy() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    let copy = put_conflict(&r, "themes/t/a.toml", "cur", "other");
+    // 普通文件、越界路径、不存在的副本、未知动作都不得动任何文件
+    for path in [
+        "themes/t/a.toml",
+        "../x.conflict-d-2026-11-24.toml",
+        "themes/t/none.conflict-d-2026-11-24.toml",
+    ] {
+        let e = r
+            .command(
+                Op::ResolveConflict,
+                &json!({"path": path, "action": "keep_current"}),
+            )
+            .unwrap_err();
+        assert!(e.contains("不在了"), "{path}: {e}");
+    }
+    let e = r
+        .command(
+            Op::ResolveConflict,
+            &json!({"path": copy, "action": "bogus"}),
+        )
+        .unwrap_err();
+    assert!(e.contains("未知"), "{e}");
+    assert!(r.abs("themes/t/a.toml").exists() && r.abs(&copy).exists());
+}
+
+#[test]
+fn resolve_conflict_is_refused_while_syncing() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    let copy = put_conflict(&r, "themes/t/a.toml", "cur", "other");
+    r.syncing = true;
+    let e = r
+        .command(
+            Op::ResolveConflict,
+            &json!({"path": copy, "action": "keep_current"}),
+        )
+        .unwrap_err();
+    assert_eq!(e, BUSY_MSG);
+    assert!(r.abs(&copy).exists());
+}
+
+/// 取一次后台扫描的结果并落到运行器上。
+fn apply_dirty_scan(r: &mut Runner, rx: &Receiver<Input>) {
+    loop {
+        if let i @ Input::LocalDirty(_) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            return r.handle(i);
+        }
+    }
+}
+
+/// 定时与手动模式下，本机文件变化计入「未同步改动」；改回已同步的内容（这里是删掉新文件）就不算了。
+#[test]
+fn local_changes_are_counted_outside_realtime_mode() {
+    use wind_sync_ipc::SyncMode::*;
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), Manual);
+    assert_eq!(r.status().local_changes, 0);
+    touch_user_file(&r, "config.toml");
+    r.on_fs("config.toml");
+    touch_user_file(&r, "compat.toml");
+    r.on_fs("compat.toml");
+    assert_eq!(r.status().local_changes, 2);
+    std::fs::remove_file(r.abs("compat.toml")).unwrap();
+    r.on_fs("compat.toml");
+    assert_eq!(r.status().local_changes, 1, "回到与上次同步一致就不算");
+    // 实时模式文件变化很快就会被同步，不单独统计
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), Realtime);
+    touch_user_file(&r, "config.toml");
+    r.on_fs("config.toml");
+    assert_eq!(r.status().local_changes, 0);
+}
+
+/// 启动或一轮同步后整体扫描一次：同步前能数出已有的改动，同步成功后清零。
+#[test]
+fn local_changes_scan_counts_before_a_round_and_clears_after() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    touch_user_file(&r, "config.toml");
+    touch_user_file(&r, "schemas/x.schema.yaml");
+    // 范围外的文件不算
+    touch_user_file(&r, "meta.toml");
+    r.scan_local_dirty();
+    apply_dirty_scan(&mut r, &rx);
+    assert_eq!(r.status().local_changes, 2);
+
+    round(&mut r, &rx);
+    assert_eq!(r.status().local_changes, 0, "同步完没有未同步的改动");
+
+    // 已同步过的文件被删掉，也是一项未同步的改动
+    std::fs::remove_file(r.abs("config.toml")).unwrap();
+    r.scan_local_dirty();
+    apply_dirty_scan(&mut r, &rx);
+    assert_eq!(r.status().local_changes, 1);
+}
+
+/// 过期的扫描结果（扫描期间又起了一次）不得盖掉新的。
+#[test]
+fn stale_local_dirty_scan_is_ignored() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    r.scan_local_dirty();
+    let current = r.dirty_epoch;
+    r.handle(Input::LocalDirty(Box::new((
+        current - 1,
+        vec!["config.toml".into()],
+    ))));
+    assert_eq!(r.status().local_changes, 0);
+}
+
+/// 扫描在途时文件又变了：扫描结果（扫描时没看到这次变化）不得把增量盖掉。
+#[test]
+fn scan_result_does_not_overwrite_changes_seen_while_it_was_running() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    r.scan_local_dirty();
+    let epoch = r.dirty_epoch;
+    // 扫描期间新改了一个文件；扫描结果里没有它
+    touch_user_file(&r, "config.toml");
+    r.on_fs("config.toml");
+    r.handle(Input::LocalDirty(Box::new((epoch, vec![]))));
+    assert_eq!(r.status().local_changes, 1, "扫描期间的变化不能丢");
+    // 反过来：扫描结果里有、但扫描期间已经改回与上次同步一致（这里是文件又没了）的，要去掉
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    r.scan_local_dirty();
+    let epoch = r.dirty_epoch;
+    r.on_fs("config.toml");
+    r.handle(Input::LocalDirty(Box::new((
+        epoch,
+        vec!["config.toml".into()],
+    ))));
+    assert_eq!(r.status().local_changes, 0, "扫描期间改回一致的要去掉");
+}
+
+/// 一轮同步干净结束、期间用户没动文件：未同步改动直接清零，不必再整目录扫一遍。
+#[test]
+fn clean_round_clears_local_changes_without_rescanning() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    touch_user_file(&r, "config.toml");
+    r.scan_local_dirty();
+    apply_dirty_scan(&mut r, &rx);
+    assert_eq!(r.status().local_changes, 1);
+    let epoch = r.dirty_epoch;
+    round(&mut r, &rx);
+    assert_eq!(r.status().local_changes, 0, "同步完立刻清零，不等扫描");
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok()).any(|i| matches!(i, Input::LocalDirty(_))),
+        "没有触发新的扫描"
+    );
+    assert!(r.dirty_epoch > epoch, "在途的旧扫描作废");
+}
+
+/// 一轮同步期间用户又改了文件：结束后要重扫，不能当作全部已同步。
+#[test]
+fn round_with_edits_during_it_rescans_afterwards() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    r.start_round();
+    let x = wait_round(&rx);
+    // 工作线程已经扫完之后用户才改了文件：这次改动一定没被这一轮同步出去
+    touch_user_file(&r, "compat.toml");
+    r.on_fs("compat.toml");
+    r.finish_round(*x);
+    apply_dirty_scan(&mut r, &rx);
+    assert_eq!(r.status().local_changes, 1);
+}
+
+/// 同步失败的轮次：手动模式下也不自动重试（真的跑一次失败，而不是只摆个时间）。
+#[test]
+fn failed_round_schedules_a_retry_except_in_manual_mode() {
+    use wind_sync_ipc::SyncMode::*;
+    for (mode, retried) in [(Periodic, true), (Manual, false)] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut r, _rx) = runner_in_mode(d.path(), mode);
+        r.round_failed("网络不通");
+        assert_eq!(r.next_wake(Instant::now()).is_some(), retried, "{mode:?}");
     }
 }
