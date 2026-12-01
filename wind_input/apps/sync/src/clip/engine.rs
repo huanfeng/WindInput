@@ -4,8 +4,9 @@
 //! 线程：
 //! - 监听线程：在临时端口上接受连接，每个连接一个处理线程（握手 → 收消息 → 回 Ack）。
 //! - 发送线程：本机复制先排进 [`ClipBacklog`]（Runner 持有，跨引擎重建保留），再按复制顺序推给每个在线
-//!   同圈设备，等对方 Ack 后记为该设备已收到；连接复用，出错即丢弃重连一次。发现到某台同圈设备上线时，
-//!   把它还没确认的条目按序补发（最近 10 条、10 分钟内）。没有服务器兜底。
+//!   同圈设备（各台并行），等对方 Ack 后记为该设备已收到；连接复用，出错即丢弃重连一次。每次推送有总时限，
+//!   失败的设备退避，见 [`send_loop`]。发现到某台同圈设备上线时，把它还没确认的条目按序补发（最近 10 条、
+//!   10 分钟内）。没有服务器兜底。
 //! - 设备表线程：见 [`super::peers`]。
 //!
 //! 图片（§7）：本机复制的图片进 [`ImageCache`]，只向在线同圈设备发预告（缩略图）；接收方交给 core 列出，
@@ -16,7 +17,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,14 @@ const REUSE_FOR: Duration = Duration::from_secs(45);
 const IMAGE_CHUNK: usize = 1024 * 1024;
 /// 原图逐块收发时单块的读写超时：1 MiB 在 30 秒内到即可（约 35 KiB/s）。
 const CHUNK_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// 推一条给一台设备的总时限：连接、握手、发送与等 Ack 都算在内。
+pub(crate) const DELIVER_DEADLINE: Duration = Duration::from_secs(8);
+/// 同时推送的设备数上限。
+const MAX_PARALLEL_SENDS: usize = 4;
+/// 推送失败后多久内不再试这台设备（连续失败逐次翻倍）。
+const BACKOFF_BASE: Duration = Duration::from_secs(4);
+/// 退避的上限。
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// 非阻塞 accept 的轮询间隔（也是停止的最大延迟）。
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 
@@ -139,6 +148,10 @@ struct Inbox {
     served: AtomicUsize,
     /// 发一张原图的总时限（测试用短值）；没设时按大小定（[`wind_sync_ipc::clip_fetch_deadline`]）。
     send_deadline: Mutex<Option<Duration>>,
+    /// 推一条给一台设备（连接、握手、发送、等 Ack）的总时限。
+    deliver_deadline: Mutex<Duration>,
+    /// 发送线程的出站连接，停掉时关掉。
+    inflight: Inflight,
 }
 
 /// 图片内容指纹（只在本进程内比对）。
@@ -332,6 +345,8 @@ enum Out {
     Flush(Option<String>),
     /// 一条不进队列的消息（图片预告），推给当时在线的同圈设备。
     Msg(Msg),
+    /// 引擎停掉：发送线程退出（设备表线程还握着发送端，通道不会自己关）。
+    Stop,
 }
 
 pub struct ClipEngine {
@@ -415,6 +430,8 @@ impl ClipEngine {
             backlog: Mutex::new(backlog.unwrap_or_default()),
             served: AtomicUsize::new(0),
             send_deadline: Mutex::new(None),
+            deliver_deadline: Mutex::new(DELIVER_DEADLINE),
+            inflight: Inflight::default(),
         });
         let mut e = ClipEngine {
             dev,
@@ -615,6 +632,12 @@ impl ClipEngine {
         self.inbox.served.load(Ordering::SeqCst)
     }
 
+    /// 改推送总时限（测试用短值）。
+    #[cfg(test)]
+    pub(crate) fn set_deliver_deadline(&self, d: Duration) {
+        *lock(&self.inbox.deliver_deadline) = d;
+    }
+
     /// 一条入站消息（监听线程走同一处理）；回应该回给对端的消息。原图只经连接逐块发，这里不回。
     pub fn on_inbound(&mut self, from: &str, m: Msg) -> Option<Msg> {
         match self.inbox.handle(from, m) {
@@ -643,7 +666,11 @@ impl ClipEngine {
 impl Drop for ClipEngine {
     fn drop(&mut self) {
         self.inbox.stopped.store(true, Ordering::SeqCst);
-        self.outbox = None;
+        if let Some(tx) = self.outbox.take() {
+            let _ = tx.send(Out::Stop);
+        }
+        // 卡在慢对端上的推送不等时限：直接关掉连接
+        self.inbox.inflight.cut_all();
         self.disc.stop();
     }
 }
@@ -1008,87 +1035,276 @@ fn msg_id(m: &Msg) -> &str {
     }
 }
 
-/// 发送线程。引擎停掉后至多一个轮询周期退出（设备表线程还握着发送端，不能只等通道关闭）。
+/// 发送线程：按复制顺序逐个处理工作，每个工作同时推给至多 [`MAX_PARALLEL_SENDS`] 台设备。每台设备的每次推送都有
+/// 总时限（[`DELIVER_DEADLINE`]），失败过的设备退避（[`Backoff`]），所以一台慢或恶意的设备拖不住发给别的设备，
+/// 也只在它自己的时限内拖住下一个工作一次。阻塞等工作，空闲时不醒；引擎停掉时收到 [`Out::Stop`] 退出。
 fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbox: Arc<Inbox>) {
-    let mut chans: HashMap<SocketAddr, (SecureChannel, Instant)> = HashMap::new();
-    loop {
-        let job = match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(j) => j,
-            Err(RecvTimeoutError::Timeout) if !inbox.stopped.load(Ordering::SeqCst) => continue,
-            Err(_) => break,
-        };
-        if inbox.stopped.load(Ordering::SeqCst) {
+    let mut chans: HashMap<SocketAddr, Conn> = HashMap::new();
+    let mut backoff = Backoff::default();
+    while let Ok(job) = rx.recv() {
+        if matches!(job, Out::Stop) || inbox.stopped.load(Ordering::SeqCst) {
             break;
         }
         let online = peers.clip();
         chans.retain(|a, _| online.iter().any(|p| &p.addr == a));
-        match job {
-            Out::Flush(target) => {
-                let backlog = inbox.backlog();
-                for p in online
-                    .iter()
-                    .filter(|p| target.as_ref().is_none_or(|t| *t == p.dev))
-                {
-                    for item in backlog.pending_for(&p.dev, &dev, Instant::now()) {
-                        let id = item.id.clone();
-                        match deliver(&mut chans, p, &Msg::Clip(item), &psk, &dev) {
-                            Ok(()) => backlog.ack(&id, &p.dev),
-                            Err(e) => {
-                                // 余下的等它下次上线或下一次复制再补，保持顺序
-                                log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
-                                break;
-                            }
-                        }
-                    }
+        // 指名补发只来自发现到它上线：之前的失败不再算数
+        let target = match &job {
+            Out::Flush(Some(d)) => {
+                backoff.reset_dev(d);
+                Some(d.as_str())
+            }
+            _ => None,
+        };
+        let now = Instant::now();
+        let targets: Vec<Peer> = online
+            .into_iter()
+            .filter(|p| target.is_none_or(|t| t == p.dev))
+            .filter(|p| !backoff.blocked(&p.addr, now))
+            .collect();
+        for chunk in targets.chunks(MAX_PARALLEL_SENDS) {
+            let work = chunk
+                .iter()
+                .map(|p| (p.clone(), chans.remove(&p.addr)))
+                .collect();
+            let done = fan_out(work, |p, conn| send_to(&job, p, conn, &psk, &dev, &inbox));
+            for (p, conn, outcome) in done {
+                if let Some(c) = conn {
+                    chans.insert(p.addr, c);
+                }
+                match outcome {
+                    Some(true) => backoff.ok(&p.addr),
+                    Some(false) => backoff.failed(&p, Instant::now()),
+                    None => {}
                 }
             }
-            Out::Msg(m) => {
-                for p in &online {
-                    if let Err(e) = deliver(&mut chans, p, &m, &psk, &dev) {
-                        log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(&m), p.dev);
-                    }
-                }
+            if inbox.stopped.load(Ordering::SeqCst) {
+                return;
             }
         }
     }
 }
 
-/// 推一条给一个设备：先试复用的连接，失败（对端可能已关）再新建一次。
+/// 每台设备一个线程并行做 `f`（只有一台时就地做），等全部做完。每台的结果连同复用的连接一起交回。
+fn fan_out<F>(work: Vec<(Peer, Option<Conn>)>, f: F) -> Vec<(Peer, Option<Conn>, Option<bool>)>
+where
+    F: Fn(&Peer, &mut Option<Conn>) -> Option<bool> + Sync,
+{
+    let run = |(p, mut conn): (Peer, Option<Conn>)| {
+        let r = f(&p, &mut conn);
+        (p, conn, r)
+    };
+    if work.len() <= 1 {
+        return work.into_iter().map(run).collect();
+    }
+    std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        let mut done = Vec::new();
+        for w in work {
+            let run = &run;
+            match std::thread::Builder::new()
+                .name("sync-clip-push".into())
+                .spawn_scoped(s, move || run(w))
+            {
+                Ok(h) => handles.push(h),
+                // 这台这次跳过（复用的连接随之丢弃），等下次复制或上线再补
+                Err(e) => log!("剪贴板推送线程启动失败: {e}"),
+            }
+        }
+        for h in handles {
+            if let Ok(r) = h.join() {
+                done.push(r);
+            }
+        }
+        done
+    })
+}
+
+/// 把一个工作推给一台设备：`Some(true)` 推成、`Some(false)` 失败、`None` 没有要推的。
+fn send_to(
+    job: &Out,
+    p: &Peer,
+    conn: &mut Option<Conn>,
+    psk: &LanPsk,
+    dev: &str,
+    inbox: &Arc<Inbox>,
+) -> Option<bool> {
+    match job {
+        Out::Flush(_) => {
+            let backlog = inbox.backlog();
+            let items = backlog.pending_for(&p.dev, dev, Instant::now());
+            if items.is_empty() {
+                return None;
+            }
+            for item in items {
+                let id = item.id.clone();
+                if let Err(e) = deliver(conn, p, &Msg::Clip(item), psk, dev, inbox) {
+                    // 余下的等它下次上线或下一次复制再补，保持顺序
+                    log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
+                    return Some(false);
+                }
+                backlog.ack(&id, &p.dev);
+            }
+            Some(true)
+        }
+        Out::Msg(m) => match deliver(conn, p, m, psk, dev, inbox) {
+            Ok(()) => Some(true),
+            Err(e) => {
+                log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(m), p.dev);
+                Some(false)
+            }
+        },
+        Out::Stop => None,
+    }
+}
+
+/// 一条复用中的出站连接。登记在 [`Inflight`] 里，引擎停掉时被直接关掉。
+struct Conn {
+    ch: SecureChannel,
+    used: Instant,
+    _reg: Reg,
+}
+
+/// 进行中 / 复用中的出站连接（克隆的句柄）：引擎停掉时全部关掉，阻塞在读写上的推送随即出错返回。
+#[derive(Default)]
+struct Inflight {
+    next: AtomicUsize,
+    socks: Mutex<HashMap<usize, TcpStream>>,
+}
+
+impl Inflight {
+    fn cut_all(&self) {
+        for s in lock(&self.socks).values() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// [`Inflight`] 里的一项，丢弃即注销。
+struct Reg {
+    inbox: Arc<Inbox>,
+    id: usize,
+}
+
+impl Reg {
+    /// 登记后再看一次停止：引擎恰在登记前停掉、关过一轮时，这条也不能漏网。
+    fn new(inbox: &Arc<Inbox>, s: &TcpStream) -> Result<Reg, LanError> {
+        let clone = s.try_clone()?;
+        let id = inbox.inflight.next.fetch_add(1, Ordering::SeqCst);
+        lock(&inbox.inflight.socks).insert(id, clone);
+        let reg = Reg {
+            inbox: inbox.clone(),
+            id,
+        };
+        if inbox.stopped.load(Ordering::SeqCst) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            return Err(interrupted());
+        }
+        Ok(reg)
+    }
+}
+
+impl Drop for Reg {
+    fn drop(&mut self) {
+        lock(&self.inbox.inflight.socks).remove(&self.id);
+    }
+}
+
+fn interrupted() -> LanError {
+    LanError::Io(std::io::ErrorKind::Interrupted.into())
+}
+
+fn timed_out() -> LanError {
+    LanError::Io(std::io::ErrorKind::TimedOut.into())
+}
+
+/// 推送失败的设备（按地址）：失败后 [`BACKOFF_BASE`] 内不再试，连续失败逐次翻倍、封顶 [`BACKOFF_MAX`]；
+/// 推成或它重新上线即清零。
+#[derive(Default)]
+struct Backoff(HashMap<SocketAddr, (String, u32, Instant)>);
+
+impl Backoff {
+    fn blocked(&self, addr: &SocketAddr, now: Instant) -> bool {
+        self.0.get(addr).is_some_and(|(_, _, until)| now < *until)
+    }
+
+    fn failed(&mut self, p: &Peer, now: Instant) {
+        let fails = self.0.get(&p.addr).map_or(0, |e| e.1) + 1;
+        let wait = BACKOFF_BASE
+            .saturating_mul(1 << (fails - 1).min(16))
+            .min(BACKOFF_MAX);
+        self.0.insert(p.addr, (p.dev.clone(), fails, now + wait));
+    }
+
+    fn ok(&mut self, addr: &SocketAddr) {
+        self.0.remove(addr);
+    }
+
+    fn reset_dev(&mut self, dev: &str) {
+        self.0.retain(|_, (d, _, _)| d != dev);
+    }
+}
+
+/// 推一条给一个设备：先试复用的连接，失败（对端可能已关）再新建一次。连接、握手、发送与等 Ack 合计不超过
+/// 推送总时限：对端慢吐字节、只回 Ping 不回 Ack 都拖不过它。
 fn deliver(
-    chans: &mut HashMap<SocketAddr, (SecureChannel, Instant)>,
+    conn: &mut Option<Conn>,
     p: &Peer,
     item: &Msg,
     psk: &LanPsk,
     dev: &str,
+    inbox: &Arc<Inbox>,
 ) -> Result<(), LanError> {
-    if let Some((mut ch, used)) = chans.remove(&p.addr)
-        && used.elapsed() < REUSE_FOR
-        && push(&mut ch, item).is_ok()
+    let end = Instant::now() + *lock(&inbox.deliver_deadline);
+    if let Some(mut c) = conn.take()
+        && c.used.elapsed() < REUSE_FOR
     {
-        chans.insert(p.addr, (ch, Instant::now()));
-        return Ok(());
+        c.ch.set_deadline(end, IO_TIMEOUT);
+        if push(&mut c.ch, item, end).is_ok() {
+            c.used = Instant::now();
+            *conn = Some(c);
+            return Ok(());
+        }
     }
-    let mut ch = open(p, psk, dev)?;
-    push(&mut ch, item)?;
-    chans.insert(p.addr, (ch, Instant::now()));
+    let mut c = open(p, psk, dev, inbox, end)?;
+    push(&mut c.ch, item, end)?;
+    c.used = Instant::now();
+    *conn = Some(c);
     Ok(())
 }
 
-fn open(p: &Peer, psk: &LanPsk, dev: &str) -> Result<SecureChannel, LanError> {
-    open_within(p, psk, dev, IO_TIMEOUT)
-}
-
-/// 连接并握手，连接与每次读写都不超过 `io`。
-fn open_within(p: &Peer, psk: &LanPsk, dev: &str, io: Duration) -> Result<SecureChannel, LanError> {
-    let s = TcpStream::connect_timeout(&p.addr, CONNECT_TIMEOUT.min(io))?;
-    set_timeouts(&s, io)?;
+/// 连接并握手，都在 `end` 之前；单次读写至多 [`IO_TIMEOUT`]。
+fn open(
+    p: &Peer,
+    psk: &LanPsk,
+    dev: &str,
+    inbox: &Arc<Inbox>,
+    end: Instant,
+) -> Result<Conn, LanError> {
+    if inbox.stopped.load(Ordering::SeqCst) {
+        return Err(interrupted());
+    }
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(timed_out());
+    }
+    let s = TcpStream::connect_timeout(&p.addr, CONNECT_TIMEOUT.min(left))?;
     let _ = s.set_nodelay(true);
-    SecureChannel::connect(s, psk, dev)
+    let reg = Reg::new(inbox, &s)?;
+    let ch = SecureChannel::connect_within(s, psk, dev, end, IO_TIMEOUT)?;
+    Ok(Conn {
+        ch,
+        used: Instant::now(),
+        _reg: reg,
+    })
 }
 
-fn push(ch: &mut SecureChannel, item: &Msg) -> Result<(), LanError> {
+/// 发出并等对应的 Ack；期间的 Ping 跳过，但合计不过 `end`。
+fn push(ch: &mut SecureChannel, item: &Msg, end: Instant) -> Result<(), LanError> {
     ch.send(item)?;
     loop {
+        if Instant::now() >= end {
+            return Err(timed_out());
+        }
         match ch.recv()? {
             Msg::Ack { id } if id == msg_id(item) => return Ok(()),
             Msg::Ping => {}
@@ -1108,3 +1324,7 @@ mod image_tests;
 #[cfg(test)]
 #[path = "engine_backlog_tests.rs"]
 mod backlog_tests;
+
+#[cfg(test)]
+#[path = "engine_send_tests.rs"]
+mod send_tests;
