@@ -23,7 +23,7 @@ impl PeerTable {
         Self::follow_notify(rx, |_| {})
     }
 
-    /// 同 [`PeerTable::follow`]，另在每次剪贴板服务上线（记进表之后）时调用 `on_up`。
+    /// 同 [`PeerTable::follow`]，另在剪贴板服务上线（记进表之后）时调用 `on_up`；表里已有同实例同地址的不算。
     pub fn follow_notify(
         rx: Receiver<PeerEvent>,
         on_up: impl Fn(&Peer) + Send + 'static,
@@ -38,8 +38,10 @@ impl PeerTable {
                         PeerEvent::Up(p) if !is_pair(p.kind) => Some(p.clone()),
                         _ => None,
                     };
-                    me.apply(ev);
-                    if let Some(p) = up {
+                    // 同一实例同一地址的重复解析（mDNS 缓存刷新）不算上线：不触发补发、不清退避
+                    if me.apply(ev)
+                        && let Some(p) = up
+                    {
                         on_up(&p);
                     }
                 }
@@ -50,19 +52,26 @@ impl PeerTable {
         t
     }
 
-    pub fn apply(&self, ev: PeerEvent) {
+    /// 回这条事件是否改变了表（重复的 `Up` 不算）。
+    pub fn apply(&self, ev: PeerEvent) -> bool {
         let mut v = lock(&self.0);
         match ev {
             PeerEvent::Up(p) => {
+                if v.iter().any(|x| x == &p) {
+                    return false;
+                }
                 // 同一实例重新公告（换了端口），或同一设备换了进程（同号同地址）：替换旧项
                 v.retain(|x| {
                     !(is_pair(x.kind) == is_pair(p.kind)
                         && (x.inst == p.inst || (x.dev == p.dev && x.addr.ip() == p.addr.ip())))
                 });
                 v.push(p);
+                true
             }
             PeerEvent::Down { dev, kind, inst } => {
+                let before = v.len();
                 v.retain(|x| !(x.dev == dev && x.inst == inst && is_pair(x.kind) == is_pair(kind)));
+                v.len() != before
             }
         }
     }

@@ -152,6 +152,8 @@ struct Inbox {
     send_deadline: Mutex<Option<Duration>>,
     /// 推一条给一台设备（连接、握手、发送、等 Ack）的总时限。
     deliver_deadline: Mutex<Duration>,
+    /// 推送失败后的首次退避（测试用短值）。
+    backoff_base: Mutex<Duration>,
     /// 发送线程的出站连接，停掉时关掉。
     inflight: Inflight,
     /// 只计次数的运行计数（耗电排查用，停掉时以调试级记一行）。
@@ -460,6 +462,7 @@ impl ClipEngine {
             served: AtomicUsize::new(0),
             send_deadline: Mutex::new(None),
             deliver_deadline: Mutex::new(DELIVER_DEADLINE),
+            backoff_base: Mutex::new(BACKOFF_BASE),
             inflight: Inflight::default(),
             stats: ClipStats::default(),
         });
@@ -542,6 +545,11 @@ impl ClipEngine {
         match spawned {
             Ok(_) => self.outbox = Some(tx),
             Err(e) => log!("剪贴板发送线程启动失败: {e}"),
+        }
+        if self.disc.interface_count() == Some(0) {
+            log!(
+                "mDNS 没有可用的局域网网卡（IPv6、回环、移动数据、VPN、容器网卡不用），发现不到也不会被发现"
+            );
         }
         log!("剪贴板同步已启动（端口 {:?}）", self.port);
         self.started = Some(Instant::now());
@@ -669,6 +677,12 @@ impl ClipEngine {
     #[cfg(test)]
     pub(crate) fn stats(&self) -> &ClipStats {
         &self.inbox.stats
+    }
+
+    /// 改首次退避（测试用短值）。
+    #[cfg(test)]
+    pub(crate) fn set_backoff_base(&self, d: Duration) {
+        *lock(&self.inbox.backoff_base) = d;
     }
 
     /// 改推送总时限（测试用短值）。
@@ -845,6 +859,20 @@ impl Watchdog {
     }
 }
 
+/// accept 出错后要不要歇一下：资源耗尽（描述符、缓冲区、内存）时立刻重试只会空转；对端在握手队列里就断开
+/// 之类的单条连接错误直接接下一条。
+fn accept_error_needs_pause(e: &std::io::Error) -> bool {
+    // EMFILE、ENFILE、ENOBUFS、ENOMEM（Windows：WSAEMFILE、WSAENOBUFS）
+    #[cfg(windows)]
+    const EXHAUSTED: &[i32] = &[10024, 10055];
+    #[cfg(all(unix, target_vendor = "apple"))]
+    const EXHAUSTED: &[i32] = &[24, 23, 55, 12];
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    const EXHAUSTED: &[i32] = &[24, 23, 105, 12];
+    e.kind() == std::io::ErrorKind::OutOfMemory
+        || e.raw_os_error().is_some_and(|c| EXHAUSTED.contains(&c))
+}
+
 /// 阻塞在 accept 上，空闲时不醒；引擎停掉时由 [`ClipEngine`] 的 `Drop` 自连一次叫醒。
 fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk, hs_deadline: Duration) {
     let active = Arc::new(AtomicUsize::new(0));
@@ -893,9 +921,10 @@ fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk, hs_deadline: Duration)
                 }
             }
             Err(e) => {
-                // 文件描述符耗尽之类：歇一下再接，免得空转
                 log!("剪贴板监听 accept 出错: {e}");
-                std::thread::sleep(ACCEPT_ERROR_PAUSE);
+                if accept_error_needs_pause(&e) {
+                    std::thread::sleep(ACCEPT_ERROR_PAUSE);
+                }
             }
         }
     }
@@ -1197,12 +1226,13 @@ fn msg_id(m: &Msg) -> &str {
 /// 也只在它自己的时限内拖住下一个工作一次。阻塞等工作，空闲时不醒；引擎停掉时收到 [`Out::Stop`] 退出。
 fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbox: Arc<Inbox>) {
     let mut chans: HashMap<SocketAddr, Conn> = HashMap::new();
-    let mut backoff = Backoff::default();
+    let mut backoff = Backoff::new(*lock(&inbox.backoff_base));
     while let Ok(job) = rx.recv() {
         bump(&inbox.stats.send_jobs);
         if matches!(job, Out::Stop) || inbox.stopped.load(Ordering::SeqCst) {
             break;
         }
+        backoff.base = *lock(&inbox.backoff_base);
         let online = peers.clip();
         chans.retain(|a, _| online.iter().any(|p| &p.addr == a));
         // 指名补发只来自发现到它上线：之前的失败不再算数
@@ -1277,7 +1307,7 @@ where
     })
 }
 
-/// 把一个工作推给一台设备：`Some(true)` 推成、`Some(false)` 失败、`None` 没有要推的。
+/// 把一个工作推给一台设备，先补它欠的积压：`Some(true)` 推成、`Some(false)` 失败、`None` 没有要推的。
 fn send_to(
     job: &Out,
     p: &Peer,
@@ -1286,25 +1316,23 @@ fn send_to(
     dev: &str,
     inbox: &Arc<Inbox>,
 ) -> Option<bool> {
-    match job {
-        Out::Flush(_) => {
-            let backlog = inbox.backlog();
-            let items = backlog.pending_for(&p.dev, dev, Instant::now());
-            if items.is_empty() {
-                return None;
-            }
-            for item in items {
-                let id = item.id.clone();
-                if let Err(e) = deliver(conn, p, &Msg::Clip(item), psk, dev, inbox) {
-                    bump(&inbox.stats.push_failures);
-                    // 余下的等它下次上线或下一次复制再补，保持顺序
-                    log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
-                    return Some(false);
-                }
-                backlog.ack(&id, &p.dev);
-            }
-            Some(true)
+    // 先补它欠的文字（退避到期后的第一个工作顺带补上，排在新消息之前）
+    let backlog = inbox.backlog();
+    let items = backlog.pending_for(&p.dev, dev, Instant::now());
+    let mut sent = None;
+    for item in items {
+        let id = item.id.clone();
+        if let Err(e) = deliver(conn, p, &Msg::Clip(item), psk, dev, inbox) {
+            bump(&inbox.stats.push_failures);
+            // 余下的等它下次上线或下一次复制再补，保持顺序
+            log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
+            return Some(false);
         }
+        backlog.ack(&id, &p.dev);
+        sent = Some(true);
+    }
+    match job {
+        Out::Flush(_) | Out::Stop => sent,
         Out::Msg(m) => match deliver(conn, p, m, psk, dev, inbox) {
             Ok(()) => Some(true),
             Err(e) => {
@@ -1313,7 +1341,6 @@ fn send_to(
                 Some(false)
             }
         },
-        Out::Stop => None,
     }
 }
 
@@ -1379,28 +1406,47 @@ fn timed_out() -> LanError {
 
 /// 推送失败的设备（按地址）：失败后 [`BACKOFF_BASE`] 内不再试，连续失败逐次翻倍、封顶 [`BACKOFF_MAX`]；
 /// 推成或它重新上线即清零。
-#[derive(Default)]
-struct Backoff(HashMap<SocketAddr, (String, u32, Instant)>);
+struct Backoff {
+    base: Duration,
+    by_addr: HashMap<SocketAddr, (String, u32, Instant)>,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Backoff::new(BACKOFF_BASE)
+    }
+}
 
 impl Backoff {
+    fn new(base: Duration) -> Self {
+        Backoff {
+            base,
+            by_addr: HashMap::new(),
+        }
+    }
+
     fn blocked(&self, addr: &SocketAddr, now: Instant) -> bool {
-        self.0.get(addr).is_some_and(|(_, _, until)| now < *until)
+        self.by_addr
+            .get(addr)
+            .is_some_and(|(_, _, until)| now < *until)
     }
 
     fn failed(&mut self, p: &Peer, now: Instant) {
-        let fails = self.0.get(&p.addr).map_or(0, |e| e.1) + 1;
-        let wait = BACKOFF_BASE
+        let fails = self.by_addr.get(&p.addr).map_or(0, |e| e.1) + 1;
+        let wait = self
+            .base
             .saturating_mul(1 << (fails - 1).min(16))
             .min(BACKOFF_MAX);
-        self.0.insert(p.addr, (p.dev.clone(), fails, now + wait));
+        self.by_addr
+            .insert(p.addr, (p.dev.clone(), fails, now + wait));
     }
 
     fn ok(&mut self, addr: &SocketAddr) {
-        self.0.remove(addr);
+        self.by_addr.remove(addr);
     }
 
     fn reset_dev(&mut self, dev: &str) {
-        self.0.retain(|_, (d, _, _)| d != dev);
+        self.by_addr.retain(|_, (d, _, _)| d != dev);
     }
 }
 

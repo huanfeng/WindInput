@@ -210,8 +210,14 @@ fn failed_peer_is_backed_off_until_it_comes_up_again() {
     });
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(accepted.load(Ordering::SeqCst), 1, "退避期内不该再连");
-    // 重新上线（同一地址再公告）：解除退避，补发它没确认的
+    // 同一实例重复公告（mDNS 缓存刷新时会再解析一次）不算重新上线，不解除退避
     announce(&mut bad, &dek, "gone", port);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "重复的上线不该清退避");
+    // 真的重新上线（换了进程、实例号不同，地址相同）：解除退避，补发它没确认的
+    bad.stop();
+    let mut again = net.node();
+    announce(&mut again, &dek, "gone", port);
     wait_until("上线后补发", Duration::from_secs(5), || {
         accepted.load(Ordering::SeqCst) == 2
     });
@@ -290,4 +296,87 @@ fn idle_engine_does_not_wake_and_stops_promptly() {
         "{:?}",
         t0.elapsed()
     );
+}
+
+/// accept 出错：只有资源耗尽才歇一秒，单条连接被对端掐断之类直接接下一条（否则一个捣乱的设备能让监听每次停一秒）。
+#[test]
+fn accept_pauses_only_on_resource_exhaustion() {
+    use std::io::{Error, ErrorKind};
+    #[cfg(unix)]
+    let exhausted = [
+        24,
+        23,
+        if cfg!(target_vendor = "apple") {
+            55
+        } else {
+            105
+        },
+        12,
+    ];
+    #[cfg(windows)]
+    let exhausted = [10024, 10055];
+    for code in exhausted {
+        assert!(
+            accept_error_needs_pause(&Error::from_raw_os_error(code)),
+            "{code}"
+        );
+    }
+    assert!(accept_error_needs_pause(&Error::from(
+        ErrorKind::OutOfMemory
+    )));
+    for k in [
+        ErrorKind::ConnectionAborted,
+        ErrorKind::ConnectionReset,
+        ErrorKind::Interrupted,
+        ErrorKind::WouldBlock,
+    ] {
+        assert!(!accept_error_needs_pause(&Error::from(k)), "{k:?}");
+    }
+}
+
+/// 退避到期后，下一个不论什么工作（这里是图片预告）都顺带把它欠的文字补上，且排在预告之前。
+#[test]
+fn owed_backlog_rides_along_with_next_job_after_backoff() {
+    use super::image_tests::{IMG, node, png};
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, IMG);
+    a.e.set_backoff_base(Duration::from_millis(200));
+    let good = Arc::new(AtomicBool::new(false));
+    let got = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (psk, good2, got2) = (dek.lan_psk(), good.clone(), got.clone());
+    let (_flaky, accepted, _) = fake_peer(&net, &dek, "flaky", move |s| {
+        if !good2.load(Ordering::SeqCst) {
+            return;
+        }
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let Ok(mut ch) = SecureChannel::accept(s, &psk, "flaky") else {
+            return;
+        };
+        while let Ok(m) = ch.recv() {
+            let (what, id) = match m {
+                Msg::Clip(c) => (c.text, c.id),
+                Msg::ImageOffer(o) => ("预告".to_string(), o.id),
+                _ => continue,
+            };
+            got2.lock().unwrap().push(what);
+            if ch.send(&Msg::Ack { id }).is_err() {
+                return;
+            }
+        }
+    });
+    wait_until("a 发现 flaky", Duration::from_secs(5), || {
+        a.e.peers().contains(&"flaky".to_string())
+    });
+    a.e.on_local_copy("欠的", PLAIN);
+    wait_until("第一次失败", Duration::from_secs(5), || {
+        accepted.load(Ordering::SeqCst) == 1
+    });
+    good.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(400));
+    a.e.on_local_image(&png(3), PLAIN);
+    wait_until("收到预告", Duration::from_secs(5), || {
+        got.lock().unwrap().iter().any(|w| w == "预告")
+    });
+    assert_eq!(*got.lock().unwrap(), ["欠的", "预告"]);
 }

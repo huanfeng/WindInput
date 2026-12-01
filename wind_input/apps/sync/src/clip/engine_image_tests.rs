@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use wind_lan::FakeNet;
 use wind_sync_ipc::ClipNotice;
 
-const IMG: ClipSettings = ClipSettings {
+pub(super) const IMG: ClipSettings = ClipSettings {
     enabled: true,
     auto_write: false,
     images: true,
@@ -17,7 +17,7 @@ const IMG: ClipSettings = ClipSettings {
 };
 const PLAIN: CopyFlags = CopyFlags { excluded: false };
 
-fn png(seed: u8) -> Vec<u8> {
+pub(super) fn png(seed: u8) -> Vec<u8> {
     let px = (0..64 * 32 * 4)
         .map(|i| (i as u8).wrapping_mul(seed))
         .collect();
@@ -50,14 +50,14 @@ impl ClipWriter for ImgRecorder {
     }
 }
 
-struct Node {
-    e: ClipEngine,
+pub(super) struct Node {
+    pub(super) e: ClipEngine,
     core: Arc<FakeCore>,
     w: Arc<ImgRecorder>,
     _dir: tempfile::TempDir,
 }
 
-fn node(net: &FakeNet, dev: &str, dek: &Dek, s: ClipSettings) -> Node {
+pub(super) fn node(net: &FakeNet, dev: &str, dek: &Dek, s: ClipSettings) -> Node {
     let core = Arc::new(FakeCore::default());
     let w = Arc::new(ImgRecorder::default());
     let mut e = ClipEngine::with_writer(
