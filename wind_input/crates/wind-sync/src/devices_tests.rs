@@ -142,3 +142,68 @@ fn remove_skips_keys_outside_the_device_dir() {
     assert_eq!(b.keys(&manifest::blobs_prefix()).len(), 1);
     assert_eq!(b.keys(&manifest::device_dir_prefix("abc")).len(), 1);
 }
+
+/// 每次读取都慢一点的后端：名册里几台设备的 info 要并行读，不能一台台排队。
+struct SlowGet(MemBackend);
+
+impl crate::backend::Backend for SlowGet {
+    fn list(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<crate::backend::ObjMeta>, crate::backend::BackendError> {
+        self.0.list(prefix)
+    }
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, crate::backend::BackendError> {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), crate::backend::BackendError> {
+        self.0.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<(), crate::backend::BackendError> {
+        self.0.delete(key)
+    }
+}
+
+#[test]
+fn listing_reads_device_infos_concurrently_and_keeps_order_and_errors() {
+    let mem = MemBackend::new();
+    let k = Dek::generate().devinfo_key();
+    for i in 0..8 {
+        put_device_info(&mem, &k, &format!("d{i}"), &sample()).unwrap();
+    }
+    // d3 的 info 读不出（别的密钥写的）：只记在它自己那项上
+    put_device_info(&mem, &Dek::generate().devinfo_key(), "d3", &sample()).unwrap();
+    let b = SlowGet(mem);
+    let t = std::time::Instant::now();
+    let l = list_devices(&b, &k).unwrap();
+    let took = t.elapsed();
+    let ids: Vec<&str> = l.iter().map(|(d, _)| d.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"],
+        "按设备号排序"
+    );
+    assert!(l[3].1.is_err() && l.iter().filter(|(_, r)| r.is_ok()).count() == 7);
+    // 串行至少 8 × 100 = 800ms
+    assert!(
+        took < std::time::Duration::from_millis(500),
+        "应并行读取：{took:?}"
+    );
+}
+
+/// 超过一批（8 台）的名册：分批读取不丢项、不乱序、错误项仍在原位。
+#[test]
+fn listing_more_devices_than_one_batch_keeps_everything_in_order() {
+    let mem = MemBackend::new();
+    let k = Dek::generate().devinfo_key();
+    for i in 0..19 {
+        put_device_info(&mem, &k, &format!("d{i:02}"), &sample()).unwrap();
+    }
+    put_device_info(&mem, &Dek::generate().devinfo_key(), "d09", &sample()).unwrap();
+    let l = list_devices(&mem, &k).unwrap();
+    let ids: Vec<String> = l.iter().map(|(d, _)| d.clone()).collect();
+    assert_eq!(ids, (0..19).map(|i| format!("d{i:02}")).collect::<Vec<_>>());
+    assert_eq!(l.iter().filter(|(_, r)| r.is_err()).count(), 1);
+    assert!(l[9].1.is_err(), "错误项留在原位");
+}

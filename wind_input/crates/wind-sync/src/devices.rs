@@ -75,14 +75,25 @@ pub fn list_devices(b: &dyn Backend, key: &DevInfoKey) -> Result<Vec<DeviceEntry
             manifest::valid_device_id(dev).then(|| dev.to_string())
         })
         .collect();
-    Ok(devs
-        .into_iter()
-        .map(|d| {
-            let r = read_info(b, key, &d);
-            (d, r)
-        })
-        .collect())
+    let devs: Vec<String> = devs.into_iter().collect();
+    // 各设备的 info 是互不相干的单对象读取，逐台串行在高延迟存储上（如 WebDAV 网盘）会按台数线性变慢：
+    // 分批并行读，结果仍按设备号排序、单项失败只记在该项上。
+    let mut out: Vec<Option<DeviceEntry>> = (0..devs.len()).map(|_| None).collect();
+    for (chunk_devs, chunk_out) in devs
+        .chunks(MAX_PARALLEL_READS)
+        .zip(out.chunks_mut(MAX_PARALLEL_READS))
+    {
+        std::thread::scope(|sc| {
+            for (d, slot) in chunk_devs.iter().zip(chunk_out.iter_mut()) {
+                sc.spawn(move || *slot = Some((d.clone(), read_info(b, key, d))));
+            }
+        });
+    }
+    Ok(out.into_iter().flatten().collect())
 }
+
+/// 读名册时同时在途的请求数上限。
+const MAX_PARALLEL_READS: usize = 8;
 
 /// 该组的组名：成员中 `group_name_at` 最大者，并列取设备号小者；读不出的项跳过，无成员为 None。
 pub fn group_name_of(roster: &[DeviceEntry], group: &str) -> Option<String> {

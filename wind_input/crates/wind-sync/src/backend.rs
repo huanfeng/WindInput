@@ -101,7 +101,7 @@ pub struct AccountStatus {
 }
 
 /// 键为 `/` 分隔的相对路径。删除不存在的键视为成功。
-pub trait Backend {
+pub trait Backend: Sync {
     fn list(&self, prefix: &str) -> Result<Vec<ObjMeta>, BackendError>;
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BackendError>;
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BackendError>;
