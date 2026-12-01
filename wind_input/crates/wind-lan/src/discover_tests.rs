@@ -120,6 +120,33 @@ fn group_tag_depends_on_psk() {
     let _ = Purpose::Lan;
 }
 
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 圈号：同一把密钥恒定、不同密钥不同、只有 6 位 hex；取自带专用标签的 HMAC，
+/// 不是 PSK 原文、发现标签或 DEK 的前缀（拿到它推不出、也缩小不了密钥）。
+#[test]
+fn circle_id_is_short_keyed_hash_of_psk() {
+    use wind_sync::crypto::Dek;
+    let (d1, d2) = (Dek::generate(), Dek::generate());
+    let c1 = circle_id(&d1.lan_psk());
+    assert_eq!(c1, circle_id(&d1.lan_psk()), "同一把密钥圈号不变");
+    assert_ne!(c1, circle_id(&d2.lan_psk()), "不同密钥圈号不同");
+    assert_eq!(c1.len(), 6, "{c1}");
+    assert!(
+        c1.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    let psk = d1.lan_psk();
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(psk.expose()).unwrap();
+    mac.update(b"windinput-lan/circle-id");
+    assert_eq!(c1, hex(&mac.finalize().into_bytes()[..3]));
+    for material in [hex(psk.expose()), hex(&group_tag(&psk))] {
+        assert!(!material.starts_with(&c1), "圈号不能是密钥材料的前缀");
+    }
+}
+
 #[test]
 fn filter_logic_matches_spec() {
     let f = filter("me", tag(1));

@@ -157,6 +157,21 @@ pub fn group_tag(psk: &LanPsk) -> [u8; 8] {
     t
 }
 
+/// 互通圈号：界面上显示的 6 位 hex，让用户一眼看出两台设备是否同圈（设计 sync-clipboard.md §3.4）。
+///
+/// 为什么可以公开显示：取 HMAC-SHA256(lan PSK, "windinput-lan/circle-id") 的前 3 字节。HMAC 单向，
+/// 标签与 [`group_tag`] 不同（两者互不可推）；只有 24 位，同一个圈号对应约 2^232 把可能的密钥，
+/// 拿它验证猜测也无从下手——要验证就得先猜中 256 位的 DEK。PSK 本身只用于握手，不外露。
+pub fn circle_id(psk: &LanPsk) -> String {
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(psk.expose()).expect("HMAC 接受任意长度密钥");
+    mac.update(b"windinput-lan/circle-id");
+    mac.finalize().into_bytes()[..3]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// 本进程的实例号（8 位 hex，进程内固定）：公告进 TXT `inst`，浏览时据此认出自己。
 pub fn instance_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
