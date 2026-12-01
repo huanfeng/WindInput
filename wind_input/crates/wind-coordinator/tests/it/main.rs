@@ -10,6 +10,7 @@
 //!     **也包括调用会改全局的 setter**（如 `Config::set_dir_override`、各类 `set_*_hook`）——
 //!     同进程并行跑会互相踩（合并 engine 时 `legacy_type_settings_settle` 就这样让别的用例读错缓存目录）；
 //!   - 必须在不同 feature 下编译的（如 `headless_smoke` 要能在 `--no-default-features` 下编译）。
+//!
 //! 单跑一个：`cargo test -p wind-coordinator --test it <模块名>::`。
 
 mod a2_39_temp_english_hotword_rank;
