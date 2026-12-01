@@ -1,4 +1,4 @@
-//! 配对窗口（发码端）与加入（新设备），设计 docs/design/sync-clipboard.md §3.1–3.2。
+//! 配对窗口（发码端）与加入（新设备），设计 docs/design/sync-clipboard.md §3.2、§3.5。
 //!
 //! 窗口只在用户主动打开时存在：此时才监听、才公告 `Pair` 服务；关闭（用掉、错满 3 次、5 分钟
 //! 到期、用户取消）即停止监听并撤销公告。码从打开时起 5 分钟有效，握手跨过到期时刻的连接
@@ -26,6 +26,9 @@ pub const JOIN_DEADLINE: Duration = HANDSHAKE_DEADLINE;
 
 /// 可注入的时钟（测试快进用）。
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// 授权已发给加入方时在发码端线程里调用一次（Runner 据此记下「密钥已交给别的设备」）。
+pub type OnPaired = Box<dyn FnOnce() + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowState {
@@ -87,13 +90,15 @@ pub struct PairWindow {
 
 impl PairWindow {
     /// 生成新码、开始监听并公告 `Pair` 服务。`disc` 专供本窗口，窗口关闭时停掉。
+    /// 授权发出后调用 `on_paired`。
     pub fn open(
         dev: &str,
         dek_b64: String,
         disc: Box<dyn Discovery + Send>,
         clock: Clock,
+        on_paired: OnPaired,
     ) -> Result<PairWindow, String> {
-        Self::open_with(dev, dek_b64, disc, clock, HANDSHAKE_DEADLINE)
+        Self::open_with(dev, dek_b64, disc, clock, HANDSHAKE_DEADLINE, on_paired)
     }
 
     /// 同 [`PairWindow::open`]，另指定每条连接的总时限（测试用短时限）。
@@ -103,6 +108,7 @@ impl PairWindow {
         mut disc: Box<dyn Discovery + Send>,
         clock: Clock,
         conn_deadline: Duration,
+        on_paired: OnPaired,
     ) -> Result<PairWindow, String> {
         let code = pair::new_code();
         let deadline = clock() + CODE_TTL;
@@ -132,6 +138,7 @@ impl PairWindow {
             conn_deadline,
             clock: clock.clone(),
             shared: shared.clone(),
+            on_paired,
         };
         let spawned = std::thread::Builder::new()
             .name("sync-pair-host".into())
@@ -185,6 +192,7 @@ struct Host {
     conn_deadline: Duration,
     clock: Clock,
     shared: Arc<Shared>,
+    on_paired: OnPaired,
 }
 
 impl Host {
@@ -254,6 +262,9 @@ impl Host {
         self.shared.cancel.store(true, Ordering::SeqCst);
         self.shared.finish(end);
         log!("配对窗口已关闭：{}", end.name());
+        if end == WindowState::Paired {
+            (self.on_paired)();
+        }
     }
 }
 

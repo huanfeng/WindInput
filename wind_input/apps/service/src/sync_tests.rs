@@ -1220,6 +1220,9 @@ fn identity_status() -> Status {
         phase: "idle".into(),
         has_secret: true,
         joined: true,
+        has_key: true,
+        key_state: "circle".into(),
+        circle: "ab12cd".into(),
         device: "pc".into(),
         device_name: "家里电脑".into(),
         group: "home".into(),
@@ -1246,6 +1249,9 @@ fn identity_snapshot_survives_restart_while_disabled() {
     );
     assert_eq!(v["has_secret"], true);
     assert_eq!(v["device_name"], "家里电脑");
+    // 剪贴板卡靠这两项决定配对按钮与圈号行，进程停着也要有
+    assert_eq!(v["key_state"], "circle");
+    assert_eq!(v["circle"], "ab12cd");
 
     // 接上进程后，第一份真实状态到来前不清空
     let mut stub = attach_stub(&host);

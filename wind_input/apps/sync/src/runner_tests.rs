@@ -42,6 +42,7 @@ fn runner_at(
         dek_backend_id: dek_set
             .then(|| backend_fingerprint(Some(&test_target(saved_url))))
             .flatten(),
+        key_shared: dek_set,
     }
     .save(&store)
     .unwrap();
@@ -1211,6 +1212,7 @@ fn startup_drops_password_without_fingerprint() {
         password: Some("pw".into()),
         backend_id: None,
         dek_backend_id: None,
+        key_shared: false,
     }
     .save(&store)
     .unwrap();
@@ -2944,6 +2946,7 @@ fn unknown_backend_at_startup_keeps_secrets() {
         password: Some("token".into()),
         backend_id: Some("official\nusr_1".into()),
         dek_backend_id: Some("official\nusr_1".into()),
+        key_shared: true,
     };
     saved.save(&store).unwrap();
     std::fs::create_dir_all(d.path().join("user")).unwrap();
@@ -3485,4 +3488,99 @@ fn rename_device_is_refused_when_write_level_above_ours() {
     assert!(e.contains("更新到最新版本"), "{e}");
     assert_eq!(r.state.device, "pc");
     assert_eq!(mem.keys("windinput-sync/"), before, "远端原样");
+}
+
+// ── 互通圈：key_shared 随每条密钥来路变化（设计 sync-clipboard.md §3.3） ──
+
+fn stored_shared(r: &Runner) -> bool {
+    Secrets::load(&*r.cfg.secrets).unwrap().key_shared
+}
+
+/// 本机生成的密钥是「自由」的；导入密钥、建库、重置远端都让它进圈（且落盘）；清除配置后归零。
+#[test]
+fn key_shared_follows_each_key_source() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    assert_eq!(r.status().key_state, "none");
+    assert_eq!(r.status().circle, "");
+    r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    assert!(
+        !r.secrets.key_shared && !stored_shared(&r),
+        "本机新生成：没给过别人"
+    );
+    assert_eq!(r.status().key_state, "free");
+
+    // 有了存储后建库：密钥成了同步库的，别的设备凭它加入
+    r.settings.backend = Some(test_target(TEST_URL));
+    r.settings.enabled = true;
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    assert!(r.secrets.key_shared && stored_shared(&r), "建库");
+    assert_eq!(r.status().key_state, "locked");
+
+    r.command(Op::ResetRemote, &json!({"confirm": true}))
+        .unwrap();
+    assert!(
+        r.secrets.key_shared && stored_shared(&r),
+        "重置远端换的新钥也在库里"
+    );
+
+    r.command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap();
+    assert!(!r.secrets.key_shared);
+    assert_eq!(r.status().key_state, "none");
+}
+
+/// 导入同步密钥：密钥来自别的设备。
+#[test]
+fn import_key_marks_key_shared() {
+    let d = tempfile::tempdir().unwrap();
+    let (mem, key) = initialized_remote();
+    let (mut r, _rx) = runner_with(d.path(), Box::new(MemFactory(mem)), None, "pc");
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert!(r.secrets.key_shared && stored_shared(&r));
+}
+
+/// 导入配置文本：同上。
+#[test]
+fn import_link_marks_key_shared() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (_a, link) = exporter(&d.path().join("a"), &mem);
+    let mut b = fresh(&d.path().join("b"), &mem);
+    b.command(
+        Op::ImportLink,
+        &json!({"link": link, "passphrase": "芝麻开门芝麻开门"}),
+    )
+    .unwrap();
+    assert!(b.secrets.key_shared && stored_shared(&b));
+}
+
+/// 建库发布失败、退回旧密钥时，旧密钥的 key_shared 一并退回（本机生成的仍是「自由」）。
+#[test]
+fn failed_create_key_restores_key_shared() {
+    let d = tempfile::tempdir().unwrap();
+    let f = MetaPutFails(MemBackend::new());
+    let (mut r, _rx) = runner_with(d.path(), Box::new(MetaPutFailsFactory(f)), None, "pc");
+    r.settings.backend = None;
+    r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    r.settings.backend = Some(test_target(TEST_URL));
+    let before = r.secrets.clone();
+    assert!(r.command(Op::CreateKey, &Value::Null).is_err());
+    assert_eq!(r.secrets, before);
+    assert!(!stored_shared(&r));
+}
+
+/// 圈号：同一把密钥恒定、由密钥单向派生；没有密钥为空。
+#[test]
+fn status_circle_is_derived_from_key() {
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (r, _rx) = runner_with(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        Some(dek.clone()),
+        "pc",
+    );
+    assert_eq!(r.status().circle, wind_lan::circle_id(&dek.lan_psk()));
+    assert_eq!(r.status().circle.len(), 6);
 }

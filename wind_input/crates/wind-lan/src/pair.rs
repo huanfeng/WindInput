@@ -1,4 +1,4 @@
-//! 局域网配对码：新设备凭 6 位数字码从已有设备拿到 DEK（设计 docs/design/sync-clipboard.md §3.1–3.2）。
+//! 局域网配对码：新设备凭 6 位数字码从已有设备拿到 DEK（设计 docs/design/sync-clipboard.md §3.2、§3.5）。
 //!
 //! 协议（线上每条消息沿用 [`crate::transport`] 的 `u16 BE 长度` + 字节）：
 //!
