@@ -2377,12 +2377,11 @@ impl Coordinator {
     /// 拼音「中间修正」：光标挪到某个音节后面，候选只剩这个音节（及其前缀）的字，选中后上屏、
     /// 后半截留在编码栏续打（复用分步上屏）。
     ///
-    /// 默认关（[`cursor_by_syllable`]）：电脑端移光标不改候选是既有行为，这是给电脑端预备的机制，
-    /// 接入时只需调 [`set_cursor_by_syllable`]；手机端不走它，用 [`crate::leading_reading`]。
-    /// 仅限普通输入的拼音方案。
+    /// 由 `input.caret_scoped_candidates` 门控，默认关；手机端不走它，用 [`crate::leading_reading`]。
+    /// 仅限非 overlay 的拼音方案（含双拼），码表与混输恒为 `None`。
     fn query_cut(&self, state: &State) -> Option<usize> {
         cut_position(
-            cursor_by_syllable(),
+            self.rt().config.input.caret_scoped_candidates,
             &state.input_buffer,
             state.input_cursor_pos,
             Self::overlay_caret_parts(state).is_none() && self.engine_mgr.is_pinyin(),
@@ -2421,7 +2420,7 @@ impl Coordinator {
         let result = self.build_candidates(state, limit);
         state.input_buffer = full;
         state.input_buffer_cased = full_cased;
-        for c in &mut state.candidates {
+        for c in state.candidates.iter_mut().chain(&mut state.sentence_pool) {
             if c.consumed_length == 0 || c.consumed_length > cut {
                 c.consumed_length = cut;
             }
@@ -2434,7 +2433,7 @@ impl Coordinator {
             // 候选自带的切分只覆盖被查询的前缀且显示时优先，不补后半截编码栏就只剩光标前那几个字母。
             let tail = tail_after_letters(&body, cut);
             if !tail.is_empty() {
-                for c in &mut state.candidates {
+                for c in state.candidates.iter_mut().chain(&mut state.sentence_pool) {
                     if let Some(own) = c.meta.preedit_split.as_deref() {
                         c.meta.preedit_split = Some(format!("{own}'{tail}").into());
                     }
@@ -5609,27 +5608,14 @@ pub(crate) fn tail_after_letters(body: &str, letters: usize) -> String {
     String::new()
 }
 
-static CURSOR_BY_SYLLABLE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// 打开 / 关闭「拼音按音节移光标、候选只查光标前一段」。默认关；电脑端的配置项接入时调用。
-pub fn set_cursor_by_syllable(on: bool) {
-    CURSOR_BY_SYLLABLE.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub(crate) fn cursor_by_syllable() -> bool {
-    CURSOR_BY_SYLLABLE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// [`Coordinator::query_cut`] 的判据（纯函数，便于测试）：只有开关打开（`cursor_by_syllable`）、
-/// 光标严格落在编码中间且在字符边界、普通拼音输入时才截断。
+/// [`Coordinator::query_cut`] 的判据：开关打开、普通拼音、光标严格在中间且位于字符边界时截断。
 pub(crate) fn cut_position(
-    mobile: bool,
+    enabled: bool,
     buffer: &str,
     cursor: usize,
     plain_pinyin: bool,
 ) -> Option<usize> {
-    (mobile
+    (enabled
         && plain_pinyin
         && cursor > 0
         && cursor < buffer.len()

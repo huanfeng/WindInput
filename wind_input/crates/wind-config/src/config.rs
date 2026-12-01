@@ -3602,6 +3602,9 @@ pub struct InputConfig {
     /// 模糊音（`[input.fuzzy]`）：全拼、双拼与混输里的拼音共用。
     #[serde(default)]
     pub fuzzy: PinyinFuzzy,
+    /// 普通拼音（含双拼）按光标前缀检索候选，选中后保留余码；默认关闭。
+    #[serde(default)]
+    pub caret_scoped_candidates: bool,
     #[serde(default = "default_filter_mode")]
     pub filter_mode: String,
     /// 含生僻字的词要不要吃 `filter_mode` 这一刀：`keep`（出厂，整词放行）/ `filter`（与单字同判）。
@@ -3807,6 +3810,7 @@ impl Default for InputConfig {
     fn default() -> Self {
         Self {
             fuzzy: PinyinFuzzy::default(),
+            caret_scoped_candidates: false,
             filter_mode: "smart".to_string(),
             rare_phrase: default_rare_phrase(),
             commit_newline: default_commit_newline(),
