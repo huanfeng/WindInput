@@ -27,6 +27,11 @@ pub struct RetryState {
 
 impl RetryState {
     pub fn record_failure(&mut self, err: &SyncError, now: u64) {
+        // 等用户更新程序：不计失败、不退避、不停止，每轮照常检查，更新后自动恢复
+        if err.is_update_required() {
+            self.last_error = Some(err.to_string());
+            return;
+        }
         self.failures = self.failures.saturating_add(1);
         self.last_error = Some(err.to_string());
         if matches!(err, SyncError::Backend(BackendError::Quota(_))) {

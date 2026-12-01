@@ -20,6 +20,18 @@ pub enum BackendError {
     /// 云端空间已满或账号只读；扩容或续费后自动恢复，按最长间隔退避。
     #[error("{0}")]
     Quota(QuotaReason),
+    /// 官方服务判定本机版本过旧（`client_outdated`）；文案由服务端给。
+    #[error("{0}")]
+    ClientOutdated(String),
+}
+
+/// 向服务端登记远端格式级别的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LevelOutcome {
+    /// 已登记（或后端不需要登记）。
+    Accepted,
+    /// 服务端知道还有设备级别不够，拒绝升级；文案列出这些设备。
+    DevicesOutdated(String),
 }
 
 /// 配额类失败的原因。
@@ -155,6 +167,11 @@ pub trait Backend: Sync {
     fn account(&self) -> Result<Option<AccountStatus>, BackendError> {
         Ok(None)
     }
+
+    /// 升级远端格式级别前向服务端登记（官方同步由服务端把关旧版本）。纯存储后端无需登记。
+    fn set_level(&self, _read: u32, _write: u32) -> Result<LevelOutcome, BackendError> {
+        Ok(LevelOutcome::Accepted)
+    }
 }
 
 #[derive(Default)]
@@ -170,6 +187,9 @@ struct MemInner {
     provider: Option<ProviderUsage>,
     account: Option<AccountStatus>,
     wants_prepare: bool,
+    /// `set_level` 的返回值（缺省 `Accepted`）与收到的参数。
+    level_outcome: Option<LevelOutcome>,
+    levels_set: Vec<(u32, u32)>,
 }
 
 /// 各方法的调用计数。
@@ -221,6 +241,14 @@ impl MemBackend {
     /// `wants_prepare()` 的返回值（模拟需要预签的后端）。
     pub fn set_wants_prepare(&self, on: bool) {
         self.g().wants_prepare = on;
+    }
+    /// `set_level()` 的返回值。
+    pub fn set_level_outcome(&self, o: LevelOutcome) {
+        self.g().level_outcome = Some(o);
+    }
+    /// 收到过的 `set_level` 参数，按调用顺序。
+    pub fn levels_set(&self) -> Vec<(u32, u32)> {
+        self.g().levels_set.clone()
     }
     /// `account()` 的返回值。
     pub fn set_account(&self, a: Option<AccountStatus>) {
@@ -363,6 +391,14 @@ impl Backend for MemBackend {
             return Err(e.clone());
         }
         Ok(g.account.clone())
+    }
+    fn set_level(&self, read: u32, write: u32) -> Result<LevelOutcome, BackendError> {
+        let mut g = self.g();
+        if let Some(e) = &g.fail_all {
+            return Err(e.clone());
+        }
+        g.levels_set.push((read, write));
+        Ok(g.level_outcome.clone().unwrap_or(LevelOutcome::Accepted))
     }
 }
 

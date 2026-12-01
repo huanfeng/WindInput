@@ -448,6 +448,7 @@ fn joined_mobile_waits_for_identity_and_cannot_claim_desktop() {
         group: "desk0".into(),
         group_name: String::new(),
         group_name_at: 0,
+        level: 1,
     };
     wind_sync::devices::put_device_info(&remote, &desk.dek.devinfo_key(), "desk0", &desk_info)
         .unwrap();

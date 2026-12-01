@@ -25,6 +25,7 @@ fn info(name: &str, last_seen: u64) -> DeviceInfo {
         group: String::new(),
         group_name: String::new(),
         group_name_at: 0,
+        level: 1,
     }
 }
 

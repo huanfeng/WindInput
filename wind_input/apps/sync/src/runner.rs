@@ -555,6 +555,7 @@ fn local_info(
         group: group_of(state).to_string(),
         group_name: state.group_name.clone(),
         group_name_at: state.group_name_at,
+        level: wind_sync::crypto::FORMAT_LEVEL,
     }
 }
 

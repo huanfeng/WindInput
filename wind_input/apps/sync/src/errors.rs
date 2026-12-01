@@ -17,6 +17,7 @@ pub fn backend_error(e: &BackendError) -> String {
         }
         BackendError::Fatal(d) => format!("远端格式不认识或服务返回异常（{d}）"),
         BackendError::Quota(r) => format!("{r}，扩容或续费后会自动恢复"),
+        BackendError::ClientOutdated(d) => d.clone(),
     }
 }
 
@@ -26,6 +27,7 @@ pub fn crypto_error(e: &CryptoError) -> String {
         CryptoError::BadKey => "同步密钥不对".into(),
         CryptoError::Decrypt => "远端数据无法解密：已损坏，或同步密钥不对".into(),
         CryptoError::Format(d) => format!("远端格式不认识（{d}）"),
+        CryptoError::TooNew => e.to_string(),
     }
 }
 
@@ -38,6 +40,7 @@ pub fn sync_error(e: &SyncError) -> String {
         SyncError::AlreadyInitialized => "远端已有同步库，请粘贴同步密钥加入".into(),
         SyncError::Halted(d) => d.clone(),
         SyncError::DeviceIdConflict(_) => e.to_string(),
+        SyncError::NeedsUpdate(d) => d.clone(),
     }
 }
 

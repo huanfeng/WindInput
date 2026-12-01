@@ -147,6 +147,7 @@ fn sync_roundtrip(b: &dyn Backend) {
         group: String::new(),
         group_name: String::new(),
         group_name_at: 0,
+        level: 1,
     };
     put_device_info(b, &dek.devinfo_key(), "dev-a", &info("甲")).unwrap();
     put_device_info(b, &dek.devinfo_key(), "dev-b", &info("乙")).unwrap();

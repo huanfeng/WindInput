@@ -18,13 +18,29 @@ pub enum CryptoError {
     Decrypt,
     #[error("格式错误: {0}")]
     Format(String),
+    /// 对象由更新版本写出，本机不认识：提示更新，不当作损坏。
+    #[error("{}", crate::error::UPDATE_REQUIRED)]
+    TooNew,
 }
 
+/// `meta.json` 的 `format`：0.134/0.135 见非 2 会提示「重置远端」，所以永远保持 2，格式演进走级别字段。
 pub const META_FORMAT: u32 = 2;
+/// 本机支持的远端格式级别（docs/design/sync-format-compat.md §3、§7 级别表）。
+/// 1：初始格式；2：blob 可为 deflate 压缩对象。
+pub const FORMAT_LEVEL: u32 = 2;
+/// 启用 blob 压缩所需的远端级别。
+pub const LEVEL_DEFLATE: u32 = 2;
 /// 32 字节的 base32 无填充长度。
 const KEY_CHARS: usize = 52;
-const OBJ_VERSION: u8 = 1;
+/// 对象版本字节：1 明文直接加密；2 明文先 deflate（AAD 加 [`DEFLATE_AAD`] 后缀）。
+const OBJ_PLAIN: u8 = 1;
+const OBJ_DEFLATE: u8 = 2;
 const NONCE_LEN: usize = 24;
+const DEFLATE_AAD: &[u8] = b"#deflate";
+/// 小于此长度的明文不压缩。
+const COMPRESS_MIN: usize = 256;
+/// 解压上限：与单文件同步上限一致，只是兜底（对象带认证，只有持密钥者造得出）。
+const INFLATE_LIMIT: usize = crate::engine::MAX_FILE_BYTES as usize;
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
@@ -221,32 +237,64 @@ impl Dek {
     }
 }
 
-fn seal_with(key: &[u8; 32], aad: &[u8], plain: &[u8]) -> Vec<u8> {
+fn seal_with(key: &[u8; 32], aad: &[u8], plain: &[u8], compress: bool) -> Vec<u8> {
+    let packed = compress.then(|| deflate_if_smaller(plain)).flatten();
+    let (ver, msg, aad) = match &packed {
+        Some(z) => (OBJ_DEFLATE, z.as_slice(), [aad, DEFLATE_AAD].concat()),
+        None => (OBJ_PLAIN, plain, aad.to_vec()),
+    };
     let c = XChaCha20Poly1305::new(key.into());
     let nonce: [u8; NONCE_LEN] = random_bytes();
     let ct = c
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad })
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg, aad: &aad })
         .expect("XChaCha20Poly1305 加密不会失败");
     let mut out = Vec::with_capacity(1 + NONCE_LEN + ct.len());
-    out.push(OBJ_VERSION);
+    out.push(ver);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
     out
 }
 
+/// 够长且能压到九成以下才压，否则原样（已压缩格式、小文件）。
+fn deflate_if_smaller(plain: &[u8]) -> Option<Vec<u8>> {
+    if plain.len() < COMPRESS_MIN {
+        return None;
+    }
+    let z = miniz_oxide::deflate::compress_to_vec(plain, 6);
+    (z.len() * 10 <= plain.len() * 9).then_some(z)
+}
+
 fn open_with(key: &[u8; 32], aad: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    if data.len() < 1 + NONCE_LEN + 16 || data[0] != OBJ_VERSION {
+    let Some(&ver) = data.first() else {
+        return Err(CryptoError::Decrypt);
+    };
+    if ver > OBJ_DEFLATE {
+        return Err(CryptoError::TooNew);
+    }
+    if data.len() < 1 + NONCE_LEN + 16 || ver == 0 {
         return Err(CryptoError::Decrypt);
     }
+    let aad = if ver == OBJ_DEFLATE {
+        [aad, DEFLATE_AAD].concat()
+    } else {
+        aad.to_vec()
+    };
     let c = XChaCha20Poly1305::new(key.into());
-    c.decrypt(
-        XNonce::from_slice(&data[1..1 + NONCE_LEN]),
-        Payload {
-            msg: &data[1 + NONCE_LEN..],
-            aad,
-        },
-    )
-    .map_err(|_| CryptoError::Decrypt)
+    let msg = c
+        .decrypt(
+            XNonce::from_slice(&data[1..1 + NONCE_LEN]),
+            Payload {
+                msg: &data[1 + NONCE_LEN..],
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CryptoError::Decrypt)?;
+    if ver == OBJ_DEFLATE {
+        miniz_oxide::inflate::decompress_to_vec_with_limit(&msg, INFLATE_LIMIT)
+            .map_err(|_| CryptoError::Decrypt)
+    } else {
+        Ok(msg)
+    }
 }
 
 /// 对象类型；与 id 一起进 AAD，防止把 A 的密文放到 B 的键下。
@@ -269,8 +317,20 @@ fn aad(kind: ObjKind, id: &str) -> Vec<u8> {
     format!("windinput-sync/v1/{k}/{id}").into_bytes()
 }
 
+/// 不压缩的加密（v1）：清单、设备信息等所有版本都要读得懂的对象。
 pub fn seal(key: &impl ObjKey, kind: ObjKind, id: &str, plain: &[u8]) -> Vec<u8> {
-    seal_with(&key.sub().0, &aad(kind, id), plain)
+    seal_with(&key.sub().0, &aad(kind, id), plain, false)
+}
+
+/// 同 [`seal`]，`compress` 为真时压得动就写 v2。只在远端级别 ≥ [`LEVEL_DEFLATE`] 时传真。
+pub fn seal_maybe_compressed(
+    key: &impl ObjKey,
+    kind: ObjKind,
+    id: &str,
+    plain: &[u8],
+    compress: bool,
+) -> Vec<u8> {
+    seal_with(&key.sub().0, &aad(kind, id), plain, compress)
 }
 
 pub fn open(
@@ -309,11 +369,36 @@ fn key_check(dek: &Dek) -> String {
     B64.encode(hmac(&dek.0, b"windinput-sync/v1/key-check"))
 }
 
-/// `meta.json`：明文，只含格式版本与同步密钥的校验值（密钥本身不上传）。
+fn level_one() -> u32 {
+    1
+}
+
+fn is_level_one(v: &u32) -> bool {
+    *v == 1
+}
+
+/// `meta.json`：明文，只含格式版本、格式级别与同步密钥的校验值（密钥本身不上传）。
+/// 级别字段缺省为 1，为 1 时不写出（与 0.134/0.135 写的 meta 逐字节相同）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub format: u32,
     pub check: String,
+    /// 读这个库所需的最低格式级别。
+    #[serde(default = "level_one", skip_serializing_if = "is_level_one")]
+    pub read_level: u32,
+    /// 往这个库写所需的最低格式级别（≥ `read_level`）。
+    #[serde(default = "level_one", skip_serializing_if = "is_level_one")]
+    pub write_level: u32,
+}
+
+/// 本机对一个库的访问权限（按格式级别）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    ReadWrite,
+    /// 读得懂、不能写：只拉取。
+    ReadOnly,
+    /// 读不懂：整轮停下。
+    None,
 }
 
 impl Meta {
@@ -321,7 +406,24 @@ impl Meta {
         Meta {
             format: META_FORMAT,
             check: key_check(dek),
+            read_level: 1,
+            write_level: 1,
         }
+    }
+
+    pub fn access(&self) -> Access {
+        if FORMAT_LEVEL < self.read_level {
+            Access::None
+        } else if FORMAT_LEVEL < self.write_level {
+            Access::ReadOnly
+        } else {
+            Access::ReadWrite
+        }
+    }
+
+    /// 这个库是否已允许写 deflate 压缩的 blob。
+    pub fn allows_deflate(&self) -> bool {
+        self.read_level >= LEVEL_DEFLATE
     }
 
     pub fn verify(&self, dek: &Dek) -> bool {

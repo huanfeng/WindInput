@@ -28,6 +28,13 @@ pub struct DeviceInfo {
     /// 组名最近修改的 Unix 秒。
     #[serde(default)]
     pub group_name_at: u64,
+    /// 本机支持的远端格式级别；0.134/0.135 不写，按 1。
+    #[serde(default = "level_one")]
+    pub level: u32,
+}
+
+fn level_one() -> u32 {
+    1
 }
 
 /// 名册一项：设备号与它的信息（读不出时为错误）。
@@ -122,6 +129,7 @@ pub fn remove_device(b: &dyn Backend, dev: &str) -> Result<usize, SyncError> {
     if !manifest::valid_device_id(dev) {
         return Err(SyncError::Local(format!("非法设备号: {dev}")));
     }
+    crate::remote::check_writable(b)?;
     // 先删清单（代次升序、最新最后），最后删 info：中途失败时剩下的仍能认出是同一个号
     let prefix = manifest::device_dir_prefix(dev);
     let mut objs: Vec<_> = b

@@ -441,6 +441,7 @@ pub fn purge_device(b: &dyn Backend, dev: &str) -> Result<usize, SyncError> {
     if !valid_device_id(dev) {
         return Err(SyncError::Local(format!("设备号不合法: {dev}")));
     }
+    crate::remote::check_writable(b)?;
     let mut n = 0;
     let prefix = learn_prefix(dev);
     for o in b.list(&prefix)? {

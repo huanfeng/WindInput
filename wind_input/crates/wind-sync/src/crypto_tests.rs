@@ -156,3 +156,101 @@ fn object_sealed_for_one_purpose_cannot_be_opened_by_another() {
     assert!(open(&d.devinfo_key(), ObjKind::Manifest, "dev1", &c).is_err());
     assert!(open(&d.devinfo_key(), ObjKind::DevInfo, "dev2", &c).is_err());
 }
+
+fn text(n: usize) -> Vec<u8> {
+    "nihao\t你好\t100\n".repeat(n).into_bytes()
+}
+
+#[test]
+fn compressible_blob_is_v2_smaller_and_roundtrips() {
+    let d = Dek::generate().files_key();
+    let plain = text(200);
+    let c = seal_maybe_compressed(&d, ObjKind::Blob, "a", &plain, true);
+    assert_eq!(c[0], OBJ_DEFLATE);
+    assert!(c.len() < plain.len() / 2, "{} vs {}", c.len(), plain.len());
+    assert_eq!(open(&d, ObjKind::Blob, "a", &c).unwrap(), plain);
+    // 不压缩时仍是 v1，读法不变
+    let v1 = seal(&d, ObjKind::Blob, "a", &plain);
+    assert_eq!(v1[0], OBJ_PLAIN);
+    assert_eq!(open(&d, ObjKind::Blob, "a", &v1).unwrap(), plain);
+}
+
+#[test]
+fn incompressible_or_short_stays_v1() {
+    let d = Dek::generate().files_key();
+    let random: Vec<u8> = (0..64).flat_map(|_| random_bytes::<64>()).collect();
+    let c = seal_maybe_compressed(&d, ObjKind::Blob, "a", &random, true);
+    assert_eq!(c[0], OBJ_PLAIN);
+    let short = b"a = 1\na = 1\na = 1\n";
+    assert_eq!(
+        seal_maybe_compressed(&d, ObjKind::Blob, "a", short, true)[0],
+        OBJ_PLAIN
+    );
+}
+
+#[test]
+fn flipping_version_byte_fails_authentication() {
+    let d = Dek::generate().files_key();
+    let mut v2 = seal_maybe_compressed(&d, ObjKind::Blob, "a", &text(200), true);
+    v2[0] = OBJ_PLAIN;
+    assert_eq!(open(&d, ObjKind::Blob, "a", &v2), Err(CryptoError::Decrypt));
+    let mut v1 = seal(&d, ObjKind::Blob, "a", &text(200));
+    v1[0] = OBJ_DEFLATE;
+    assert_eq!(open(&d, ObjKind::Blob, "a", &v1), Err(CryptoError::Decrypt));
+}
+
+#[test]
+fn v2_still_binds_kind_and_id() {
+    let d = Dek::generate().files_key();
+    let c = seal_maybe_compressed(&d, ObjKind::Blob, "a", &text(200), true);
+    assert!(open(&d, ObjKind::Blob, "b", &c).is_err());
+    assert!(open(&d, ObjKind::Manifest, "a", &c).is_err());
+}
+
+#[test]
+fn unknown_higher_version_is_too_new_not_corrupt() {
+    let d = Dek::generate().files_key();
+    let mut c = seal(&d, ObjKind::Blob, "a", b"x");
+    c[0] = OBJ_DEFLATE + 1;
+    assert_eq!(open(&d, ObjKind::Blob, "a", &c), Err(CryptoError::TooNew));
+    c[0] = 0;
+    assert_eq!(open(&d, ObjKind::Blob, "a", &c), Err(CryptoError::Decrypt));
+}
+
+#[test]
+fn inflate_beyond_limit_is_rejected() {
+    let d = Dek::generate().files_key();
+    let c = seal_maybe_compressed(&d, ObjKind::Blob, "a", &vec![0u8; INFLATE_LIMIT + 1], true);
+    assert_eq!(c[0], OBJ_DEFLATE);
+    assert_eq!(open(&d, ObjKind::Blob, "a", &c), Err(CryptoError::Decrypt));
+}
+
+#[test]
+fn meta_without_levels_is_level_one_and_serializes_like_old_versions() {
+    let d = Dek::generate();
+    let old = format!(r#"{{"format":2,"check":"{}"}}"#, Meta::new(&d).check);
+    let m = Meta::from_json(old.as_bytes()).unwrap();
+    assert_eq!((m.read_level, m.write_level), (1, 1));
+    assert_eq!(m.access(), Access::ReadWrite);
+    assert!(!m.allows_deflate());
+    // 级别为 1 时不写出新字段：0.134/0.135 写的与新版写的同形
+    let json = String::from_utf8(Meta::new(&d).to_json()).unwrap();
+    assert!(!json.contains("level"), "{json}");
+}
+
+#[test]
+fn meta_levels_roundtrip_keep_format_two_and_decide_access() {
+    let d = Dek::generate();
+    let mut m = Meta::new(&d);
+    m.read_level = 2;
+    m.write_level = 2;
+    let back = Meta::from_json(&m.to_json()).unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.format, 2, "format 永远是 2，旧版才不会提示重置远端");
+    assert!(back.allows_deflate());
+    assert_eq!(back.access(), Access::ReadWrite);
+    m.write_level = FORMAT_LEVEL + 1;
+    assert_eq!(m.access(), Access::ReadOnly);
+    m.read_level = FORMAT_LEVEL + 1;
+    assert_eq!(m.access(), Access::None);
+}

@@ -156,6 +156,7 @@ fn claim_restores_settings() {
         group: "home".into(),
         group_name: "家".into(),
         group_name_at: 5,
+        level: 1,
     };
     put_device_info(&b, &dek.devinfo_key(), "a", &info).unwrap();
     let g = claim_device(&b, &mut n.state, &dek, "a").unwrap();
@@ -327,6 +328,7 @@ fn claim_ignores_invalid_group_in_roster() {
         group: "Bad Group/..".into(),
         group_name: String::new(),
         group_name_at: 0,
+        level: 1,
     };
     put_device_info(&b, &dek.devinfo_key(), "c", &info).unwrap();
     let mut st = SyncState::new("x");
@@ -343,6 +345,7 @@ fn info_in(group: &str) -> DeviceInfo {
         group: group.into(),
         group_name: String::new(),
         group_name_at: 0,
+        level: 1,
     }
 }
 

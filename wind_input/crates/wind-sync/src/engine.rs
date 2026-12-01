@@ -133,6 +133,8 @@ pub struct SyncReport {
     pub warnings: Vec<String>,
     pub manifest_gen: Option<u64>,
     pub gc_removed: usize,
+    /// 远端写入级别高于本机，本轮按只拉取进行：给用户的更新提示。
+    pub update_notice: Option<String>,
 }
 
 /// 本机新发布的条目继承旧条目已吸收的版本（连同旧版本自身），使链式更新后
@@ -252,6 +254,8 @@ fn fetch_blob(
     };
     match crypto::open(dek, ObjKind::Blob, &id, &raw) {
         Ok(p) if content_hash(&p) == hash => Ok(Some(p)),
+        // 更新版本写出的对象：不当作损坏跳过，整轮停下提示更新
+        Err(crypto::CryptoError::TooNew) => Err(crypto::CryptoError::TooNew.into()),
         _ => {
             warnings.push(format!("blob {id} 损坏或被调换，已忽略"));
             Ok(None)
@@ -354,10 +358,20 @@ fn run(
     let raw = backend
         .get(&manifest::meta_key())?
         .ok_or(SyncError::NotInitialized)?;
-    if !crypto::Meta::from_json(&raw)?.verify(root) {
+    let meta = crypto::Meta::from_json(&raw)?;
+    if !meta.verify(root) {
         return Err(crypto::CryptoError::BadKey.into());
     }
-    if ctx.tight_gc && !ctx.pull_only {
+    // 格式级别（docs/design/sync-format-compat.md §4）：读不懂整轮停，写不了按只拉取
+    remote::require_access(&meta, crypto::Access::ReadOnly)?;
+    let pull_only = if meta.access() == crypto::Access::ReadOnly {
+        rep.update_notice = Some(crate::error::UPDATE_TO_WRITE.into());
+        true
+    } else {
+        ctx.pull_only
+    };
+    let compress = meta.allows_deflate();
+    if ctx.tight_gc && !pull_only {
         match remote::gc_blobs(backend, root, ctx.now, TIGHT_GC_MIN_AGE_SECS) {
             Ok(v) => rep.gc_removed += v.len(),
             Err(e) => rep.warnings.push(format!("紧回收 blob 失败: {e}")),
@@ -445,6 +459,7 @@ fn run(
                     remotes.push(m);
                     break;
                 }
+                Err(crypto::CryptoError::TooNew) => return Err(crypto::CryptoError::TooNew.into()),
                 Err(e) => rep
                     .warnings
                     .push(format!("设备 {dev} 清单 {g} 无法读取: {e}")),
@@ -493,7 +508,7 @@ fn run(
     // 只拉取：只留纯远端变化，要发布本机内容的路径（含两边都改）原样留在本地，记为待传。
     // Multi 也压下：只读期发布不了合并结果，恢复写入后再合并各并发版本。
     let mut held: Vec<String> = Vec::new();
-    if ctx.pull_only {
+    if pull_only {
         plan.retain(|(path, action)| {
             let keep = matches!(
                 action,
@@ -877,7 +892,7 @@ fn run(
         local.set_exec(&execs).map_err(le)?;
     }
 
-    if ctx.pull_only {
+    if pull_only {
         // 只把应用了的远端条目并进状态；代数、nonce、已发布摘要不动，下一轮照常发布本机改动
         for o in outs {
             state.files.insert(o.path, o.entry);
@@ -939,7 +954,10 @@ fn run(
                 let sealed: Vec<(&str, Vec<u8>)> = chunk
                     .iter()
                     .map(|(key, id, bytes)| {
-                        (key.as_str(), crypto::seal(dek, ObjKind::Blob, id, bytes))
+                        (
+                            key.as_str(),
+                            crypto::seal_maybe_compressed(dek, ObjKind::Blob, id, bytes, compress),
+                        )
                     })
                     .collect();
                 let ops: Vec<PlannedOp> = sealed
@@ -954,7 +972,10 @@ fn run(
         } else {
             // 无需预签：逐份密封上传，内存里只有一份密文
             for (key, id, bytes) in &todo {
-                backend.put(key, &crypto::seal(dek, ObjKind::Blob, id, bytes))?;
+                backend.put(
+                    key,
+                    &crypto::seal_maybe_compressed(dek, ObjKind::Blob, id, bytes, compress),
+                )?;
             }
         }
     }
