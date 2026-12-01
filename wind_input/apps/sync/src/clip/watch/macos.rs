@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{
@@ -34,10 +34,8 @@ use crate::clip::filter::MAX_TEXT;
 use crate::clip::image::is_png;
 use crate::runner::Input;
 
-/// 轮询间隔。
+/// 轮询间隔（两次之间线程停放，停止时由 `unpark` 叫醒，不切片空醒）。
 const POLL: Duration = Duration::from_millis(500);
-/// 睡眠切片：停止的最大延迟。
-const SLICE: Duration = Duration::from_millis(50);
 /// 「还没写过」的 changeCount 占位。
 const NO_COUNT: isize = isize::MIN;
 
@@ -75,6 +73,7 @@ impl ClipWatcher for MacWatcher {
     fn stop(&mut self) {
         if let Some((s, handle)) = self.running.take() {
             s.stop.store(true, Ordering::SeqCst);
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -125,13 +124,16 @@ impl Shared {
     fn run(&self, tx: &Sender<Input>) {
         let mut last = autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount());
         loop {
-            let mut slept = Duration::ZERO;
-            while slept < POLL {
+            let until = Instant::now() + POLL;
+            loop {
                 if self.stop.load(Ordering::SeqCst) {
                     return;
                 }
-                std::thread::sleep(SLICE);
-                slept += SLICE;
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::park_timeout(left);
             }
             let ok = autoreleasepool(|_| {
                 let pb = NSPasteboard::generalPasteboard();

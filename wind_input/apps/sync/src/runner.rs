@@ -1154,8 +1154,13 @@ impl Runner {
                 self.start_round();
                 continue;
             }
-            let timeout = wake.map_or(Duration::from_secs(3600), |w| w - now);
-            match rx.recv_timeout(timeout) {
+            self.expire_lan(now);
+            // 没有到期事项就一直等输入：手机上空闲时这条线程不醒
+            let r = match [wake, self.lan_wake()].into_iter().flatten().min() {
+                Some(w) => rx.recv_timeout(w - now),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match r {
                 Ok(Input::Core(ToSync::Shutdown)) | Ok(Input::Eof) => {
                     self.wind_down(&rx);
                     break;

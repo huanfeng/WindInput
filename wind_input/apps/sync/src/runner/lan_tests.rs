@@ -875,3 +875,49 @@ fn image_cap_of_env_bounds_clip_settings() {
         Some(50)
     );
 }
+
+/// 发现后端外包一层，数 `stop` 次数（看浏览何时真的停掉）。
+struct CountStops(Box<dyn wind_lan::Discovery + Send>, Arc<AtomicUsize>);
+
+impl wind_lan::Discovery for CountStops {
+    fn announce(&mut self, a: &wind_lan::Announce) -> Result<(), wind_lan::LanError> {
+        self.0.announce(a)
+    }
+    fn browse(
+        &mut self,
+        f: wind_lan::BrowseFilter,
+    ) -> Result<Receiver<wind_lan::PeerEvent>, wind_lan::LanError> {
+        self.0.browse(f)
+    }
+    fn stop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.stop();
+    }
+}
+
+/// 设置页关掉后没人再查设备列表：配对服务的浏览（一个 mDNS 守护线程）到空闲时限就自己停，
+/// 不等下一条输入——手机上收起设置页后可能很久都没有输入，守护线程会一直醒着收组播。
+#[test]
+fn idle_pair_scan_stops_without_further_input() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut r, _core, _rx) = device(d.path(), Some(&dek), false, false);
+    let stops = Arc::new(AtomicUsize::new(0));
+    let (net2, stops2) = (net.clone(), stops.clone());
+    let mut env = LanEnv::fake(net);
+    env.discovery = Arc::new(move || {
+        Box::new(CountStops(Box::new(net2.node()), stops2.clone()))
+            as Box<dyn wind_lan::Discovery + Send>
+    });
+    r.set_lan(env);
+    r.cmd_clip_peers().unwrap();
+    assert!(r.pair_scan.is_some());
+    // 最后一次查询已在空闲时限之前
+    r.pair_scan.as_mut().unwrap().used = Instant::now().checked_sub(lan::PAIR_SCAN_IDLE).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = std::thread::spawn(move || r.run(rx));
+    wait_until("浏览停掉", || stops.load(Ordering::SeqCst) == 1);
+    tx.send(Input::Eof).unwrap();
+    h.join().unwrap();
+}

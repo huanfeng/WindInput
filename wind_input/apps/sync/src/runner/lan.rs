@@ -10,8 +10,8 @@ use wind_lan::{BrowseFilter, Discovery};
 /// 图片缓存在同步状态目录下的子目录名。
 pub(super) const CLIP_IMAGE_DIR: &str = "clip-images";
 
-/// 加入方多久没查设备列表就停止浏览配对服务。
-const PAIR_SCAN_IDLE: Duration = Duration::from_secs(5 * 60);
+/// 多久没人查设备列表就停止浏览配对服务（到点由主循环停，不等下一条输入）。设置页开着时至少每 8 秒查一次。
+pub(super) const PAIR_SCAN_IDLE: Duration = Duration::from_secs(30);
 
 /// 剩余秒数，向上取整（刚打开报 300 而非 299）。
 fn secs_up(d: Duration) -> u64 {
@@ -22,7 +22,7 @@ fn secs_up(d: Duration) -> u64 {
 pub(super) struct PairScan {
     disc: Box<dyn Discovery + Send>,
     table: PeerTable,
-    used: Instant,
+    pub(super) used: Instant,
 }
 
 impl Drop for PairScan {
@@ -111,11 +111,17 @@ impl Runner {
                 w.set_images(self.settings.clip.images);
             }
         }
-        if self
-            .pair_scan
-            .as_ref()
-            .is_some_and(|s| s.used.elapsed() > PAIR_SCAN_IDLE)
-        {
+        self.expire_lan(Instant::now());
+    }
+
+    /// 主循环最晚该在何时醒来处理局域网的到期事项（配对服务浏览的空闲时限）；没有为 None。
+    pub(super) fn lan_wake(&self) -> Option<Instant> {
+        self.pair_scan.as_ref().map(|s| s.used + PAIR_SCAN_IDLE)
+    }
+
+    /// 到期的局域网事项：空闲过久的配对服务浏览停掉（mDNS 守护线程随之退出）。
+    pub(super) fn expire_lan(&mut self, now: Instant) {
+        if self.lan_wake().is_some_and(|t| t <= now) {
             self.pair_scan = None;
         }
     }

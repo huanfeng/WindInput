@@ -252,3 +252,42 @@ fn backoff_doubles_caps_and_resets() {
     assert!(!b.blocked(&p.addr, t));
     assert!(b.blocked(&q.addr, t));
 }
+
+/// 空闲的引擎（键盘显示着、没有连接也没有复制）不醒：监听阻塞在 accept 上，握手看门狗没有待查的连接就一直睡，
+/// 发送线程阻塞等工作。轮询会让手机每秒醒几十次。停掉时监听立即退出、端口随之关闭。
+#[test]
+fn idle_engine_does_not_wake_and_stops_promptly() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, _) = engine(&net, "pc-a", &dek);
+    let port = a.port().unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    let st = a.stats();
+    assert_eq!(st.listen_wakeups.load(Ordering::SeqCst), 0, "监听在轮询");
+    assert_eq!(
+        st.watchdog_wakeups.load(Ordering::SeqCst),
+        0,
+        "看门狗在轮询"
+    );
+    assert_eq!(st.send_jobs.load(Ordering::SeqCst), 0);
+    // 有连接进来才醒，到握手时限再醒一次
+    let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    wait_until("监听醒来", Duration::from_secs(2), || {
+        a.stats().listen_wakeups.load(Ordering::SeqCst) == 1
+    });
+    drop(s);
+    let t0 = Instant::now();
+    drop(a);
+    wait_until("端口关闭", Duration::from_secs(2), || {
+        TcpStream::connect_timeout(
+            &SocketAddr::from(([127, 0, 0, 1], port)),
+            Duration::from_millis(200),
+        )
+        .is_err()
+    });
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t0.elapsed()
+    );
+}

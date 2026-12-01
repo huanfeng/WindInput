@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use wind_lan::{
@@ -36,7 +36,7 @@ use super::image_share::{ImageShare, SendSlot};
 use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
-use crate::log::log;
+use crate::log::{debug_log, log};
 
 /// 去重记住的最近 id 数。
 pub const RECENT_IDS: usize = 256;
@@ -70,8 +70,10 @@ const MAX_PARALLEL_SENDS: usize = 4;
 const BACKOFF_BASE: Duration = Duration::from_secs(4);
 /// 退避的上限。
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
-/// 非阻塞 accept 的轮询间隔（也是停止的最大延迟）。
+/// 非阻塞 accept 的轮询间隔（只剩配对窗口在用，窗口开着时才轮询）。
 pub(crate) const POLL: Duration = Duration::from_millis(50);
+/// accept 出错（如文件描述符耗尽）后歇多久再接。
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_secs(1);
 
 /// 把收到的内容写入系统剪贴板（`clip.auto_write` 时）。由剪贴板监听一侧实现。
 pub trait ClipWriter: Send + Sync {
@@ -152,7 +154,32 @@ struct Inbox {
     deliver_deadline: Mutex<Duration>,
     /// 发送线程的出站连接，停掉时关掉。
     inflight: Inflight,
+    /// 只计次数的运行计数（耗电排查用，停掉时以调试级记一行）。
+    stats: ClipStats,
 }
+
+/// 引擎各线程醒来 / 干活的次数。空闲时（没有连接、没有复制）各项都不该增长。
+#[derive(Default)]
+pub(crate) struct ClipStats {
+    /// 监听线程从 accept 返回的次数（含停止时的自连）。
+    pub(crate) listen_wakeups: AtomicUsize,
+    /// 握手看门狗醒来的次数。
+    pub(crate) watchdog_wakeups: AtomicUsize,
+    /// 发送线程取到的工作数。
+    pub(crate) send_jobs: AtomicUsize,
+    /// 接受的入站连接数。
+    pub(crate) inbound: AtomicUsize,
+    /// 推送失败次数。
+    pub(crate) push_failures: AtomicUsize,
+}
+
+fn bump(c: &AtomicUsize) {
+    c.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 本进程起过 / 停过几次引擎（移动端键盘反复弹出收起时看重建得勤不勤）。
+static STARTS: AtomicUsize = AtomicUsize::new(0);
+static STOPS: AtomicUsize = AtomicUsize::new(0);
 
 /// 图片内容指纹（只在本进程内比对）。
 fn bytes_hash(b: &[u8]) -> u64 {
@@ -358,6 +385,8 @@ pub struct ClipEngine {
     port: Option<u16>,
     psk: LanPsk,
     hs_deadline: Duration,
+    /// 启动时刻（停掉时记运行时长）；没启动为 None。
+    started: Option<Instant>,
 }
 
 /// 用户点选图片后取原图：可移到工作线程里用（取图要几秒，不占 Runner 主循环）。
@@ -432,6 +461,7 @@ impl ClipEngine {
             send_deadline: Mutex::new(None),
             deliver_deadline: Mutex::new(DELIVER_DEADLINE),
             inflight: Inflight::default(),
+            stats: ClipStats::default(),
         });
         let mut e = ClipEngine {
             dev,
@@ -442,6 +472,7 @@ impl ClipEngine {
             port: None,
             psk: dek.lan_psk(),
             hs_deadline,
+            started: None,
         };
         if settings.enabled {
             e.start(e.psk.clone());
@@ -462,10 +493,9 @@ impl ClipEngine {
 
     fn start(&mut self, psk: LanPsk) {
         let tag = group_tag(&psk);
-        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|l| {
-            l.set_nonblocking(true)?;
-            Ok((l.local_addr()?.port(), l))
-        }) {
+        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .and_then(|l| Ok((l.local_addr()?.port(), l)))
+        {
             Ok((port, l)) => {
                 let (inbox, psk, hs) = (self.inbox.clone(), psk.clone(), self.hs_deadline);
                 let spawned = std::thread::Builder::new()
@@ -514,6 +544,9 @@ impl ClipEngine {
             Err(e) => log!("剪贴板发送线程启动失败: {e}"),
         }
         log!("剪贴板同步已启动（端口 {:?}）", self.port);
+        self.started = Some(Instant::now());
+        let n = STARTS.fetch_add(1, Ordering::Relaxed) + 1;
+        debug_log!("剪贴板引擎启动：本进程第 {n} 次");
     }
 
     /// 设置变了（自动写入、单张上限等），即时生效。开关本身由宿主重建引擎。
@@ -632,6 +665,12 @@ impl ClipEngine {
         self.inbox.served.load(Ordering::SeqCst)
     }
 
+    /// 运行计数（测试看空闲时不醒）。
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> &ClipStats {
+        &self.inbox.stats
+    }
+
     /// 改推送总时限（测试用短值）。
     #[cfg(test)]
     pub(crate) fn set_deliver_deadline(&self, d: Duration) {
@@ -671,7 +710,45 @@ impl Drop for ClipEngine {
         }
         // 卡在慢对端上的推送不等时限：直接关掉连接
         self.inbox.inflight.cut_all();
+        // 监听阻塞在 accept 上：自连一次叫醒它，它看到已停即退出、关掉端口
+        if let Some(port) = self.port {
+            let me = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            if let Err(e) = TcpStream::connect_timeout(&me, CONNECT_TIMEOUT) {
+                log!("叫醒剪贴板监听失败（端口 {port} 留到下一个连接进来）: {e}");
+            }
+        }
+        if let Some(t) = self.started {
+            self.log_stats(t);
+        }
         self.disc.stop();
+    }
+}
+
+impl ClipEngine {
+    /// 停掉时以调试级记一行运行计数（只有次数，不含内容）；mDNS 计数取自发现后端（取得到时）。
+    fn log_stats(&self, started: Instant) {
+        let n = STOPS.fetch_add(1, Ordering::Relaxed) + 1;
+        if !crate::log::debug_enabled() {
+            return;
+        }
+        let st = &self.inbox.stats;
+        let get = |c: &AtomicUsize| c.load(Ordering::Relaxed);
+        let mdns: Vec<String> = self
+            .disc
+            .metrics()
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        debug_log!(
+            "剪贴板引擎停止：本进程第 {n} 次，运行 {} 秒；监听醒 {}、看门狗醒 {}、入站连接 {}、发送工作 {}、推送失败 {}；mDNS [{}]",
+            started.elapsed().as_secs(),
+            get(&st.listen_wakeups),
+            get(&st.watchdog_wakeups),
+            get(&st.inbound),
+            get(&st.send_jobs),
+            get(&st.push_failures),
+            mdns.join(" ")
+        );
     }
 }
 
@@ -680,30 +757,114 @@ fn set_timeouts(s: &TcpStream, t: Duration) -> std::io::Result<()> {
     s.set_write_timeout(Some(t))
 }
 
-/// 还没收到第一条合规消息的入站连接：到期由监听线程强行关掉。
+/// 还没收到第一条合规消息的入站连接：到期由看门狗强行关掉。
 struct Pending {
     sock: TcpStream,
     until: Instant,
-    ready: Arc<AtomicBool>,
+    id: usize,
 }
 
+/// 一条入站连接在看门狗里的登记：收到第一条合规消息或连接结束即注销（不留着克隆的句柄占描述符）。
+struct HsGuard {
+    dog: Arc<Watchdog>,
+    id: usize,
+    ready: AtomicBool,
+}
+
+impl HsGuard {
+    /// 记为就绪；第一次时回 true。
+    fn mark_ready(&self) -> bool {
+        let first = !self.ready.swap(true, Ordering::SeqCst);
+        if first {
+            self.dog.forget(self.id);
+        }
+        first
+    }
+}
+
+impl Drop for HsGuard {
+    fn drop(&mut self) {
+        self.dog.forget(self.id);
+    }
+}
+
+/// 入站握手的看门狗：只在有待查的连接时按最近的到期时刻醒，没有就一直睡（空闲不耗电）。
+#[derive(Default)]
+struct Watchdog {
+    state: Mutex<(Vec<Pending>, bool)>,
+    cv: Condvar,
+    next_id: AtomicUsize,
+}
+
+impl Watchdog {
+    fn push(&self, sock: TcpStream, until: Instant) -> usize {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        lock(&self.state).0.push(Pending { sock, until, id });
+        self.cv.notify_one();
+        id
+    }
+
+    /// 不再看管（已就绪或已结束）。不叫醒线程：它至多在原定的到期时刻空醒一次。
+    fn forget(&self, id: usize) {
+        lock(&self.state).0.retain(|p| p.id != id);
+    }
+
+    /// 停止：关掉所有还没就绪的连接，线程退出。
+    fn stop(&self) {
+        lock(&self.state).1 = true;
+        self.cv.notify_one();
+    }
+
+    fn run(&self, stats: &ClipStats) {
+        let mut st = lock(&self.state);
+        loop {
+            let now = Instant::now();
+            let stopping = st.1;
+            // 握手（含第一条消息）超过总时限的连接：关掉，阻塞在读上的处理线程随即出错退出、让出名额
+            st.0.retain(|p| {
+                if stopping || now >= p.until {
+                    let _ = p.sock.shutdown(std::net::Shutdown::Both);
+                    return false;
+                }
+                true
+            });
+            if stopping {
+                return;
+            }
+            st = match st.0.iter().map(|p| p.until).min() {
+                None => self.cv.wait(st).unwrap_or_else(|e| e.into_inner()),
+                Some(t) => {
+                    self.cv
+                        .wait_timeout(st, t.saturating_duration_since(now))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
+            };
+            bump(&stats.watchdog_wakeups);
+        }
+    }
+}
+
+/// 阻塞在 accept 上，空闲时不醒；引擎停掉时由 [`ClipEngine`] 的 `Drop` 自连一次叫醒。
 fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk, hs_deadline: Duration) {
     let active = Arc::new(AtomicUsize::new(0));
-    let mut pending: Vec<Pending> = Vec::new();
-    while !inbox.stopped.load(Ordering::SeqCst) {
-        // 握手（含第一条消息）超过总时限的连接：关掉，阻塞在读上的处理线程随即出错退出、让出名额
-        let now = Instant::now();
-        pending.retain(|p| {
-            if p.ready.load(Ordering::SeqCst) {
-                return false;
-            }
-            if now >= p.until {
-                let _ = p.sock.shutdown(std::net::Shutdown::Both);
-                return false;
-            }
-            true
-        });
-        match l.accept() {
+    let dog = Arc::new(Watchdog::default());
+    let (dog2, inbox2) = (dog.clone(), inbox.clone());
+    if let Err(e) = std::thread::Builder::new()
+        .name("sync-clip-watchdog".into())
+        .spawn(move || dog2.run(&inbox2.stats))
+    {
+        // 没有看门狗就挡不住慢吐字节的连接占名额：不收
+        log!("剪贴板握手看门狗启动失败（只发不收）: {e}");
+        return;
+    }
+    loop {
+        let r = l.accept();
+        bump(&inbox.stats.listen_wakeups);
+        if inbox.stopped.load(Ordering::SeqCst) {
+            break;
+        }
+        match r {
             Ok((s, addr)) => {
                 if active.load(Ordering::SeqCst) >= MAX_INBOUND {
                     continue;
@@ -711,42 +872,39 @@ fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk, hs_deadline: Duration)
                 let Ok(sock) = s.try_clone() else {
                     continue;
                 };
-                let ready = Arc::new(AtomicBool::new(false));
+                bump(&inbox.stats.inbound);
                 active.fetch_add(1, Ordering::SeqCst);
-                let (inbox, psk, active2, ready2) =
-                    (inbox.clone(), psk.clone(), active.clone(), ready.clone());
+                // 先登记再起线程：连接若立刻结束，注销也落在登记之后
+                let hs = HsGuard {
+                    id: dog.push(sock, Instant::now() + hs_deadline),
+                    dog: dog.clone(),
+                    ready: AtomicBool::new(false),
+                };
+                let (inbox, psk, active2) = (inbox.clone(), psk.clone(), active.clone());
                 let spawned = std::thread::Builder::new()
                     .name("sync-clip-conn".into())
                     .spawn(move || {
-                        serve(s, addr, &inbox, &psk, &ready2);
-                        ready2.store(true, Ordering::SeqCst);
+                        serve(s, addr, &inbox, &psk, &hs);
+                        drop(hs);
                         active2.fetch_sub(1, Ordering::SeqCst);
                     });
                 if spawned.is_err() {
                     active.fetch_sub(1, Ordering::SeqCst);
-                } else {
-                    pending.push(Pending {
-                        sock,
-                        until: Instant::now() + hs_deadline,
-                        ready,
-                    });
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
             Err(e) => {
+                // 文件描述符耗尽之类：歇一下再接，免得空转
                 log!("剪贴板监听 accept 出错: {e}");
-                std::thread::sleep(POLL);
+                std::thread::sleep(ACCEPT_ERROR_PAUSE);
             }
         }
     }
-    for p in pending {
-        let _ = p.sock.shutdown(std::net::Shutdown::Both);
-    }
+    dog.stop();
 }
 
-/// 一条入站连接：握手、逐条收、回 Ack。任何错误即关闭连接。收到第一条合规消息前置 `ready` 为假，
-/// 由监听线程按总时限兜底；之后才放宽到 [`IDLE_TIMEOUT`] 供对端复用连接。
-fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &AtomicBool) {
+/// 一条入站连接：握手、逐条收、回 Ack。任何错误即关闭连接。收到第一条合规消息前登记在看门狗里，
+/// 按总时限兜底；之后才放宽到 [`IDLE_TIMEOUT`] 供对端复用连接。
+fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, hs: &HsGuard) {
     let ctl = match s
         .set_nonblocking(false)
         .and_then(|()| set_timeouts(&s, IO_TIMEOUT))
@@ -769,8 +927,7 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
         }
         // 能发出合规密文即证明握手不是重放：先置就绪、放宽空闲，再处理——回复可能是大图，
         // 慢网上要传很久，不能被握手时限切断
-        if !ready.swap(true, Ordering::SeqCst) && ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err()
-        {
+        if hs.mark_ready() && ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err() {
             break;
         }
         match inbox.handle(&peer, m) {
@@ -1042,6 +1199,7 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
     let mut chans: HashMap<SocketAddr, Conn> = HashMap::new();
     let mut backoff = Backoff::default();
     while let Ok(job) = rx.recv() {
+        bump(&inbox.stats.send_jobs);
         if matches!(job, Out::Stop) || inbox.stopped.load(Ordering::SeqCst) {
             break;
         }
@@ -1138,6 +1296,7 @@ fn send_to(
             for item in items {
                 let id = item.id.clone();
                 if let Err(e) = deliver(conn, p, &Msg::Clip(item), psk, dev, inbox) {
+                    bump(&inbox.stats.push_failures);
                     // 余下的等它下次上线或下一次复制再补，保持顺序
                     log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
                     return Some(false);
@@ -1149,6 +1308,7 @@ fn send_to(
         Out::Msg(m) => match deliver(conn, p, m, psk, dev, inbox) {
             Ok(()) => Some(true),
             Err(e) => {
+                bump(&inbox.stats.push_failures);
                 log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(m), p.dev);
                 Some(false)
             }
