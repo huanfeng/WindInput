@@ -178,9 +178,6 @@ fn writing_commands_refuse_when_write_level_above_ours() {
     let before = b.keys("windinput-sync/");
     let need = |r: Result<_, SyncError>| r.unwrap_err().is_update_required();
     assert!(need(remote::reset_remote(&b).map(|_| ())));
-    assert!(need(
-        remote::gc_blobs(&b, &dek, T0 + 1_000_000, 0).map(|_| ())
-    ));
     assert!(need(devices::remove_device(&b, "a").map(|_| ())));
     assert!(need(
         wind_sync::learn::lane::purge_device(&b, "a").map(|_| ())

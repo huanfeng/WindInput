@@ -162,6 +162,8 @@ pub fn referenced_blob_paths<'a>(
     Ok(referenced)
 }
 
+/// 调用方须已按格式级别确认可写（引擎在本轮开头判过，只拉取时不回收），这里不再多读一次 meta。
+///
 /// 回收：任一设备最新两代清单都不引用、且修改时间早于 `now - min_age_secs` 的 blob。
 /// 返回被删的 blob 键。后端给不出修改时间的 blob 一律保留。
 pub fn gc_blobs(
@@ -170,7 +172,6 @@ pub fn gc_blobs(
     now: u64,
     min_age_secs: u64,
 ) -> Result<Vec<String>, SyncError> {
-    check_writable(b)?;
     let listed = b.list(&manifest::devices_prefix())?;
     let referenced = referenced_blobs(b, dek, listed.iter().map(|o| o.key.as_str()))?;
     let mut removed = Vec::new();
