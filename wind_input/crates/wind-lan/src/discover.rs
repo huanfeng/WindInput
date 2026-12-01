@@ -89,14 +89,20 @@ pub trait Discovery {
     fn metrics(&self) -> Vec<(String, i64)> {
         Vec::new()
     }
+    /// 实际在用的网卡数（过滤之后）；后端不知道时为 None。为 0 时发现不到也不会被发现。
+    fn interface_count(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// mDNS 守护线程多久查一次本机网卡地址变化（库默认 5 秒，手机上就是每 5 秒醒一次）。网络切换在 Android 上
 /// 由宿主停启引擎跟上，桌面晚一分钟发现新地址可以接受。
 pub const MDNS_IP_CHECK_SECS: u32 = 60;
 
-/// 不在上面做 mDNS 的网卡：移动数据、VPN / 隧道、Wi-Fi 直连、容器与虚拟机的虚拟网桥。剪贴板只在局域网里直连，
-/// 在这些网卡上收发组播只白费电（移动数据上还费流量）。按名字前缀认，认不出的照常用。
+/// 不在上面做 mDNS 的网卡：移动数据、VPN / 隧道、Wi-Fi 直连、容器与虚拟机的虚拟网卡。剪贴板只在局域网里直连，
+/// 在这些网卡上收发组播只白费电（移动数据上还费流量）。按名字认，认不出的照常用：宁可多一块虚拟网卡，
+/// 也不能误伤真实局域网——Windows 的 Hyper-V 外部交换机（`vEthernet (…)`）上挂的就是物理网卡的局域网地址，
+/// 只排除 WSL 与 Default Switch 两种内部交换机。热点 / USB 共享（`ap*`、`swlan*`、`rndis*`、`usb*`）照用。
 pub fn is_non_lan_interface(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "rmnet",
@@ -116,7 +122,6 @@ pub fn is_non_lan_interface(name: &str) -> bool {
         "llw", // Wi-Fi 直连
         "dummy",
         "docker",
-        "veth",
         "virbr",
         "vboxnet",
         "vmnet", // 虚拟网卡
@@ -126,7 +131,13 @@ pub fn is_non_lan_interface(name: &str) -> bool {
     let docker_bridge = n
         .strip_prefix("br-")
         .is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    docker_bridge || PREFIXES.iter().any(|p| n.starts_with(p))
+    // Linux 容器的 veth 对：`veth` 后只有字母数字（Windows 的 `vEthernet (…)` 带空格括号，不在此列）
+    let linux_veth = n
+        .strip_prefix("veth")
+        .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let hyperv_internal =
+        n.starts_with("vethernet (") && (n.contains("wsl") || n.contains("default switch"));
+    docker_bridge || linux_veth || hyperv_internal || PREFIXES.iter().any(|p| n.starts_with(p))
 }
 
 /// 同圈标签：HMAC-SHA256(lan PSK, "windinput-lan/disc") 前 8 字节。
@@ -362,6 +373,17 @@ impl Discovery for MdnsDiscovery {
         let src = self.daemon()?.browse(ty).map_err(io_err)?;
         std::thread::spawn(move || forward(src, filter, tx));
         Ok(rx)
+    }
+
+    fn interface_count(&self) -> Option<usize> {
+        let rx = self.daemon.as_ref()?.status().ok()?;
+        match rx
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .ok()?
+        {
+            mdns_sd::DaemonStatus::Running(st) => Some(st.enabled_intfs().len()),
+            _ => None,
+        }
     }
 
     fn metrics(&self) -> Vec<(String, i64)> {

@@ -262,6 +262,10 @@ fn non_lan_interfaces_are_recognized() {
         "vboxnet0",
         "vmnet8",
         "seth_lte0",
+        "veth1a2b3c",
+        "vEthernet (WSL)",
+        "vEthernet (WSL (Hyper-V firewall))",
+        "vEthernet (Default Switch)",
         "br-88fe53d49ffc",
     ] {
         assert!(is_non_lan_interface(n), "{n}");
@@ -282,6 +286,11 @@ fn non_lan_interfaces_are_recognized() {
         "以太网",
         "br-lan",
         "vmbr0",
+        "rndis0",
+        "usb0",
+        // Hyper-V 外部交换机：物理网卡的局域网地址就挂在这块上
+        "vEthernet (External Switch)",
+        "vEthernet (Intel(R) Ethernet)",
     ] {
         assert!(!is_non_lan_interface(n), "{n}");
     }
