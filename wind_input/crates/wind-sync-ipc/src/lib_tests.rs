@@ -723,3 +723,24 @@ fn status_view_reports_local_changes_only_when_there_are_some() {
 fn resolve_conflict_op_round_trips_by_name() {
     assert_eq!(Op::parse("resolve_conflict"), Some(Op::ResolveConflict));
 }
+
+#[test]
+fn status_view_carries_update_notice_only_when_set() {
+    let host = StatusHost {
+        installed: true,
+        enabled: true,
+        running: true,
+        phase: "idle",
+        last_error: None,
+    };
+    let v = status_view(&Status::default(), &host);
+    assert!(v.get("update_notice").is_none(), "{v}");
+    let st = Status {
+        update_notice: Some("请更新".into()),
+        ..Default::default()
+    };
+    assert_eq!(status_view(&st, &host)["update_notice"], "请更新");
+    // 同步进程 → core 的 JSON 往返也要带上
+    let back: Status = serde_json::from_value(serde_json::to_value(&st).unwrap()).unwrap();
+    assert_eq!(back.update_notice.as_deref(), Some("请更新"));
+}

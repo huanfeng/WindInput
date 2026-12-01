@@ -670,6 +670,9 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
     if let Some(l) = &st.login {
         v["login"] = serde_json::json!(l);
     }
+    if let Some(n) = &st.update_notice {
+        v["update_notice"] = serde_json::json!(n);
+    }
     v
 }
 
