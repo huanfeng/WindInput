@@ -283,6 +283,36 @@ mod tests;
 测试注释同样从简：每个测试上方写「钉住什么行为、不这样会坏什么」，1～3 句；夹具取值不显然时留一句理由。
 扫源码类门禁测试的 `//!` 文件头（扫什么、跳过什么、钉不住什么）是契约，可以写短但每条都要在。
 
+### 集成测试组织（`tests/it/` 合并）
+
+每个 `tests/*.rs` 都会被编成一个独立 exe，各自完整链接被测 crate 与全部依赖（几十到上百 MB）。
+文件一多，改一行 lib 就要重链接几十上百个，写盘量大、增量编译慢、`target` 体积爆炸。
+所以**无全局状态的集成测试合并成 `tests/it/` 单个二进制**（目录名固定为 `it`，入口 `tests/it/main.rs`
+里一行 `mod <名>;` 一个文件）。已采用：`wind-coordinator`、`wind-engine`、`wind-sync`、`wind-config`、
+`wind-userdata`、`wind-store`。
+
+**新增集成测试怎么放：**
+
+1. 默认建 `tests/it/<名>.rs`，并在 `tests/it/main.rs` 补 `mod <名>;`（保持字母序，`cargo fmt` 会查）。
+2. 满足下列任一条的，**必须**仍放 `tests/<名>.rs` 独立成二进制——它们在同一进程里并行跑会互相踩：
+   - 读写环境变量、当前目录：`set_var` / `remove_var` / `set_current_dir`；
+   - 声明或使用进程级静态：`static` / `OnceLock` / `thread_local` / `lazy_static`；
+   - **调用会改全局的 setter 或构造器**，这类最容易漏：`Config::set_dir_override`、各类 `set_*_hook`、
+     `register_data_root`、`MobileCore::new`（构造时注入全局目录；`wind-mobile` 因此全部保持独立）；
+   - 需要特定 feature 才有意义（`#![cfg(feature = "…")]`，或要在 `--no-default-features` 下编译，
+     如 `headless_smoke`、`aux_continuous_eval`）。
+3. 单个文件特别大（上千行）的可以留独立：合并后任何改动都会重编整个 `it` crate。
+4. 跑 `scripts/check-it-tests.sh` 自检（`dev.sh t` / `tt` 会先自动跑）：命中上面第 2 条的写法就红；
+   确属误报时在该文件里写一行 `// it-allow-global: <理由>` 放行。**它只认文本模式，认不全间接写全局的
+   函数**——新写测试调用了某个会改全局的库函数时，要自己判断，拿不准就放独立文件。
+
+**怎么跑：** 单跑一个文件 `dev.sh tt -p <crate> --test it <模块名>::`，单个用例 `… --test it <模块名>::<用例>`。
+`--test <旧文件名>` 的写法对已合并的文件失效，改文档、脚本里的命令时记得同步。
+
+**新 crate 的起点：** 集成测试文件预计 ≥ 5 个的，一开始就建 `tests/it/`；更少的不必折腾。已有 crate
+合并时逐个核对：合并前后「用例总数、失败集合」逐项一致，并连跑数次排除偶发（先在无数据的 worktree
+里跑会让依赖 `build_dev/data` 的用例静默跳过，要把数据整份拷进去再对比）。
+
 ## 日志规范
 
 ### 级别策略
@@ -514,13 +544,10 @@ cargo test -p wind-rpc --test wind_setting_assets
 
 - 部分集成测试依赖 `build_dev/` 下的数据（junction/词库）；**数据缺失时测试族静默跳过，
   0.0x 秒全绿＝假绿**，在 worktree 里跑测试尤其要核对耗时是否合理。
-- **本机迭代跑测试用 `dev.sh tt <cargo test 参数>`，别动不动 `t` / `--workspace`**：
-  coordinator 有 175 个、engine 有 98 个集成测试二进制，改一行后全量会把它们全部重链接
-  （写出数 GB、内核时间占 CPU 近一半）；`tt -p wind-coordinator --test input_flow` 只编 lib
-  加这一个测试。全量 `t` 留给提交前 / CI 对齐。
-- coordinator、engine 的集成测试已合并为各自 `tests/it/` 单个二进制（单跑：`tt -p wind-engine --test it <模块名>::`）；
-  新测试默认放进去。读写进程级状态（环境变量 / 当前目录 / `static` / 调用 `Config::set_dir_override`
-  之类改全局的 setter）或需在别的 feature 下编译的，仍放 `tests/` 下独立成文件。详见 `tests/it/main.rs` 头注释。
+- **本机迭代跑测试用 `dev.sh tt <cargo test 参数>`，别动不动 `t` / `--workspace`**：全量会把所有
+  测试二进制重新链接一遍（写盘量大、内核时间占 CPU 近一半）；`tt -p wind-coordinator --test it <模块名>::`
+  只编 lib 加合并后的 `it`。全量 `t` 留给提交前 / CI 对齐。
+- 集成测试的组织（哪些并进 `tests/it/`、哪些必须独立）见上文「集成测试组织」。
 - `t` / `tt` 经 `scripts/lib/cargo-slot.sh` 限制本机同时跑的数量（`WIND_CARGO_SLOTS`，默认 3，
   0 = 不限）：多个会话同时全量编译时机器负载会到数百，每个都慢数倍。直接敲 `cargo` 不受约束。
 

@@ -403,6 +403,7 @@ do_test() {
     # Windows 有 113 个 test binary, CI 的 Linux job 曾在第 84 个(wind-ui)停下 ——
     # 中间 29 个在 CI 上从未执行过。代价是失败时更慢, 换来一次看全所有失败点。
     say "\n正在运行 cargo test (本机, 全工作区)..."
+    "$SCRIPT_DIR/check-it-tests.sh" || return 1
     cd "$PROJECT_ROOT" && cargo_slot_run cargo test --workspace --no-fail-fast
 }
 
@@ -413,6 +414,7 @@ do_test_targeted() {
     [ -n "${1:-}" ] || { err "用法: dev.sh tt <cargo test 参数>，如 tt -p wind-coordinator --test input_flow"; return 1; }
     local args=()
     read -r -a args <<<"$1"
+    "$SCRIPT_DIR/check-it-tests.sh" >/dev/null || { "$SCRIPT_DIR/check-it-tests.sh"; return 1; }
     cd "$PROJECT_ROOT" && cargo_slot_run cargo test "${args[@]}"
 }
 
