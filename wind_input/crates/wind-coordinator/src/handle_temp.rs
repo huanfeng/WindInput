@@ -378,23 +378,66 @@ impl Coordinator {
             return;
         };
         let limit = self.temp_pinyin_limit(&schema);
-        let result = self
-            .engine_mgr
-            .convert_with(&schema, &state.temp_pinyin_buffer, limit);
+        // 光标在编码中间且开了 `caret_scoped_candidates`：候选只按光标前那段查，选中后余码留在缓冲续打。
+        // 之后凡是「按码取候选 / 记账」的地方都用 `code`，编码栏显示仍用整串。
+        let cut = crate::handle_candidate::cut_position(
+            self.rt().config.input.caret_scoped_candidates,
+            &state.temp_pinyin_buffer,
+            state.temp_pinyin_cursor,
+            matches!(
+                self.engine_mgr.loaded_engine_type(&schema),
+                Some(wind_engine::EngineType::Pinyin)
+            ),
+        );
+        let code = match cut {
+            Some(n) => state.temp_pinyin_buffer[..n].to_string(),
+            None => state.temp_pinyin_buffer.clone(),
+        };
+        let mut result = self.engine_mgr.convert_with(&schema, &code, limit);
+        // 截断时编码栏要显示整串的切分：另查一次整串只取显示形态，候选仍用上面前缀的结果。
+        let full_forms = cut.map(|_| {
+            self.engine_mgr
+                .convert_with(&schema, &state.temp_pinyin_buffer, 1)
+        });
+        if let Some(cut) = cut {
+            // 候选自带的切分只覆盖前缀，不补尾码，编码栏会缩成光标前那几个字母。
+            let tail = full_forms
+                .as_ref()
+                .map(|f| {
+                    let body = if f.preedit_pinyin.is_empty() {
+                        &f.preedit_display
+                    } else {
+                        &f.preedit_pinyin
+                    };
+                    crate::handle_candidate::tail_after_letters(body, cut)
+                })
+                .unwrap_or_default();
+            for c in &mut result.candidates {
+                if c.consumed_length == 0 || c.consumed_length > cut {
+                    c.consumed_length = cut;
+                }
+                if !tail.is_empty()
+                    && let Some(own) = c.meta.preedit_split.as_deref()
+                {
+                    c.meta.preedit_split = Some(format!("{own}'{tail}").into());
+                }
+            }
+        }
         // 候选调整（shadow）的归一编码，口径同主路径 `shadow_code_of`：双拼给出全拼码，
         // 全拼恒空串则落回击键缓冲。刻意不落 `state.shadow_code`：那是主输入路的生命周期，
         // 共用的话退出临拼后主路径会读到别的码域的残值。
         let shadow_code = if result.shadow_code.is_empty() {
-            state.temp_pinyin_buffer.clone()
+            code.clone()
         } else {
             result.shadow_code.clone()
         };
         // 编码栏跟随高亮用的各形态；候选排好后按高亮（初始即首选）重算，见本函数末尾。
-        state.overlay_forms = crate::coordinator::OverlayPreeditForms::of(&result);
-        let display = if result.preedit_display.is_empty() {
+        let shown = full_forms.as_ref().unwrap_or(&result);
+        state.overlay_forms = crate::coordinator::OverlayPreeditForms::of(shown);
+        let display = if shown.preedit_display.is_empty() {
             state.temp_pinyin_buffer.clone()
         } else {
-            result.preedit_display
+            shown.preedit_display.clone()
         };
         state.preedit = format!("{}{}", prefix, display);
         state.overlay_body = display; // 供光标换算（含引擎插入的音节分隔符，与缓冲不同形）
@@ -403,7 +446,7 @@ impl Coordinator {
         // 精确匹配。`ignore_weight` 按临拼目标方案取，不能用活跃（码表）方案的 `base_sort`。
         let ignore_weight = self.engine_mgr.base_sort_ignores_weight_of(&schema);
         // 供跨来源档位判「消费整串」与「码 == 输入」。缓冲恒 ASCII，字节长度与 `consumed_length` 同域。
-        let input_str = state.temp_pinyin_buffer.clone();
+        let input_str = code.clone();
         let mut candidates = result.candidates;
         wind_candidate::drop_corrected_duplicates(&mut candidates);
         // mixed=false：临拼是纯拼音 overlay，不存在码表/拼音跨来源竞争。
@@ -413,7 +456,7 @@ impl Coordinator {
         // 截断值必须跟取数上限同源，否则只改一处会「取了 5000 条又砍回 50」。
         candidates.truncate(limit);
         // 统一展开汇聚点：临时拼音词库候选内 `$` 特殊语法在此展开（见 finalize_candidates）。
-        let mut candidates = self.finalize_candidates(candidates, &state.temp_pinyin_buffer);
+        let mut candidates = self.finalize_candidates(candidates, &code);
         // 检索范围过滤，与主路径同序：mark_common → apply_filter。必须在 finalize 之后：
         // 保留条件含 `is_command` / `is_group`，这两个标志是展开 `$CC`/`$AA` 时才置位的。
         self.mark_common(&mut candidates);
@@ -427,7 +470,7 @@ impl Coordinator {
         // 同一纪律：否则误选一次生僻字就会被顶到常用字前面。临拼也有放宽通路。
         let ctx = crate::postprocess::PassCtx {
             owner: temp_pinyin_owner.as_deref(),
-            freq_code: Some(&state.temp_pinyin_buffer),
+            freq_code: Some(&code),
             shadow_code: Some(&shadow_code),
         };
         self.run_passes(

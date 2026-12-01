@@ -18,7 +18,9 @@ use wind_bridge::handler::{KeyAction, KeyEventData, MessageHandler};
 use wind_config::Config;
 use wind_coordinator::Coordinator;
 use wind_ipc::protocol::{EVENT_KEY_DOWN, MOD_CTRL, MOD_SHIFT};
-use wind_keys::keymap::{VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_RIGHT, VK_SPACE, VK_TAB};
+use wind_keys::keymap::{
+    VK_BACKTICK, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_RIGHT, VK_SPACE, VK_TAB,
+};
 
 /// 创建指定开关与方案的配置。
 fn config(enabled: bool, schema: &str) -> Config {
@@ -241,4 +243,89 @@ fn paging_expansion_keeps_cut() {
     let after = c.debug_candidate_consumed();
     assert!(after.len() > before, "前提：翻页实际扩容了候选池");
     assert!(after.iter().all(|(_, n, _)| *n > 0 && *n <= 4));
+}
+
+/// 码表主方案 + 临时拼音 / 五笔拼音混输需要对应方案文件在，缺了整条静默跳过。
+fn has_schema(name: &str) -> bool {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../build_dev/data/schemas")
+        .join(format!("{name}.schema.toml"))
+        .exists()
+}
+
+#[test]
+fn temp_pinyin_queries_prefix_keeps_full_preedit_and_tail() {
+    if !has_schema("wubi86") {
+        return;
+    }
+    let Some(on) = coord(config(true, "wubi86")) else {
+        return;
+    };
+    let Some(off) = coord(config(false, "wubi86")) else {
+        return;
+    };
+    let Some(prefix) = coord(config(false, "wubi86")) else {
+        return;
+    };
+    for c in [&on, &off, &prefix] {
+        tap(c, VK_BACKTICK, 0);
+    }
+    type_code(&prefix, "fang");
+    type_code(&on, "fangxiang");
+    type_code(&off, "fangxiang");
+    let full = off.debug_candidate_triples();
+    assert!(!full.is_empty(), "前提：临拼整串 fangxiang 应有候选");
+    tap(&on, VK_LEFT, 0);
+    tap(&off, VK_LEFT, 0);
+    assert_eq!(off.debug_candidate_triples(), full, "开关关：移光标不重算");
+    assert_eq!(
+        on.debug_candidate_triples(),
+        prefix.debug_candidate_triples(),
+        "开关开：与只打前缀一致"
+    );
+    assert_eq!(on.debug_preedit(), "`fang'xiang", "编码栏仍是整串切分");
+    tap(&on, VK_HOME, 0);
+    assert_eq!(on.debug_candidate_triples(), full, "Home 恢复整串");
+    tap(&on, VK_END, 0);
+    tap(&on, VK_LEFT, 0);
+    let first = on.debug_page_texts()[0].clone();
+    assert!(matches!(
+        tap(&on, VK_SPACE, 0),
+        KeyAction::UpdateComposition { .. }
+    ));
+    assert_eq!(
+        on.debug_preedit(),
+        format!("`{first}xiang"),
+        "余码留在临拼里续打"
+    );
+    assert_ne!(on.debug_candidate_triples(), full, "余码重新成为整串查询");
+}
+
+#[test]
+fn mixed_schema_wubi_prefix_then_pinyin_tail() {
+    if !has_schema("wubi86_pinyin") {
+        return;
+    }
+    let Some(on) = coord(config(true, "wubi86_pinyin")) else {
+        return;
+    };
+    let Some(prefix) = coord(config(false, "wubi86_pinyin")) else {
+        return;
+    };
+    type_code(&prefix, "wqvb");
+    type_code(&on, "wqvbfang");
+    let expected = prefix.debug_candidate_triples();
+    assert!(!expected.is_empty(), "前提：五笔码 wqvb 应有候选");
+    move_to(&on, 4);
+    assert_eq!(on.debug_candidate_triples(), expected);
+    assert!(
+        on.debug_candidate_consumed()
+            .iter()
+            .all(|(_, n, _)| *n > 0 && *n <= 4)
+    );
+    assert!(matches!(
+        tap(&on, VK_SPACE, 0),
+        KeyAction::UpdateComposition { .. }
+    ));
+    assert_eq!(on.debug_input_buffer(), "fang", "选完前缀，余码留在编码栏");
 }

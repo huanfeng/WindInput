@@ -2378,14 +2378,23 @@ impl Coordinator {
     /// 后半截留在编码栏续打（复用分步上屏）。
     ///
     /// 由 `input.caret_scoped_candidates` 门控，默认关；手机端不走它，用 [`crate::leading_reading`]。
-    /// 仅限非 overlay 的拼音方案（含双拼），码表与混输恒为 `None`。
+    /// 仅限主输入路的拼音（含双拼）与混输方案，纯码表恒为 `None`；覆盖层各有自己的刷新函数。
     fn query_cut(&self, state: &State) -> Option<usize> {
         cut_position(
             self.rt().config.input.caret_scoped_candidates,
             &state.input_buffer,
             state.input_cursor_pos,
-            Self::overlay_caret_parts(state).is_none() && self.engine_mgr.is_pinyin(),
+            Self::overlay_caret_parts(state).is_none() && self.caret_scoped_engine(),
         )
+    }
+
+    /// 光标限定查询认的主方案：拼音（含双拼）与混输。
+    pub(crate) fn caret_scoped_engine(&self) -> bool {
+        self.engine_mgr.is_pinyin()
+            || matches!(
+                self.engine_mgr.current_engine_type(),
+                Some(wind_engine::EngineType::Mixed)
+            )
     }
 
     /// [`Self::build_candidates`] 的光标感知入口：光标在编码中间时只查光标前那一段。
@@ -3113,7 +3122,7 @@ impl Coordinator {
     /// 调用方继续分派。
     ///
     /// Delete 不在此处：各模式「删空缓冲」的收尾不同（退出模式 / 回退已转换段），故与各自的
-    /// Backspace 臂合并处理。光标移动不重算候选（光标不参与引擎查询），只重发 caret。
+    /// Backspace 臂合并处理。光标移动默认不重算候选，只重发 caret（临拼在开关打开时例外）。
     pub(crate) fn overlay_cursor_key(
         &self,
         state: &mut State,
@@ -3155,9 +3164,15 @@ impl Coordinator {
         if !moved {
             return Some(KeyAction::Consumed);
         }
+        // 默认不重算候选（光标不参与引擎查询）；`caret_scoped_candidates` 开着时，临拼要按光标前缀重查。
+        if self.rt().config.input.caret_scoped_candidates
+            && matches!(state.active, Some(ModeKind::TempPinyin))
+        {
+            self.update_temp_pinyin_candidates(state);
+        }
         let text = state.preedit.clone();
         let caret_pos = self.overlay_caret(state);
-        // 不重算候选，但仍须刷新 UI：自绘编码栏要据新 caret 重画插入符。
+        // 仍须刷新 UI：自绘编码栏要据新 caret 重画插入符。
         self.notify_ui_update(state);
         Some(KeyAction::UpdateComposition { caret_pos, text })
     }

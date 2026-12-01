@@ -3602,7 +3602,7 @@ pub struct InputConfig {
     /// 模糊音（`[input.fuzzy]`）：全拼、双拼与混输里的拼音共用。
     #[serde(default)]
     pub fuzzy: PinyinFuzzy,
-    /// 普通拼音（含双拼）按光标前缀检索候选，选中后保留余码；默认关闭。
+    /// 拼音（含双拼）、混输方案与临时拼音按光标前缀检索候选，选中后保留余码；默认关闭。
     #[serde(default)]
     pub caret_scoped_candidates: bool,
     #[serde(default = "default_filter_mode")]

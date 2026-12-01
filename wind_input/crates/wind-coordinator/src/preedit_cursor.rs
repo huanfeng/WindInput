@@ -2,8 +2,8 @@
 //!
 //! - 光标是 buffer 内的字节偏移，定义域 `[0, buf.len()]`。缓冲目前恒为 ASCII，但本模块不假设
 //!   这点，一律走 char boundary，免得将来混入非 ASCII 时切片 panic。
-//! - 光标默认不参与引擎查询；`input.caret_scoped_candidates` 打开时，普通拼音（含双拼）
-//!   按中间光标截断查询，选词后保留余码；光标在两端仍查整串，overlay 不受影响。
+//! - 光标默认不参与引擎查询；`input.caret_scoped_candidates` 打开时，拼音（含双拼）、混输方案
+//!   与临时拼音按中间光标截断查询，选词后保留余码；光标在两端仍查整串，其余 overlay 不受影响。
 //! - 已转换前缀（`committed_text`）是只读前缀，光标进不去：Home 只到 buffer 开头。
 
 /// 向下取到最近的字符边界（`i` 已在边界或越界时原样/截断返回）。

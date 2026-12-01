@@ -135,9 +135,19 @@
   `wind-coordinator/tests/pinyin_english_policy.rs::shuangpin_english_not_first_by_default`
 - 来源：内部（方案设置扁平化，`docs/design/scheme-settings-flatten.md` §3.2）
 
+## 2026-12-01 · 按光标位置出候选：扩到临时拼音与混输方案（0.134）
+
+- 范围：临时拼音（码表主方案下的反引号拼音）、混输方案（五笔拼音）的主输入路；快捷输入、反查等其余 overlay 不变。
+- 变化：开关打开后，临拼 `fang|xiang` 前：移光标不重算 → 后：候选只查 `fang`，选中后 `xiang` 留在临拼里续打，
+  编码栏仍显示整串切分；混输 `wqvb|fang` 按五笔码 `wqvb` 查，选完 `fang` 留着继续打。Home/End 恢复整串。
+- 触发条件：`input.caret_scoped_candidates = true`（出厂 false），光标严格在编码中间。
+- 回退旧行为：`input.caret_scoped_candidates = false`。
+- 钉住的测试：`wind-coordinator/tests/it/caret_scoped_candidates.rs::temp_pinyin_*`、`mixed_schema_*`。
+- 来源：内部。
+
 ## 2026-11-24 · 可选按编码光标前缀检索候选（0.134）
 
-- 合入：待填；范围：普通拼音（含双拼），不含 overlay、码表和混输。
+- 合入：待填；范围：普通拼音（含双拼）；12-01 起另含临时拼音与混输方案（见下一条），不含其余 overlay 与纯码表。
 - 变化：默认不变。开启后，`fang|xiang` 前：移动只刷新 caret，候选仍查 `fangxiang`；后：
   候选按 `fang` 查询，选中前缀后汉字暂留组合区，`xiang` 保留续转；Home/End 到两端恢复整串查询。
   Ctrl、会话动作与裸方向键移动同样刷新；前缀 N-best 切换后仍保留尾码和完整编码显示。

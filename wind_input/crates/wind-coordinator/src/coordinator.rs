@@ -5457,7 +5457,7 @@ impl Coordinator {
     /// 编码区光标移动后的返回：刷新候选窗，并带上组合区新插入符位置（与默认 ←/→ 臂同形）。
     /// 只回 `Consumed` 的话宿主里的插入符不会跟着动。
     pub(crate) fn caret_moved_action(&self, state: &mut State) -> KeyAction {
-        if self.rt().config.input.caret_scoped_candidates && self.engine_mgr.is_pinyin() {
+        if self.rt().config.input.caret_scoped_candidates && self.caret_scoped_engine() {
             self.update_candidates(state);
         }
         let text = state.preedit.clone();
