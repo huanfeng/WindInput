@@ -211,6 +211,8 @@ type Emit = Box<dyn Fn(Value) + Send + Sync>;
 type Exec = Box<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 type Notify = Box<dyn Fn(SyncNotice) + Send + Sync>;
 type EnabledHook = Box<dyn Fn(bool) + Send + Sync>;
+/// 同步进程报的本机未同步改动数变了。
+type ChangesHook = Box<dyn Fn(u32) + Send + Sync>;
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
 struct Hooks {
@@ -254,6 +256,7 @@ pub struct SyncHost {
     hooks: OnceLock<Hooks>,
     notify: OnceLock<Notify>,
     enabled_hook: OnceLock<EnabledHook>,
+    changes_hook: OnceLock<ChangesHook>,
     /// 测试注入的时钟；生产用 `Instant::now`。
     clock: OnceLock<Clock>,
     command_timeout: Duration,
@@ -347,6 +350,7 @@ impl SyncHost {
             hooks: OnceLock::new(),
             notify: OnceLock::new(),
             enabled_hook: OnceLock::new(),
+            changes_hook: OnceLock::new(),
             clock: OnceLock::new(),
             command_timeout,
             link_wait: OnceLock::new(),
@@ -382,6 +386,11 @@ impl SyncHost {
         {
             h(enabled);
         }
+    }
+
+    /// 接上未同步改动数回调：每次状态里的数量变了就调。
+    pub fn set_changes_hook(&self, f: ChangesHook) {
+        let _ = self.changes_hook.set(f);
     }
 
     #[cfg(test)]
@@ -680,7 +689,11 @@ impl SyncHost {
                     snap.save(&p.state_dir);
                 }
                 if changed {
+                    // 先广播再通知回调：状态写入与广播之间不能再插别的事
                     self.emit_status();
+                    if let Some(h) = self.changes_hook.get() {
+                        h(lock(&self.inner).status.local_changes);
+                    }
                 }
             }
             FromSync::Request { id, method, params } => {
@@ -737,6 +750,10 @@ impl SyncHost {
         if was_current {
             self.fail_pending("同步进程已退出");
             self.emit_status();
+            // 同步进程没了，它报过的「未同步改动数」不再可信：菜单上别留着旧数字
+            if let Some(h) = self.changes_hook.get() {
+                h(0);
+            }
         }
     }
 

@@ -393,6 +393,28 @@ fn sync_now_menu_item_follows_sync_enabled() {
     assert!(!contains(&c.build_main_menu_items(), "立即同步"));
 }
 
+/// 有未同步的改动时，「立即同步」带上数量；清零后恢复原样。
+#[test]
+fn sync_now_menu_label_shows_the_unsynced_count() {
+    use crate::coordinator::Coordinator;
+    use wind_config::Config;
+
+    let c = Coordinator::new_headless(Config::default(), None);
+    c.set_sync_enabled(true);
+    let label = |c: &Coordinator| {
+        c.build_main_menu_items()
+            .iter()
+            .find(|i| i.label.starts_with("立即同步"))
+            .map(|i| i.label.clone())
+            .unwrap()
+    };
+    assert_eq!(label(&c), "立即同步");
+    c.set_sync_local_changes(3);
+    assert_eq!(label(&c), "立即同步（3）");
+    c.set_sync_local_changes(0);
+    assert_eq!(label(&c), "立即同步");
+}
+
 /// 「立即同步」单独一组，排在重载配置之上；关掉同步时不留多余分隔线。
 #[test]
 fn sync_now_menu_item_is_its_own_group_above_reload() {
