@@ -725,6 +725,88 @@ fn schema_level_frequency_overrides_baseline() {
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
+/// 混输方案自己没有调频段，调频设置与衰减半衰期跟随主码表方案（与引擎侧
+/// `resolve_codetable_settings` 同一口径）；否则主方案开了调频，混输下读写两端都当没开。
+#[test]
+fn mixed_schema_freq_follows_primary_codetable() {
+    use std::io::Write;
+    let base_dir = std::env::temp_dir().join("wind_eng_mixed_freq_primary");
+    let schemas = base_dir.join("schemas");
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&schemas).unwrap();
+    let w = |name: &str, body: &str| {
+        let mut f = std::fs::File::create(schemas.join(name)).unwrap();
+        write!(f, "{body}").unwrap();
+    };
+    w(
+        "ct_m.schema.toml",
+        "[schema]\nid = \"ct_m\"\n[engine]\ntype = \"codetable\"\n[engine.codetable.frequency]\nenabled = true\nhalf_life = 12.0\n",
+    );
+    w(
+        "py_m.schema.toml",
+        "[schema]\nid = \"py_m\"\n[engine]\ntype = \"pinyin\"\n",
+    );
+    w(
+        "mx_m.schema.toml",
+        "[schema]\nid = \"mx_m\"\n[engine]\ntype = \"mixed\"\n[engine.mixed]\nprimary_schema = \"ct_m\"\nsecondary_schema = \"py_m\"\n",
+    );
+
+    let mut cfg = Config::default();
+    cfg.schema.codetable.frequency.enabled = false;
+    cfg.schema.available = vec!["mx_m".into(), "ct_m".into(), "py_m".into()];
+    cfg.schema.active = "mx_m".into();
+    let mgr = EngineManager::new(&cfg, Some(&base_dir));
+
+    assert!(
+        mgr.freq_settings_for("mx_m").enabled,
+        "主码表方案开了调频，混输应跟随"
+    );
+    assert_eq!(
+        mgr.freq_profile_for("mx_m").half_life_hours,
+        12.0,
+        "混输的衰减半衰期应取主码表方案的值"
+    );
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+/// 混输方案的拼音段设置（分隔符、辅助码）取拼音子方案的值，混输自己没有这两段。
+#[test]
+fn mixed_schema_pinyin_section_follows_secondary() {
+    use std::io::Write;
+    let base_dir = std::env::temp_dir().join("wind_eng_mixed_pinyin_secondary");
+    let schemas = base_dir.join("schemas");
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&schemas).unwrap();
+    let w = |name: &str, body: &str| {
+        let mut f = std::fs::File::create(schemas.join(name)).unwrap();
+        write!(f, "{body}").unwrap();
+    };
+    w(
+        "ct_p.schema.toml",
+        "[schema]\nid = \"ct_p\"\n[engine]\ntype = \"codetable\"\n",
+    );
+    w(
+        "py_p.schema.toml",
+        "[schema]\nid = \"py_p\"\n[engine]\ntype = \"pinyin\"\n[engine.pinyin]\nseparator = \"backtick\"\n[engine.aux_code]\nenabled = true\n",
+    );
+    w(
+        "mx_p.schema.toml",
+        "[schema]\nid = \"mx_p\"\n[engine]\ntype = \"mixed\"\n[engine.mixed]\nprimary_schema = \"ct_p\"\nsecondary_schema = \"py_p\"\n",
+    );
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["mx_p".into(), "ct_p".into(), "py_p".into()];
+    cfg.schema.active = "mx_p".into();
+    let mgr = EngineManager::new(&cfg, Some(&base_dir));
+
+    assert_eq!(mgr.pinyin_separator_mode_of("mx_p"), "backtick");
+    assert!(
+        mgr.aux_code_settings_of("mx_p").enabled,
+        "混输的辅助码开关应取拼音子方案"
+    );
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
 /// 英文衰减参数与码表、拼音三者互不相干，各读各的 half_life。
 #[test]
 fn english_profile_is_independent_of_codetable_and_pinyin() {

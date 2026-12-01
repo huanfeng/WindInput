@@ -1013,7 +1013,9 @@ impl EngineManager {
     /// （`shuangpin.schema.toml` 的 `backtick = "aux_code"`），全局唯一的 `separator`
     /// 一改就会夺走双拼的辅助码触发键。
     pub fn pinyin_separator_mode_of(&self, schema_id: &str) -> String {
-        self.pinyin_settings_of(schema_id).separator.clone()
+        self.pinyin_settings_of(&self.pinyin_owner_id(schema_id))
+            .separator
+            .clone()
     }
 
     /// 当前活跃拼音方案是否为双拼（`engine.pinyin.scheme == "shuangpin"`）。
@@ -3615,6 +3617,20 @@ impl EngineManager {
             .filter(|p| !p.is_empty())
     }
 
+    /// 拼音段（分隔符、辅助码等）设置的折叠归属：混输方案自身没有拼音段，取拼音子方案；
+    /// 其余方案取自身。设置页对混输写拼音项落在拼音子方案（`scheme_alias_target`）。
+    fn pinyin_owner_id(&self, schema_id: &str) -> String {
+        self.mixed_secondary_schema(schema_id)
+            .unwrap_or_else(|| schema_id.to_string())
+    }
+
+    /// 码表调频等「码表段」设置的折叠归属：混输方案自身没有码表段，取主码表方案；
+    /// 其余方案取自身。与 `resolve_codetable_settings` 同一口径。
+    fn codetable_owner_id(&self, schema_id: &str) -> String {
+        self.mixed_primary_schema(schema_id)
+            .unwrap_or_else(|| schema_id.to_string())
+    }
+
     /// 写入/词频归属 id：非混输 = `data_schema_id(自身)`（source 无关，零回归）；
     /// 混输按候选来源分流（码表→主方案自身 id、拼音→"pinyin"）；
     /// 无法归因（None/English/Phrase 或 primary 缺失）返回 None，调用方跳过本次读写。
@@ -5362,7 +5378,7 @@ impl EngineManager {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let ct = Self::resolve_codetable(
-            schema_id,
+            &self.codetable_owner_id(schema_id),
             self.data_dir.as_deref(),
             &global,
             self.override_dir.as_deref(),
@@ -6234,6 +6250,8 @@ impl EngineManager {
     /// 辅助码可以从临拼进入，而临拼在五笔方案下引用的是拼音方案——码表配在那个方案的
     /// `[engine.aux_code].files` 里。按活跃方案取的话 `files` 恒空，门卫静默拒绝进入。
     pub fn aux_code_settings_of(&self, schema_id: &str) -> AuxCodeSettings {
+        let schema_id = self.pinyin_owner_id(schema_id);
+        let schema_id = schema_id.as_str();
         let global = self
             .pinyin
             .lock()
@@ -6421,7 +6439,7 @@ impl EngineManager {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 let ct = Self::resolve_codetable(
-                    &id,
+                    &self.codetable_owner_id(&id),
                     self.data_dir.as_deref(),
                     &global,
                     self.override_dir.as_deref(),
