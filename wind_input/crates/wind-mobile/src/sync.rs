@@ -8,7 +8,8 @@
 //! - 加入已有同步库后与桌面一样等宿主确认身份（`claim_device` / `join_group` / `confirm_identity`），确认前不同步。
 //! - 同步写入文件后的重载走 [`InProcLink`]，直接调核心（与桌面 RPC 共用 `external_files`）。
 //! - 局域网剪贴板（docs/design/sync-clipboard.md §5.3）：引擎与桌面同一份（`wind_sync_host::clip`），
-//!   只在键盘显示期间运行（[`MobileSync::clip_start`] / [`MobileSync::clip_stop`]）；配对不受此限。
+//!   只在键盘显示期间运行（[`MobileSync::clip_start`] / [`MobileSync::clip_stop`]，何时调由宿主定：Android 收起后
+//!   延迟停、熄屏与不在 Wi-Fi 时停，见设计 §5.4）；配对不受此限。
 //!   本机复制由宿主经 [`MobileSync::on_local_copy`] 送来；收到的内容进核心内存历史并交给宿主的 [`ClipSink`]。
 
 use std::collections::HashMap;
@@ -669,7 +670,8 @@ impl MobileSync {
         let _ = self.tx.send(Input::ClipActive(true));
     }
 
-    /// 键盘收起：停掉局域网监听、撤销公告。配对窗口与加入方浏览不受影响。
+    /// 停掉局域网监听、撤销公告（宿主在键盘收起一段时间后、熄屏或离开 Wi-Fi 时调用）。重复调用无害；
+    /// 配对窗口与加入方浏览不受影响。
     pub fn clip_stop(&self) {
         let _ = self.tx.send(Input::ClipActive(false));
     }
