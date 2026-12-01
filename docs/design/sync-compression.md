@@ -1,6 +1,6 @@
 # 同步对象压缩
 
-> 状态：规划已定，未实施。目标版本 0.136。启用条件依赖 `sync-format-compat.md`（格式级别 2）。
+> 状态：已实施（分支 feat/sync-format-level），未合 main。目标版本 0.136。启用条件依赖 `sync-format-compat.md`（格式级别 2）。
 > 相关：`data-sync.md` §4–5、`sync-learned-data.md`（学习数据通道已 deflate）。
 
 ## 1. 目标
@@ -57,36 +57,36 @@ zstd 需 `zstd-sys`（C），只多省约 5%。
 `CryptoError::TooNew` 与学习文件头 `FormatError::Version` 归入「需要更新」。
 **测试**：旧 meta（无字段）解析为 1；高 `read_level` 整轮停、不写任何远端对象；高 `write_level` 只拉取、远端对象不变；
 `raise_level` 并发与不降级；0.135 形态的 meta 字节被新版读写后旧解析器仍接受（`format: 2`）。
-**状态**：Not Started
+**状态**：Complete
 
 ### Stage 2：runner 接线与提示（`apps/sync`，设置端，Android）
 **内容**：info 带 `level`；读名册时按兼容文档 §5 判定并升级；`NeedsUpdate` 为停止态（不退避、不计失败）；
 `sync.status` 的 `needs_update`；设置端状态卡提示与设备页「需要更新」标记；Android 同步页同样提示；首次进入停止态 toast 一次。
 **测试**（`runner_tests.rs` 及设置端）：全员 level 2 → 升级；有旧 info / 缺 info / 只有学习通道的设备 → 不升；
 停止态不退避、更新后自动恢复；info 在停止态下仍写。
-**状态**：Not Started
+**状态**：Complete
 
 ### Stage 2b：官方同步上报与拦截（客户端 + 服务端仓）
 **内容**：客户端：请求头与 OAuth 参数、`Backend::set_level`、`client_outdated` / `devices_outdated` 映射（`sync-format-compat.md` §9）。
 服务端：按服务端仓设计实现，**须先于 0.136 客户端部署**。
 **测试**：客户端用 `fake` 假服务端覆盖：请求都带头；`set_level` 被拒时不写 meta、不启用压缩；`client_outdated` 进入停止态；登录时报 `Outdated`。
-**状态**：Not Started
+**状态**：Complete
 
 ### Stage 3：压缩格式（`crypto.rs`）
 **内容**：v2 读写、AAD 后缀、阈值、解压上限、`TooNew`。
 **测试**：v1/v2 互读；可压文本写成 v2 且更小；随机字节与 <256 字节写 v1；改版本字节 1↔2 解密失败；
 版本字节 3 报 `TooNew`；超限报错；换 kind/id 失败。
-**状态**：Not Started
+**状态**：Complete
 
 ### Stage 4：引擎接线（`engine.rs`）
 **内容**：`SyncCtx.compress` 由 meta 级别得出；blob 上传两处按它选择。
 **测试**（`tests/it/`）：级别 2 下远端 blob 为 v2、另一设备可还原、哈希核对通过；级别 1 与现状逐字节同构（nonce 除外）；v1/v2 混存的库正常同步。
-**状态**：Not Started
+**状态**：Complete
 
 ### Stage 5：文档与发版
 **内容**：`data-sync.md` §4/§5 补级别字段与 v2；文档站同步指南「所有设备更新到 0.136 后自动启用压缩；旧版设备会提示更新」（Since 0.136）；
 发版说明记压缩与「旧设备需更新」。
-**状态**：Not Started
+**状态**：Complete
 
 ## 7. 已知局限
 

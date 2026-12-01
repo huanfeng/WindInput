@@ -105,9 +105,9 @@
 根为用户给定的 URL/前缀下的 `windinput-sync/v1/`：
 
 ```
-meta.json                      明文：格式版本（2）、同步密钥校验值（不含密钥本身）
+meta.json                      明文：格式版本（恒为 2）、格式级别 read_level/write_level（缺省 1）、同步密钥校验值（不含密钥本身）
 devices/<dev>/manifest.<gen>   密文：该设备的清单，gen 单调递增；保留最近 2 代
-devices/<dev>/info             密文（devinfo 子密钥）：设备名册条目 {name, platform, app_version, caps, last_seen}
+devices/<dev>/info             密文（devinfo 子密钥）：设备名册条目 {name, platform, app_version, caps, last_seen, level}
 blobs/<id>                     密文：文件内容，id = HMAC(files 子密钥, 明文 SHA-256) 的 base32
 ```
 
@@ -117,6 +117,7 @@ blobs/<id>                     密文：文件内容，id = HMAC(files 子密钥
   用来判断「谁在谁之后」以及三方合并的公共祖先。路径与内容都在密文里，服务端只看到设备号、代数和 blob 名。
 - **blob 内容寻址**：同内容同名，上传天然幂等；先传 blob、后写清单，清单写成功才算提交。中途失败只会留下无主 blob。
 - **回收**：任一设备最新两代清单都不引用、且超过 7 天的 blob 由下次同步删除；只扫 `blobs/`，不碰 `devices/*/info`。
+- **格式演进**：不改 `format`，改格式级别；本机级别不够时停下或只拉取并提示更新，全部设备支持后自动升级。见 `sync-format-compat.md`。
 
 ## 5. 加密
 
@@ -130,6 +131,8 @@ blobs/<id>                     密文：文件内容，id = HMAC(files 子密钥
 - **丢失后无法恢复**：没有恢复密钥，也没有口令可找回。所有设备都丢了密钥时只能重置远端（清空后生成新密钥，以本机为准重新上传），其他设备用新密钥重新加入。
   重置前应先暂停其他设备的同步：它们若还在用旧密钥写入，残留的旧密钥对象会挡住回收，直到被移除。
 - 每个对象独立随机 nonce，XChaCha20-Poly1305，附加数据绑定对象类型与 id，防止对象被调换。
+- 对象格式 `[版本][nonce 24][密文+tag]`：版本 1 明文直接加密；版本 2（格式级别 ≥ 2 的库里的 blob）明文先 deflate，
+  附加数据后接 `#deflate`。见 `sync-compression.md`。
 - 旧的口令格式 `meta.json`（含 `kdf_alg`）不再识别，报「远端同步库格式不受支持，请重置远端」。
 
 ## 6. core 要补的
