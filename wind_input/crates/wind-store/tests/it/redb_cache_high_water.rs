@@ -11,7 +11,7 @@
 //! 手动跑（顺序不能换）：
 //! ```text
 //! cd wind_input
-//! M=--ignored\ --nocapture; T="cargo test -p wind-store --release --test redb_cache_high_water"
+//! M=--ignored\ --nocapture; T="cargo test -p wind-store --release --test it redb_cache_high_water::"
 //! WIND_HW=build  $T -- $M    # 建库并导入 19 万条
 //! WIND_HW=import $T -- $M    # 导入 + 验证 pause/resume 能否把缓存要回来
 //! WIND_HW=idle   $T -- $M    # 只开库，不读 → 基线
