@@ -305,3 +305,44 @@ fn loopback_idle_connection_does_not_block_cancel() {
         t0.elapsed()
     );
 }
+
+#[test]
+fn login_requests_carry_version_params_and_headers() {
+    let fake = FakeCloud::start();
+    let meta = oauth::discover(&fake.base()).unwrap();
+    let pkce = Pkce::new();
+    let _ = loopback_login(&meta, &pkce);
+    let q = fake.authorize_query();
+    assert_eq!(
+        q.get("client_version").map(String::as_str),
+        Some(wind_sync::net::official::client_version())
+    );
+    assert_eq!(
+        q.get("format_level"),
+        Some(&wind_sync::crypto::FORMAT_LEVEL.to_string())
+    );
+    oauth::start_device(&meta, &label()).unwrap();
+    // 发往服务端的 OAuth 请求（元数据、设备码）都带版本头；浏览器打开的授权页不带
+    let levels: Vec<String> = fake.client_headers().into_iter().map(|(_, l)| l).collect();
+    assert!(
+        levels.iter().filter(|l| !l.is_empty()).count() >= 2,
+        "{levels:?}"
+    );
+}
+
+#[test]
+fn outdated_client_cannot_exchange_a_login_code() {
+    let fake = FakeCloud::start();
+    let l = wind_sync::crypto::FORMAT_LEVEL;
+    fake.set_levels(l + 1, l + 1);
+    let meta = oauth::discover(&fake.base()).unwrap();
+    let pkce = Pkce::new();
+    let (code, redirect, _) = loopback_login(&meta, &pkce);
+    let r = oauth::exchange_code(&meta, &code.unwrap(), &pkce, &redirect);
+    assert_eq!(
+        r,
+        Err(LoginError::Outdated(
+            "同步数据已由新版本清风输入法升级，请把本机更新到最新版本".into()
+        ))
+    );
+}

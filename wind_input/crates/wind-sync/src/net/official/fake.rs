@@ -71,6 +71,13 @@ struct State {
     revoked: Vec<String>,
     authorize_query: BTreeMap<String, String>,
     token_requests: Vec<BTreeMap<String, String>>,
+    /// 账号同步库的格式级别（服务端把关，docs/design/sync-format-compat.md §9）。
+    read_level: u32,
+    write_level: u32,
+    /// 设了就让 `POST /v1/sync/level` 回 `devices_outdated` 与这段文案。
+    outdated_devices: Option<String>,
+    /// 每个请求的 (`X-Wind-Client`, `X-Wind-Format-Level`)，缺失为空串。
+    client_headers: Vec<(String, String)>,
 }
 
 pub struct FakeCloud {
@@ -119,6 +126,10 @@ impl FakeCloud {
             revoked: Vec::new(),
             authorize_query: BTreeMap::new(),
             token_requests: Vec::new(),
+            read_level: 1,
+            write_level: 1,
+            outdated_devices: None,
+            client_headers: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (st2, stop2, base) = (st.clone(), stop.clone(), addr.clone());
@@ -255,6 +266,24 @@ impl FakeCloud {
     /// 每次成功直传 put 请求里的全部 `Content-MD5` 头。
     pub fn put_md5_headers(&self) -> Vec<Vec<String>> {
         self.g().put_md5_headers.clone()
+    }
+    /// 账号同步库的格式级别。
+    pub fn set_levels(&self, read: u32, write: u32) {
+        let mut g = self.g();
+        g.read_level = read;
+        g.write_level = write;
+    }
+    pub fn levels(&self) -> (u32, u32) {
+        let g = self.g();
+        (g.read_level, g.write_level)
+    }
+    /// 让升级格式级别的请求回 `devices_outdated`。
+    pub fn set_outdated_devices(&self, msg: Option<&str>) {
+        self.g().outdated_devices = msg.map(str::to_string);
+    }
+    /// 每个请求带的版本头 (`X-Wind-Client`, `X-Wind-Format-Level`)。
+    pub fn client_headers(&self) -> Vec<(String, String)> {
+        self.g().client_headers.clone()
     }
     /// 收到的请求（`方法 路径`，不含查询串），按顺序。
     pub fn requests(&self) -> Vec<String> {
@@ -419,10 +448,33 @@ fn time_value(g: &State, t: Option<u64>) -> Value {
     }
 }
 
+/// 版本过旧时服务端给的中文文案（旧版客户端会原样显示）。
+const OUTDATED_MSG: &str = "同步数据已由新版本清风输入法升级，请把本机更新到最新版本";
+
+fn outdated() -> Resp {
+    Resp::json(
+        426,
+        json!({"error": {"code": "client_outdated", "message": OUTDATED_MSG}}),
+    )
+}
+
+/// 请求方声明的格式级别：头或表单参数，缺失按 1（0.134/0.135）。
+fn req_level(req: &Req, form: Option<&BTreeMap<String, String>>) -> u32 {
+    req.header(super::LEVEL_HEADER)
+        .map(str::to_string)
+        .or_else(|| form.and_then(|f| f.get("format_level").cloned()))
+        .and_then(|v| v.parse().ok())
+        .filter(|&v| v >= 1)
+        .unwrap_or(1)
+}
+
 fn route(g: &mut State, req: &Req, base: &str) -> Resp {
     if let Some(key) = req.path.strip_prefix("/obj/") {
         return object(g, req, key);
     }
+    let hdr = |n: &str| req.header(n).unwrap_or("").to_string();
+    g.client_headers
+        .push((hdr(super::CLIENT_HEADER), hdr(super::LEVEL_HEADER)));
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/.well-known/oauth-authorization-server") => {
             return Resp::json(
@@ -445,7 +497,14 @@ fn route(g: &mut State, req: &Req, base: &str) -> Resp {
         return Resp::raw(status, body.into_bytes());
     }
     match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/v1/oauth/token") => return with_form(req, |f| token(g, &f)),
+        ("POST", "/v1/oauth/token") => {
+            return with_form(req, |f| {
+                if req_level(req, Some(&f)) < g.read_level {
+                    return oauth_outdated();
+                }
+                token(g, &f)
+            });
+        }
         ("POST", "/v1/oauth/device_authorization") => {
             return with_form(req, |f| device_authorization(g, &f, base));
         }
@@ -471,7 +530,38 @@ fn route(g: &mut State, req: &Req, base: &str) -> Resp {
         r.headers.push(("Retry-After".into(), secs.to_string()));
         return r;
     }
+    let level = req_level(req, None);
+    if req.path.starts_with("/v1/sync/") && level < g.read_level {
+        return outdated();
+    }
     match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/v1/sync/level") => with_json(req, |v| {
+            let get = |k: &str| v.get(k).and_then(Value::as_u64).map(|n| n as u32);
+            let (Some(r), Some(w)) = (get("read_level"), get("write_level")) else {
+                return Resp::error(400, "bad_request");
+            };
+            if r < 1 || w < r || w > level {
+                return Resp::error(400, "bad_request");
+            }
+            if let Some(m) = &g.outdated_devices {
+                return Resp::json(
+                    409,
+                    json!({"error": {"code": "devices_outdated", "message": m}}),
+                );
+            }
+            g.read_level = g.read_level.max(r);
+            g.write_level = g.write_level.max(w);
+            Resp::json(
+                200,
+                json!({"read_level": g.read_level, "write_level": g.write_level}),
+            )
+        }),
+        ("POST", "/v1/sync/delete") if level < g.write_level => outdated(),
+        ("POST", "/v1/sync/sign")
+            if level < g.write_level && req.body.windows(5).any(|w| w == b"\"put\"") =>
+        {
+            outdated()
+        }
         ("GET", "/v1/sync/list") => list(g, req),
         ("GET", "/v1/sync/stat") => {
             let key = req.query.get("key").cloned().unwrap_or_default();
@@ -503,6 +593,8 @@ fn route(g: &mut State, req: &Req, base: &str) -> Resp {
                 "expires_at": time_value(g, g.expires_at),
                 "purge_at": time_value(g, g.purge_at),
                 "manage_url": format!("{base}/account"),
+                "read_level": g.read_level,
+                "write_level": g.write_level,
             }),
         ),
         ("DELETE", "/v1/oauth/token") => {
@@ -542,6 +634,13 @@ fn with_form(req: &Req, f: impl FnOnce(BTreeMap<String, String>) -> Resp) -> Res
     f(url::form_urlencoded::parse(&req.body)
         .into_owned()
         .collect())
+}
+
+fn oauth_outdated() -> Resp {
+    Resp::json(
+        400,
+        json!({"error": "client_outdated", "error_description": OUTDATED_MSG}),
+    )
 }
 
 /// RFC 6749 平铺错误体，一律 400。

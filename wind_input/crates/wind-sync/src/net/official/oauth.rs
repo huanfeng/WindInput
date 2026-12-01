@@ -44,6 +44,9 @@ pub enum LoginError {
     TimedOut,
     #[error("{}", wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT)]
     OtherAccount,
+    /// 服务端判定本机版本过旧（`client_outdated`），文案来自服务端。
+    #[error("{0}")]
+    Outdated(String),
     #[error("{0}")]
     Network(String),
     #[error("{0}")]
@@ -97,6 +100,17 @@ pub struct OAuthMeta {
     pub device_authorization_endpoint: String,
 }
 
+/// `client_outdated` 没给说明时的文案。
+const OUTDATED_LOGIN: &str = "请把清风输入法更新到最新版本后再登录";
+
+/// 授权页与设备码请求附带的版本参数（浏览器打开授权页带不了请求头）。
+fn version_params() -> [(&'static str, String); 2] {
+    [
+        ("client_version", super::client_version().to_string()),
+        ("format_level", crate::crypto::FORMAT_LEVEL.to_string()),
+    ]
+}
+
 fn agent(url: &str) -> ureq::Agent {
     new_agent(true, false, &host_of(url))
 }
@@ -129,7 +143,7 @@ pub fn discover(api: &str) -> Result<OAuthMeta, LoginError> {
         "{}/.well-known/oauth-authorization-server",
         api.trim_end_matches('/')
     );
-    let resp = match agent(&url).get(&url).call() {
+    let resp = match super::with_client_headers(agent(&url).get(&url)).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(code, _)) => return Err(server(&format!("HTTP {code}"))),
         Err(ureq::Error::Transport(t)) => return Err(network(&t)),
@@ -212,6 +226,7 @@ fn form(pairs: &[(&str, &str)]) -> String {
 
 /// 授权页地址（浏览器打开）。
 pub fn authorize_url(m: &OAuthMeta, p: &Pkce, redirect_uri: &str, d: &DeviceLabel) -> String {
+    let [(vk, vv), (lk, lv)] = version_params();
     let q = form(&[
         ("response_type", "code"),
         ("client_id", CLIENT_ID),
@@ -222,6 +237,8 @@ pub fn authorize_url(m: &OAuthMeta, p: &Pkce, redirect_uri: &str, d: &DeviceLabe
         ("scope", SCOPE),
         ("device_name", &d.name),
         ("platform", d.platform),
+        (vk, &vv),
+        (lk, &lv),
     ]);
     let sep = if m.authorization_endpoint.contains('?') {
         '&'
@@ -290,6 +307,12 @@ fn map_oauth_error(error: &str, description: Option<&str>) -> LoginError {
         "access_denied" => LoginError::Denied,
         "expired_token" => LoginError::Expired,
         "device_limit" => LoginError::DeviceLimit,
+        "client_outdated" => LoginError::Outdated(
+            description
+                .filter(|d| !d.is_empty())
+                .unwrap_or(OUTDATED_LOGIN)
+                .to_string(),
+        ),
         _ => server(description.filter(|d| !d.is_empty()).unwrap_or(error)),
     }
 }
@@ -317,8 +340,7 @@ fn post_form(
     pairs: &[(&str, &str)],
     timeout: Option<Duration>,
 ) -> Result<Value, FormFail> {
-    let mut req = agent(url)
-        .post(url)
+    let mut req = super::with_client_headers(agent(url).post(url))
         .set("Content-Type", "application/x-www-form-urlencoded")
         .set("Accept", "application/json");
     if let Some(t) = timeout {
@@ -416,6 +438,7 @@ impl std::fmt::Debug for DeviceCode {
 }
 
 pub fn start_device(m: &OAuthMeta, d: &DeviceLabel) -> Result<DeviceCode, LoginError> {
+    let [(vk, vv), (lk, lv)] = version_params();
     let v = post_form(
         &m.device_authorization_endpoint,
         &[
@@ -423,6 +446,8 @@ pub fn start_device(m: &OAuthMeta, d: &DeviceLabel) -> Result<DeviceCode, LoginE
             ("scope", SCOPE),
             ("device_name", &d.name),
             ("platform", d.platform),
+            (vk, &vv),
+            (lk, &lv),
         ],
         None,
     )
@@ -501,8 +526,7 @@ pub struct Account {
 /// `GET /v1/account/me` 取邮箱打码；`user.id` 须与令牌响应的 `account_id` 一致。
 pub fn me(api: &str, grant: &TokenGrant) -> Result<Account, LoginError> {
     let url = format!("{}/v1/account/me", api.trim_end_matches('/'));
-    let r = agent(&url)
-        .get(&url)
+    let r = super::with_client_headers(agent(&url).get(&url))
         .set("Authorization", &format!("Bearer {}", grant.access_token))
         .set("Accept", "application/json")
         .call();
@@ -542,8 +566,7 @@ pub fn mask_email(email: &str) -> String {
 pub fn revoke(api: &str, token: &str) -> Result<(), BackendError> {
     let what = "官方同步 吊销令牌";
     let url = format!("{}/v1/oauth/token", api.trim_end_matches('/'));
-    let r = agent(&url)
-        .delete(&url)
+    let r = super::with_client_headers(agent(&url).delete(&url))
         .timeout(REVOKE_TIMEOUT)
         .set("Authorization", &format!("Bearer {token}"))
         .call();

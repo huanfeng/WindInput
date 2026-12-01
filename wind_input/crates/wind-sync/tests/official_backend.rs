@@ -395,3 +395,94 @@ fn bulk_download_with_short_lived_signatures_signs_in_batches() {
     // 其余是元数据、清单这类单签，不随下载数增长
     assert!(batches.len() <= N.div_ceil(100) + 3, "{batches:?}");
 }
+
+// ── 版本上报与格式级别把关（docs/design/sync-format-compat.md §9） ──
+
+#[test]
+fn every_api_request_carries_client_version_and_level() {
+    let fake = FakeCloud::start();
+    let b = backend(&fake);
+    b.put(&k("blobs/a"), b"x").unwrap();
+    b.list(P).unwrap();
+    let hs = fake.client_headers();
+    assert!(!hs.is_empty());
+    let want_client = format!(
+        "{}/{}",
+        wind_sync::net::official::oauth::platform(),
+        wind_sync::net::official::client_version()
+    );
+    for (client, level) in &hs {
+        assert_eq!(client, &want_client);
+        assert_eq!(level, &wind_sync::crypto::FORMAT_LEVEL.to_string());
+    }
+}
+
+#[test]
+fn set_level_registers_and_reports_outdated_devices() {
+    use wind_sync::backend::LevelOutcome;
+    let fake = FakeCloud::start();
+    let b = backend(&fake);
+    let l = wind_sync::crypto::FORMAT_LEVEL;
+    fake.set_outdated_devices(Some("以下设备需要更新：办公室电脑（0.135.0）"));
+    assert_eq!(
+        b.set_level(l, l).unwrap(),
+        LevelOutcome::DevicesOutdated("以下设备需要更新：办公室电脑（0.135.0）".into())
+    );
+    assert_eq!(fake.levels(), (1, 1));
+    fake.set_outdated_devices(None);
+    assert_eq!(b.set_level(l, l).unwrap(), LevelOutcome::Accepted);
+    assert_eq!(fake.levels(), (l, l));
+    // 超过本机级别的请求被服务端拒绝
+    assert!(matches!(
+        b.set_level(l + 1, l + 1),
+        Err(BackendError::Fatal(_))
+    ));
+}
+
+#[test]
+fn server_rejects_outdated_client_with_its_own_message() {
+    let fake = FakeCloud::start();
+    let b = backend(&fake);
+    let l = wind_sync::crypto::FORMAT_LEVEL;
+    fake.set_levels(l + 1, l + 1);
+    let e = b.list(P).unwrap_err();
+    assert_eq!(
+        e,
+        BackendError::ClientOutdated(
+            "同步数据已由新版本清风输入法升级，请把本机更新到最新版本".into()
+        )
+    );
+    assert!(!e.retryable());
+    let se: wind_sync::SyncError = e.into();
+    assert!(se.is_update_required());
+}
+
+#[test]
+fn write_level_blocks_uploads_and_deletes_but_not_reads() {
+    let fake = FakeCloud::start();
+    let b = backend(&fake);
+    b.put(&k("blobs/a"), b"x").unwrap();
+    let l = wind_sync::crypto::FORMAT_LEVEL;
+    fake.set_levels(1, l + 1);
+    assert_eq!(b.get(&k("blobs/a")).unwrap(), Some(b"x".to_vec()));
+    assert!(b.list(P).is_ok());
+    assert!(matches!(
+        b.put(&k("blobs/b"), b"y"),
+        Err(BackendError::ClientOutdated(_))
+    ));
+    assert!(matches!(
+        b.delete(&k("blobs/a")),
+        Err(BackendError::ClientOutdated(_))
+    ));
+}
+
+#[test]
+fn bare_426_without_body_still_asks_for_an_update() {
+    let fake = FakeCloud::start();
+    let b = backend(&fake);
+    fake.fail_next(426, "");
+    assert_eq!(
+        b.list(P).unwrap_err(),
+        BackendError::ClientOutdated("请把清风输入法更新到最新版本".into())
+    );
+}

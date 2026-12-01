@@ -12,8 +12,8 @@ pub mod oauth;
 
 use super::{host_of, map_transport, new_agent, parse_iso_date, read_body};
 use crate::backend::{
-    AccountState, AccountStatus, Backend, BackendError, ObjMeta, PlannedOp, ProviderUsage,
-    QuotaReason, RELOGIN,
+    AccountState, AccountStatus, Backend, BackendError, LevelOutcome, ObjMeta, PlannedOp,
+    ProviderUsage, QuotaReason, RELOGIN,
 };
 use crate::manifest;
 use base64::Engine;
@@ -35,6 +35,25 @@ const EXPIRY_MARGIN_SECS: u64 = 30;
 const MAX_INLINE_WAIT_SECS: u64 = 10;
 
 const RATE_LIMITED: &str = "请求过于频繁，稍后重试";
+
+/// 客户端版本头：`<平台>/<版本>`（docs/design/sync-format-compat.md §9.1）。
+pub const CLIENT_HEADER: &str = "X-Wind-Client";
+/// 本机支持的远端格式级别。
+pub const LEVEL_HEADER: &str = "X-Wind-Format-Level";
+
+/// 本客户端的版本号（`docs/VERSION`）。
+pub fn client_version() -> &'static str {
+    env!("WIND_APP_VERSION")
+}
+
+/// 发往官方服务（业务接口与 OAuth 端点）的每个请求都带的版本头；直传存储不带。
+pub(crate) fn with_client_headers(req: ureq::Request) -> ureq::Request {
+    req.set(
+        CLIENT_HEADER,
+        &format!("{}/{}", oauth::platform(), client_version()),
+    )
+    .set(LEVEL_HEADER, &crate::crypto::FORMAT_LEVEL.to_string())
+}
 
 /// 官方同步的端点只认 https，或本机回环上的 http（测试用）：设备令牌与授权码不能走明文，也不能发往带凭据的地址。
 pub(crate) fn is_secure_endpoint(url: &str) -> bool {
@@ -126,8 +145,13 @@ pub(crate) fn parse_time(v: &Value) -> Option<u64> {
 enum ApiFail {
     /// 可原地等这么多秒再试一次。
     RateLimited(Option<u64>),
+    /// 升级格式级别被拒：账号下还有版本不够的设备（文案来自服务端）。
+    DevicesOutdated(String),
     Err(BackendError),
 }
+
+/// 本机版本过旧时服务端没给文案的兜底。
+const OUTDATED_FALLBACK: &str = "请把清风输入法更新到最新版本";
 
 /// 业务接口错误 → 分类：先按错误码，认不出的码按状态码兜底。
 fn classify_api(status: u16, e: &ApiError, what: &str) -> ApiFail {
@@ -137,10 +161,13 @@ fn classify_api(status: u16, e: &ApiError, what: &str) -> ApiFail {
         Some("quota_exceeded") => BackendError::Quota(QuotaReason::Full),
         Some("read_only") => BackendError::Quota(QuotaReason::ReadOnly),
         Some("rate_limited") => return ApiFail::RateLimited(e.retry_after),
+        Some("devices_outdated") => return ApiFail::DevicesOutdated(e.message.clone()),
+        Some("client_outdated") => BackendError::ClientOutdated(outdated_message(e)),
         Some("not_found") => BackendError::NotFound(msg()),
         Some("invalid_key" | "too_large" | "bad_request") => BackendError::Fatal(msg()),
         _ => match status {
             401 => BackendError::Auth(RELOGIN.into()),
+            426 => BackendError::ClientOutdated(outdated_message(e)),
             429 => return ApiFail::RateLimited(e.retry_after),
             500..=599 => BackendError::Transient(msg()),
             _ if e.code.is_none() => BackendError::Transient(msg()),
@@ -148,6 +175,15 @@ fn classify_api(status: u16, e: &ApiError, what: &str) -> ApiFail {
         },
     };
     ApiFail::Err(err)
+}
+
+/// 服务端给的更新提示原样展示（没有错误体时 message 是「HTTP 426」，换成兜底文案）。
+fn outdated_message(e: &ApiError) -> String {
+    if e.code.is_none() || e.message.trim().is_empty() {
+        OUTDATED_FALLBACK.into()
+    } else {
+        e.message.clone()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -289,12 +325,29 @@ impl OfficialBackend {
         body: Option<&Value>,
         what: &str,
     ) -> Result<Vec<u8>, BackendError> {
+        self.request_api_inner(method, path, query, body, what)
+            .map_err(|f| match f {
+                Fail::Backend(e) => e,
+                // 只有升级接口会回；别处出现按服务异常处理
+                Fail::Outdated(m) => BackendError::Fatal(format!("{what}: {m}")),
+            })
+    }
+
+    fn request_api_inner(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        what: &str,
+    ) -> Result<Vec<u8>, Fail> {
         for attempt in 0..2 {
-            let mut req = self
-                .agent
-                .request(method, &format!("{}{path}", self.api))
-                .set("Authorization", &format!("Bearer {}", self.token))
-                .set("Accept", "application/json");
+            let mut req = with_client_headers(
+                self.agent
+                    .request(method, &format!("{}{path}", self.api))
+                    .set("Authorization", &format!("Bearer {}", self.token))
+                    .set("Accept", "application/json"),
+            );
             for (k, v) in query {
                 req = req.query(k, v);
             }
@@ -306,28 +359,35 @@ impl OfficialBackend {
             };
             let (status, resp) = match r {
                 Ok(resp) if (200..300).contains(&resp.status()) => {
-                    return read_body(resp, what);
+                    return read_body(resp, what).map_err(Fail::Backend);
                 }
                 Ok(resp) => (resp.status(), resp),
                 Err(ureq::Error::Status(code, resp)) => (code, resp),
-                Err(ureq::Error::Transport(t)) => return Err(map_transport(&t, what)),
+                Err(ureq::Error::Transport(t)) => {
+                    return Err(Fail::Backend(map_transport(&t, what)));
+                }
             };
             let header = resp.header("Retry-After").map(str::to_string);
-            let body = read_body(resp, what)?;
+            let body = read_body(resp, what).map_err(Fail::Backend)?;
             let e = api_error(status, &body, header.as_deref());
             match classify_api(status, &e, what) {
-                ApiFail::Err(err) => return Err(err),
+                ApiFail::Err(err) => return Err(Fail::Backend(err)),
+                ApiFail::DevicesOutdated(m) => return Err(Fail::Outdated(m)),
                 ApiFail::RateLimited(Some(secs))
                     if attempt == 0 && secs <= MAX_INLINE_WAIT_SECS =>
                 {
                     std::thread::sleep(Duration::from_secs(secs));
                 }
                 ApiFail::RateLimited(_) => {
-                    return Err(BackendError::Transient(format!("{what}: {RATE_LIMITED}")));
+                    return Err(Fail::Backend(BackendError::Transient(format!(
+                        "{what}: {RATE_LIMITED}"
+                    ))));
                 }
             }
         }
-        Err(BackendError::Transient(format!("{what}: {RATE_LIMITED}")))
+        Err(Fail::Backend(BackendError::Transient(format!(
+            "{what}: {RATE_LIMITED}"
+        ))))
     }
 
     fn call_json(
@@ -620,6 +680,27 @@ impl Backend for OfficialBackend {
     fn account(&self) -> Result<Option<AccountStatus>, BackendError> {
         self.fetch_usage().map(Some)
     }
+
+    fn set_level(&self, read: u32, write: u32) -> Result<LevelOutcome, BackendError> {
+        let body = json!({"read_level": read, "write_level": write});
+        match self.request_api_inner(
+            "POST",
+            "/v1/sync/level",
+            &[],
+            Some(&body),
+            "官方同步 升级格式级别",
+        ) {
+            Ok(_) => Ok(LevelOutcome::Accepted),
+            Err(Fail::Outdated(m)) => Ok(LevelOutcome::DevicesOutdated(m)),
+            Err(Fail::Backend(e)) => Err(e),
+        }
+    }
+}
+
+/// 业务请求的失败：带上「设备版本不够」这一种只有升级接口会回的结果。
+enum Fail {
+    Backend(BackendError),
+    Outdated(String),
 }
 
 #[cfg(test)]
