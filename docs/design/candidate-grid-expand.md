@@ -396,6 +396,7 @@ grid_rows           = 5       # 可见行数，夹在 2..=10
 grid_cell_max_chars = 6       # 单格最多几个字，0 = 只受 max_chars 约束
 grid_index_fill     = "rows"  # 序号顺延：rows 只补整行 / cells 逐格编满 10 个 / off 只编高亮行
 grid_pageupdown_screen = true # PageUp/PageDown 翻整屏；其余翻页键恒逐行
+grid_page_skip_numbered = false # 逐行翻页键一次跳过带序号的行（出厂关）；带号行数随 grid_index_fill，off 时仍逐行
 grid_categories     = ["all", "single", "phrase", "rare"]   # P3；可加 "symbol"
 ```
 

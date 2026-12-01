@@ -323,6 +323,56 @@ fn first_page_key_expands_and_advances_a_row() {
     assert_eq!(view(&c), (2, 0, Some(0)), "已展开后仍逐行");
 }
 
+/// `grid_page_skip_numbered`：逐行翻页键一次跳过带序号的行，随序号顺延档位而不同。
+#[test]
+fn page_key_skips_numbered_rows_per_fill() {
+    // (每页数, 顺延档位, 期望每次下滚行数)：rows 5/页 → 带号 2 行；cells 7/页 → 10 格占 2 行；
+    // off → 只高亮行带号，仍 1 行。
+    for (pp, fill, step) in [(5, "rows", 2), (7, "cells", 2), (5, "off", 1)] {
+        let mut cfg = wind_config::Config::default();
+        cfg.input.default.chinese_mode = true;
+        cfg.ui.candidate.grid_expand = true;
+        cfg.ui.candidate.grid_expand_advance = false;
+        cfg.ui.candidate.grid_page_skip_numbered = true;
+        cfg.ui.candidate.per_page = pp;
+        cfg.ui.candidate.grid_index_fill = fill.into();
+        let (c, _rx) = Coordinator::new_headless_with_ui(cfg, None);
+        c.debug_mark_coords_ready();
+        seed(&c, pp * 8);
+        c.handle_key_event(&key(keymap::VK_EQUAL)); // 展开
+        assert_eq!(view(&c).0, 0, "{fill}：首次只展开");
+        c.handle_key_event(&key(keymap::VK_EQUAL));
+        assert_eq!(view(&c).0, step, "{fill}：一次跳过带号行");
+    }
+}
+
+/// 不足时滚到最后一行；开关关着仍逐行。
+#[test]
+fn page_key_skip_clamps_at_last_row_and_is_off_by_default() {
+    let mut cfg = wind_config::Config::default();
+    cfg.input.default.chinese_mode = true;
+    cfg.ui.candidate.grid_expand = true;
+    cfg.ui.candidate.grid_expand_advance = false;
+    cfg.ui.candidate.per_page = 5;
+    assert!(!cfg.ui.candidate.grid_page_skip_numbered, "出厂关");
+    let (c, _rx) = Coordinator::new_headless_with_ui(cfg.clone(), None);
+    c.debug_mark_coords_ready();
+    seed(&c, 5 * 8);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    assert_eq!(view(&c).0, 1, "关着逐行");
+
+    cfg.ui.candidate.grid_page_skip_numbered = true;
+    let (c, _rx) = Coordinator::new_headless_with_ui(cfg, None);
+    c.debug_mark_coords_ready();
+    seed(&c, 5 * 4);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    for _ in 0..3 {
+        c.handle_key_event(&key(keymap::VK_EQUAL));
+    }
+    assert_eq!(view(&c).0, 3, "共 4 行，滚到最后一行为止");
+}
+
 /// 只有一页时不展开，也就不下移。
 #[test]
 fn advance_does_nothing_when_single_page() {

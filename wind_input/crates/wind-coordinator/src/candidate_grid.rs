@@ -315,9 +315,27 @@ impl Coordinator {
                 && self.rt().config.ui.candidate.grid_pageupdown_screen);
         if screen {
             self.grid_page(state, down)
+        } else if down && self.rt().config.ui.candidate.grid_page_skip_numbered {
+            self.grid_scroll_past_numbered(state)
         } else {
             self.grid_scroll(state, down)
         }
+    }
+
+    /// 逐行翻页键的「跳过带序号的行」：一次下滚到第一行没带序号的行（带号的行数随
+    /// `grid_index_fill` 而定），不足时滚到最后一行；已在最后一行则同 `grid_scroll`（末页放宽）。
+    fn grid_scroll_past_numbered(&self, state: &mut State) -> bool {
+        let pp = self.page_size(state).max(1);
+        let steps = self.grid_index_span(state).div_ceil(pp).max(1);
+        if !self.grid_scroll(state, true) {
+            return false;
+        }
+        for _ in 1..steps {
+            if !self.grid_move_row(state, true) {
+                break;
+            }
+        }
+        true
     }
 
     /// 一次滚一屏（可见行数那么多行），高亮随之移动并保持列号。
