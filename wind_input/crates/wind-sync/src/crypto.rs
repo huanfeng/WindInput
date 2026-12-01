@@ -35,6 +35,8 @@ const KEY_CHARS: usize = 52;
 /// 对象版本字节：1 明文直接加密；2 明文先 deflate（AAD 加 [`DEFLATE_AAD`] 后缀）。
 const OBJ_PLAIN: u8 = 1;
 const OBJ_DEFLATE: u8 = 2;
+/// 小于此值的未知版本字节视为更新版本写出的对象。
+const OBJ_VERSION_LIMIT: u8 = 16;
 const NONCE_LEN: usize = 24;
 const DEFLATE_AAD: &[u8] = b"#deflate";
 /// 小于此长度的明文不压缩。
@@ -268,10 +270,12 @@ fn open_with(key: &[u8; 32], aad: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoE
     let Some(&ver) = data.first() else {
         return Err(CryptoError::Decrypt);
     };
-    if ver > OBJ_DEFLATE {
+    // 只把像版本号的小数值当作「新版本写的」；其余（如存储返回了 HTML 页面）按损坏处理，
+    // 否则损坏会被误报成「请更新」且永远好不了
+    if ver > OBJ_DEFLATE && ver < OBJ_VERSION_LIMIT {
         return Err(CryptoError::TooNew);
     }
-    if data.len() < 1 + NONCE_LEN + 16 || ver == 0 {
+    if data.len() < 1 + NONCE_LEN + 16 || ver == 0 || ver > OBJ_DEFLATE {
         return Err(CryptoError::Decrypt);
     }
     let aad = if ver == OBJ_DEFLATE {

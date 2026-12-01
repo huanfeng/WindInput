@@ -3315,7 +3315,7 @@ fn sole_device_raises_the_remote_level_after_a_round() {
     round(&mut r, &rx);
     let m = meta_of(&mem);
     assert_eq!((m.read_level, m.write_level), (FORMAT_LEVEL, FORMAT_LEVEL));
-    assert!(r.level_settled && !r.level_due());
+    assert!(r.level_settled.is_some() && r.level_due().is_none());
 }
 
 #[test]
@@ -3329,10 +3329,11 @@ fn old_device_in_roster_keeps_the_level_and_rechecks_later() {
     r.command(Op::SyncNow, &Value::Null).unwrap();
     round(&mut r, &rx);
     assert_eq!(meta_of(&mem).read_level, 1);
-    assert!(!r.level_settled);
-    assert!(!r.level_due(), "一小时内不再查");
-    r.level_checked_at = Some(Instant::now() - Duration::from_secs(LEVEL_CHECK_SECS));
-    assert!(r.level_due());
+    assert!(r.level_settled.is_none());
+    assert!(r.level_due().is_none(), "一小时内不再查");
+    let lib = r.level_checked.as_ref().unwrap().0.clone();
+    r.level_checked = Some((lib, Instant::now() - Duration::from_secs(LEVEL_CHECK_SECS)));
+    assert!(r.level_due().is_some());
 }
 
 #[test]
@@ -3391,4 +3392,38 @@ fn write_level_above_ours_pulls_only_and_tells_the_user() {
         .command(Op::ResetRemote, &json!({"confirm": true}))
         .unwrap_err();
     assert!(e.contains("更新到最新版本"), "{e}");
+}
+
+#[test]
+fn reset_remote_is_a_new_library_and_gets_raised_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = pc_runner(d.path(), &mem);
+    r.command(Op::SyncNow, &Value::Null).unwrap();
+    round(&mut r, &rx);
+    assert_eq!(meta_of(&mem).read_level, FORMAT_LEVEL);
+    r.command(Op::ResetRemote, &json!({"confirm": true}))
+        .unwrap();
+    assert_eq!(meta_of(&mem).read_level, 1, "重置后的新库从级别 1 开始");
+    assert!(r.level_due().is_some(), "换了库要重新检查");
+    r.command(Op::SyncNow, &Value::Null).unwrap();
+    round(&mut r, &rx);
+    assert_eq!(meta_of(&mem).read_level, FORMAT_LEVEL);
+}
+
+#[test]
+fn rename_device_is_refused_when_write_level_above_ours() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = pc_runner(d.path(), &mem);
+    r.command(Op::SyncNow, &Value::Null).unwrap();
+    round(&mut r, &rx);
+    set_meta_levels(&mem, 1, FORMAT_LEVEL + 1);
+    let before = mem.keys("windinput-sync/");
+    let e = r
+        .command(Op::RenameDevice, &json!({"id": "pc2"}))
+        .unwrap_err();
+    assert!(e.contains("更新到最新版本"), "{e}");
+    assert_eq!(r.state.device, "pc");
+    assert_eq!(mem.keys("windinput-sync/"), before, "远端原样");
 }

@@ -215,6 +215,12 @@ fn unknown_higher_version_is_too_new_not_corrupt() {
     assert_eq!(open(&d, ObjKind::Blob, "a", &c), Err(CryptoError::TooNew));
     c[0] = 0;
     assert_eq!(open(&d, ObjKind::Blob, "a", &c), Err(CryptoError::Decrypt));
+    // 不像版本号的首字节（如存储返回了 HTML）是损坏，不是新版本
+    let html = b"<html><body>error</body></html>".repeat(4);
+    assert_eq!(
+        open(&d, ObjKind::Blob, "a", &html),
+        Err(CryptoError::Decrypt)
+    );
 }
 
 #[test]

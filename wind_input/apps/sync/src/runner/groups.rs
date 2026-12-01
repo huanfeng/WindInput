@@ -123,6 +123,8 @@ impl Runner {
             return Err("新设备号与当前相同".into());
         }
         let (_, b) = self.identity_ctx()?;
+        // 改号要以新号重发学习数据：远端格式级别高于本机时不能写
+        wind_sync::remote::check_writable(&*b).map_err(|e| sync_error(&e))?;
         if Self::id_used(&*b, id)? {
             return Err(format!("设备号 {id} 不可用"));
         }
