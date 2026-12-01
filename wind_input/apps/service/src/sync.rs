@@ -427,7 +427,6 @@ impl SyncHost {
         let _ = self.changes_hook.set(f);
     }
 
-
     /// 接上剪贴板收件：同步进程报来的内容交给 core 的内存历史，关掉剪贴板同步时让它清空。
     pub fn set_clip_hook(&self, f: ClipHook) {
         if self.clip_hook.set(f).is_ok()
