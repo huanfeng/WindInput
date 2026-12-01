@@ -200,3 +200,75 @@ fn writing_commands_refuse_when_write_level_above_ours() {
     };
     devices::put_device_info(&b, &dek.devinfo_key(), "a", &info).unwrap();
 }
+
+fn info(level: u32) -> devices::DeviceInfo {
+    devices::DeviceInfo {
+        name: "x".into(),
+        platform: "linux".into(),
+        app_version: "0".into(),
+        caps: vec![],
+        last_seen: T0,
+        group: String::new(),
+        group_name: String::new(),
+        group_name_at: 0,
+        level,
+    }
+}
+
+fn meta_levels(b: &MemBackend) -> (u32, u32) {
+    let m = Meta::from_json(&b.raw_get(&manifest::meta_key()).unwrap()).unwrap();
+    (m.read_level, m.write_level)
+}
+
+#[test]
+fn raise_when_every_device_supports_the_level() {
+    use wind_sync::level::{Raise, try_raise};
+    let (b, dek) = setup();
+    let mut a = Dev::new("a", &dek);
+    a.local.set("config.toml", "a = 1\n");
+    a.sync(&b).unwrap();
+    // 本机 info 尚未写出：自己按已支持算
+    devices::put_device_info(&b, &dek.devinfo_key(), "c", &info(FORMAT_LEVEL)).unwrap();
+    assert_eq!(try_raise(&b, &dek, "a").unwrap(), Raise::Raised);
+    assert_eq!(meta_levels(&b), (FORMAT_LEVEL, FORMAT_LEVEL));
+    assert_eq!(
+        b.levels_set(),
+        vec![(FORMAT_LEVEL, FORMAT_LEVEL)],
+        "先向服务端登记"
+    );
+    assert_eq!(try_raise(&b, &dek, "a").unwrap(), Raise::AtLevel);
+}
+
+#[test]
+fn old_or_unknown_devices_block_the_raise() {
+    use wind_sync::level::{Raise, try_raise};
+    let (b, dek) = setup();
+    let mut a = Dev::new("a", &dek);
+    a.local.set("config.toml", "a = 1\n");
+    a.sync(&b).unwrap();
+    let mut c = Dev::new("c", &dek);
+    c.sync(&b).unwrap(); // 有清单、无 info
+    devices::put_device_info(&b, &dek.devinfo_key(), "d", &info(1)).unwrap();
+    b.raw_put("windinput-sync/v1/learn/e/index.1", vec![1]); // 只有学习通道
+    assert_eq!(
+        try_raise(&b, &dek, "a").unwrap(),
+        Raise::Blocked(vec!["c".into(), "d".into(), "e".into()])
+    );
+    assert_eq!(meta_levels(&b), (1, 1));
+    assert!(b.levels_set().is_empty());
+}
+
+#[test]
+fn server_refusal_leaves_meta_untouched() {
+    use wind_sync::backend::LevelOutcome;
+    use wind_sync::level::{Raise, try_raise};
+    let (b, dek) = setup();
+    b.set_level_outcome(LevelOutcome::DevicesOutdated(
+        "办公室电脑（0.135.0）".into(),
+    ));
+    assert_eq!(
+        try_raise(&b, &dek, "a").unwrap(),
+        Raise::Refused("办公室电脑（0.135.0）".into())
+    );
+    assert_eq!(meta_levels(&b), (1, 1));
+}

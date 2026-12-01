@@ -1383,6 +1383,7 @@ fn empty_round(r: &Runner, learn: Option<Result<(), String>>, now: u64) -> Round
         removed_with_data: None,
         usage: None,
         account: None,
+        raise: None,
     }
 }
 
@@ -3278,4 +3279,116 @@ fn failed_round_schedules_a_retry_except_in_manual_mode() {
         r.round_failed("网络不通");
         assert_eq!(r.next_wake(Instant::now()).is_some(), retried, "{mode:?}");
     }
+}
+
+// ── 远端格式级别（docs/design/sync-format-compat.md） ──
+
+fn meta_of(mem: &MemBackend) -> Meta {
+    Meta::from_json(&mem.raw_get(&manifest::meta_key()).unwrap()).unwrap()
+}
+
+fn set_meta_levels(mem: &MemBackend, read: u32, write: u32) {
+    let mut m = meta_of(mem);
+    m.read_level = read;
+    m.write_level = write;
+    mem.raw_put(&manifest::meta_key(), m.to_json());
+}
+
+fn pc_runner(d: &std::path::Path, mem: &MemBackend) -> (Runner, Receiver<Input>) {
+    let (mut r, rx) = runner_with(d, Box::new(MemFactory(mem.clone())), None, "pc");
+    setup_pc(&mut r);
+    (r, rx)
+}
+
+#[test]
+fn info_declares_our_format_level() {
+    assert_eq!(info_at(1).level, FORMAT_LEVEL);
+}
+
+#[test]
+fn sole_device_raises_the_remote_level_after_a_round() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = pc_runner(d.path(), &mem);
+    assert_eq!(meta_of(&mem).read_level, 1);
+    r.command(Op::SyncNow, &Value::Null).unwrap();
+    round(&mut r, &rx);
+    let m = meta_of(&mem);
+    assert_eq!((m.read_level, m.write_level), (FORMAT_LEVEL, FORMAT_LEVEL));
+    assert!(r.level_settled && !r.level_due());
+}
+
+#[test]
+fn old_device_in_roster_keeps_the_level_and_rechecks_later() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = pc_runner(d.path(), &mem);
+    let mut old = info_at(1);
+    old.level = 1;
+    put_device_info(&mem, &r.dek().unwrap().devinfo_key(), "old", &old).unwrap();
+    r.command(Op::SyncNow, &Value::Null).unwrap();
+    round(&mut r, &rx);
+    assert_eq!(meta_of(&mem).read_level, 1);
+    assert!(!r.level_settled);
+    assert!(!r.level_due(), "一小时内不再查");
+    r.level_checked_at = Some(Instant::now() - Duration::from_secs(LEVEL_CHECK_SECS));
+    assert!(r.level_due());
+}
+
+#[test]
+fn read_level_above_ours_waits_for_an_update_without_backoff() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = pc_runner(d.path(), &mem);
+    std::fs::write(d.path().join("user/config.toml"), "a = 1\n").unwrap();
+    set_meta_levels(&mem, FORMAT_LEVEL + 1, FORMAT_LEVEL + 1);
+    r.command(Op::SyncNow, &Value::Null).unwrap();
+    round(&mut r, &rx);
+    let st = r.status();
+    assert_eq!(
+        st.update_notice.as_deref(),
+        Some(wind_sync::error::UPDATE_TO_READ)
+    );
+    assert_eq!(
+        st.last_error.as_deref(),
+        Some(wind_sync::error::UPDATE_TO_READ)
+    );
+    assert_eq!(r.state.retry.failures, 0);
+    assert!(r.state.retry.halted.is_none());
+    assert!(
+        mem.keys(&manifest::device_dir_prefix("pc"))
+            .iter()
+            .all(|k| !k.contains("manifest"))
+    );
+    let wait = r.periodic_at.saturating_duration_since(Instant::now());
+    assert!(
+        wait > Duration::from_secs(60),
+        "按同步间隔检查，不按 30 秒退避：{wait:?}"
+    );
+}
+
+#[test]
+fn write_level_above_ours_pulls_only_and_tells_the_user() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, rx) = pc_runner(d.path(), &mem);
+    std::fs::write(d.path().join("user/config.toml"), "a = 1\n").unwrap();
+    set_meta_levels(&mem, 1, FORMAT_LEVEL + 1);
+    r.command(Op::SyncNow, &Value::Null).unwrap();
+    round(&mut r, &rx);
+    let st = r.status();
+    assert_eq!(
+        st.update_notice.as_deref(),
+        Some(wind_sync::error::UPDATE_TO_WRITE)
+    );
+    assert!(
+        mem.raw_get(&manifest::manifest_key("pc", 1)).is_none(),
+        "不发布清单"
+    );
+    assert_eq!(meta_of(&mem).write_level, FORMAT_LEVEL + 1, "不动 meta");
+    // 不能重置、移除设备
+    let e = r
+        .command(Op::ResetRemote, &json!({"confirm": true}))
+        .unwrap_err();
+    assert!(e.contains("更新到最新版本"), "{e}");
 }

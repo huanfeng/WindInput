@@ -19,6 +19,7 @@ pub mod error;
 pub mod identity;
 pub mod ids;
 pub mod learn;
+pub mod level;
 pub mod link;
 pub mod local;
 pub mod manifest;

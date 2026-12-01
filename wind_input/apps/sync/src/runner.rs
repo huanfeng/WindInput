@@ -16,13 +16,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use wind_sync::crypto::{Dek, Meta, content_hash};
+use wind_sync::crypto::{Access, Dek, FORMAT_LEVEL, Meta, content_hash};
 use wind_sync::devices::{
     DeviceEntry, DeviceInfo, id_taken, list_devices, put_device_info, remove_device,
 };
 use wind_sync::engine::{needs_pull_only, needs_tight_gc};
 use wind_sync::identity::{self, Overwrite};
 use wind_sync::ids;
+use wind_sync::level::{self, Raise};
 use wind_sync::scope::{DeviceClass, Kind, Namespace, in_scope, kind, to_remote};
 use wind_sync::state::{BACKOFF_MAX_SECS, IdSource, backoff_secs};
 use wind_sync::{
@@ -93,6 +94,8 @@ pub struct Round {
     usage: Option<(String, Result<wind_sync_ipc::Usage, String>)>,
     /// 本轮开始时取到的官方同步账号状态；不是账号型存储或没取到为 None。
     account: Option<AccountStatus>,
+    /// 本轮的远端格式级别升级检查；None = 没查。
+    raise: Option<Result<Raise, String>>,
 }
 
 impl std::fmt::Debug for Round {
@@ -106,6 +109,8 @@ pub const LEARN_INTERVAL_SECS: u64 = 1800;
 
 /// 同步中拒绝会改状态的命令时的提示。
 const BUSY_MSG: &str = "正在同步，请稍后再试";
+/// 远端格式级别未与本机一致时，多久再查一次名册看能否升级。
+const LEVEL_CHECK_SECS: u64 = 3600;
 /// 加入同步库后、确认身份前拒绝同步的提示。
 const IDENTITY_MSG: &str = "请先确认本机身份";
 /// 覆盖本机设置只完成一部分时的停止态文案：只有重新加入成功才解除。
@@ -233,6 +238,11 @@ pub struct Runner {
     skips: Vec<String>,
     /// 已移除但远端仍有学习数据的设备号。
     removed_with_data: Vec<String>,
+    /// 远端格式级别（docs/design/sync-format-compat.md）：已与本机一致、不再检查；上次检查的时间。
+    level_settled: bool,
+    level_checked_at: Option<Instant>,
+    /// 远端级别高于本机时给用户的更新提示（停止或只拉取）。
+    update_notice: Option<String>,
     /// 空间占用：缓存、统计中、最近失败原因、失败后下次自动重试的时间（unix 秒）。
     usage: Option<usage::Cached>,
     usage_busy: bool,
@@ -555,7 +565,7 @@ fn local_info(
         group: group_of(state).to_string(),
         group_name: state.group_name.clone(),
         group_name_at: state.group_name_at,
-        level: wind_sync::crypto::FORMAT_LEVEL,
+        level: FORMAT_LEVEL,
     }
 }
 
@@ -733,6 +743,9 @@ impl Runner {
             learn_failures: 0,
             learn_retry_at: 0,
             removed_with_data: Vec::new(),
+            level_settled: false,
+            level_checked_at: None,
+            update_notice: None,
             usage: cached_usage,
             usage_busy: false,
             usage_error: None,
@@ -875,6 +888,30 @@ impl Runner {
             usage_error: self.usage_error.clone(),
             official: self.official_status(),
             login: self.login.clone(),
+            update_notice: self.update_notice.clone(),
+        }
+    }
+
+    /// 远端格式级别检查到期：尚未与本机一致，且距上次检查超过一小时（进程启动后第一轮必查）。
+    fn level_due(&self) -> bool {
+        !self.level_settled
+            && self
+                .level_checked_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(LEVEL_CHECK_SECS))
+    }
+
+    fn apply_raise(&mut self, r: &Result<Raise, String>) {
+        match r {
+            Ok(Raise::AtLevel) => self.level_settled = true,
+            Ok(Raise::Raised) => {
+                log!("远端同步库已升级到格式级别 {FORMAT_LEVEL}");
+                self.level_settled = true;
+            }
+            Ok(Raise::Blocked(devs)) => {
+                log!("暂不升级远端格式：这些设备版本较旧或未知 {devs:?}");
+            }
+            Ok(Raise::Refused(msg)) => log!("暂不升级远端格式：{msg}"),
+            Err(e) => log!("检查远端格式级别失败: {e}"),
         }
     }
 
@@ -1274,6 +1311,10 @@ impl Runner {
         ctx.gc = true;
         ctx.allow_mass_delete = allow_mass;
         let learn_due = self.learn_wanted(now, force);
+        let level_due = self.level_due();
+        if level_due {
+            self.level_checked_at = Some(Instant::now());
+        }
         let usage_lib =
             learn_library(&self.settings, &self.secrets).filter(|lib| self.usage_due(lib, now));
         self.usage_busy = usage_lib.is_some();
@@ -1317,6 +1358,7 @@ impl Runner {
                 let mut removed_with_data = None;
                 let mut usage = None;
                 let mut account = None;
+                let mut raise = None;
                 let device = state.device.clone();
                 let mut lctx = learn_lib.as_deref().map(|lib| {
                     learn_round::LearnCtx::new(
@@ -1337,6 +1379,18 @@ impl Runner {
                         if let Some(c) = lctx.as_mut() {
                             c.pull_only = ctx.pull_only;
                         }
+                        // 学习数据第 2 步早于文件同步：先按远端格式级别决定能不能读写（文件同步自己会判）
+                        if lctx.is_some() {
+                            match level::access(&*backend) {
+                                Ok(Some(Access::None)) => lctx = None,
+                                Ok(Some(Access::ReadOnly)) => {
+                                    if let Some(c) = lctx.as_mut() {
+                                        c.pull_only = true;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         // 第 2 步在文件同步之前；私有状态缺失时先按 §4.7 初始化
                         let mut lstate = None;
                         if let Some(c) = &lctx {
@@ -1349,6 +1403,17 @@ impl Runner {
                             }
                         }
                         let r = sync_once(&*backend, &mut local, &mut state, &dek, &ctx);
+                        // 远端格式级别升级：本轮能正常写、且到了检查时间
+                        if level_due
+                            && !ctx.pull_only
+                            && !cancel.load(Ordering::SeqCst)
+                            && matches!(&r, Ok(rep) if !rep.skipped && rep.update_notice.is_none())
+                        {
+                            raise = Some(
+                                level::try_raise(&*backend, &dek, &device)
+                                    .map_err(|e| sync_error(&e)),
+                            );
+                        }
                         // 第 3、5 步在文件同步成功之后
                         if let (Some(c), Some((st, skip)), Ok(rep)) = (&lctx, lstate.as_mut(), &r)
                             && !rep.skipped
@@ -1445,6 +1510,7 @@ impl Runner {
                     removed_with_data,
                     usage,
                     account,
+                    raise,
                 };
                 let _ = tx.send(Input::RoundDone(Box::new(round)));
             });
@@ -1513,6 +1579,14 @@ impl Runner {
         if let Some(v) = r.removed_with_data {
             self.removed_with_data = v;
         }
+        if let Some(x) = &r.raise {
+            self.apply_raise(x);
+        }
+        self.update_notice = match &r.result {
+            Ok(Ok(rep)) if !rep.skipped => rep.update_notice.clone(),
+            Ok(Err(e)) if e.is_update_required() => Some(sync_error(e)),
+            _ => self.update_notice.take(),
+        };
         match &r.learn {
             Some(Ok(())) => {
                 self.learn_last_ok = r.now;
@@ -1612,6 +1686,14 @@ impl Runner {
 
     /// 返回这一轮是否真正结束（稍后重试类返回假）。
     fn on_sync_error(&mut self, e: SyncError, failures_before: u32, now: Instant) -> bool {
+        // 等用户更新程序：不退避，按同步间隔照常检查（更新后自动恢复）
+        if e.is_update_required() {
+            let msg = sync_error(&e);
+            log!("需要更新程序: {msg}");
+            self.state.retry.last_error = Some(msg);
+            self.periodic_at = now + interval(&self.settings);
+            return true;
+        }
         // 稍后重试类：本批什么都没写，下一轮重新扫描即可，不算失败、不退避
         if let SyncError::Local(m) = &e
             && m.starts_with(RETRY_TAG)

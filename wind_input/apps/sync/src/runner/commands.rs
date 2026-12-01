@@ -530,6 +530,9 @@ impl Runner {
                     Ok(i) => json!({
                         "id": id, "name": i.name, "platform": i.platform,
                         "app_version": i.app_version, "caps": i.caps,
+                        // 远端格式级别低于本机：该设备需要更新（docs/design/sync-format-compat.md）
+                        "level": i.level,
+                        "outdated": i.level < wind_sync::crypto::FORMAT_LEVEL,
                         // 名册按小时刷新，本机以最近一次成功同步为准
                         "last_seen": if is_self {
                             i.last_seen.max(self.state.last_ok.unwrap_or(0))
