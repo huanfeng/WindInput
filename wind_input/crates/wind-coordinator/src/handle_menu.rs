@@ -1484,7 +1484,12 @@ impl Coordinator {
         ));
         items.push(M::separator());
         if self.sync_enabled() {
-            items.push(M::leaf("立即同步", cmd(MenuCmd::SyncNow), true, false));
+            items.push(M::leaf(
+                self.sync_now_label(),
+                cmd(MenuCmd::SyncNow),
+                true,
+                false,
+            ));
             items.push(M::separator());
         }
         items.push(M::leaf(
@@ -1953,7 +1958,12 @@ impl Coordinator {
         items.extend([M::submenu("主题", theme_children), M::separator()]);
         // 立即同步单独一组，放在重载配置 / 重启服务之上
         if self.sync_enabled() {
-            items.push(M::leaf("立即同步", cmd(MenuCmd::SyncNow), true, false));
+            items.push(M::leaf(
+                self.sync_now_label(),
+                cmd(MenuCmd::SyncNow),
+                true,
+                false,
+            ));
             items.push(M::separator());
         }
         items.extend([

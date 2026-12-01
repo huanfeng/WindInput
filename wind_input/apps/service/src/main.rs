@@ -447,6 +447,14 @@ fn main() {
                 }
             }
         }));
+        sync_host.set_changes_hook(Box::new({
+            let weak = weak.clone();
+            move |n| {
+                if let Some(c) = weak.upgrade() {
+                    c.set_sync_local_changes(n);
+                }
+            }
+        }));
     }
     coordinator.set_extensions_config_hook(Box::new(move |c| extensions.apply_config(c)));
     deferred.set_ready(coordinator);

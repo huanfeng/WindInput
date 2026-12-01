@@ -498,8 +498,24 @@ impl Runner {
     pub(super) fn cmd_list_devices(&mut self) -> Result<Value, String> {
         let dek = self.dek().map_err(|_| "本机尚未加入加密同步".to_string())?;
         let b = self.fresh_backend(None)?;
-        let list = list_devices(&*b, &dek.devinfo_key()).map_err(|e| sync_error(&e))?;
-        self.refresh_removed(&*b, &list);
+        // 名册与「已移除设备留在远端的学习数据」两路扫描互不相干，同时发，慢存储（WebDAV 网盘）上省一半时间
+        let (list, learned) = std::thread::scope(|sc| {
+            let learned = sc.spawn(|| wind_sync::learn::lane::learn_devices(&*b));
+            let list = list_devices(&*b, &dek.devinfo_key());
+            (list, learned.join())
+        });
+        let list = list.map_err(|e| sync_error(&e))?;
+        match learned {
+            Ok(Ok(devs)) => {
+                let me = self.state.device.clone();
+                self.removed_with_data = learn_round::removed_devices_in(&devs, &list)
+                    .into_iter()
+                    .filter(|d| *d != me)
+                    .collect();
+            }
+            Ok(Err(e)) => log!("查询已移除设备失败: {}", sync_error(&e)),
+            Err(_) => log!("查询已移除设备失败: 扫描线程异常退出"),
+        }
         let before = self.state.group_name_at;
         adopt_group_name(&mut self.state, &list);
         if self.state.group_name_at != before {

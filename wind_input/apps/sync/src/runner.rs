@@ -47,6 +47,7 @@ use crate::watch;
 
 mod clear;
 mod commands;
+mod conflict;
 mod groups;
 mod login;
 
@@ -66,6 +67,8 @@ pub enum Input {
     UsageDone(Box<(String, Result<wind_sync_ipc::Usage, String>)>),
     /// 登录线程结束。
     LoginDone(Box<login::LoginDone>),
+    /// 后台扫描出的「相对上次同步有变化的本机文件」：(扫描序号, 相对路径)。序号不是当前的就是过期结果。
+    LocalDirty(Box<(u64, Vec<String>)>),
 }
 
 /// 一轮同步的结果（工作线程 → 主循环）。
@@ -206,6 +209,17 @@ pub struct Runner {
     free_retries: u32,
     debounce_until: Option<Instant>,
     periodic_at: Instant,
+    /// 本机相对上次同步有变化的文件（相对用户目录）；实时模式不维护。
+    local_dirty: std::collections::BTreeSet<String>,
+    /// 最近一次起的后台扫描序号：更早的扫描结果作废。
+    dirty_epoch: u64,
+    /// 有后台扫描在途。
+    scan_inflight: bool,
+    /// 扫描在途期间 `on_fs` 判出的结果（路径 → 现在是否相对上次同步有变化）：扫描结果回来时盖在它上面，
+    /// 因为扫描读文件的时刻可能早于这些变化。
+    dirty_touched: std::collections::BTreeMap<String, bool>,
+    /// 本轮同步开始以来用户是否又动过文件：动过的话轮次结束后不能当作全部已同步，要重扫。
+    fs_since_round: bool,
     conflicts: Vec<String>,
     last_sent: Option<Status>,
     /// 最近一次写到远端名册的本机信息；换远端、进程重启后为空（下次必写）。
@@ -240,6 +254,50 @@ pub struct Runner {
 
 fn interval(s: &SyncSettings) -> Duration {
     Duration::from_secs(u64::from(s.interval_min.max(1)) * 60)
+}
+
+/// 本机文件里相对上次同步有变化的：内容与已同步的不同，或已同步过却在本机没了（删除）。
+/// 范围外、被关掉的类别与本机目录不算。只读本机，不连网络。
+fn local_dirty_files(
+    local: &FsLocal,
+    files: &std::collections::BTreeMap<String, wind_sync::manifest::Entry>,
+    ns: &Namespace,
+    skips: &[String],
+) -> Vec<String> {
+    let synced_hash = |rel: &str| {
+        files
+            .get(&to_remote(rel, ns))
+            .and_then(|e| e.value())
+            .unwrap_or_default()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for rel in local.all_files() {
+        if !in_scope(&rel) || skipped(skips, &rel) {
+            continue;
+        }
+        let hash = std::fs::read(local.abs_path(&rel))
+            .ok()
+            .map(|b| content_hash(&b))
+            .unwrap_or_default();
+        if hash != synced_hash(&rel) {
+            out.push(rel.clone());
+        }
+        seen.insert(rel);
+    }
+    // 同步过、本机已经没有的
+    for key in files.keys() {
+        let Some(rel) = wind_sync::scope::to_local(key, ns) else {
+            continue;
+        };
+        if seen.contains(&rel) || !in_scope(&rel) || skipped(skips, &rel) {
+            continue;
+        }
+        if !synced_hash(&rel).is_empty() && !local.abs_path(&rel).exists() {
+            out.push(rel);
+        }
+    }
+    out
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -662,6 +720,11 @@ impl Runner {
             free_retries: 0,
             debounce_until: None,
             periodic_at,
+            local_dirty: Default::default(),
+            dirty_epoch: 0,
+            scan_inflight: false,
+            dirty_touched: Default::default(),
+            fs_since_round: false,
             conflicts: Vec::new(),
             last_sent: None,
             info_written: None,
@@ -783,6 +846,11 @@ impl Runner {
                 .or_else(|| unknown.then(|| wind_sync_ipc::BACKEND_UNKNOWN.to_string()))
                 .or_else(|| self.state.retry.last_error.clone()),
             pending: self.state.pending.len() as u32,
+            local_changes: if self.settings.mode.watches_files() {
+                0
+            } else {
+                self.local_dirty.len() as u32
+            },
             conflicts: self.conflicts.len() as u32,
             conflict_paths: self
                 .conflicts
@@ -913,7 +981,8 @@ impl Runner {
         if self.force_now || self.auto_now {
             return Some(now);
         }
-        if self.cfg.on_demand {
+        // 宿主自行安排（手机端）或用户选了手动：只有上面的强制 / auto 才会起一轮
+        if self.cfg.on_demand || !self.settings.mode.schedules() {
             return None;
         }
         let mut t = self.periodic_at;
@@ -928,6 +997,7 @@ impl Runner {
     /// 阻塞运行直到 `Shutdown` / stdin EOF。
     pub fn run(&mut self, rx: Receiver<Input>) {
         self.report();
+        self.scan_local_dirty();
         loop {
             let now = Instant::now();
             let wake = self.next_wake(now);
@@ -994,6 +1064,25 @@ impl Runner {
                 self.cfg.link.send(FromSync::command_reply(id, r));
             }
             Input::Fs(p) => self.on_fs(&p),
+            Input::LocalDirty(d) => {
+                let (epoch, paths) = *d;
+                if epoch == self.dirty_epoch {
+                    let mut set: std::collections::BTreeSet<String> = paths.into_iter().collect();
+                    // 扫描期间 on_fs 已判过的路径以它为准
+                    for (rel, dirty) in std::mem::take(&mut self.dirty_touched) {
+                        if dirty {
+                            set.insert(rel);
+                        } else {
+                            set.remove(&rel);
+                        }
+                    }
+                    self.scan_inflight = false;
+                    if set != self.local_dirty {
+                        self.local_dirty = set;
+                        self.report();
+                    }
+                }
+            }
             Input::Core(_) | Input::Eof => {}
         }
     }
@@ -1050,6 +1139,8 @@ impl Runner {
             self.save_state();
         }
         self.kick();
+        // 方式、同步内容或存储变了，「未同步改动」的口径随之变
+        self.scan_local_dirty();
         self.publish_info(false);
         self.report();
     }
@@ -1060,6 +1151,9 @@ impl Runner {
     }
 
     /// 文件事件：与已同步内容或我们刚写的内容一致的（回声）忽略。
+    ///
+    /// 实时模式据此排一轮同步；定时与手动模式不触发同步，只记下「这个文件相对上次同步变了」，
+    /// 供设置页提示还有多少改动没同步。
     fn on_fs(&mut self, rel: &str) {
         if !self.runnable()
             || !in_scope(rel)
@@ -1080,10 +1174,57 @@ impl Runner {
             .get(&to_remote(rel, &self.ns()))
             .and_then(|e| e.value())
             .unwrap_or_default();
+        if !self.settings.mode.watches_files() {
+            self.fs_since_round = true;
+            let dirty = synced != hash;
+            if self.scan_inflight {
+                self.dirty_touched.insert(rel.to_string(), dirty);
+            }
+            let changed = if dirty {
+                self.local_dirty.insert(rel.to_string())
+            } else {
+                self.local_dirty.remove(rel)
+            };
+            if changed {
+                self.report();
+            }
+            return;
+        }
         if synced == hash {
             return;
         }
         self.debounce_until = Some(Instant::now() + self.cfg.timing.debounce);
+    }
+
+    /// 起一次后台扫描，找出相对上次同步有变化的本机文件（结果经 [`Input::LocalDirty`] 回来）。
+    /// 实时模式不用：那里的改动很快就会同步。
+    fn scan_local_dirty(&mut self) {
+        self.dirty_epoch += 1;
+        self.dirty_touched.clear();
+        if self.settings.mode.watches_files() {
+            self.scan_inflight = false;
+            if !self.local_dirty.is_empty() {
+                self.local_dirty.clear();
+            }
+            return;
+        }
+        self.scan_inflight = true;
+        let epoch = self.dirty_epoch;
+        let local = FsLocal::new(
+            self.cfg.userdata_dir.clone(),
+            self.cfg.link.clone(),
+            self.echo.clone(),
+        );
+        let (files, ns, skips) = (self.state.files.clone(), self.ns(), self.effective_skips());
+        let tx = self.tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("sync-dirty-scan".into())
+            .spawn(move || {
+                let _ = tx.send(Input::LocalDirty(Box::new((
+                    epoch,
+                    local_dirty_files(&local, &files, &ns, &skips),
+                ))));
+            });
     }
 
     /// 本机目录前缀加上被关闭的资源类前缀：同步引擎当范围外处理。
@@ -1117,6 +1258,7 @@ impl Runner {
         self.round_forced |= force;
         let allow_mass = std::mem::take(&mut self.allow_mass_once);
         self.debounce_until = None;
+        self.fs_since_round = false;
         let dek = match self.dek() {
             Ok(d) => d,
             Err(msg) => {
@@ -1344,7 +1486,19 @@ impl Runner {
         if let Some((lib, u)) = r.usage {
             self.apply_usage(lib, u, r.now);
         }
+        // 一轮干净地跑完、期间用户没再动文件：本机文件此刻都已同步，直接清零，不必把用户目录再读一遍；
+        // 其余情形（失败、跳过、期间有改动）差异不确定，重扫
+        let all_synced = matches!(&r.result, Ok(Ok(rep)) if !rep.skipped) && !self.fs_since_round;
         self.state = r.state;
+        if all_synced {
+            // 在途的旧扫描作废
+            self.dirty_epoch += 1;
+            self.scan_inflight = false;
+            self.dirty_touched.clear();
+            self.local_dirty.clear();
+        } else {
+            self.scan_local_dirty();
+        }
         if let Some(a) = r.account {
             self.record_account(r.library_id.as_deref(), a, r.now);
         }
@@ -1520,6 +1674,7 @@ impl Runner {
                 | Op::RefreshUsage
                 | Op::ImportLink
                 | Op::ClearConfig
+                | Op::ResolveConflict
         );
         // 统计中再点刷新：不算冲突，回「进行中」
         let busy = self.syncing || (self.usage_busy && op != Op::RefreshUsage);
@@ -1552,6 +1707,7 @@ impl Runner {
             Op::ImportLink => self.cmd_import_link(args),
             Op::InspectLink => self.cmd_inspect_link(args),
             Op::ClearConfig => self.cmd_clear_config(args),
+            Op::ResolveConflict => self.cmd_resolve_conflict(args),
             Op::LoginStart => self.cmd_login_start(args),
             Op::LoginCallback => self.cmd_login_callback(args),
             Op::LoginCancel => self.cmd_login_cancel(),

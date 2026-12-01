@@ -665,3 +665,61 @@ fn resource_switches_do_not_gate_the_learn_round() {
     };
     assert!(!c.any_learn());
 }
+
+#[test]
+fn mode_defaults_to_periodic_and_is_written_only_when_changed() {
+    let s = SyncSettings::default();
+    assert_eq!(s.mode, SyncMode::Periodic);
+    assert!(!toml::to_string(&s).unwrap().contains("mode"));
+    // 旧配置文件没有这个键
+    let old: SyncSettings = toml::from_str("enabled = false\ninterval_min = 15\n").unwrap();
+    assert_eq!(old.mode, SyncMode::Periodic);
+    for (m, name) in [
+        (SyncMode::Realtime, "realtime"),
+        (SyncMode::Manual, "manual"),
+    ] {
+        let s = SyncSettings {
+            mode: m,
+            ..SyncSettings::default()
+        };
+        let text = toml::to_string(&s).unwrap();
+        assert!(text.contains(&format!("mode = \"{name}\"")), "{text}");
+        assert_eq!(toml::from_str::<SyncSettings>(&text).unwrap().mode, m);
+    }
+    // 不认识的值（将来加了新档、或手改）按默认处理，不让整份设置解析失败
+    let odd: SyncSettings = toml::from_str("mode = \"turbo\"\n").unwrap();
+    assert_eq!(odd.mode, SyncMode::Periodic);
+}
+
+#[test]
+fn mode_decides_what_triggers_a_round() {
+    assert!(SyncMode::Realtime.watches_files() && SyncMode::Realtime.schedules());
+    assert!(!SyncMode::Periodic.watches_files() && SyncMode::Periodic.schedules());
+    assert!(!SyncMode::Manual.watches_files() && !SyncMode::Manual.schedules());
+}
+
+#[test]
+fn status_view_reports_local_changes_only_when_there_are_some() {
+    let host = StatusHost {
+        installed: true,
+        enabled: true,
+        running: true,
+        phase: "idle",
+        last_error: None,
+    };
+    let none = status_view(&Status::default(), &host);
+    assert!(none.get("local_changes").is_none());
+    let some = status_view(
+        &Status {
+            local_changes: 3,
+            ..Status::default()
+        },
+        &host,
+    );
+    assert_eq!(some["local_changes"], 3);
+}
+
+#[test]
+fn resolve_conflict_op_round_trips_by_name() {
+    assert_eq!(Op::parse("resolve_conflict"), Some(Op::ResolveConflict));
+}

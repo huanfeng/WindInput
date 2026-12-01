@@ -129,6 +129,23 @@ impl Coordinator {
             .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// 本机还有多少改动没同步（0 = 没有或不统计）：菜单里「立即同步」带上这个数。
+    pub fn set_sync_local_changes(&self, n: u32) {
+        self.sync_local_changes
+            .store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 菜单里「立即同步」的文字；有未同步的改动时带上数量，如「立即同步（3）」。
+    pub(crate) fn sync_now_label(&self) -> String {
+        match self
+            .sync_local_changes
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            0 => "立即同步".to_string(),
+            n => format!("立即同步（{n}）"),
+        }
+    }
+
     pub(crate) fn sync_enabled(&self) -> bool {
         self.sync_enabled.load(std::sync::atomic::Ordering::Relaxed)
     }
