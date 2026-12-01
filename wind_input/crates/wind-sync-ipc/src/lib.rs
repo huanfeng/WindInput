@@ -217,6 +217,9 @@ impl ClipNotify {
 
 /// 单张图片上限（MB）的出厂值。
 pub const CLIP_IMAGE_DEFAULT_MB: u32 = 50;
+/// 手机上单张图片上限的封顶值：整张图在 Rust、UniFFI 回调与 Java 堆里各有一份，再大容易 OOM。
+/// 设置里更大的值（比如从电脑导入）在手机上按它算。
+pub const CLIP_IMAGE_MOBILE_MAX_MB: u32 = 50;
 /// 单张图片上限（MB）可设的最大值，也是协议上接受的预告大小上限（原图分块传，不受单帧上限约束）。
 pub const CLIP_IMAGE_MAX_MB: u32 = 200;
 const CLIP_IMAGE_MIN_MB: u32 = 1;
@@ -943,6 +946,9 @@ pub enum FromSync {
         from_dev: String,
         id: String,
         text: String,
+        /// 同步进程已把它写进了系统剪贴板（开了自动写入且写成功）；提示据此说「可直接粘贴」。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        written: bool,
     },
     /// 局域网收到的图片预告：只有缩略图，原图由用户点选后再拉取。
     ClipImageOffer {
@@ -978,12 +984,14 @@ impl std::fmt::Debug for FromSync {
                 from_dev,
                 id,
                 text,
+                written,
             } => f
                 .debug_struct("ClipReceived")
                 .field("from_name", from_name)
                 .field("from_dev", from_dev)
                 .field("id", id)
                 .field("text_len", &text.len())
+                .field("written", written)
                 .finish(),
             FromSync::ClipImageOffer {
                 from_dev,

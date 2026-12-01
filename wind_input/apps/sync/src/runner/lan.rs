@@ -87,7 +87,7 @@ impl Runner {
                         let mut engine = ClipEngine::build(
                             dev.clone(),
                             &dek,
-                            self.settings.clip,
+                            capped_clip(self.settings.clip, env.image_cap_mb),
                             (env.discovery)(),
                             self.cfg.link.clone(),
                             writer,
@@ -105,7 +105,8 @@ impl Runner {
                 }
             }
         } else if let Some(e) = &mut self.clip {
-            e.set_settings(self.settings.clip);
+            let cap = self.lan.as_ref().and_then(|l| l.image_cap_mb);
+            e.set_settings(capped_clip(self.settings.clip, cap));
             if let Some(w) = &self.clip_watch {
                 w.set_images(self.settings.clip.images);
             }
@@ -375,4 +376,15 @@ fn distinct_id(base: &str) -> String {
         2
     };
     wind_sync::ids::with_suffix(base, n)
+}
+
+/// 交给引擎的剪贴板设置：单张上限不超过环境的封顶（手机）。
+pub(crate) fn capped_clip(
+    mut c: wind_sync_ipc::ClipSettings,
+    cap_mb: Option<u32>,
+) -> wind_sync_ipc::ClipSettings {
+    if let Some(cap) = cap_mb {
+        c.image_max_mb = c.image_max_mb.min(cap);
+    }
+    c
 }

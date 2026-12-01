@@ -2079,11 +2079,16 @@ fn clip_only() -> SyncSettings {
 }
 
 fn clip_msg(id: &str, text: &str) -> FromSync {
+    clip_msg_written(id, text, false)
+}
+
+fn clip_msg_written(id: &str, text: &str, written: bool) -> FromSync {
     FromSync::ClipReceived {
         from_name: "手机".into(),
         from_dev: "d2".into(),
         id: id.into(),
         text: text.into(),
+        written,
     }
 }
 
@@ -2308,12 +2313,26 @@ fn received_clip_toast_follows_notify_setting() {
     assert_eq!(notice_text(&shown[0]), "收到来自 手机 的剪贴板");
 
     let (mut r, _got) = rig_with_clip_hook(clip_with(ClipNotify::Full, true));
-    r.stub.send(clip_msg("a", "账号"));
+    r.stub.send(clip_msg_written("a", "账号", true));
     flush(&mut r);
     let shown = clip_notices(&r);
     assert_eq!(
         notice_text(&shown[0]),
         "收到来自 手机 的剪贴板，已写入系统剪贴板，可直接粘贴"
+    );
+}
+
+/// 开了自动写入但同步进程没写成（无 DISPLAY 等）：提示退回「输入 cojt 上屏」，不说已写入。
+#[test]
+fn failed_auto_write_toast_falls_back_to_cojt() {
+    use wind_sync_ipc::ClipNotify;
+    let (mut r, _got) = rig_with_clip_hook(clip_with(ClipNotify::Full, true));
+    r.stub.send(clip_msg_written("a", "账号", false));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(
+        notice_text(&shown[0]),
+        "收到来自 手机 的剪贴板，输入 cojt 上屏"
     );
 }
 

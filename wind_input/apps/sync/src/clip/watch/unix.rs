@@ -258,6 +258,15 @@ impl ClipWatcher for X11Watcher {
         }
         s.write(Owned::Png(png.to_vec()))
     }
+
+    fn max_image_write(&self) -> Option<usize> {
+        let (s, _) = self.running.as_ref()?;
+        Some(
+            s.conn
+                .maximum_request_bytes()
+                .saturating_sub(X11_PROPERTY_OVERHEAD),
+        )
+    }
 }
 
 impl Drop for X11Watcher {

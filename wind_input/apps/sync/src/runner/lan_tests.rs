@@ -1,6 +1,6 @@
 //! 局域网剪贴板与配对的 Runner 级用例：经假网络 + 本机回环，两台「设备」各一个 Runner。
 
-use super::lan::CLIP_IMAGE_DIR;
+use super::lan::{CLIP_IMAGE_DIR, capped_clip};
 use super::*;
 use crate::clip::watch::{ClipWatcher, WatchError};
 use crate::secrets::FileSecretStore;
@@ -853,4 +853,25 @@ fn device_rename_drops_old_backlog_and_new_copies_flow() {
     wait_until("pc 收到新的", || !clip_texts(&core_pc).is_empty());
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(clip_texts(&core_pc), ["新号复制的"]);
+}
+
+/// 手机等设了单张上限封顶的环境：设置里更大的值（比如从电脑导入）按封顶值交给引擎。
+#[test]
+fn image_cap_of_env_bounds_clip_settings() {
+    use wind_sync_ipc::ClipSettings;
+    let c = ClipSettings {
+        image_max_mb: 200,
+        ..ClipSettings::default()
+    };
+    assert_eq!(capped_clip(c, Some(50)).image_max_mb, 50);
+    assert_eq!(capped_clip(c, None).image_max_mb, 200);
+    let small = ClipSettings {
+        image_max_mb: 8,
+        ..c
+    };
+    assert_eq!(capped_clip(small, Some(50)).image_max_mb, 8);
+    assert_eq!(
+        LanEnv::fake(FakeNet::new()).image_cap(50).image_cap_mb,
+        Some(50)
+    );
 }

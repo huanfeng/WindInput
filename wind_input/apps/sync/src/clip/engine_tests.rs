@@ -283,6 +283,50 @@ fn auto_write_writes_received_text_and_blocks_its_echo() {
     b.on_inbound("pc-a", Msg::Clip(item2));
     assert_eq!(w.0.lock().unwrap().len(), 1);
     assert_eq!(received(&core).len(), 2);
+    assert_eq!(
+        written(&core),
+        [true, false],
+        "告诉 core 是否真写进了剪贴板"
+    );
+}
+
+fn written(core: &FakeCore) -> Vec<bool> {
+    core.sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            FromSync::ClipReceived { written, .. } => Some(*written),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 写系统剪贴板失败（无 DISPLAY 等）：告诉 core 没写成，提示别说「已写入」。
+#[test]
+fn failed_auto_write_is_reported_as_not_written() {
+    struct Broken;
+    impl ClipWriter for Broken {
+        fn write_text(&self, _: &str) -> Result<(), String> {
+            Err("没有剪贴板".into())
+        }
+    }
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let core = Arc::new(FakeCore::default());
+    let mut b = ClipEngine::with_writer(
+        "pc-b".into(),
+        &dek,
+        ClipSettings {
+            auto_write: true,
+            ..ON
+        },
+        Box::new(net.node()),
+        core.clone(),
+        Arc::new(Broken),
+    );
+    b.on_inbound("pc-a", clip("pc-a-1-0001", "pc-a", "写不进去"));
+    assert_eq!(written(&core), [false]);
 }
 
 #[test]

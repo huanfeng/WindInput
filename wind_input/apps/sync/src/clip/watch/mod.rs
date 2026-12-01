@@ -75,6 +75,10 @@ pub trait ClipWatcher: Send {
     fn write_image(&self, _png: &[u8]) -> Result<(), WatchError> {
         Err(WatchError::Unsupported("此平台未实现剪贴板图片".into()))
     }
+    /// 一次能写进剪贴板的最大图片字节数；None = 不受限。
+    fn max_image_write(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// 造监听实例（引擎每次建起时一个）。
@@ -144,6 +148,9 @@ impl ClipWriter for SharedWatcher {
     }
     fn write_image(&self, png: &[u8]) -> Result<(), String> {
         lock(&self.w).write_image(png).map_err(|e| e.to_string())
+    }
+    fn max_image_write(&self) -> Option<usize> {
+        lock(&self.w).max_image_write()
     }
 }
 

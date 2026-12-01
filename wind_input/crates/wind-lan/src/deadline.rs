@@ -65,6 +65,47 @@ impl Write for DeadlineStream {
     }
 }
 
+/// 借用版：给已有的套接字临时套上总时限（[`crate::SecureChannel::set_deadline`] 用）。
+pub(crate) struct DeadlineRef<'a> {
+    pub(crate) s: &'a mut TcpStream,
+    pub(crate) end: Instant,
+    pub(crate) io: Duration,
+}
+
+impl DeadlineRef<'_> {
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(left.min(self.io))
+    }
+}
+
+impl Read for DeadlineRef<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.s.set_read_timeout(Some(self.left()?))?;
+        match self.s.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(io::ErrorKind::TimedOut.into()),
+            r => r,
+        }
+    }
+}
+
+impl Write for DeadlineRef<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.s.set_write_timeout(Some(self.left()?))?;
+        match self.s.write(buf) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(io::ErrorKind::TimedOut.into()),
+            r => r,
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.s.flush()
+    }
+}
+
 #[cfg(test)]
 #[path = "deadline_tests.rs"]
 mod tests;

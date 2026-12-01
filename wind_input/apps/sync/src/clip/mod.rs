@@ -35,6 +35,8 @@ pub struct LanEnv {
     pub writer: Arc<dyn ClipWriter>,
     /// 系统剪贴板监听；None（测试、移动端）则不监听本机复制。
     pub watcher: Option<watch::WatcherFactory>,
+    /// 单张图片上限的封顶（MB）：设置里更大的值按它算。None = 只按设置（桌面）。
+    pub image_cap_mb: Option<u32>,
 }
 
 impl LanEnv {
@@ -44,7 +46,14 @@ impl LanEnv {
             clock: Arc::new(Instant::now),
             writer: Arc::new(NoWriter),
             watcher: Some(Arc::new(watch::new_watcher)),
+            image_cap_mb: None,
         }
+    }
+
+    /// 单张图片上限封顶到 `mb`（手机）。
+    pub fn image_cap(mut self, mb: u32) -> LanEnv {
+        self.image_cap_mb = Some(mb);
+        self
     }
 
     /// 进程内假网络：同一个 `net` 造出的节点互相可见，连接走本机回环。
@@ -54,6 +63,7 @@ impl LanEnv {
             clock: Arc::new(Instant::now),
             writer: Arc::new(NoWriter),
             watcher: None,
+            image_cap_mb: None,
         }
     }
 }

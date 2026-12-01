@@ -408,3 +408,13 @@ fn fetch_image_waits_longer_than_inner_deadline() {
     assert!(command_timeout(Op::ClipFetchImage) > wind_sync_ipc::CLIP_FETCH_MAX);
     assert_eq!(command_timeout(Op::ClipPeers), COMMAND_TIMEOUT);
 }
+
+/// 手机上单张图片上限封顶 50 MB（整张要在 Java 堆里过好几份）。
+#[test]
+fn mobile_lan_env_caps_image_size() {
+    assert_eq!(
+        mobile_lan_env().image_cap_mb,
+        Some(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB)
+    );
+    assert_eq!(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB, 50);
+}

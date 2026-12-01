@@ -4,7 +4,7 @@
 //! 发出的图片对方也取不到。故由 Runner 持有一份（每进程一份），注入每次建起的引擎。
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -70,6 +70,33 @@ pub struct ImageShare {
     lan_only_noted: AtomicBool,
     /// 正在取一张图：同时只取一张（整张收在内存里，大图不能并发堆起来）。
     pub(crate) fetching: AtomicBool,
+    /// 正在向对端发送的原图数（每张整张解密在内存里），至多 [`MAX_IMAGE_SENDS`]。
+    sending: AtomicUsize,
+}
+
+/// 同时向对端发送原图的上限：入站连接至多 16 条，每条一张大图会把内存堆到几 GB。
+pub const MAX_IMAGE_SENDS: usize = 2;
+
+/// 一个发送名额：drop 时归还。
+pub struct SendSlot(Arc<ImageShare>);
+
+impl SendSlot {
+    /// 名额满了为 None。
+    pub fn take(share: &Arc<ImageShare>) -> Option<SendSlot> {
+        share
+            .sending
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_IMAGE_SENDS).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| SendSlot(share.clone()))
+    }
+}
+
+impl Drop for SendSlot {
+    fn drop(&mut self) {
+        self.0.sending.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl ImageShare {
@@ -79,6 +106,7 @@ impl ImageShare {
             offers: Mutex::new(OfferTable::new(MAX_OFFERS, OFFER_TTL)),
             lan_only_noted: AtomicBool::new(false),
             fetching: AtomicBool::new(false),
+            sending: AtomicUsize::new(0),
         })
     }
 

@@ -152,3 +152,40 @@ fn empty_chunk_rejected() {
     client.write_plain(&frame[4..]).unwrap();
     assert!(matches!(server.recv(), Err(LanError::Frame)));
 }
+
+/// 设了总时限后，对端慢吐字节（每次都赶在单次读超时之前）也拖不过总时限：收在总时限附近失败。
+#[test]
+fn deadline_bounds_slow_trickle() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let psk = Dek::generate().lan_psk();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let p2 = psk.clone();
+    let server = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        let mut raw = s.try_clone().unwrap();
+        let _ch = SecureChannel::accept(s, &p2, "srv").unwrap();
+        // 声明一条很长的 Noise 消息，然后每 100 ms 给 1 字节
+        let _ = raw.write_all(&[0xFF, 0xFF]);
+        for _ in 0..100 {
+            if raw.write_all(&[0]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut ch = SecureChannel::connect(s, &psk, "cli").unwrap();
+    let t = Instant::now();
+    ch.set_deadline(
+        Instant::now() + Duration::from_millis(600),
+        Duration::from_secs(5),
+    );
+    assert!(ch.recv().is_err());
+    let took = t.elapsed();
+    assert!(took < Duration::from_millis(1500), "被慢吐拖了 {took:?}");
+    drop(ch);
+    server.join().unwrap();
+}

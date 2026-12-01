@@ -942,8 +942,13 @@ fn clip_messages_roundtrip_and_debug_hides_content() {
         from_dev: "pc-a".into(),
         id: "pc-a-1-abcd".into(),
         text: "账号密码 secret-xyz".into(),
+        written: false,
     };
     roundtrip(m.clone());
+    assert!(
+        serde_json::to_value(&m).unwrap().get("written").is_none(),
+        "没写入时不带"
+    );
     let d = format!("{m:?}");
     assert!(!d.contains("secret-xyz"), "{d}");
     assert!(d.contains("pc-a-1-abcd"), "{d}");

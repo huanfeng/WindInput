@@ -9,11 +9,13 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
 use snow::{Builder, HandshakeState, TransportState};
 use wind_sync::crypto::LanPsk;
 
 use crate::LanError;
+use crate::deadline::DeadlineRef;
 use crate::frame::{self, Msg};
 
 const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
@@ -32,6 +34,8 @@ pub struct SecureChannel {
     stream: TcpStream,
     noise: TransportState,
     peer: String,
+    /// 总时限与单次读写上限（[`Self::set_deadline`]）；没设时只靠套接字自己的超时。
+    deadline: Option<(Instant, Duration)>,
 }
 
 impl std::fmt::Debug for SecureChannel {
@@ -110,6 +114,7 @@ impl SecureChannel {
             stream,
             noise,
             peer,
+            deadline: None,
         })
     }
 
@@ -124,6 +129,7 @@ impl SecureChannel {
             stream,
             noise,
             peer,
+            deadline: None,
         })
     }
 
@@ -133,11 +139,10 @@ impl SecureChannel {
         &self.peer
     }
 
-    /// 改底层套接字的读写超时（大图逐块收发时按块设）。
-    pub fn set_io_timeout(&self, t: std::time::Duration) -> Result<(), LanError> {
-        self.stream.set_read_timeout(Some(t))?;
-        self.stream.set_write_timeout(Some(t))?;
-        Ok(())
+    /// 之后的全部收发须在 `end` 前完成，单次读写至多等 `io`：只设单次超时挡不住慢吐字节
+    /// （对端每次都赶在超时前给一个字节，`read_exact` 就能被拖到任意长）。过了即 `TimedOut`。
+    pub fn set_deadline(&mut self, end: Instant, io: Duration) {
+        self.deadline = Some((end, io));
     }
 
     pub fn send(&mut self, m: &Msg) -> Result<(), LanError> {
@@ -172,13 +177,30 @@ impl SecureChannel {
                 .noise
                 .write_message(chunk, &mut buf)
                 .map_err(noise_err)?;
-            write_noise(&mut self.stream, &buf[..n])?;
+            match self.deadline {
+                Some((end, io)) => write_noise(
+                    &mut DeadlineRef {
+                        s: &mut self.stream,
+                        end,
+                        io,
+                    },
+                    &buf[..n],
+                )?,
+                None => write_noise(&mut self.stream, &buf[..n])?,
+            }
         }
         Ok(())
     }
 
     fn read_chunk(&mut self) -> Result<Vec<u8>, LanError> {
-        let msg = read_noise(&mut self.stream)?;
+        let msg = match self.deadline {
+            Some((end, io)) => read_noise(&mut DeadlineRef {
+                s: &mut self.stream,
+                end,
+                io,
+            })?,
+            None => read_noise(&mut self.stream)?,
+        };
         let mut out = vec![0u8; msg.len()];
         let n = self.noise.read_message(&msg, &mut out).map_err(noise_err)?;
         // 发送端从不发空片；放行会让对端无限喂空片而不推进。

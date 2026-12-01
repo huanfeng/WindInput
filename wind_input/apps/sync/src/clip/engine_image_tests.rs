@@ -28,6 +28,8 @@ fn png(seed: u8) -> Vec<u8> {
 #[derive(Default)]
 struct ImgRecorder {
     images: Mutex<Vec<Vec<u8>>>,
+    /// 模拟 X11：一次能写入的上限。
+    max: Mutex<Option<usize>>,
     #[allow(clippy::type_complexity)]
     check: OnceLock<Box<dyn Fn(&[u8]) + Send + Sync>>,
 }
@@ -42,6 +44,9 @@ impl ClipWriter for ImgRecorder {
         }
         self.images.lock().unwrap().push(png.to_vec());
         Ok(())
+    }
+    fn max_image_write(&self) -> Option<usize> {
+        *self.max.lock().unwrap()
     }
 }
 
@@ -803,4 +808,200 @@ fn fetch_gives_up_when_peer_never_appears() {
             .unwrap_err();
     assert!(e.contains("不在线"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+// ── 大图收发的时限、停止与并发（评审 Important 2/3、Minor） ──
+
+/// 往发送方缓存里直接放一张图（不经预告）。
+fn seed(n: &Node, id: &str, bytes: &[u8]) {
+    lock(&n.e.inbox.share().cache)
+        .as_mut()
+        .unwrap()
+        .put(id, bytes)
+        .unwrap();
+}
+
+/// 以同圈设备身份连上 `n`、要图 `id`；读超时 5 秒。
+fn ask_image(n: &Node, dek: &Dek, id: &str) -> SecureChannel {
+    let s = TcpStream::connect(("127.0.0.1", n.e.port().unwrap())).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "pc-b").unwrap();
+    ch.send(&Msg::ImageGet { id: id.into() }).unwrap();
+    ch
+}
+
+/// 读到连接断开或收齐为止，回收到的字节数。
+fn drain(ch: &mut SecureChannel) -> u64 {
+    let mut got = 0u64;
+    while let Ok(Msg::ImageChunk { bytes, .. }) = ch.recv() {
+        got += bytes.len() as u64;
+    }
+    got
+}
+
+fn big(mb: usize) -> Vec<u8> {
+    (0..mb * 1024 * 1024).map(|i| (i % 251) as u8).collect()
+}
+
+/// 对端握手后每 100 ms 给 1 字节（每次都赶在单次读超时之前）：取图在总时限附近失败，名额随之释放。
+#[test]
+fn slow_trickle_cannot_hold_the_fetch_slot() {
+    use std::io::Write;
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let psk = dek.lan_psk();
+    std::thread::spawn(move || {
+        while let Ok((s, _)) = l.accept() {
+            let psk = psk.clone();
+            std::thread::spawn(move || {
+                let mut raw = s.try_clone().unwrap();
+                let Ok(mut ch) = SecureChannel::accept(s, &psk, "pc-a") else {
+                    return;
+                };
+                if ch.recv().is_err() {
+                    return;
+                }
+                let _ = raw.write_all(&[0xFF, 0xFF]);
+                for _ in 0..600 {
+                    if raw.write_all(&[0]).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        }
+    });
+    let mut d = net.node();
+    d.announce(&Announce {
+        dev: "pc-a".into(),
+        port,
+        kind: ServiceKind::Clip {
+            tag: group_tag(&dek.lan_psk()),
+        },
+    })
+    .unwrap();
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", 5000);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0002", 5000);
+    wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
+    let t = Instant::now();
+    let f =
+        b.e.image_fetcher()
+            .with_deadline(Duration::from_millis(800));
+    assert!(f.fetch("pc-a-1-0001").is_err());
+    assert!(
+        t.elapsed() < Duration::from_secs(3),
+        "被慢吐拖了 {:?}",
+        t.elapsed()
+    );
+    let e = f.fetch("pc-a-1-0002").unwrap_err();
+    assert!(!e.contains("另一张"), "名额应已释放: {e}");
+    assert!(b.w.images.lock().unwrap().is_empty());
+}
+
+/// 发送中途引擎停了：不再写出后续块，对端收不齐。
+#[test]
+fn stopping_engine_interrupts_image_send() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = node(&net, "pc-a", &dek, IMG);
+    let img = big(24);
+    seed(&a, "pc-a-1-0001", &img);
+    let mut ch = ask_image(&a, &dek, "pc-a-1-0001");
+    assert!(matches!(ch.recv(), Ok(Msg::ImageChunk { .. })));
+    drop(a);
+    let got = (1 << 20) + drain(&mut ch);
+    assert!(got < img.len() as u64, "停了还发完了整张（{got} 字节）");
+}
+
+/// 发送中途关掉图片同步：同样中断。
+#[test]
+fn turning_images_off_interrupts_image_send() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, IMG);
+    let img = big(24);
+    seed(&a, "pc-a-1-0001", &img);
+    let mut ch = ask_image(&a, &dek, "pc-a-1-0001");
+    assert!(matches!(ch.recv(), Ok(Msg::ImageChunk { .. })));
+    a.e.set_settings(ClipSettings {
+        images: false,
+        ..IMG
+    });
+    let got = (1 << 20) + drain(&mut ch);
+    assert!(got < img.len() as u64, "关了还发完了整张（{got} 字节）");
+}
+
+/// 慢读的对端：发送方在总时限处断开，占不住线程与名额。
+#[test]
+fn slow_reader_is_cut_at_send_deadline() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = node(&net, "pc-a", &dek, IMG);
+    a.e.image_fetcher()
+        .set_send_deadline(Duration::from_millis(500));
+    let img = big(24);
+    seed(&a, "pc-a-1-0001", &img);
+    let mut ch = ask_image(&a, &dek, "pc-a-1-0001");
+    std::thread::sleep(Duration::from_millis(1500));
+    let got = drain(&mut ch);
+    assert!(got < img.len() as u64, "慢读也发完了整张（{got} 字节）");
+    // 名额已还：再要一次能拿到第一块
+    let mut ch2 = ask_image(&a, &dek, "pc-a-1-0001");
+    assert!(matches!(ch2.recv(), Ok(Msg::ImageChunk { .. })));
+}
+
+/// 同时至多两条连接在发原图，第三条直接拒绝。
+#[test]
+fn at_most_two_image_sends_at_once() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = node(&net, "pc-a", &dek, IMG);
+    seed(&a, "pc-a-1-0001", &big(24));
+    let mut c1 = ask_image(&a, &dek, "pc-a-1-0001");
+    let mut c2 = ask_image(&a, &dek, "pc-a-1-0001");
+    assert!(matches!(c1.recv(), Ok(Msg::ImageChunk { .. })));
+    assert!(matches!(c2.recv(), Ok(Msg::ImageChunk { .. })));
+    let mut c3 = ask_image(&a, &dek, "pc-a-1-0001");
+    assert!(c3.recv().is_err(), "第三条应被拒");
+}
+
+/// 取图期间引擎停了：取回来也不写剪贴板。
+#[test]
+fn fetch_completing_after_stop_does_not_write() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let img = png(41);
+    let _peer = fake_peer(
+        &net,
+        &dek,
+        "pc-a",
+        "pc-a",
+        Duration::from_millis(600),
+        whole(img.clone()),
+    );
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
+    wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
+    let f = b.e.image_fetcher();
+    let w = b.w.clone();
+    let t = std::thread::spawn(move || f.fetch("pc-a-1-0001"));
+    std::thread::sleep(Duration::from_millis(200));
+    drop(b.e);
+    assert!(t.join().unwrap().is_err());
+    assert!(w.images.lock().unwrap().is_empty(), "停了之后不写剪贴板");
+}
+
+/// 本机剪贴板一次写不下（X11）：不去取，直接说明。
+#[test]
+fn fetch_skips_images_the_clipboard_cannot_take() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    *b.w.max.lock().unwrap() = Some(16 << 20);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", 20 << 20);
+    let e = b.e.image_fetcher().fetch("pc-a-1-0001").unwrap_err();
+    assert!(e.contains("可写入"), "{e}");
 }

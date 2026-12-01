@@ -440,7 +440,8 @@ impl SyncHost {
 
     /// 提示「收到了、去哪儿取」，不带正文；[`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
     /// 提示方式按设置：完整 / 只说来源 / 不提示。
-    fn toast_clip_received(&self, from: String, image: bool) {
+    /// `written`：同步进程报告已写进系统剪贴板（开了自动写入且写成功）。
+    fn toast_clip_received(&self, from: String, image: bool, written: bool) {
         let clip = lock(&self.inner).settings.clip;
         if clip.notify == wind_sync_ipc::ClipNotify::Off {
             return;
@@ -457,7 +458,7 @@ impl SyncHost {
             from,
             image,
             brief: clip.notify == wind_sync_ipc::ClipNotify::Brief,
-            written: clip.auto_write && !image,
+            written: written && !image,
         });
     }
 
@@ -804,12 +805,13 @@ impl SyncHost {
                 from_dev,
                 id,
                 text,
+                written,
             } => {
                 if !self.clip_accepts(epoch, &id, text.len()) {
                     return;
                 }
                 info!("收到剪贴板 {id}（来自 {from_dev}，{} 字节）", text.len());
-                self.clip_to_core(id, text, from_name, from_dev, None);
+                self.clip_to_core(id, text, from_name, from_dev, None, written);
             }
             // 只有元数据：原图留在来源设备，用户在 `cojt` 里选中后才经 `clip_fetch_image` 去取。
             // 缩略图桌面候选用不上，不进 core。
@@ -828,7 +830,7 @@ impl SyncHost {
                     from_dev: from_dev.clone(),
                     size,
                 };
-                self.clip_to_core(id, String::new(), from_name, from_dev, Some(image));
+                self.clip_to_core(id, String::new(), from_name, from_dev, Some(image), false);
             }
             FromSync::ClipNotice { kind } => self.notify_now(SyncNotice::Clip(kind)),
         }
@@ -858,6 +860,7 @@ impl SyncHost {
         from_name: String,
         from_dev: String,
         image: Option<ClipImage>,
+        written: bool,
     ) {
         let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
         let shown_name = from_name.clone().unwrap_or(from_dev);
@@ -873,7 +876,7 @@ impl SyncHost {
         });
         // 同 id 已在 core 历史里（补发、同步进程重启后重复送到）：不再提示
         if fresh {
-            self.toast_clip_received(shown_name, is_image);
+            self.toast_clip_received(shown_name, is_image, written);
         }
     }
 

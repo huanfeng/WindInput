@@ -265,6 +265,7 @@ impl CoreLink for InProcLink {
                 from_dev,
                 id,
                 text,
+                ..
             } => self.clip_received(from_name, from_dev, id, text),
             FromSync::ClipImageOffer {
                 from_dev,
@@ -398,7 +399,7 @@ impl MobileSync {
             core,
             device,
             Box::new(NetFactory::default()),
-            Some(LanEnv::real()),
+            Some(mobile_lan_env()),
         )
     }
 
@@ -712,6 +713,11 @@ impl MobileSync {
 }
 
 const CLOSED: &str = "同步已关闭";
+
+/// 手机上的局域网环境：单张图片上限封顶 [`wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB`]。
+fn mobile_lan_env() -> LanEnv {
+    LanEnv::real().image_cap(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB)
+}
 
 /// 等命令回执的上限。取图的总时限由同步引擎按大小定（封顶 [`wind_sync_ipc::CLIP_FETCH_MAX`]），
 /// 这里须更长，免得外层先放弃而内层随后写了剪贴板。

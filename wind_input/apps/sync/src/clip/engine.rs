@@ -31,7 +31,7 @@ use super::backlog::ClipBacklog;
 use super::filter::{self, CopyFlags, MAX_TEXT};
 use super::image::{is_png, thumbnail};
 use super::image_cache::MAX_IMAGE;
-use super::image_share::ImageShare;
+use super::image_share::{ImageShare, SendSlot};
 use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
@@ -70,6 +70,10 @@ pub trait ClipWriter: Send + Sync {
     /// 把 PNG 写成系统剪贴板图片（用户点选了同步来的图片）。不支持的平台返回错误。
     fn write_image(&self, _png: &[u8]) -> Result<(), String> {
         Err("本机不支持写入剪贴板图片".into())
+    }
+    /// 一次能写进剪贴板的最大图片字节数；None = 不受限（X11 受单个请求长度限制）。
+    fn max_image_write(&self) -> Option<usize> {
+        None
     }
 }
 
@@ -133,6 +137,8 @@ struct Inbox {
     backlog: Mutex<Arc<ClipBacklog>>,
     /// 应答过的取图请求数（测试看「从不自动拉取」）。
     served: AtomicUsize,
+    /// 发一张原图的总时限（测试用短值）；没设时按大小定（[`wind_sync_ipc::clip_fetch_deadline`]）。
+    send_deadline: Mutex<Option<Duration>>,
 }
 
 /// 图片内容指纹（只在本进程内比对）。
@@ -146,10 +152,11 @@ fn bytes_hash(b: &[u8]) -> u64 {
 /// 对一条入站消息的处理结论。
 enum Verdict {
     Reply(Msg),
-    /// 回原图：逐块发出（见 [`send_image`]）。
+    /// 回原图：逐块发出（见 [`send_image`]）；`slot` 是发送名额，发完才归还。
     Image {
         id: String,
         bytes: Vec<u8>,
+        slot: SendSlot,
     },
     Ignore,
     /// 不合规：关掉连接。
@@ -252,12 +259,18 @@ impl Inbox {
         if !lock(&self.state).settings.images {
             return Verdict::Reject;
         }
-        let bytes = lock(&self.share().cache).as_ref().and_then(|c| c.get(&id));
+        let share = self.share();
+        // 先占名额再解密：满了不把整张图读进内存
+        let Some(slot) = SendSlot::take(&share) else {
+            log!("{from} 要图片 {id}，但已有多张在发送，拒绝");
+            return Verdict::Reject;
+        };
+        let bytes = lock(&share.cache).as_ref().and_then(|c| c.get(&id));
         match bytes {
             Some(bytes) => {
                 self.served.fetch_add(1, Ordering::SeqCst);
                 log!("向 {from} 发送图片 {id}（{} 字节）", bytes.len());
-                Verdict::Image { id, bytes }
+                Verdict::Image { id, bytes, slot }
             }
             None => {
                 log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
@@ -292,18 +305,22 @@ impl Inbox {
             item.from,
             item.text.len()
         );
-        let text = auto_write.then(|| item.text.clone());
+        // 先写再报：core 的提示要按是否真写成功说话（写不进去时不能说「已写入」）
+        let written = auto_write
+            && match self.writer.write_text(&item.text) {
+                Ok(()) => true,
+                Err(e) => {
+                    log!("写入系统剪贴板失败: {e}");
+                    false
+                }
+            };
         self.link.send(FromSync::ClipReceived {
             from_name: display_name(&item.from),
             from_dev: item.from,
             id: item.id,
             text: item.text,
+            written,
         });
-        if let Some(t) = text
-            && let Err(e) = self.writer.write_text(&t)
-        {
-            log!("写入系统剪贴板失败: {e}");
-        }
     }
 }
 
@@ -395,6 +412,7 @@ impl ClipEngine {
             images: Mutex::new(ImageShare::new(None)),
             backlog: Mutex::new(backlog.unwrap_or_default()),
             served: AtomicUsize::new(0),
+            send_deadline: Mutex::new(None),
         });
         let mut e = ClipEngine {
             dev,
@@ -731,9 +749,11 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
                     break;
                 }
             }
-            Verdict::Image { id, bytes } => {
-                // 取图连接只为这一张：发完（或发不动）就关
-                if let Err(e) = send_image(&mut ch, &id, &bytes) {
+            Verdict::Image { id, bytes, slot } => {
+                // 取图连接只为这一张：发完（或发不动、停了、超时）就关，名额随之归还
+                let r = send_image(&mut ch, inbox, &id, &bytes);
+                drop(slot);
+                if let Err(e) = r {
                     log!("向 {peer} 发送图片 {id} 中断: {e}");
                 }
                 break;
@@ -744,12 +764,27 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
     }
 }
 
-/// 逐块发出原图，每块单独计读写超时。
-fn send_image(ch: &mut SecureChannel, id: &str, bytes: &[u8]) -> Result<(), LanError> {
-    ch.set_io_timeout(CHUNK_IO_TIMEOUT)?;
+/// 逐块发出原图。整张受总时限约束（按大小定，慢读的对端占不住线程与内存里的明文图）；
+/// 每块发出前看引擎是否已停、剪贴板 / 图片同步是否已关，是就中断。
+fn send_image(
+    ch: &mut SecureChannel,
+    inbox: &Inbox,
+    id: &str,
+    bytes: &[u8],
+) -> Result<(), LanError> {
+    let total_time = lock(&inbox.send_deadline)
+        .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(bytes.len() as u64));
+    ch.set_deadline(Instant::now() + total_time, CHUNK_IO_TIMEOUT);
     let total = bytes.len() as u64;
     let mut offset = 0u64;
     for part in bytes.chunks(IMAGE_CHUNK) {
+        let on = {
+            let st = lock(&inbox.state);
+            st.settings.enabled && st.settings.images
+        };
+        if inbox.stopped.load(Ordering::SeqCst) || !on {
+            return Err(LanError::Io(std::io::ErrorKind::Interrupted.into()));
+        }
         ch.send(&Msg::ImageChunk {
             id: id.to_string(),
             offset,
@@ -772,12 +807,12 @@ fn recv_image(
     let timed_out = || LanError::Io(std::io::ErrorKind::TimedOut.into());
     let mut buf: Vec<u8> = Vec::new();
     let mut want: Option<u64> = None;
+    // 总时限落到每次读：慢吐字节的对端拖不过 `end`
+    ch.set_deadline(end, CHUNK_IO_TIMEOUT);
     loop {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if Instant::now() >= end {
             return Err(timed_out());
         }
-        ch.set_io_timeout(left.min(CHUNK_IO_TIMEOUT))?;
         let Msg::ImageChunk {
             id: got,
             offset,
@@ -839,6 +874,15 @@ impl ImageFetcher {
         if size as usize > limit {
             return Err(format!("图片超过本机设置的上限 {} MB", limit >> 20));
         }
+        // 本机剪贴板一次写不下（X11 单请求上限）：取了也写不进去
+        if let Some(max) = self.inbox.writer.max_image_write()
+            && size as usize > max
+        {
+            return Err(format!(
+                "图片超过本机可写入剪贴板的大小（约 {} MB）",
+                max >> 20
+            ));
+        }
         let share = self.inbox.share();
         let _slot = FetchSlot::take(&share.fetching).ok_or("正在取另一张图片，请稍后再试")?;
         let deadline = self
@@ -862,9 +906,20 @@ impl ImageFetcher {
             );
             return Err("对方发来的图片与预告不符".into());
         }
+        {
+            // 取图期间引擎停了、或剪贴板 / 图片同步被关掉：不写
+            let mut st = lock(&self.inbox.state);
+            if self.inbox.stopped.load(Ordering::SeqCst)
+                || !st.settings.enabled
+                || !st.settings.images
+            {
+                log!("图片 {id} 取回时剪贴板同步已停止或关闭，不写剪贴板");
+                return Err("剪贴板同步已关闭，图片未写入".into());
+            }
+            st.last_image = None;
+        }
         // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
         self.inbox.backlog().note_received(bytes_hash(&bytes));
-        lock(&self.inbox.state).last_image = None;
         self.inbox.writer.write_image(&bytes)?;
         log!("图片 {id} 已写入系统剪贴板（{} 字节）", bytes.len());
         Ok(bytes.len())
@@ -901,6 +956,12 @@ impl ImageFetcher {
         }
         ch.send(&Msg::ImageGet { id: id.into() })?;
         recv_image(&mut ch, id, size, end)
+    }
+
+    /// 改发原图的总时限（测试用短值看慢读的对端被断开）。
+    #[cfg(test)]
+    pub(crate) fn set_send_deadline(&self, d: Duration) {
+        *lock(&self.inbox.send_deadline) = Some(d);
     }
 
     /// 改总时限（测试用短时限看迟到的原图不被写入）。
