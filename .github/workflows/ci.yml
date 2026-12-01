@@ -33,6 +33,11 @@ jobs:
       - name: 发布脚本单测
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
+      # tests/it 里的测试共用一个进程并行跑，不得读写进程级状态；纯文本扫描，几十毫秒，排在编译前先给反馈。
+      # 规则见 AGENTS.md「集成测试组织」；dev.sh ci 的测试步骤里也会再跑一遍。
+      - name: tests/it 护栏
+        run: ./scripts/check-it-tests.sh
+
       # 统一 MSVC 工具链:clang-19(C++ TSF 需 clang≥19)+ lld-19 + llvm-19;
       # cargo-xwin 交叉编 Rust、clang 交叉编 C++ TSF,均经 MSVC SDK(无需 mingw)。
       - name: 安装 clang-19/lld-19/llvm-19
