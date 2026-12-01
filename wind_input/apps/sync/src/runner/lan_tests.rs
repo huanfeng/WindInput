@@ -285,18 +285,10 @@ fn pair_open_needs_a_key_and_close_cancels() {
     );
 }
 
-/// 已开文件同步的设备不能被配对换掉密钥；码格式不对、找不到设备都直接报错。
+/// 码格式不对、找不到设备都报错（找不到要先等浏览跑一会儿才判）。
 #[test]
 fn pair_join_rejections() {
     let net = FakeNet::new();
-    let d = tempfile::tempdir().unwrap();
-    let dek = Dek::generate();
-    let (mut r, core, rx) = device(d.path(), Some(&dek), true, true);
-    r.set_lan(LanEnv::fake(net.clone()));
-    let e = pair_join(&mut r, &core, &rx, json!({ "code": "123456", "peer": "x" })).unwrap_err();
-    assert!(e.contains("文件同步"), "{e}");
-    assert_eq!(r.secrets.dek, Some(dek.to_base64()));
-
     let d2 = tempfile::tempdir().unwrap();
     let (mut r, core, rx) = device(d2.path(), None, false, true);
     r.set_lan(LanEnv::fake(net));
@@ -920,4 +912,116 @@ fn idle_pair_scan_stops_without_further_input() {
     wait_until("浏览停掉", || stops.load(Ordering::SeqCst) == 1);
     tx.send(Input::Eof).unwrap();
     h.join().unwrap();
+}
+
+/// 两台设备开着文件同步的同一把密钥（同一个 WebDAV）：「加入」不换任何东西，回 `already_shared`。
+fn files_pair(
+    dek_a: &Dek,
+    dek_b: &Dek,
+) -> (
+    FakeNet,
+    [tempfile::TempDir; 2],
+    Runner,
+    Runner,
+    Arc<FakeCore>,
+    Receiver<Input>,
+    String,
+) {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut a, _, _) = device(da.path(), Some(dek_a), true, true);
+    a.state.device = "pc-a".into();
+    a.set_lan(LanEnv::fake(net.clone()));
+    let (mut b, core_b, rxb) = device(db.path(), Some(dek_b), true, true);
+    b.state.device = "phone".into();
+    b.set_lan(LanEnv::fake(net.clone()));
+    let code = command(&mut a, Op::PairOpen, Value::Null).unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (net, [da, db], a, b, core_b, rxb, code)
+}
+
+fn secrets_file(dir: &Path) -> Vec<u8> {
+    std::fs::read(dir.join("state").join(crate::secrets::FILE_NAME)).unwrap()
+}
+
+#[test]
+fn pair_join_with_same_key_and_files_on_reports_already_shared() {
+    let dek = Dek::generate();
+    let (_net, dirs, _a, mut b, core_b, rxb, code) = files_pair(&dek, &dek);
+    let before = (
+        b.secrets.dek.clone(),
+        b.secrets.dek_backend_id.clone(),
+        b.settings.clone(),
+        b.state.device.clone(),
+    );
+    let file_before = secrets_file(dirs[1].path());
+    let rep = pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert_eq!(rep["already_shared"], true, "{rep}");
+    assert_eq!(
+        (
+            b.secrets.dek.clone(),
+            b.secrets.dek_backend_id.clone(),
+            b.settings.clone(),
+            b.state.device.clone()
+        ),
+        before
+    );
+    assert_eq!(
+        secrets_file(dirs[1].path()),
+        file_before,
+        "机密文件不该被重写"
+    );
+}
+
+/// 文件同步开着、对方是另一把密钥：拿到授权后拒绝，本机密钥不变；文案不把「重置同步」当唯一办法。
+#[test]
+fn pair_join_with_other_key_and_files_on_is_refused() {
+    let (dek_a, dek_b) = (Dek::generate(), Dek::generate());
+    let (_net, _dirs, _a, mut b, core_b, rxb, code) = files_pair(&dek_a, &dek_b);
+    let e = pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("另一把同步密钥") && e.contains("导入配置文本"),
+        "{e}"
+    );
+    assert_eq!(b.secrets.dek, Some(dek_b.to_base64()));
+}
+
+/// 配对浏览已停（设置页在后台超过空闲时限）时点「加入」：重新浏览并等对方出现，而不是立刻报「没找到」。
+#[test]
+fn pair_join_without_running_scan_waits_for_peer() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _, _) = device(da.path(), Some(&dek), false, true);
+    a.state.device = "pc-a".into();
+    a.set_lan(LanEnv::fake(net.clone()));
+    let code = command(&mut a, Op::PairOpen, Value::Null).unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (mut b, core_b, rxb) = device(db.path(), None, false, true);
+    b.set_lan(LanEnv::fake(net));
+    assert!(b.pair_scan.is_none());
+    let rep = pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert_eq!(rep["host_device"], "pc-a");
 }

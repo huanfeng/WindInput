@@ -276,26 +276,34 @@ impl Runner {
     /// 至多 [`pairing::JOIN_DEADLINE`]），不占主循环；完了经 [`Input::PairJoined`] 回到
     /// [`Runner::finish_pair_join`] 落地并回执。
     pub(super) fn start_pair_join(&mut self, cmd: u64, args: &Value) {
-        let r = self.pair_join_target(args).and_then(|(addr, code)| {
-            let tx = self.tx.clone();
-            std::thread::Builder::new()
-                .name("sync-pair-join".into())
-                .spawn(move || {
-                    let r = pairing::join(addr, &code);
-                    let _ = tx.send(Input::PairJoined {
-                        cmd,
-                        result: Box::new(r),
-                    });
-                })
-                .map_err(|e| format!("配对线程没能启动: {e}"))
-        });
+        let r = self
+            .pair_join_target(args)
+            .and_then(|(table, peer, code, fresh)| {
+                let tx = self.tx.clone();
+                std::thread::Builder::new()
+                    .name("sync-pair-join".into())
+                    .spawn(move || {
+                        let r = find_pairing(&table, &peer, fresh)
+                            .and_then(|addr| pairing::join(addr, &code));
+                        let _ = tx.send(Input::PairJoined {
+                            cmd,
+                            result: Box::new(r),
+                        });
+                    })
+                    .map_err(|e| format!("配对线程没能启动: {e}"))
+            });
         match r {
             Ok(_) => self.pair_joining = true,
             Err(e) => self.cfg.link.send(FromSync::command_reply(cmd, Err(e))),
         }
     }
 
-    fn pair_join_target(&mut self, args: &Value) -> Result<(std::net::SocketAddr, String), String> {
+    /// 回（配对服务设备表、对方设备号、码、浏览是否刚起）。查找放到工作线程：浏览刚起时要等一会儿。
+    /// 文件同步开着也放行：对方若是同一把密钥就无需配对，拿到授权后在 [`Self::adopt_grant`] 里判。
+    fn pair_join_target(
+        &mut self,
+        args: &Value,
+    ) -> Result<(PeerTable, String, String, bool), String> {
         if self.syncing || self.usage_busy {
             return Err(BUSY_MSG.into());
         }
@@ -307,20 +315,10 @@ impl Runner {
         if !pairing::valid_code(&code) {
             return Err("配对码应为 6 位数字".into());
         }
-        // 文件同步在用的密钥不能被配对换掉：那会让本机与同步库对不上
-        if self.secrets.dek.is_some() && self.settings.files_enabled() {
-            return Err("本机已开启文件同步，请用同步密钥或配置文本加入".into());
-        }
         self.cleared = false;
-        let addr = self
-            .pair_scan()?
-            .table
-            .pairing()
-            .into_iter()
-            .find(|p| p.dev == peer)
-            .map(|p| p.addr)
-            .ok_or("没找到该设备，请确认对方已打开配对窗口")?;
-        Ok((addr, code))
+        let fresh = self.pair_scan.is_none();
+        let table = self.pair_scan()?.table.clone();
+        Ok((table, peer, code, fresh))
     }
 
     /// 配对握手结束：拿到授权就落地，然后先报状态再回执。
@@ -331,10 +329,28 @@ impl Runner {
         self.cfg.link.send(FromSync::command_reply(cmd, r));
     }
 
-    /// 采用配对拿到的密钥。发码端设备号与本机相同（同型号设备撞号）时本机改用带随机后缀的新号，
+    /// 采用配对拿到的密钥。文件同步开着时本机密钥不能换：对方是同一把就回 `already_shared`（什么都不写），
+    /// 不是就拒绝。发码端设备号与本机相同（同型号设备撞号）时本机改用带随机后缀的新号，
     /// 否则两台设备互相把对方的内容当成自己的。
     fn adopt_grant(&mut self, grant: PairGrant) -> Result<Value, String> {
         let dek = Dek::from_base64(&grant.dek_b64).map_err(|e| crypto_error(&e))?;
+        if self.settings.files_enabled()
+            && let Some(own) = self.secrets.dek.as_deref()
+        {
+            let own = Dek::from_base64(own).map_err(|e| crypto_error(&e))?;
+            if !same_key(&own, &dek) {
+                return Err(OTHER_KEY_ADVICE.into());
+            }
+            log!("与 {} 已是同一把同步密钥，无需配对", grant.host_device);
+            self.pair_scan = None;
+            return Ok(json!({
+                "ok": true,
+                "already_shared": true,
+                "host_device": grant.host_device,
+                "device": self.state.device,
+                "renamed": false,
+            }));
+        }
         if grant.host_device == self.state.device && self.settings.files_enabled() {
             return Err(format!(
                 "本机设备号与对方相同（{}），请先在设备列表里给本机改名再加入",
@@ -370,6 +386,46 @@ impl Runner {
             "renamed": renamed,
             "key_check": Meta::new(&dek).check,
         }))
+    }
+}
+
+/// 文件同步开着、对方是另一把密钥时的拒绝原因。
+pub(crate) const OTHER_KEY_ADVICE: &str = "这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。要让两台设备互通，请在「添加设备」的这台设备上改用本机的密钥（导入配置文本），或在本机重置同步后再加入。";
+
+/// 加入时浏览刚起，等对方的配对服务出现的上限。
+const PAIR_PEER_WAIT: Duration = Duration::from_secs(3);
+
+/// 两把密钥是否相同：常量时间比较（逐字节异或累计，不因前缀相同而提早返回）。
+fn same_key(a: &Dek, b: &Dek) -> bool {
+    // 比派生出的局域网子密钥（与 DEK 一一对应），不碰 DEK 原文
+    let (a, b) = (a.lan_psk(), b.lan_psk());
+    a.expose()
+        .iter()
+        .zip(b.expose())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// 在配对服务表里找 `peer`；浏览刚起（`fresh`）时至多等 [`PAIR_PEER_WAIT`]。
+fn find_pairing(
+    table: &PeerTable,
+    peer: &str,
+    fresh: bool,
+) -> Result<std::net::SocketAddr, String> {
+    let end = Instant::now()
+        + if fresh {
+            PAIR_PEER_WAIT
+        } else {
+            Duration::ZERO
+        };
+    loop {
+        if let Some(p) = table.pairing().into_iter().find(|p| p.dev == peer) {
+            return Ok(p.addr);
+        }
+        if Instant::now() >= end {
+            return Err("没找到该设备，请确认对方已打开配对窗口".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
