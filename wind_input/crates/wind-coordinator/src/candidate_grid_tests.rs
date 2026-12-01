@@ -457,6 +457,32 @@ fn escape_collapses_first_then_cancels() {
     ));
 }
 
+/// 绑成取消键 / 清码键的 Tab 在展开态直接放弃输入，不像 Esc 先收起。
+#[test]
+fn bound_cancel_key_clears_directly_in_grid() {
+    for verb in ["cancel", "clear"] {
+        let mut cfg = wind_config::Config::default();
+        cfg.input.default.chinese_mode = true;
+        cfg.ui.candidate.grid_expand = true;
+        cfg.ui.candidate.grid_expand_advance = false;
+        cfg.keys
+            .session_actions
+            .insert("tab".to_string(), verb.to_string());
+        let (c, _rx) = Coordinator::new_headless_with_ui(cfg, None);
+        c.debug_mark_coords_ready();
+        seed(&c, PP * 3);
+        c.handle_key_event(&key(keymap::VK_EQUAL));
+        assert!(view(&c).2.is_some(), "前置条件：已展开");
+        assert!(
+            matches!(
+                c.handle_key_event(&key(keymap::VK_TAB)),
+                KeyAction::ClearComposition
+            ),
+            "{verb}：展开态一键清码"
+        );
+    }
+}
+
 /// 回车上屏这类出口只清候选、不经视图复位：组合结束后 ←→ / Esc 必须交还宿主，
 /// 不能被残留的展开态吞掉（Linux / macOS 每个键都会进协调器）。
 #[test]

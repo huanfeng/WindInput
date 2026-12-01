@@ -89,12 +89,19 @@
   `pinyin/spelling_tests.rs::keeping_selects_ue_occurrences_by_order`。
 - 来源：GH#406。
 
+## 2026-12-01 · 绑定的取消键 / 清码键在展开态直接放弃输入（0.134）
+- 变化：候选展开后，用户绑到 `cancel` / `clear` 的键（如 Tab 清码）：前：先收起展开、再按一次才清码，与 Esc 一样两段 → 后：一键直接放弃输入。Esc 仍是两段式（先收起、再取消）。
+- 触发条件：`ui.candidate.grid_expand` 开启且已展开；键绑在会话动作 `cancel` / `clear` 上。
+- 回退旧行为：无。想要两段式用 Esc。
+- 钉住的测试：`wind-coordinator/src/candidate_grid_tests.rs::bound_cancel_key_clears_directly_in_grid`。
+- 来源：AtomGit#5。
+
 ## 2026-11-26 · 翻页键首次展开时高亮下移一行（0.134）
 - 变化：开着「翻页时展开候选」，候选多于一页时按翻页键（或点翻页箭头）：前：只展开、高亮停在第一行，
   数字键选的是第一行 → 后：展开的同时高亮落到第二行，数字键从第二行起选。想翻页说明第一行没有要的字，
   省掉几乎必按的一次 ↓。只作用于用户翻页，输入中途的自动再展开不下移。
 - 触发条件：出厂即生效（前提是 `ui.candidate.grid_expand` 已开，它出厂关）。
-- 回退旧行为：`ui.candidate.grid_expand_advance = false`（设置里没有入口，只改 `config.toml`）。
+- 回退旧行为：`ui.candidate.grid_expand_advance = false`（设置页「候选排版 → 展开候选」里有开关「翻页键展开时高亮下移一行」）。
 - 钉住的测试：`wind-coordinator/src/candidate_grid_tests.rs::first_page_key_expands_and_advances_a_row`。
 - 来源：GH#393。
 

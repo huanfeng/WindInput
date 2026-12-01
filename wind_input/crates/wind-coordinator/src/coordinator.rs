@@ -5521,11 +5521,8 @@ impl Coordinator {
                 if !Self::has_input_session(state) {
                     return None;
                 }
-                // 展开态下取消键先收起（与 Esc 同一条两段式，见 `grid_key`）。
-                if Self::grid_active(state) && self.collapse_grid(state) {
-                    self.notify_ui_update(state);
-                    return Some(KeyAction::Consumed);
-                }
+                // 绑定的取消键（Tab = "cancel" / "clear" 等）展开态下也直接放弃输入，
+                // 不像 Esc 先收起：两段式只属于 Esc（见 `grid_key`），清码键各司其职。
                 return Some(self.cancel_session(state));
             }
             // 选词 / 以词定字刻意不在这里执行，返回 None 让键落到各自的既有消费点

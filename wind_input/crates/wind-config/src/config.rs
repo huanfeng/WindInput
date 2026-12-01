@@ -6137,7 +6137,7 @@ pub struct UiCandidateConfig {
     #[serde(default = "default_true")]
     pub grid_pageupdown_screen: bool,
     /// 翻页键 / 翻页箭头首次展开时，高亮同时下移一行（出厂开；关则只展开、高亮不动）。
-    /// 想翻页就说明首行没有要的字，下移省掉几乎必按的一次 ↓。设置端不提供入口，留作备用。
+    /// 想翻页就说明首行没有要的字，下移省掉几乎必按的一次 ↓。设置页「候选排版」里有开关。
     #[serde(default = "default_true")]
     pub grid_expand_advance: bool,
     /// 展开态的分类标签：`all` 全部 / `single` 单字 / `phrase` 词组 / `rare` 生僻 / `symbol` 符号。

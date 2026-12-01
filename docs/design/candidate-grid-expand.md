@@ -125,8 +125,8 @@ grid_top: Option<usize>,
   `HighlightUp/Down` 的含义改为换行；`flip_when_above` 只在竖排时才翻转方向，对网格没有影响。
 - 展开态下 ←→ 不再移动编码区光标。Home/End 仍然移动光标。
 - ←→ 与 Esc 在 `apply_session_action` 的最前面截下（`candidate_grid::grid_key`）：主输入与
-  各 overlay 都先经过这里，才落到各自的光标移动臂与 Esc 臂，所以只需接这一处。用户绑了
-  `cancel` 的其它键同样先收起。
+  各 overlay 都先经过这里，才落到各自的光标移动臂与 Esc 臂，所以只需接这一处。两段式只属
+  于 Esc：用户绑了 `cancel` / `clear` 的其它键（如 Tab 清码）展开态下直接放弃输入。
 
 ### 5.3 序号顺延（维护者 2026-10-19 定）
 
