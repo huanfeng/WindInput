@@ -61,7 +61,7 @@ zstd 需 `zstd-sys`（C），只多省约 5%。
 
 ### Stage 2：runner 接线与提示（`apps/sync`，设置端，Android）
 **内容**：info 带 `level`；读名册时按兼容文档 §5 判定并升级；`NeedsUpdate` 为停止态（不退避、不计失败）；
-`sync.status` 的 `needs_update`；设置端状态卡提示与设备页「需要更新」标记；Android 同步页同样提示；首次进入停止态 toast 一次。
+`sync.status` 的 `update_notice`（提示原文）；设置端状态卡提示与设备页「需要更新」标记（`list_devices` 带 `level`/`outdated`）；Android 同步页同样提示。toast 未做：状态卡已足够，需要时再加。
 **测试**（`runner_tests.rs` 及设置端）：全员 level 2 → 升级；有旧 info / 缺 info / 只有学习通道的设备 → 不升；
 停止态不退避、更新后自动恢复；info 在停止态下仍写。
 **状态**：Complete
@@ -86,7 +86,7 @@ zstd 需 `zstd-sys`（C），只多省约 5%。
 ### Stage 5：文档与发版
 **内容**：`data-sync.md` §4/§5 补级别字段与 v2；文档站同步指南「所有设备更新到 0.136 后自动启用压缩；旧版设备会提示更新」（Since 0.136）；
 发版说明记压缩与「旧设备需更新」。
-**状态**：Complete
+**状态**：In Progress（本仓设计文档已改；文档站与发版说明待办）
 
 ## 7. 已知局限
 
