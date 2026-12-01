@@ -64,7 +64,8 @@ pub enum PeerEvent {
 }
 
 /// 浏览端的过滤依据：自己的同圈标签。不报告自己由后端按实例号负责，不看设备号。
-/// `own_tag` 为 `None`（如尚未有 DEK 的加入方）时不接受任何 `Clip` 服务，只看 `Pair`。
+/// `own_tag` 为 `Some` 时只看同圈的 `Clip` 服务（剪贴板引擎），为 `None` 时只看 `Pair`（配对时的设备列表）：
+/// 一次浏览只查一种服务，各自的查询报文少一半。
 #[derive(Debug, Clone)]
 pub struct BrowseFilter {
     pub own_tag: Option<[u8; 8]>,
@@ -73,7 +74,7 @@ pub struct BrowseFilter {
 impl BrowseFilter {
     pub fn accepts(&self, p: &Peer) -> bool {
         match p.kind {
-            ServiceKind::Pair => true,
+            ServiceKind::Pair => self.own_tag.is_none(),
             ServiceKind::Clip { tag } => self.own_tag == Some(tag),
         }
     }
@@ -84,6 +85,48 @@ pub trait Discovery {
     fn browse(&mut self, filter: BrowseFilter) -> Result<Receiver<PeerEvent>, LanError>;
     /// 撤销公告并停止浏览；对端会收到 `Down`。
     fn stop(&mut self);
+    /// 后端的收发计数（如 mDNS 发出的查询数），只供调试日志；没有为空。可能阻塞片刻，只在停掉前调用。
+    fn metrics(&self) -> Vec<(String, i64)> {
+        Vec::new()
+    }
+}
+
+/// mDNS 守护线程多久查一次本机网卡地址变化（库默认 5 秒，手机上就是每 5 秒醒一次）。网络切换在 Android 上
+/// 由宿主停启引擎跟上，桌面晚一分钟发现新地址可以接受。
+pub const MDNS_IP_CHECK_SECS: u32 = 60;
+
+/// 不在上面做 mDNS 的网卡：移动数据、VPN / 隧道、Wi-Fi 直连、容器与虚拟机的虚拟网桥。剪贴板只在局域网里直连，
+/// 在这些网卡上收发组播只白费电（移动数据上还费流量）。按名字前缀认，认不出的照常用。
+pub fn is_non_lan_interface(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "rmnet",
+        "rev_rmnet",
+        "ccmni",
+        "pdp",
+        "v4-",
+        "clat",
+        "seth", // 移动数据（高通 / 联发科 / 展锐 / 464xlat）
+        "tun",
+        "ppp",
+        "utun",
+        "ipsec",
+        "wg", // VPN / 隧道
+        "p2p",
+        "awdl",
+        "llw", // Wi-Fi 直连
+        "dummy",
+        "docker",
+        "veth",
+        "virbr",
+        "vboxnet",
+        "vmnet", // 虚拟网卡
+    ];
+    let n = name.to_ascii_lowercase();
+    // Docker 自建网络的网桥叫 `br-<12 位 hex>`；`br0`、`br-lan` 之类可能就是局域网，不算
+    let docker_bridge = n
+        .strip_prefix("br-")
+        .is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    docker_bridge || PREFIXES.iter().any(|p| n.starts_with(p))
 }
 
 /// 同圈标签：HMAC-SHA256(lan PSK, "windinput-lan/disc") 前 8 字节。
@@ -260,6 +303,7 @@ impl MdnsDiscovery {
     fn daemon(&mut self) -> Result<&mdns_sd::ServiceDaemon, LanError> {
         if self.daemon.is_none() {
             let d = mdns_sd::ServiceDaemon::new().map_err(io_err)?;
+            quiet(&d);
             self.daemon = Some(d);
         }
         Ok(self.daemon.as_ref().expect("刚创建"))
@@ -270,6 +314,19 @@ impl Default for MdnsDiscovery {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 省电配置：只在 IPv4 局域网网卡上收发（通道只按 IPv4 监听，IPv6 与回环上的报文用不上），网卡地址一分钟查一次。
+/// 设置失败只是多耗点电，不影响发现，忽略。
+fn quiet(d: &mdns_sd::ServiceDaemon) {
+    use mdns_sd::{IfKind, IfPredicate};
+    let _ = d.set_ip_check_interval(MDNS_IP_CHECK_SECS);
+    let _ = d.disable_interface(vec![
+        IfKind::IPv6,
+        IfKind::LoopbackV4,
+        IfKind::LoopbackV6,
+        IfKind::Predicate(IfPredicate::new(|i| is_non_lan_interface(&i.name))),
+    ]);
 }
 
 fn io_err(e: mdns_sd::Error) -> LanError {
@@ -297,15 +354,29 @@ impl Discovery for MdnsDiscovery {
 
     fn browse(&mut self, filter: BrowseFilter) -> Result<Receiver<PeerEvent>, LanError> {
         let (tx, rx) = channel();
-        let mut sources = vec![self.daemon()?.browse(PAIR_TYPE).map_err(io_err)?];
-        if filter.own_tag.is_some() {
-            sources.push(self.daemon()?.browse(CLIP_TYPE).map_err(io_err)?);
-        }
-        for src in sources {
-            let (filter, tx) = (filter.clone(), tx.clone());
-            std::thread::spawn(move || forward(src, filter, tx));
-        }
+        let ty = if filter.own_tag.is_some() {
+            CLIP_TYPE
+        } else {
+            PAIR_TYPE
+        };
+        let src = self.daemon()?.browse(ty).map_err(io_err)?;
+        std::thread::spawn(move || forward(src, filter, tx));
         Ok(rx)
+    }
+
+    fn metrics(&self) -> Vec<(String, i64)> {
+        let Some(d) = &self.daemon else {
+            return Vec::new();
+        };
+        let Ok(rx) = d.get_metrics() else {
+            return Vec::new();
+        };
+        let mut v: Vec<(String, i64)> = rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        v.sort();
+        v
     }
 
     fn stop(&mut self) {

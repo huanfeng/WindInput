@@ -133,7 +133,11 @@ fn filter_logic_matches_spec() {
     assert!(!f.accepts(&up("x", ServiceKind::Clip { tag: tag(2) })));
     // 设备号与本机相同的别台设备照样报告（撞号要能被看见）；认自己靠实例号
     assert!(f.accepts(&up("me", ServiceKind::Clip { tag: tag(1) })));
-    assert!(f.accepts(&up("x", ServiceKind::Pair)));
+    // 一次浏览只看一种服务：带标签的只看剪贴板，不带的只看配对
+    assert!(!f.accepts(&up("x", ServiceKind::Pair)));
+    let pair = BrowseFilter { own_tag: None };
+    assert!(pair.accepts(&up("x", ServiceKind::Pair)));
+    assert!(!pair.accepts(&up("x", ServiceKind::Clip { tag: tag(1) })));
 }
 
 /// 两台设备号相同的设备（同型号 Android 等）：互相看得见，实例号不同。
@@ -207,4 +211,78 @@ fn real_mdns_roundtrip() {
     assert!(matches!(got, PeerEvent::Up(p) if p.dev == "ra"));
     a.stop();
     b.stop();
+}
+
+/// 剪贴板引擎的浏览只看同圈剪贴板服务，配对设备列表的浏览只看配对服务：各查各的，查询报文不翻倍。
+#[test]
+fn browse_sees_only_its_own_service_kind() {
+    let net = FakeNet::new();
+    let (mut a, mut b) = (net.node(), net.node());
+    let rx_clip = a.browse(filter("a", tag(1))).unwrap();
+    b.announce(&Announce {
+        dev: "b".into(),
+        port: 7001,
+        kind: ServiceKind::Pair,
+    })
+    .unwrap();
+    assert!(next(&rx_clip).is_none(), "剪贴板引擎不该看到配对服务");
+    let mut c = net.node();
+    let rx_pair = c.browse(BrowseFilter { own_tag: None }).unwrap();
+    assert!(matches!(next(&rx_pair), Some(PeerEvent::Up(p)) if p.kind == ServiceKind::Pair));
+    b.stop();
+    let mut d = net.node();
+    d.announce(&clip("d", tag(1))).unwrap();
+    assert!(
+        matches!(next(&rx_pair), Some(PeerEvent::Down { .. })),
+        "配对服务下线照报"
+    );
+    assert!(next(&rx_pair).is_none(), "配对列表不该看到剪贴板服务");
+}
+
+/// 移动数据、VPN、Wi-Fi 直连与虚拟网卡上不做 mDNS；常见的局域网网卡照用。
+#[test]
+fn non_lan_interfaces_are_recognized() {
+    for n in [
+        "rmnet_data0",
+        "rmnet0",
+        "ccmni1",
+        "v4-rmnet_data0",
+        "clat4",
+        "tun0",
+        "ppp0",
+        "utun3",
+        "wg0",
+        "p2p-wlan0-0",
+        "p2p0",
+        "awdl0",
+        "dummy0",
+        "docker0",
+        "veth12ab",
+        "virbr0",
+        "vboxnet0",
+        "vmnet8",
+        "seth_lte0",
+        "br-88fe53d49ffc",
+    ] {
+        assert!(is_non_lan_interface(n), "{n}");
+    }
+    for n in [
+        "wlan0",
+        "wlan1",
+        "eth0",
+        "en0",
+        "en1",
+        "enp3s0",
+        "wlp2s0",
+        "br0",
+        "ap0",
+        "swlan0",
+        "Wi-Fi",
+        "Ethernet",
+        "以太网",
+        "br-lan",
+        "vmbr0",
+    ] {
+        assert!(!is_non_lan_interface(n), "{n}");
+    }
 }
