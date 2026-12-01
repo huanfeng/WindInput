@@ -85,8 +85,8 @@ pub(crate) fn write_noise<W: Write>(w: &mut W, msg: &[u8]) -> Result<(), LanErro
     Ok(())
 }
 
-fn send_hs(
-    stream: &mut TcpStream,
+fn send_hs<W: Write>(
+    stream: &mut W,
     hs: &mut HandshakeState,
     payload: &[u8],
 ) -> Result<(), LanError> {
@@ -95,7 +95,7 @@ fn send_hs(
     write_noise(stream, &buf[..n])
 }
 
-fn recv_hs(stream: &mut TcpStream, hs: &mut HandshakeState) -> Result<String, LanError> {
+fn recv_hs<R: Read>(stream: &mut R, hs: &mut HandshakeState) -> Result<String, LanError> {
     let msg = read_noise(stream)?;
     let mut buf = vec![0u8; msg.len()];
     let n = hs.read_message(&msg, &mut buf).map_err(noise_err)?;
@@ -115,6 +115,35 @@ impl SecureChannel {
             noise,
             peer,
             deadline: None,
+        })
+    }
+
+    /// 发起端握手，握手与之后的全部收发都须在 `end` 前完成（单次读写至多等 `io`）：
+    /// 对端在握手阶段慢吐字节或不应答也拖不过 `end`（见 [`Self::set_deadline`]）。
+    pub fn connect_within(
+        mut stream: TcpStream,
+        psk: &LanPsk,
+        local_dev: &str,
+        end: Instant,
+        io: Duration,
+    ) -> Result<Self, LanError> {
+        check_dev(local_dev.as_bytes())?;
+        let mut hs = builder(psk).build_initiator().map_err(noise_err)?;
+        let peer = {
+            let mut d = DeadlineRef {
+                s: &mut stream,
+                end,
+                io,
+            };
+            send_hs(&mut d, &mut hs, local_dev.as_bytes())?;
+            recv_hs(&mut d, &mut hs)?
+        };
+        let noise = hs.into_transport_mode().map_err(noise_err)?;
+        Ok(Self {
+            stream,
+            noise,
+            peer,
+            deadline: Some((end, io)),
         })
     }
 

@@ -189,3 +189,49 @@ fn deadline_bounds_slow_trickle() {
     drop(ch);
     server.join().unwrap();
 }
+
+/// 带总时限的握手：对端握手阶段慢吐字节也拖不过总时限。
+#[test]
+fn handshake_within_deadline_bounds_trickle() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let psk = Dek::generate().lan_psk();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = s.write_all(&[0xFF, 0xFF]);
+        for _ in 0..30 {
+            if s.write_all(&[0]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let s = TcpStream::connect(addr).unwrap();
+    let t = Instant::now();
+    let r = SecureChannel::connect_within(
+        s,
+        &psk,
+        "cli",
+        Instant::now() + Duration::from_millis(500),
+        Duration::from_secs(5),
+    );
+    assert!(r.is_err());
+    assert!(
+        t.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        t.elapsed()
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn busy_roundtrips_without_attachment() {
+    let m = Msg::Busy { id: "i1".into() };
+    let b = crate::frame::encode(&m).unwrap();
+    assert_eq!(
+        crate::frame::read_frame(&mut std::io::Cursor::new(b)).unwrap(),
+        m
+    );
+}

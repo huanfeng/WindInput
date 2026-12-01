@@ -57,6 +57,10 @@ pub enum Msg {
     Ack {
         id: String,
     },
+    /// 取图请求被拒：对方同时在发的原图已满（稍后再试）。不带附件。
+    Busy {
+        id: String,
+    },
     Ping,
 }
 
@@ -100,6 +104,7 @@ impl std::fmt::Debug for Msg {
                 .field("len", &bytes.len())
                 .finish(),
             Msg::Ack { id } => f.debug_struct("Ack").field("id", id).finish(),
+            Msg::Busy { id } => f.debug_struct("Busy").field("id", id).finish(),
             Msg::Ping => f.write_str("Ping"),
         }
     }
@@ -125,6 +130,10 @@ enum Wire {
         total: u64,
     },
     Ack {
+        id: String,
+    },
+    /// 取图请求被拒：对方同时在发的原图已满（稍后再试）。不带附件。
+    Busy {
         id: String,
     },
     Ping,
@@ -157,6 +166,7 @@ fn split(m: &Msg) -> (Wire, &[u8]) {
             bytes,
         ),
         Msg::Ack { id } => (Wire::Ack { id: id.clone() }, &[]),
+        Msg::Busy { id } => (Wire::Busy { id: id.clone() }, &[]),
         Msg::Ping => (Wire::Ping, &[]),
     }
 }
@@ -195,6 +205,7 @@ fn join(w: Wire, att: &[u8]) -> Result<Msg, LanError> {
             })
         }
         Wire::Ack { id } => no_att(Msg::Ack { id }),
+        Wire::Busy { id } => no_att(Msg::Busy { id }),
         Wire::Ping => no_att(Msg::Ping),
     }
 }

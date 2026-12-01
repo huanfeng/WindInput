@@ -965,7 +965,10 @@ fn at_most_two_image_sends_at_once() {
     assert!(matches!(c1.recv(), Ok(Msg::ImageChunk { .. })));
     assert!(matches!(c2.recv(), Ok(Msg::ImageChunk { .. })));
     let mut c3 = ask_image(&a, &dek, "pc-a-1-0001");
-    assert!(c3.recv().is_err(), "第三条应被拒");
+    assert!(
+        !matches!(c3.recv(), Ok(Msg::ImageChunk { .. })),
+        "第三条应被拒"
+    );
 }
 
 /// 取图期间引擎停了：取回来也不写剪贴板。
@@ -1004,4 +1007,94 @@ fn fetch_skips_images_the_clipboard_cannot_take() {
     inject_offer(&mut b, "pc-a", "pc-a-1-0001", 20 << 20);
     let e = b.e.image_fetcher().fetch("pc-a-1-0001").unwrap_err();
     assert!(e.contains("可写入"), "{e}");
+}
+
+/// 以 `dev` 公告一个假剪贴板服务，连接交给 `serve` 处理（每条连接一个线程）。
+fn raw_peer(
+    net: &FakeNet,
+    dek: &Dek,
+    dev: &str,
+    serve: impl Fn(TcpStream) + Send + Sync + 'static,
+) -> FakeDiscovery {
+    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let serve = Arc::new(serve);
+    std::thread::spawn(move || {
+        while let Ok((s, _)) = l.accept() {
+            let serve = serve.clone();
+            std::thread::spawn(move || serve(s));
+        }
+    });
+    let mut d = net.node();
+    d.announce(&Announce {
+        dev: dev.into(),
+        port,
+        kind: ServiceKind::Clip {
+            tag: group_tag(&dek.lan_psk()),
+        },
+    })
+    .unwrap();
+    d
+}
+
+/// 握手阶段就慢吐（不需要密钥，重放发现标签即可冒充）或干脆不应答：取图都在总时限附近失败，名额随之释放。
+#[test]
+fn handshake_stall_cannot_hold_the_fetch_slot() {
+    use std::io::Write;
+    type Stall = fn(TcpStream);
+    let trickle: Stall = |mut s| {
+        let _ = s.write_all(&[0xFF, 0xFF]);
+        for _ in 0..600 {
+            if s.write_all(&[0]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let silent: Stall = |s| {
+        std::thread::sleep(Duration::from_secs(60));
+        drop(s);
+    };
+    for (what, stall) in [("握手慢吐", trickle), ("握手不应答", silent)] {
+        let net = FakeNet::new();
+        let dek = Dek::generate();
+        let _peer = raw_peer(&net, &dek, "pc-a", stall);
+        let mut b = node(&net, "pc-b", &dek, IMG);
+        inject_offer(&mut b, "pc-a", "pc-a-1-0001", 5000);
+        inject_offer(&mut b, "pc-a", "pc-a-1-0002", 5000);
+        wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
+        let f =
+            b.e.image_fetcher()
+                .with_deadline(Duration::from_millis(800));
+        let t = Instant::now();
+        assert!(f.fetch("pc-a-1-0001").is_err(), "{what}");
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "{what}：被拖了 {:?}",
+            t.elapsed()
+        );
+        let e = f.fetch("pc-a-1-0002").unwrap_err();
+        assert!(!e.contains("另一张"), "{what}：名额应已释放: {e}");
+    }
+}
+
+/// 对端发送名额满了：明确回「忙」，取图方提示稍后再试，不说「可能已过期」。
+#[test]
+fn busy_sender_says_so() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = node(&net, "pc-a", &dek, IMG);
+    seed(&a, "pc-a-1-0001", &big(24));
+    let mut c1 = ask_image(&a, &dek, "pc-a-1-0001");
+    let mut c2 = ask_image(&a, &dek, "pc-a-1-0001");
+    assert!(matches!(c1.recv(), Ok(Msg::ImageChunk { .. })));
+    assert!(matches!(c2.recv(), Ok(Msg::ImageChunk { .. })));
+    let mut c3 = ask_image(&a, &dek, "pc-a-1-0001");
+    assert!(matches!(c3.recv(), Ok(Msg::Busy { .. })), "第三条回忙");
+    // 取图方的说法
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", 24 << 20);
+    wait_until("b 发现 a", || sees(&b.e, "pc-a"));
+    let e = b.e.image_fetcher().fetch("pc-a-1-0001").unwrap_err();
+    assert!(e.contains("正忙"), "{e}");
 }

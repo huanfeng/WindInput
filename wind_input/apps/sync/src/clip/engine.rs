@@ -159,6 +159,8 @@ enum Verdict {
         slot: SendSlot,
     },
     Ignore,
+    /// 取图请求但发送名额已满：回一条「忙」再关连接（不解密、不分配）。
+    Busy(String),
     /// 不合规：关掉连接。
     Reject,
 }
@@ -187,7 +189,7 @@ impl Inbox {
             Msg::ImageGet { id } => self.serve_image(from, id),
             Msg::Ping => Verdict::Ignore,
             // 原图只在本机主动取图的连接上出现；Ack 只该出现在发送方等回执时
-            Msg::ImageChunk { .. } | Msg::Ack { .. } => Verdict::Ignore,
+            Msg::ImageChunk { .. } | Msg::Ack { .. } | Msg::Busy { .. } => Verdict::Ignore,
         }
     }
 
@@ -262,8 +264,8 @@ impl Inbox {
         let share = self.share();
         // 先占名额再解密：满了不把整张图读进内存
         let Some(slot) = SendSlot::take(&share) else {
-            log!("{from} 要图片 {id}，但已有多张在发送，拒绝");
-            return Verdict::Reject;
+            log!("{from} 要图片 {id}，但已有多张在发送，回忙");
+            return Verdict::Busy(id);
         };
         let bytes = lock(&share.cache).as_ref().and_then(|c| c.get(&id));
         match bytes {
@@ -617,6 +619,7 @@ impl ClipEngine {
     pub fn on_inbound(&mut self, from: &str, m: Msg) -> Option<Msg> {
         match self.inbox.handle(from, m) {
             Verdict::Reply(r) => Some(r),
+            Verdict::Busy(id) => Some(Msg::Busy { id }),
             Verdict::Image { .. } | Verdict::Ignore | Verdict::Reject => None,
         }
     }
@@ -758,6 +761,10 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
                 }
                 break;
             }
+            Verdict::Busy(id) => {
+                let _ = ch.send(&Msg::Busy { id });
+                break;
+            }
             Verdict::Ignore => {}
             Verdict::Reject => break,
         }
@@ -813,14 +820,15 @@ fn recv_image(
         if Instant::now() >= end {
             return Err(timed_out());
         }
-        let Msg::ImageChunk {
-            id: got,
-            offset,
-            total,
-            bytes,
-        } = ch.recv()?
-        else {
-            return Err(LanError::Frame);
+        let (got, offset, total, bytes) = match ch.recv()? {
+            Msg::ImageChunk {
+                id,
+                offset,
+                total,
+                bytes,
+            } => (id, offset, total, bytes),
+            Msg::Busy { .. } if want.is_none() => return Err(LanError::Busy),
+            _ => return Err(LanError::Frame),
         };
         let total_ok = match want {
             None => total > 0 && total <= max,
@@ -892,9 +900,10 @@ impl ImageFetcher {
         let peer = self
             .wait_peer(&from, end)
             .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
-        let bytes = self
-            .get(&peer, id, size as u64, end)
-            .map_err(|e| format!("从 {from} 取图片失败（可能已过期）: {e}"))?;
+        let bytes = self.get(&peer, id, size as u64, end).map_err(|e| match e {
+            LanError::Busy => format!("{from} 正忙（同时在发的图片已满），请稍后再试"),
+            e => format!("从 {from} 取图片失败（可能已过期）: {e}"),
+        })?;
         if Instant::now() >= end {
             log!("图片 {id} 到得太晚（超过 {deadline:?}），不写剪贴板");
             return Err("取图片超时".into());
@@ -944,7 +953,10 @@ impl ImageFetcher {
         if left.is_zero() {
             return Err(LanError::Io(std::io::ErrorKind::TimedOut.into()));
         }
-        let mut ch = open_within(peer, &self.psk, &self.dev, left.min(IO_TIMEOUT))?;
+        // 连接、握手与之后的收发都受 `end` 约束：冒充的对端在握手阶段慢吐或不应答也占不住取图名额
+        let s = TcpStream::connect_timeout(&peer.addr, CONNECT_TIMEOUT.min(left))?;
+        let _ = s.set_nodelay(true);
+        let mut ch = SecureChannel::connect_within(s, &self.psk, &self.dev, end, IO_TIMEOUT)?;
         // 发现到的设备号须与握手认证的一致：同圈的别台设备不能冒名应答
         if ch.peer_dev() != peer.dev {
             log!(
@@ -989,7 +1001,9 @@ fn msg_id(m: &Msg) -> &str {
     match m {
         Msg::Clip(c) => &c.id,
         Msg::ImageOffer(o) => &o.id,
-        Msg::ImageGet { id } | Msg::ImageChunk { id, .. } | Msg::Ack { id } => id,
+        Msg::ImageGet { id } | Msg::ImageChunk { id, .. } | Msg::Ack { id } | Msg::Busy { id } => {
+            id
+        }
         Msg::Ping => "",
     }
 }

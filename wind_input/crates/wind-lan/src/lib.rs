@@ -29,6 +29,9 @@ pub enum LanError {
     Frame,
     #[error("局域网 I/O 错误: {0}")]
     Io(#[from] std::io::Error),
+    /// 对方正忙（取图时发送名额已满），稍后再试。
+    #[error("对方正忙")]
+    Busy,
     /// 帧体超过 [`MAX_FRAME`]。
     #[error("局域网帧过大")]
     TooLarge,
