@@ -97,6 +97,8 @@
 | `rate_limited`，或状态码 429 | 先取 error 对象里的 `retry_after`（秒），没有再取 `Retry-After` 头；不超过 10 秒则等这么久再试一次，更长、没给或再次被限流归 `Transient`，交给退避 |
 | `not_found` | stat 返回 `Ok(None)`，delete 视为成功 |
 | `invalid_key` / `too_large` / `bad_request` | `Fatal` |
+| `client_outdated`（426） | 「需要更新」停止态，见 `sync-format-compat.md` §9 |
+| `devices_outdated`（仅 `POST /v1/sync/level`） | 本轮不升级远端级别 |
 | 其余：5xx 或体不是上述 JSON | `Transient` |
 | 其余 4xx（如 `forbidden`、`bad_content_type`） | `Fatal` |
 
@@ -123,7 +125,10 @@
   | `access_denied` | 「已取消授权」 |
   | `expired_token` | 「验证码已过期，请重新获取」 |
   | `device_limit` | 「设备数已满，请到账号中心移除不用的设备后重试」 |
+  | `client_outdated` | 「请把清风输入法更新到最新版本后再登录」 |
   | 其余（`invalid_grant` / `invalid_request` / `server_error` …） | 显示 `error_description` |
 
 - **`GET /v1/account/me`**（带令牌）→ `{"user":{"id","email"}}`。`user.id` 须等于令牌响应的 `account_id`，不符按服务端错误处理；`user.email` 由客户端打码：本地部分只留首字符，`alice@example.com` → `a***@example.com`，没有 `@` 或本地部分为空 → `***`。错误体为 §7.2 的嵌套形态。
+- **版本上报**（0.136 起）：所有请求带 `X-Wind-Client`、`X-Wind-Format-Level` 头，授权页地址与设备码请求加 `client_version`、`format_level` 参数；
+  升级远端格式级别走 `POST /v1/sync/level`。见 `sync-format-compat.md` §9。
 - **吊销**：`DELETE /v1/oauth/token`（带令牌），超时 5 秒；回 401（令牌已失效）也算成功，其它失败只记日志、不阻塞退出登录。

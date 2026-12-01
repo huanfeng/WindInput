@@ -84,4 +84,38 @@
 
 - 它们在名册里时按级别 1 计，远端不会升级，压缩不会启用——不影响它们。
 - 远端已升到 2 之后才**新加入**的 0.134/0.135 设备管不住：会照常写（写的是级别 1 格式，本身无害），读到压缩 blob 时报「损坏」并跳过该文件。
-  新版设备的设备页会把它标为「需要更新」（info 无 `level`），这是能做到的最好提示。
+  新版设备的设备页会把它标为「需要更新」（info 无 `level`）。**WebDAV / S3 只能做到这一步；官方同步由服务端拦住，见 §9。**
+
+## 9. 官方同步：服务端把关
+
+官方同步的每次对象读写都要先向服务端申请签名，登录也经服务端，所以服务端能看到每台设备的版本并在两处拦截，
+对 0.134/0.135 同样有效——它们不带版本，服务端按级别 1 处理。
+
+### 9.1 客户端上报
+
+- 所有业务请求与 OAuth 请求带头 `X-Wind-Client: <platform>/<app_version>` 与 `X-Wind-Format-Level: <FORMAT_LEVEL>`；
+  授权页地址与设备码请求另加参数 `client_version`、`format_level`（浏览器打开授权页时带不了头）。缺失即视为级别 1。
+- 升级远端级别时，官方后端先调 `POST /v1/sync/level {read_level, write_level}`，成功后再写 meta（§5 步骤 2 之前）。
+  顺序：服务端记录 ≥ meta ≥ 新格式对象。`Backend` 加 `set_level`，WebDAV / S3 为空操作。
+- 服务端知道账号下全部已授权设备及其上报级别，比名册更全（登录过但从未同步的设备也在内）。
+  `POST /v1/sync/level` 在有设备级别不够时回 `devices_outdated`（`message` 列出设备名），客户端本轮不升级、照旧格式写，
+  设备页提示到账号中心移除或更新这些设备。
+
+### 9.2 服务端拦截
+
+| 时机 | 条件 | 结果 |
+|---|---|---|
+| 授权页 / 设备码 / 换令牌 | 客户端级别 < 账号同步库的 `read_level`，或版本低于服务端配置的最低版本 | 授权页直接显示「请先更新」；OAuth 端点回 `error=client_outdated` |
+| `/v1/sync/*` | 级别 < `read_level` | 一律回 `client_outdated` |
+| 签名 PUT、删除 | 级别 < `write_level` | 回 `client_outdated`；GET、列表照常（与 §4 的只拉取一致） |
+
+错误为 HTTP 426，`{"error":{"code":"client_outdated","message":"…请把清风输入法更新到最新版本"}}`（OAuth 端点平铺为
+`error` / `error_description`）。
+
+### 9.3 各版本看到什么
+
+- **0.134/0.135**：不认识 `client_outdated`。业务接口按「其余 4xx」报 `Fatal` 并显示服务端的 `message`；
+  OAuth 按「其余」显示 `error_description`。**文案由服务端给**，所以旧版也能看到「请更新」。
+- **0.136 起**：`client_outdated` 映射为与 §4 相同的「需要更新」停止态（不退避）；登录时映射为 `LoginError::Outdated`。
+
+服务端实现（级别与设备版本的存储、账号中心与后台的展示、最低版本配置）不在本仓，见服务端仓设计。
