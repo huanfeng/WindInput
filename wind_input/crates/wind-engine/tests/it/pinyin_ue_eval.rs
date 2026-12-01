@@ -4,7 +4,7 @@
 //! `lu|nu` 后紧跟元音起头音节（`e`/`ei`/`en`/`er`/`eng`）的词（按其扁平码打）。每条记界面序位次与前 3 候选。
 //!
 //! ```text
-//! WIND_UE_EVAL_OUT=/tmp/ue_base.tsv cargo test -p wind-engine --test pinyin_ue_eval -- --ignored --nocapture
+//! WIND_UE_EVAL_OUT=/tmp/ue_base.tsv cargo test -p wind-engine --test it pinyin_ue_eval:: -- --ignored --nocapture
 //! ```
 //!
 //! 改前改后各跑一遍，`diff` 两份 TSV 即得失。依赖 `build_dev/data` 真实词库，缺失则跳过。

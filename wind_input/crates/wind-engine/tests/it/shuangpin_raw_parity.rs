@@ -5,7 +5,7 @@
 //! 同一进程里分别以开关关 / 开调用引擎，只导出有差异的行。
 //!
 //! ```text
-//! cargo test -p wind-engine --release --test shuangpin_raw_parity -- --ignored --nocapture --test-threads=1
+//! cargo test -p wind-engine --release --test it shuangpin_raw_parity:: -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! 输出：`spike-results/aux-continuous/p1_diff.tsv`（出厂 1 条整句）、`p1_diff_nbest.tsv`
@@ -16,7 +16,7 @@
 //! 设 `WIND_RAW_PARITY_DUMP=<目录>` 时另把每条输入开 / 关两侧的引擎原始候选与整句池（`Debug`
 //! 全字段）写到 `<目录>/{default,nbest}.{off,on}.txt`，供纯性能改动逐字节对拍。
 //!
-//! `raw_aux_timing`（同样 `--ignored`，加 `--test shuangpin_raw_parity raw_aux_timing` 单跑）：开关开时
+//! `raw_aux_timing`（同样 `--ignored`，加 `--test it shuangpin_raw_parity::raw_aux_timing` 单跑）：开关开时
 //! 辅码表 `None` 与小鹤辅码表的逐键耗时对比，只打到 stderr、不写文件。
 
 use std::collections::HashSet;

@@ -1,5 +1,5 @@
 //! 临时探针：按 Dev 实例的 pinyin 配置(模糊音/英文混入/语法模型)计时慢码。
-//! 运行：cargo test -p wind-engine --test convert_slow_codes_probe -- --ignored --nocapture
+//! 运行：cargo test -p wind-engine --test it convert_slow_codes_probe:: -- --ignored --nocapture
 
 use std::path::PathBuf;
 use std::time::Instant;

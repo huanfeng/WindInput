@@ -6,14 +6,14 @@
 //! 运行（默认被 `#[ignore]` 排除在 `cargo test` 之外，因为它慢且依赖 build_dev 真实数据）：
 //!
 //! ```text
-//! cargo test -p wind-engine --test pinyin_eval -- --ignored --nocapture
+//! cargo test -p wind-engine --test it pinyin_eval:: -- --ignored --nocapture
 //! ```
 //!
 //! 指定输出路径（默认 `target/pinyin_eval/latest.json`）：
 //!
 //! ```text
 //! WIND_PINYIN_EVAL_OUT=target/pinyin_eval/baseline.json \
-//!   cargo test -p wind-engine --test pinyin_eval -- --ignored --nocapture
+//!   cargo test -p wind-engine --test it pinyin_eval:: -- --ignored --nocapture
 //! ```
 //!
 //! 可调环境变量：

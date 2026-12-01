@@ -9,7 +9,7 @@
 //! `completion_penalized` 有 `.max(1.0)`，折扣造不出 0，0 是词库原值。
 //!
 //! ```text
-//! cargo test -p wind-engine --test shuangpin_abbrev_probe -- --ignored --nocapture
+//! cargo test -p wind-engine --test it shuangpin_abbrev_probe:: -- --ignored --nocapture
 //! ```
 
 use std::path::PathBuf;

@@ -4,7 +4,7 @@
 //! 证明不了在真实词库上连打一串码会得到什么；`SHORT_CODE_PENALTY` 等参数的标定也要靠这里。
 //!
 //! ```text
-//! cargo test -p wind-engine --test codetable_sentence_probe -- --ignored --nocapture
+//! cargo test -p wind-engine --test it codetable_sentence_probe:: -- --ignored --nocapture
 //! ```
 //!
 //! 拿单个词条的码回测它能不能被切出来恒真、毫无信息，故本探针拼接多个词，要求解码器在大量切分里

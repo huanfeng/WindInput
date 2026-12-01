@@ -11,7 +11,7 @@
 //! 「整句候选掉到第几位」的分布。
 //!
 //! ```text
-//! cargo test -p wind-engine --release --test pinyin_demote_risk -- --ignored --nocapture
+//! cargo test -p wind-engine --release --test it pinyin_demote_risk:: -- --ignored --nocapture
 //! ```
 //! 环境变量：`WIND_PINYIN_EVAL_SEED`（默认 20260721）、`WIND_PINYIN_EVAL_N`（默认 2000）、
 //! `WIND_PINYIN_EVAL_DUMP`（默认 25）。

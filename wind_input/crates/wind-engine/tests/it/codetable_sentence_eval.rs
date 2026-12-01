@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! WIND_CT_CORPUS=sentences.txt \
-//!   cargo test --release -p wind-engine --test codetable_sentence_eval -- --ignored --nocapture
+//!   cargo test --release -p wind-engine --test it codetable_sentence_eval:: -- --ignored --nocapture
 //! ```
 //!
 //! 语料每行一句；带制表符的行取最后一列（直接吃 `scripts/lm/sentence_eval_prep.py` 的产物）。

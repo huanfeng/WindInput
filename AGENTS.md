@@ -518,9 +518,9 @@ cargo test -p wind-rpc --test wind_setting_assets
   coordinator 有 175 个、engine 有 98 个集成测试二进制，改一行后全量会把它们全部重链接
   （写出数 GB、内核时间占 CPU 近一半）；`tt -p wind-coordinator --test input_flow` 只编 lib
   加这一个测试。全量 `t` 留给提交前 / CI 对齐。
-- coordinator 的集成测试已合并为 `tests/it/` 单个二进制（单跑：`tt -p wind-coordinator --test it <模块名>::`）；
-  新测试默认放进去。读写进程级状态（环境变量 / 当前目录 / `static`）或需在别的 feature 下编译的，
-  仍放 `tests/` 下独立成文件。详见 `tests/it/main.rs` 头注释。
+- coordinator、engine 的集成测试已合并为各自 `tests/it/` 单个二进制（单跑：`tt -p wind-engine --test it <模块名>::`）；
+  新测试默认放进去。读写进程级状态（环境变量 / 当前目录 / `static` / 调用 `Config::set_dir_override`
+  之类改全局的 setter）或需在别的 feature 下编译的，仍放 `tests/` 下独立成文件。详见 `tests/it/main.rs` 头注释。
 - `t` / `tt` 经 `scripts/lib/cargo-slot.sh` 限制本机同时跑的数量（`WIND_CARGO_SLOTS`，默认 3，
   0 = 不限）：多个会话同时全量编译时机器负载会到数百，每个都慢数倍。直接敲 `cargo` 不受约束。
 

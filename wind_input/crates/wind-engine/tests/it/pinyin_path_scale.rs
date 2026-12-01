@@ -12,7 +12,7 @@
 //!
 //! 运行：
 //! ```text
-//! cargo test -p wind-engine --release --test pinyin_path_scale -- --ignored --nocapture
+//! cargo test -p wind-engine --release --test it pinyin_path_scale:: -- --ignored --nocapture
 //! ```
 
 use std::collections::HashMap;

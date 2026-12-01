@@ -18,7 +18,7 @@
 //! `SENTENCE_KEEP_MAX_COMPLETED_SYLS` 前**先跑它**，确认分界线两侧仍有余量：
 //!
 //! ```text
-//! cargo test -p wind-engine --test grammar_ratio_calibration -- --ignored --nocapture
+//! cargo test -p wind-engine --test it grammar_ratio_calibration:: -- --ignored --nocapture
 //! ```
 //!
 //! ⚠️ 要看未经闸门过滤的原始分布时，注意本探针跑的是**闸门之后**的候选：被拦下的整句

@@ -7,7 +7,7 @@
 //! —— 合成数据能证明上界存在，证不了现场会踩到。
 //!
 //! `#[ignore]`：依赖 `build_dev/data`（不随仓库分发），且是计时用例。
-//! 跑法：`cargo test -p wind-engine --test pinyin_abbrev_recall_latency -- --ignored --nocapture`
+//! 跑法：`cargo test -p wind-engine --test it pinyin_abbrev_recall_latency:: -- --ignored --nocapture`
 //! 先例同 `tests/single_char_codes_cache.rs` 的基准用例。
 
 use std::time::Instant;

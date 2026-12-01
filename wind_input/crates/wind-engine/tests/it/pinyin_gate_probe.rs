@@ -2,7 +2,7 @@
 //! 只打印各定点输入的前 3 候选，供闸门开/关对照。
 //!
 //! ```text
-//! cargo test -p wind-engine --release --test pinyin_gate_probe -- --ignored --nocapture
+//! cargo test -p wind-engine --release --test it pinyin_gate_probe:: -- --ignored --nocapture
 //! WIND_GATE_EXACT_SENTENCE=1 cargo test ... （同上）
 //! ```
 //!

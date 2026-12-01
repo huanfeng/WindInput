@@ -6,8 +6,9 @@
 //!
 //! 新增测试：默认放这里，建 `tests/it/<名>.rs` 并在下面补一行 `mod <名>;`。
 //! **不要放进来、仍留在 `tests/` 下独立成二进制**的情况：
-//!   - 读写进程级状态：`set_var` / `remove_var` / `set_current_dir`、`static` / `OnceLock` 等
-//!     （同进程并行跑会互相踩）；
+//!   - 读写进程级状态：`set_var` / `remove_var` / `set_current_dir`、`static` / `OnceLock` 等，
+//!     **也包括调用会改全局的 setter**（如 `Config::set_dir_override`、各类 `set_*_hook`）——
+//!     同进程并行跑会互相踩（合并 engine 时 `legacy_type_settings_settle` 就这样让别的用例读错缓存目录）；
 //!   - 必须在不同 feature 下编译的（如 `headless_smoke` 要能在 `--no-default-features` 下编译）。
 //! 单跑一个：`cargo test -p wind-coordinator --test it <模块名>::`。
 

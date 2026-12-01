@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! WIND_GRAM_MODEL=wanxiang-lts-zh-hans.gram \
-//!   cargo test -p wind-engine --test grammar_axis_shift -- --ignored --nocapture
+//!   cargo test -p wind-engine --test it grammar_axis_shift:: -- --ignored --nocapture
 //! ```
 
 use std::path::{Path, PathBuf};

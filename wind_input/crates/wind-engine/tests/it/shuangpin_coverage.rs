@@ -336,7 +336,7 @@ fn o_guided_layouts_reject_initial_letter_strokes() {
 
 /// 探测报告：列出每个方案打不出的音节。非断言，供调整白名单时看现状。
 #[test]
-#[ignore = "报告用，不作为门禁；cargo test --test shuangpin_coverage -- --ignored --nocapture"]
+#[ignore = "报告用，不作为门禁；cargo test --test it shuangpin_coverage:: -- --ignored --nocapture"]
 fn coverage_report() {
     let all: HashSet<&str> = STANDARD_SYLLABLES.iter().copied().collect();
     for id in layouts() {

@@ -13,7 +13,7 @@
 //! | 后段重码分布 | 可切分串的后段候选数直方图 | 后段唯一 = 能自动上屏；这是收益论证的核心 |
 //!
 //! ```text
-//! cargo test -p wind-engine --test codetable_split_probe -- --ignored --nocapture
+//! cargo test -p wind-engine --test it codetable_split_probe:: -- --ignored --nocapture
 //! ```
 //!
 //! 量的是编码空间的形状，不是切出来的词对不对：后者要人读，故只抽样打印实例，不自动判分。

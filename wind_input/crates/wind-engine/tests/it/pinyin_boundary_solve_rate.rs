@@ -14,7 +14,7 @@
 //! # 跑法
 //!
 //! ```text
-//! cargo test -p wind-engine --test pinyin_boundary_solve_rate -- --ignored --nocapture
+//! cargo test -p wind-engine --test it pinyin_boundary_solve_rate:: -- --ignored --nocapture
 //! ```
 //!
 //! 抽样步长用环境变量 `SOLVE_RATE_STRIDE` 控制（默认 1 = 全量）。

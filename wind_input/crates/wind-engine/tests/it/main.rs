@@ -1,0 +1,93 @@
+//! 无全局状态的集成测试合并成单个二进制（理由与规则同 wind-coordinator/tests/it/main.rs）。
+//!
+//! 新增测试：默认放这里，建 `tests/it/<名>.rs` 并在下面补一行 `mod <名>;`。
+//! 读写进程级状态（`set_var` / `remove_var` / `set_current_dir`、`static` / `OnceLock` 等，
+//! 以及调用会改全局的 setter，如 `Config::set_dir_override`、各类 `set_*_hook`），
+//! 或需要特定 feature 才有意义的（如 `aux_continuous_eval` 配 `aux-prof`），仍放 `tests/` 下独立成文件。
+//! 单跑一个：`cargo test -p wind-engine --test it <模块名>::`。
+
+mod assoc_prefix_words;
+mod aux_code_sources;
+mod charset_factory_assembly;
+mod codetable_sentence_eval;
+mod codetable_sentence_probe;
+mod codetable_split_probe;
+mod codetable_user_word_weight;
+mod convert_slow_codes_probe;
+mod english_engine_is_shared;
+mod english_merge_exact_only;
+mod english_merge_pinyin_complete;
+mod english_merge_policy;
+mod english_merge_typing_continuity;
+mod english_phrase_index;
+mod english_schema_cannot_borrow_itself;
+mod grammar_axis_shift;
+mod grammar_ratio_calibration;
+mod invalidate_cascades_to_mixed;
+mod lookup_disabled_dicts;
+mod mixed_completion_config;
+mod mixed_overflow_abbrev_sentence;
+mod mixed_overflow_codetable_claim;
+mod mixed_partial_final_scope;
+mod mixed_partial_pinyin_filter;
+mod mixed_schema_cycle;
+mod mixed_trailing_partial_pinyin;
+mod octagram_gram;
+mod pinyin_abbrev_fuzzy_initial;
+mod pinyin_abbrev_index;
+mod pinyin_abbrev_recall;
+mod pinyin_abbrev_recall_latency;
+mod pinyin_abbrev_recall_window;
+mod pinyin_abbrev_short_fallback;
+mod pinyin_abbrev_switch;
+mod pinyin_abbrev_two_letter_window;
+mod pinyin_ambiguity_penalty;
+mod pinyin_boundary_resolve;
+mod pinyin_boundary_solve_rate;
+mod pinyin_coda_steal;
+mod pinyin_completion;
+mod pinyin_completion_extra_syllables;
+mod pinyin_completion_promote_cap;
+mod pinyin_correction_floor;
+mod pinyin_demote_risk;
+mod pinyin_eval;
+mod pinyin_fullpinyin_fallback_completion;
+mod pinyin_function_word_reading;
+mod pinyin_fuzzy_cross;
+mod pinyin_fuzzy_un_eng_ong;
+mod pinyin_fuzzy_user_word;
+mod pinyin_gate_probe;
+mod pinyin_long_word;
+mod pinyin_mixed_abbrev;
+mod pinyin_mixed_sentence_layer;
+mod pinyin_multipath;
+mod pinyin_path_scale;
+mod pinyin_rare_syllables;
+mod pinyin_retroflex_initial;
+mod pinyin_retroflex_split;
+mod pinyin_sentence_nbest;
+mod pinyin_sentence_user_words;
+mod pinyin_sentence_user_words_abbrev;
+mod pinyin_sentence_user_words_probe;
+mod pinyin_shadow_code_domain;
+mod pinyin_short_syllable;
+mod pinyin_store_abbrev_index;
+mod pinyin_ue_alias;
+mod pinyin_ue_eval;
+mod pinyin_user_long_word_visibility;
+mod pinyin_user_word_boundary;
+mod pinyin_user_word_merge;
+mod pinyin_user_word_no_boundary_tier;
+mod pinyin_user_word_short_input;
+mod pinyin_zero_weight_yield;
+mod scheme_settings;
+mod shuangpin_abbrev_probe;
+mod shuangpin_coverage;
+mod shuangpin_lone_initial_no_digraph;
+mod shuangpin_raw_lattice;
+mod shuangpin_raw_parity;
+mod shuangpin_reverse_keys;
+mod shuangpin_separator;
+mod text_codes;
+mod user_dict_libs;
+mod wubi_pinyin_slow_probe;

@@ -425,7 +425,7 @@ fn raw_lattice_2c_keeps_true_segmentation() {
     );
 }
 
-/// 重新生成 `OFF_BASELINE`：`cargo test --test shuangpin_raw_lattice dump_off_baseline -- --ignored --nocapture`。
+/// 重新生成 `OFF_BASELINE`：`cargo test --test it shuangpin_raw_lattice::dump_off_baseline -- --ignored --nocapture`。
 #[test]
 #[ignore = "快照生成工具：依赖 build_dev 真实词库"]
 fn dump_off_baseline() {

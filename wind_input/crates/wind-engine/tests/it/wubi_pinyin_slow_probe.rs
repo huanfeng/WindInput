@@ -1,5 +1,5 @@
 //! 临时探针：容器上 Dev 实例的 wubi86_pinyin（mixed）方案 + 拼音 Dev 配置计时同批键。
-//! 运行：cargo test -p wind-engine --test wubi_pinyin_slow_probe -- --ignored --nocapture
+//! 运行：cargo test -p wind-engine --test it wubi_pinyin_slow_probe:: -- --ignored --nocapture
 
 use std::path::PathBuf;
 use std::time::Instant;

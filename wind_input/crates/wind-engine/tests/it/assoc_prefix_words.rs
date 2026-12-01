@@ -8,7 +8,7 @@
 //! 有上千条，权重分布、有没有奇怪的长词占前排，只有真数据能回答。
 //!
 //! ```text
-//! cargo test -p wind-engine --test assoc_prefix_words -- --ignored --nocapture
+//! cargo test -p wind-engine --test it assoc_prefix_words:: -- --ignored --nocapture
 //! ```
 
 use std::path::PathBuf;

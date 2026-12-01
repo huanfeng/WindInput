@@ -3,7 +3,7 @@
 //! `pinyin_eval` 没有用户数据，只能证「无用户词时零差异」，证不了有用户词时更好，故另建探针。
 //!
 //! `#[ignore]`：依赖 `build_dev/data`（不随仓库分发）。
-//! 跑法：`cargo test -p wind-engine --test pinyin_sentence_user_words_probe -- --ignored --nocapture`
+//! 跑法：`cargo test -p wind-engine --test it pinyin_sentence_user_words_probe:: -- --ignored --nocapture`
 
 use std::sync::Arc;
 use wind_config::Config;

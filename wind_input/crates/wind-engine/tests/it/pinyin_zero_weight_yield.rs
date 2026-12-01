@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! WIND_ZW_OUT=/path/before.tsv \
-//!   cargo test -p wind-engine --test pinyin_zero_weight_yield -- --ignored --nocapture
+//!   cargo test -p wind-engine --test it pinyin_zero_weight_yield:: -- --ignored --nocapture
 //! ```
 
 use std::fmt::Write as _;
