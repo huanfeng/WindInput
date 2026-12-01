@@ -144,7 +144,7 @@
 - 触发条件：`input.caret_scoped_candidates = true`（出厂 false），光标严格在编码中间字符边界。
   双拼允许停在键对中间：`vsg|o` 按 `vsg` 查，选中消费前三键的候选后保留 `o`。
 - 回退旧行为：`input.caret_scoped_candidates = false`。
-- 钉住的测试：`wind-coordinator/tests/caret_scoped_candidates.rs`（默认与实例隔离、前缀选词、
+- 钉住的测试：`wind-coordinator/tests/it/caret_scoped_candidates.rs`（默认与实例隔离、前缀选词、
   各移动入口、Home/End、双拼键对中间、整句切换、候选扩容）；原 `caret_syllable_jump` 保持默认行为。
 - 来源：内部（光标限定候选配置接入）。
 

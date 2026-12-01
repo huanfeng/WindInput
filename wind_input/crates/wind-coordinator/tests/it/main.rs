@@ -32,6 +32,7 @@ mod candidate_delete_menu;
 mod candidate_index_labels;
 mod candidate_menu_abs_index;
 mod candidate_pin_at;
+mod caret_scoped_candidates;
 mod caret_syllable_jump;
 mod clear_on_empty_filtered;
 mod codetable_digit_lead;
