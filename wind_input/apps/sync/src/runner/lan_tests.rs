@@ -994,9 +994,11 @@ fn pair_join_with_other_key_and_files_on_is_refused() {
     )
     .unwrap_err();
     assert!(
-        e.contains("另一把同步密钥") && e.contains("导入配置文本"),
+        e.contains("另一把同步密钥") && e.contains("配置文本"),
         "{e}"
     );
+    // 导入配置文本连存储设置一起换：说清这一代价
+    assert!(e.contains("存储设置"), "{e}");
     assert_eq!(b.secrets.dek, Some(dek_b.to_base64()));
 }
 
