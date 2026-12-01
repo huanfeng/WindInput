@@ -233,8 +233,10 @@ pub enum ClipEvent {
 
 /// 这么久之内连到的几条只提示一次。
 pub(crate) const CLIP_TOAST_MERGE: Duration = Duration::from_secs(3);
-/// 取图等回执的上限：10 MB 经局域网一般几秒内完成。
-const CLIP_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// 取图等回执的上限：长于同步进程取图的总时限（按大小放宽，封顶 [`wind_sync_ipc::CLIP_FETCH_MAX`]），
+/// 由内层时限负责「超时后不写剪贴板」，这里只防同步进程失联。
+const CLIP_FETCH_TIMEOUT: Duration =
+    Duration::from_secs(wind_sync_ipc::CLIP_FETCH_MAX.as_secs() + 15);
 
 fn unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -437,7 +439,12 @@ impl SyncHost {
     }
 
     /// 提示「收到了、去哪儿取」，不带正文；[`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
+    /// 提示方式按设置：完整 / 只说来源 / 不提示。
     fn toast_clip_received(&self, from: String, image: bool) {
+        let clip = lock(&self.inner).settings.clip;
+        if clip.notify == wind_sync_ipc::ClipNotify::Off {
+            return;
+        }
         let now = self.now();
         {
             let mut at = lock(&self.clip_toast_at);
@@ -446,7 +453,12 @@ impl SyncHost {
             }
             *at = Some(now);
         }
-        self.notify_now(SyncNotice::ClipReceived { from, image });
+        self.notify_now(SyncNotice::ClipReceived {
+            from,
+            image,
+            brief: clip.notify == wind_sync_ipc::ClipNotify::Brief,
+            written: clip.auto_write && !image,
+        });
     }
 
     /// 剪贴板同步开关变了：告知 core；从开到关时让它清掉已收到的内容。

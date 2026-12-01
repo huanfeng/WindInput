@@ -1,8 +1,8 @@
 //! 消息类型与长度前缀帧。
 //!
 //! 帧 = `u32 BE 帧体长度` + 帧体；帧体 = `u32 BE JSON 长度` + JSON + 附件字节。
-//! 二进制字段（缩略图、图片原图）不进 JSON，作为附件原样跟在后面：否则 10 MB 图片
-//! 编成 JSON 数组或 base64 都会超出 12 MiB 帧体上限。
+//! 二进制字段（缩略图、图片原图的分块）不进 JSON，作为附件原样跟在后面：编成 JSON 数组或
+//! base64 会胀好几倍。原图按 [`MAX_IMAGE_CHUNK`] 分块传，图片大小不受帧体上限约束。
 
 use std::io::Read;
 
@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::LanError;
 
-/// 帧体上限（12 MiB）：单张图片 ≤ 10 MB 加头部的余量。
+/// 帧体上限（12 MiB）：协议的安全界限，收方据此在分配前拒收超长帧。
 pub const MAX_FRAME: usize = 12 * 1024 * 1024;
+
+/// 图片原图一块的上限（4 MiB）。
+pub const MAX_IMAGE_CHUNK: usize = 4 * 1024 * 1024;
 
 /// 缩略图上限（16 KiB）。
 pub const MAX_THUMB: usize = 16 * 1024;
@@ -40,9 +43,20 @@ pub struct ImageOffer {
 pub enum Msg {
     Clip(ClipItem),
     ImageOffer(ImageOffer),
-    ImageGet { id: String },
-    ImageData { id: String, bytes: Vec<u8> },
-    Ack { id: String },
+    ImageGet {
+        id: String,
+    },
+    /// 原图的一块：`offset` 是本块在整张里的起点，`total` 是整张的字节数（每块都带、须一致）。
+    /// 解码时已保证本块非空、≤ [`MAX_IMAGE_CHUNK`]、`offset + len ≤ total`。
+    ImageChunk {
+        id: String,
+        offset: u64,
+        total: u64,
+        bytes: Vec<u8>,
+    },
+    Ack {
+        id: String,
+    },
     Ping,
 }
 
@@ -73,9 +87,16 @@ impl std::fmt::Debug for Msg {
             Msg::Clip(c) => f.debug_tuple("Clip").field(c).finish(),
             Msg::ImageOffer(o) => f.debug_tuple("ImageOffer").field(o).finish(),
             Msg::ImageGet { id } => f.debug_struct("ImageGet").field("id", id).finish(),
-            Msg::ImageData { id, bytes } => f
-                .debug_struct("ImageData")
+            Msg::ImageChunk {
+                id,
+                offset,
+                total,
+                bytes,
+            } => f
+                .debug_struct("ImageChunk")
                 .field("id", id)
+                .field("offset", offset)
+                .field("total", total)
                 .field("len", &bytes.len())
                 .finish(),
             Msg::Ack { id } => f.debug_struct("Ack").field("id", id).finish(),
@@ -98,8 +119,10 @@ enum Wire {
     ImageGet {
         id: String,
     },
-    ImageData {
+    ImageChunk {
         id: String,
+        offset: u64,
+        total: u64,
     },
     Ack {
         id: String,
@@ -120,7 +143,19 @@ fn split(m: &Msg) -> (Wire, &[u8]) {
             &o.thumb_png,
         ),
         Msg::ImageGet { id } => (Wire::ImageGet { id: id.clone() }, &[]),
-        Msg::ImageData { id, bytes } => (Wire::ImageData { id: id.clone() }, bytes),
+        Msg::ImageChunk {
+            id,
+            offset,
+            total,
+            bytes,
+        } => (
+            Wire::ImageChunk {
+                id: id.clone(),
+                offset: *offset,
+                total: *total,
+            },
+            bytes,
+        ),
         Msg::Ack { id } => (Wire::Ack { id: id.clone() }, &[]),
         Msg::Ping => (Wire::Ping, &[]),
     }
@@ -145,10 +180,20 @@ fn join(w: Wire, att: &[u8]) -> Result<Msg, LanError> {
             thumb_png: att.to_vec(),
         })),
         Wire::ImageGet { id } => no_att(Msg::ImageGet { id }),
-        Wire::ImageData { id } => Ok(Msg::ImageData {
-            id,
-            bytes: att.to_vec(),
-        }),
+        Wire::ImageChunk { id, offset, total } => {
+            let fits = offset
+                .checked_add(att.len() as u64)
+                .is_some_and(|end| end <= total);
+            if att.is_empty() || att.len() > MAX_IMAGE_CHUNK || !fits {
+                return Err(LanError::Frame);
+            }
+            Ok(Msg::ImageChunk {
+                id,
+                offset,
+                total,
+                bytes: att.to_vec(),
+            })
+        }
         Wire::Ack { id } => no_att(Msg::Ack { id }),
         Wire::Ping => no_att(Msg::Ping),
     }

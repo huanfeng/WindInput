@@ -53,8 +53,10 @@ fn large_message_is_chunked() {
     let psk = Dek::generate().lan_psk();
     let (server, client) = pair(&psk, &psk, "a", "b");
     let (mut server, mut client) = (server.unwrap(), client.unwrap());
-    let m = Msg::ImageData {
+    let m = Msg::ImageChunk {
         id: "img".into(),
+        offset: 0,
+        total: 1_000_003,
         bytes: (0..=255u8).cycle().take(1_000_003).collect(),
     };
     let r = thread::spawn(move || server.recv().unwrap());

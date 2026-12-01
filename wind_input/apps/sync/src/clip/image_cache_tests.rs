@@ -15,12 +15,27 @@ fn get_after_put() {
 }
 
 #[test]
-fn cache_rejects_over_10mb() {
+fn cache_rejects_over_single_limit() {
     let (_d, mut c) = cache(DEFAULT_MAX_TOTAL, DEFAULT_TTL);
-    assert!(c.put("big", &vec![0u8; MAX_IMAGE + 1]).is_err());
+    c.set_single_limit(1 << 20);
+    assert!(c.put("big", &vec![0u8; (1 << 20) + 1]).is_err());
     assert_eq!(c.get("big"), None);
-    c.put("edge", &vec![1u8; MAX_IMAGE]).unwrap();
-    assert_eq!(c.get("edge").map(|b| b.len()), Some(MAX_IMAGE));
+    c.put("edge", &vec![1u8; 1 << 20]).unwrap();
+    assert_eq!(c.get("edge").map(|b| b.len()), Some(1 << 20));
+}
+
+/// 总量上限随单张上限放宽到两倍，不低于建缓存时给的值；单张不超过绝对上限。
+#[test]
+fn total_follows_single_limit() {
+    let (_d, mut c) = cache(DEFAULT_MAX_TOTAL, DEFAULT_TTL);
+    c.set_single_limit(10 << 20);
+    assert_eq!(c.max_total(), DEFAULT_MAX_TOTAL);
+    c.set_single_limit(120 << 20);
+    assert_eq!(c.max_total(), 240 << 20);
+    c.set_single_limit(usize::MAX);
+    assert_eq!(c.max_total(), 2 * MAX_IMAGE as u64);
+    c.set_single_limit(1 << 20);
+    assert_eq!(c.max_total(), DEFAULT_MAX_TOTAL);
 }
 
 #[test]

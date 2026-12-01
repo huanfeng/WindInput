@@ -195,8 +195,67 @@ impl SyncContent {
     }
 }
 
+/// 收到同步剪贴板时的提示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipNotify {
+    /// 只提示来源。
+    Brief,
+    /// 不提示。
+    Off,
+    /// 提示来源并说明去哪儿取（兜底变体：不认识的值也落到这里）。
+    #[default]
+    #[serde(other)]
+    Full,
+}
+
+impl ClipNotify {
+    fn is_default(&self) -> bool {
+        *self == ClipNotify::default()
+    }
+}
+
+/// 单张图片上限（MB）的出厂值。
+pub const CLIP_IMAGE_DEFAULT_MB: u32 = 50;
+/// 单张图片上限（MB）可设的最大值，也是协议上接受的预告大小上限（原图分块传，不受单帧上限约束）。
+pub const CLIP_IMAGE_MAX_MB: u32 = 200;
+const CLIP_IMAGE_MIN_MB: u32 = 1;
+
+fn default_image_max_mb() -> u32 {
+    CLIP_IMAGE_DEFAULT_MB
+}
+
+fn is_default_image_max_mb(v: &u32) -> bool {
+    *v == CLIP_IMAGE_DEFAULT_MB
+}
+
+fn clamp_image_mb(v: i64) -> u32 {
+    v.clamp(CLIP_IMAGE_MIN_MB as i64, CLIP_IMAGE_MAX_MB as i64) as u32
+}
+
+/// 读入时把越界的单张上限夹到 1..=200，不让整份设置解析失败；不是数字时用出厂值。
+fn de_image_max_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(match v.as_i64() {
+        Some(n) => clamp_image_mb(n),
+        None => match v.as_f64() {
+            Some(f) if f.is_finite() => clamp_image_mb(f as i64),
+            _ => CLIP_IMAGE_DEFAULT_MB,
+        },
+    })
+}
+
+/// 取一张图的总时限：30 秒起，按 512 KiB/s 随大小放宽，封顶 [`CLIP_FETCH_MAX`]。
+pub fn clip_fetch_deadline(size: u64) -> std::time::Duration {
+    let secs = 30 + size / (512 * 1024);
+    std::time::Duration::from_secs(secs).min(CLIP_FETCH_MAX)
+}
+
+/// 取图总时限的上限（10 分钟）。等回执的外层超时须长于它，内层时限到了就不再写剪贴板。
+pub const CLIP_FETCH_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// 剪贴板同步设置（局域网，设计稿 sync-clipboard.md）。默认全关。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipSettings {
     /// 同步剪贴板总开关。
@@ -205,11 +264,38 @@ pub struct ClipSettings {
     pub auto_write: bool,
     /// 同步图片（仅局域网、按需拉取）。
     pub images: bool,
+    /// 收到时的提示；缺省为完整提示，不写出。
+    #[serde(skip_serializing_if = "ClipNotify::is_default")]
+    pub notify: ClipNotify,
+    /// 单张图片上限（MB，1..=200）；缺省 50，不写出。
+    #[serde(
+        default = "default_image_max_mb",
+        deserialize_with = "de_image_max_mb",
+        skip_serializing_if = "is_default_image_max_mb"
+    )]
+    pub image_max_mb: u32,
+}
+
+impl Default for ClipSettings {
+    fn default() -> Self {
+        ClipSettings {
+            enabled: false,
+            auto_write: false,
+            images: false,
+            notify: ClipNotify::default(),
+            image_max_mb: CLIP_IMAGE_DEFAULT_MB,
+        }
+    }
 }
 
 impl ClipSettings {
     fn is_default(&self) -> bool {
         *self == ClipSettings::default()
+    }
+
+    /// 单张图片上限（字节）；越界的值按 1..=200 MB 夹住。
+    pub fn image_limit(&self) -> usize {
+        clamp_image_mb(self.image_max_mb as i64) as usize * 1024 * 1024
     }
 }
 
@@ -267,6 +353,7 @@ impl SyncSettings {
         if self.backend.is_none() && self.clip.enabled {
             self.enabled = false;
         }
+        self.clip.image_max_mb = clamp_image_mb(self.clip.image_max_mb as i64);
         match &mut self.backend {
             Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
@@ -809,10 +896,22 @@ pub struct RoundStats {
 pub enum ClipNotice {
     /// 复制了图片但局域网里没有同圈设备在线：不发，本次引擎运行期间只提示一次。
     ImageLanOnly,
-    /// 复制的图片超过单张上限：不发。
-    ImageTooLarge,
+    /// 复制的图片超过单张上限（`max_mb`，即当时的设置值）：不发。
+    ImageTooLarge { max_mb: u32 },
+    /// 收到的图片预告超过本机设的单张上限（`max_mb`）：不列出、不拉取。
+    IncomingTooLarge { max_mb: u32 },
     /// 同圈里另有一台设备号与本机相同的设备（同型号手机常见）：会互相收不全。每进程只提示一次。
     IdConflict,
+}
+
+/// 图片超限提示文案（桌面 toast 与移动端提示共用）。
+pub fn image_too_large_text(max_mb: u32) -> String {
+    format!("图片超过 {max_mb} MB，未同步")
+}
+
+/// 收到的图片超过本机上限的提示文案。
+pub fn incoming_too_large_text(max_mb: u32) -> String {
+    format!("收到的图片超过本机上限 {max_mb} MB，未接收")
 }
 
 /// 撞号提示文案（桌面 toast 与移动端提示共用）。

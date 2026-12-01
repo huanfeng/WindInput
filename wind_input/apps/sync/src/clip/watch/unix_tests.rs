@@ -488,3 +488,12 @@ fn x11_image_via_incr_on_real_display() {
     owner.join().unwrap();
     w.stop();
 }
+
+/// 写图片前按服务器的最大请求长度判断：放不进一个请求的大图直接报错，不假装写进去。
+#[test]
+fn x11_write_fits_single_request() {
+    let max = 16 * 1024 * 1024;
+    assert!(x11_fits(15 * 1024 * 1024, max));
+    assert!(!x11_fits(max, max));
+    assert!(!x11_fits(usize::MAX, max));
+}

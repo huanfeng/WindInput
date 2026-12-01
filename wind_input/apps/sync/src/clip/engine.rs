@@ -57,8 +57,10 @@ const FETCH_PEER_WAIT: Duration = Duration::from_secs(5);
 const MAX_NAME: usize = 24;
 /// 出站连接空闲多久后不再复用（短于对端的 [`IDLE_TIMEOUT`]，免得撞上对端正在关）。
 const REUSE_FOR: Duration = Duration::from_secs(45);
-/// 取一张图的总时限：略短于宿主等回执的 60 秒，免得宿主已报失败、剪贴板随后又被改写。
-const FETCH_DEADLINE: Duration = Duration::from_secs(55);
+/// 原图每块的大小（协议允许到 [`wind_lan::MAX_IMAGE_CHUNK`]；块小一点，单块的读写超时才好定）。
+const IMAGE_CHUNK: usize = 1024 * 1024;
+/// 原图逐块收发时单块的读写超时：1 MiB 在 30 秒内到即可（约 35 KiB/s）。
+const CHUNK_IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// 非阻塞 accept 的轮询间隔（也是停止的最大延迟）。
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 
@@ -144,6 +146,11 @@ fn bytes_hash(b: &[u8]) -> u64 {
 /// 对一条入站消息的处理结论。
 enum Verdict {
     Reply(Msg),
+    /// 回原图：逐块发出（见 [`send_image`]）。
+    Image {
+        id: String,
+        bytes: Vec<u8>,
+    },
     Ignore,
     /// 不合规：关掉连接。
     Reject,
@@ -173,12 +180,20 @@ impl Inbox {
             Msg::ImageGet { id } => self.serve_image(from, id),
             Msg::Ping => Verdict::Ignore,
             // 原图只在本机主动取图的连接上出现；Ack 只该出现在发送方等回执时
-            Msg::ImageData { .. } | Msg::Ack { .. } => Verdict::Ignore,
+            Msg::ImageChunk { .. } | Msg::Ack { .. } => Verdict::Ignore,
         }
     }
 
     fn share(&self) -> Arc<ImageShare> {
         lock(&self.images).clone()
+    }
+
+    /// 图片缓存的单张 / 总量上限跟着设置走。
+    fn apply_cache_limit(&self) {
+        let limit = lock(&self.state).settings.image_limit();
+        if let Some(c) = lock(&self.share().cache).as_mut() {
+            c.set_single_limit(limit);
+        }
     }
 
     fn backlog(&self) -> Arc<ClipBacklog> {
@@ -187,6 +202,7 @@ impl Inbox {
 
     /// 设备号可以与本机相同（同型号设备撞号）：通道已认证且本机从不连自己（浏览按实例号排除自己），
     /// 认证过的对端就是别的设备。本机发出的 id 回到这里才算自己的（见 [`Inbox::own_id`]）。
+    /// 大小只按协议的绝对上限 [`MAX_IMAGE`] 判合规；本机设的上限在 [`Inbox::accept_offer`] 里另看。
     fn valid_offer(&self, from: &str, o: &ImageOffer) -> bool {
         o.from == from
             && !o.id.is_empty()
@@ -195,9 +211,29 @@ impl Inbox {
             && o.size as usize <= MAX_IMAGE
     }
 
-    /// 记下预告并交给 core 列出；图片开关关着时只回执、不列出。不拉取原图。
+    /// 记下预告并交给 core 列出；图片开关关着、或超过本机设的单张上限时只回执、不列出（对方不必重发，
+    /// 本机也不会去取），后者提示一次（接收提示设为关闭时不提示）。不拉取原图。
     fn accept_offer(&self, o: ImageOffer) {
-        if !lock(&self.state).settings.images || !self.backlog().first_sight(&o.id) {
+        let settings = lock(&self.state).settings;
+        if !settings.images {
+            return;
+        }
+        if o.size as usize > settings.image_limit() {
+            let max_mb = (settings.image_limit() >> 20) as u32;
+            log!(
+                "来自 {} 的图片预告 {}（{} 字节）超过本机上限 {max_mb} MB，不列出",
+                o.from,
+                o.id,
+                o.size
+            );
+            if settings.notify != wind_sync_ipc::ClipNotify::Off {
+                self.link.send(FromSync::ClipNotice {
+                    kind: ClipNotice::IncomingTooLarge { max_mb },
+                });
+            }
+            return;
+        }
+        if !self.backlog().first_sight(&o.id) {
             return;
         }
         lock(&self.share().offers).push(&o.id, &o.from, o.size, Instant::now());
@@ -221,7 +257,7 @@ impl Inbox {
             Some(bytes) => {
                 self.served.fetch_add(1, Ordering::SeqCst);
                 log!("向 {from} 发送图片 {id}（{} 字节）", bytes.len());
-                Verdict::Reply(Msg::ImageData { id, bytes })
+                Verdict::Image { id, bytes }
             }
             None => {
                 log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
@@ -297,8 +333,8 @@ pub struct ImageFetcher {
     inbox: Arc<Inbox>,
     peers: PeerTable,
     psk: LanPsk,
-    /// 取一张图的总时限；过了就不再写剪贴板（宿主那头的等待已放弃）。
-    deadline: Duration,
+    /// 取一张图的总时限；缺省按大小定（[`wind_sync_ipc::clip_fetch_deadline`]）。过了就不再写剪贴板。
+    deadline: Option<Duration>,
     /// 等预告方出现在设备表里的上限。
     peer_wait: Duration,
 }
@@ -379,6 +415,7 @@ impl ClipEngine {
     /// 接上 Runner 持有的图片状态（建引擎后调用）；没接时复制图片不发。
     pub fn set_image_share(&mut self, s: Arc<ImageShare>) {
         *lock(&self.inbox.images) = s;
+        self.inbox.apply_cache_limit();
     }
 
     /// 同圈里有设备号与本机相同的别台设备（同型号 Android 等）。
@@ -442,9 +479,10 @@ impl ClipEngine {
         log!("剪贴板同步已启动（端口 {:?}）", self.port);
     }
 
-    /// 设置变了（自动写入等）。开关本身由宿主重建引擎。
+    /// 设置变了（自动写入、单张上限等），即时生效。开关本身由宿主重建引擎。
     pub fn set_settings(&mut self, s: ClipSettings) {
         lock(&self.inbox.state).settings = s;
+        self.inbox.apply_cache_limit();
     }
 
     /// 监听到本机复制：过了发送过滤就排进待补发队列，推给在线的同圈设备；不在线的上线时补发。
@@ -489,11 +527,12 @@ impl ClipEngine {
             if flags.excluded || echo || st.last_image == Some(h) || !is_png(png) {
                 return;
             }
-            if png.len() > MAX_IMAGE {
+            if png.len() > st.settings.image_limit() {
+                let max_mb = (st.settings.image_limit() >> 20) as u32;
                 drop(st);
-                log!("复制的图片 {} 字节，超过上限，不发", png.len());
+                log!("复制的图片 {} 字节，超过上限 {max_mb} MB，不发", png.len());
                 self.inbox.link.send(FromSync::ClipNotice {
-                    kind: ClipNotice::ImageTooLarge,
+                    kind: ClipNotice::ImageTooLarge { max_mb },
                 });
                 return;
             }
@@ -545,7 +584,7 @@ impl ClipEngine {
             inbox: self.inbox.clone(),
             peers: self.peers.clone(),
             psk: self.psk.clone(),
-            deadline: FETCH_DEADLINE,
+            deadline: None,
             peer_wait: FETCH_PEER_WAIT,
         }
     }
@@ -556,11 +595,11 @@ impl ClipEngine {
         self.inbox.served.load(Ordering::SeqCst)
     }
 
-    /// 一条入站消息（监听线程走同一处理）；回应该回给对端的消息。
+    /// 一条入站消息（监听线程走同一处理）；回应该回给对端的消息。原图只经连接逐块发，这里不回。
     pub fn on_inbound(&mut self, from: &str, m: Msg) -> Option<Msg> {
         match self.inbox.handle(from, m) {
             Verdict::Reply(r) => Some(r),
-            Verdict::Ignore | Verdict::Reject => None,
+            Verdict::Image { .. } | Verdict::Ignore | Verdict::Reject => None,
         }
     }
 
@@ -680,7 +719,7 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
         if inbox.stopped.load(Ordering::SeqCst) {
             break;
         }
-        // 能发出合规密文即证明握手不是重放：先置就绪、放宽空闲，再处理——回复可能是 10 MB 原图，
+        // 能发出合规密文即证明握手不是重放：先置就绪、放宽空闲，再处理——回复可能是大图，
         // 慢网上要传很久，不能被握手时限切断
         if !ready.swap(true, Ordering::SeqCst) && ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err()
         {
@@ -692,36 +731,131 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, ready: &At
                     break;
                 }
             }
+            Verdict::Image { id, bytes } => {
+                // 取图连接只为这一张：发完（或发不动）就关
+                if let Err(e) = send_image(&mut ch, &id, &bytes) {
+                    log!("向 {peer} 发送图片 {id} 中断: {e}");
+                }
+                break;
+            }
             Verdict::Ignore => {}
             Verdict::Reject => break,
         }
     }
 }
 
+/// 逐块发出原图，每块单独计读写超时。
+fn send_image(ch: &mut SecureChannel, id: &str, bytes: &[u8]) -> Result<(), LanError> {
+    ch.set_io_timeout(CHUNK_IO_TIMEOUT)?;
+    let total = bytes.len() as u64;
+    let mut offset = 0u64;
+    for part in bytes.chunks(IMAGE_CHUNK) {
+        ch.send(&Msg::ImageChunk {
+            id: id.to_string(),
+            offset,
+            total,
+            bytes: part.to_vec(),
+        })?;
+        offset += part.len() as u64;
+    }
+    Ok(())
+}
+
+/// 逐块收原图：块须按序衔接、每块的 `total` 一致且不超过 `max`、收齐恰好 `total` 字节；
+/// 任何不符即报错（调用方丢弃整条连接、不写剪贴板）。过了 `end` 也报错。
+fn recv_image(
+    ch: &mut SecureChannel,
+    id: &str,
+    max: u64,
+    end: Instant,
+) -> Result<Vec<u8>, LanError> {
+    let timed_out = || LanError::Io(std::io::ErrorKind::TimedOut.into());
+    let mut buf: Vec<u8> = Vec::new();
+    let mut want: Option<u64> = None;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(timed_out());
+        }
+        ch.set_io_timeout(left.min(CHUNK_IO_TIMEOUT))?;
+        let Msg::ImageChunk {
+            id: got,
+            offset,
+            total,
+            bytes,
+        } = ch.recv()?
+        else {
+            return Err(LanError::Frame);
+        };
+        let total_ok = match want {
+            None => total > 0 && total <= max,
+            Some(t) => t == total,
+        };
+        if got != id || !total_ok || offset != buf.len() as u64 {
+            return Err(LanError::Frame);
+        }
+        if want.is_none() {
+            want = Some(total);
+            buf.reserve_exact(total as usize);
+        }
+        // 解码时已保证 offset + len ≤ total
+        buf.extend_from_slice(&bytes);
+        if buf.len() as u64 == total {
+            return Ok(buf);
+        }
+    }
+}
+
+/// 同时只取一张图：守卫在 drop 时放开。
+struct FetchSlot<'a>(&'a AtomicBool);
+
+impl<'a> FetchSlot<'a> {
+    fn take(flag: &'a AtomicBool) -> Option<Self> {
+        (!flag.swap(true, Ordering::SeqCst)).then_some(FetchSlot(flag))
+    }
+}
+
+impl Drop for FetchSlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl ImageFetcher {
     /// 向预告它的设备取原图并写进系统剪贴板，回原图字节数。只在用户点选时调用。
     pub fn fetch(&self, id: &str) -> Result<usize, String> {
-        let end = Instant::now() + self.deadline;
-        {
+        let start = Instant::now();
+        let limit = {
             let st = lock(&self.inbox.state);
             if !st.settings.enabled || !st.settings.images {
                 return Err("未开启图片同步".into());
             }
-        }
+            st.settings.image_limit()
+        };
         let (from, size) = lock(&self.inbox.share().offers)
             .get(id, Instant::now())
             .ok_or("这张图片已不在列表里")?;
+        // 收到预告后才把上限调低：不去取
+        if size as usize > limit {
+            return Err(format!("图片超过本机设置的上限 {} MB", limit >> 20));
+        }
+        let share = self.inbox.share();
+        let _slot = FetchSlot::take(&share.fetching).ok_or("正在取另一张图片，请稍后再试")?;
+        let deadline = self
+            .deadline
+            .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(size as u64));
+        let end = start + deadline;
         let peer = self
             .wait_peer(&from, end)
             .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
         let bytes = self
-            .get(&peer, id, end)
+            .get(&peer, id, size as u64, end)
             .map_err(|e| format!("从 {from} 取图片失败（可能已过期）: {e}"))?;
         if Instant::now() >= end {
-            log!("图片 {id} 到得太晚（超过 {:?}），不写剪贴板", self.deadline);
+            log!("图片 {id} 到得太晚（超过 {deadline:?}），不写剪贴板");
             return Err("取图片超时".into());
         }
-        if bytes.len() > size as usize || bytes.len() > MAX_IMAGE || !is_png(&bytes) {
+        if bytes.len() > size as usize || bytes.len() > limit || !is_png(&bytes) {
             log!(
                 "{from} 发来的图片 {id} 与预告不符（{} 字节，预告 {size}），丢弃",
                 bytes.len()
@@ -750,7 +884,7 @@ impl ImageFetcher {
         }
     }
 
-    fn get(&self, peer: &Peer, id: &str, end: Instant) -> Result<Vec<u8>, LanError> {
+    fn get(&self, peer: &Peer, id: &str, size: u64, end: Instant) -> Result<Vec<u8>, LanError> {
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(LanError::Io(std::io::ErrorKind::TimedOut.into()));
@@ -766,16 +900,13 @@ impl ImageFetcher {
             return Err(LanError::Frame);
         }
         ch.send(&Msg::ImageGet { id: id.into() })?;
-        match ch.recv()? {
-            Msg::ImageData { id: got, bytes } if got == id => Ok(bytes),
-            _ => Err(LanError::Frame),
-        }
+        recv_image(&mut ch, id, size, end)
     }
 
     /// 改总时限（测试用短时限看迟到的原图不被写入）。
     #[cfg(test)]
     pub(crate) fn with_deadline(mut self, d: Duration) -> Self {
-        self.deadline = d;
+        self.deadline = Some(d);
         self
     }
 
@@ -797,7 +928,7 @@ fn msg_id(m: &Msg) -> &str {
     match m {
         Msg::Clip(c) => &c.id,
         Msg::ImageOffer(o) => &o.id,
-        Msg::ImageGet { id } | Msg::ImageData { id, .. } | Msg::Ack { id } => id,
+        Msg::ImageGet { id } | Msg::ImageChunk { id, .. } | Msg::Ack { id } => id,
         Msg::Ping => "",
     }
 }

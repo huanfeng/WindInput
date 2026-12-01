@@ -214,6 +214,24 @@ fn copy_while_keyboard_hidden_is_sent_after_clip_start() {
     cleanup(&p.user);
 }
 
+/// 接收提示设为关闭：内容照样进核心与宿主，只是不提示。
+#[test]
+fn notify_off_delivers_without_prompt() {
+    let net = FakeNet::new();
+    let p = phone("clip_notify_off", &net, false);
+    p.sync
+        .set_settings(&json!({ "clip": { "enabled": true, "notify": "off" } }).to_string())
+        .unwrap();
+    p.sync.clip_start();
+    let (mut desk, _) = desktop(&net, &p.dek);
+    until("桌面发现手机", || desk.peers().contains(&p.dev));
+    desk.on_local_copy("静默", CopyFlags::default());
+    until("手机收到", || p.sink.texts() == ["静默"]);
+    assert!(!lock(&p.sink.got)[0].3, "关掉提示后不提示");
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
 #[test]
 fn received_item_reaches_store_once() {
     let net = FakeNet::new();
@@ -382,4 +400,11 @@ fn image_offer_reaches_sink_and_fetch_writes_image() {
     drop(p.sync);
     cleanup(&p.user);
     let _ = std::fs::remove_dir_all(cache_dir);
+}
+
+/// 取图等回执长于引擎取图的总时限上限；其余命令仍按原超时。
+#[test]
+fn fetch_image_waits_longer_than_inner_deadline() {
+    assert!(command_timeout(Op::ClipFetchImage) > wind_sync_ipc::CLIP_FETCH_MAX);
+    assert_eq!(command_timeout(Op::ClipPeers), COMMAND_TIMEOUT);
 }

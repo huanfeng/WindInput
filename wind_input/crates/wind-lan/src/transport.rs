@@ -133,6 +133,13 @@ impl SecureChannel {
         &self.peer
     }
 
+    /// 改底层套接字的读写超时（大图逐块收发时按块设）。
+    pub fn set_io_timeout(&self, t: std::time::Duration) -> Result<(), LanError> {
+        self.stream.set_read_timeout(Some(t))?;
+        self.stream.set_write_timeout(Some(t))?;
+        Ok(())
+    }
+
     pub fn send(&mut self, m: &Msg) -> Result<(), LanError> {
         let plain = frame::encode(m)?;
         self.write_plain(&plain)

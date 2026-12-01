@@ -14,9 +14,9 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 
 use crate::log::log;
 
-/// 单张图片上限（10 MiB）。
-pub const MAX_IMAGE: usize = 10 * 1024 * 1024;
-/// 缓存总量上限的出厂值。
+/// 单张图片的绝对上限（设置里可设的最大值）；实际单张上限随设置，见 [`ImageCache::set_single_limit`]。
+pub const MAX_IMAGE: usize = (wind_sync_ipc::CLIP_IMAGE_MAX_MB as usize) << 20;
+/// 缓存总量上限的出厂值（下限：单张上限调大时放宽到它的两倍）。
 pub const DEFAULT_MAX_TOTAL: u64 = 100 * 1024 * 1024;
 /// 过期时间的出厂值。
 pub const DEFAULT_TTL: Duration = Duration::from_secs(24 * 3600);
@@ -32,7 +32,10 @@ struct Entry {
 
 pub struct ImageCache {
     dir: PathBuf,
+    /// 建缓存时给的总量上限；实际总量上限不低于单张上限的两倍。
+    base_total: u64,
     max_total: u64,
+    max_file: usize,
     ttl: Duration,
     cipher: ChaCha20Poly1305,
     /// 旧的在前。
@@ -67,7 +70,9 @@ impl ImageCache {
         let key = random::<32>();
         ImageCache {
             dir,
+            base_total: max_total,
             max_total,
+            max_file: MAX_IMAGE,
             ttl,
             cipher: ChaCha20Poly1305::new(Key::from_slice(&key)),
             entries: VecDeque::new(),
@@ -76,10 +81,23 @@ impl ImageCache {
         }
     }
 
+    /// 按设置的单张上限调整：单文件上限同之，总量上限取 `max(建缓存时的总量, 2 × 单张)`。
+    /// 已存的不因调低而删，只在下次存入时按新的总量挤掉旧的。
+    pub fn set_single_limit(&mut self, single: usize) {
+        self.max_file = single.min(MAX_IMAGE);
+        self.max_total = self.base_total.max(2 * self.max_file as u64);
+    }
+
+    /// 当前的总量上限（测试看放宽）。
+    #[cfg(test)]
+    pub(crate) fn max_total(&self) -> u64 {
+        self.max_total
+    }
+
     /// 存一张；超过单张上限或写盘失败返回错误。同 id 再存会替换。
     pub fn put(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() > MAX_IMAGE {
-            return Err("图片超过 10 MB".into());
+        if bytes.len() > self.max_file {
+            return Err(format!("图片超过 {} MB", self.max_file >> 20));
         }
         self.remove(id);
         self.purge_expired(Instant::now());

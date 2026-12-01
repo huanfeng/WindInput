@@ -3,8 +3,9 @@
 //!
 //! Wayland 会话经 XWayland 的 DISPLAY 工作（KWin / Mutter 会在两边同步剪贴板）；没有 DISPLAY 时
 //! 报 Unsupported，引擎只收不发。文本走 INCR 分段传输的本来就超出 16 KB 上限，按「不可发送」处理；
-//! 图片（开了图片同步、没有文本而有 `image/png`）按 INCR 逐段收齐。我们持有图片时整块应答
-//! （X 服务器的 BIG-REQUESTS 上限远大于 10 MB），不做 INCR 发送。
+//! 图片（开了图片同步、没有文本而有 `image/png`）按 INCR 逐段收齐。我们持有图片时整块应答，
+//! 不做 INCR 发送：单个请求受服务器的最大请求长度限制（BIG-REQUESTS 下 Xorg / XWayland 通常约 16 MiB），
+//! 更大的图写入前即报错（见 [`x11_fits`]），不假装写进去。
 //!
 //! 手工验证（本机单测连不上真实 X 服务器）：
 //! 1. 图形会话里开同步剪贴板，另一台同圈设备在线；在任一应用复制一段文字，对端历史应出现该条。
@@ -23,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
@@ -248,6 +249,13 @@ impl ClipWatcher for X11Watcher {
         let Some((s, _)) = &self.running else {
             return Err(WatchError::Unsupported("剪贴板监听没有运行".into()));
         };
+        let max = s.conn.maximum_request_bytes();
+        if !x11_fits(png.len(), max) {
+            return Err(WatchError::Unsupported(format!(
+                "图片过大：X11 下单张至多约 {} MB 能写入剪贴板",
+                max.saturating_sub(X11_PROPERTY_OVERHEAD) >> 20
+            )));
+        }
         s.write(Owned::Png(png.to_vec()))
     }
 }
@@ -256,6 +264,14 @@ impl Drop for X11Watcher {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// ChangeProperty 请求除数据外的头部（含 BIG-REQUESTS 的扩展长度字段），留足余量。
+const X11_PROPERTY_OVERHEAD: usize = 64;
+
+/// `len` 字节的 PNG 能否在一个 ChangeProperty 请求里整块应答（`max` 为服务器的最大请求字节数）。
+fn x11_fits(len: usize, max: usize) -> bool {
+    len.saturating_add(X11_PROPERTY_OVERHEAD) <= max
 }
 
 fn os(e: impl std::fmt::Display) -> WatchError {

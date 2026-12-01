@@ -49,9 +49,9 @@ impl fmt::Display for WatchError {
     }
 }
 
-/// 读图片时允许的源数据上限：远超单张上限的不读进内存（引擎对 > 10 MB 的另行提示）。
+/// 读图片时允许的源数据上限：只为不把巨图读进内存，与用户设的单张上限无关（引擎按设置另行判断并提示）。
 #[cfg(not(target_os = "android"))]
-pub(crate) const MAX_IMAGE_SOURCE: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_SOURCE: usize = 512 * 1024 * 1024;
 
 /// 一次变化读到的内容。
 #[cfg_attr(target_os = "android", allow(dead_code))]

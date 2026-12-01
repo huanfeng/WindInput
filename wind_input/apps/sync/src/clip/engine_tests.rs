@@ -7,6 +7,8 @@ const ON: ClipSettings = ClipSettings {
     enabled: true,
     auto_write: false,
     images: false,
+    notify: wind_sync_ipc::ClipNotify::Full,
+    image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
 };
 const PLAIN: CopyFlags = CopyFlags { excluded: false };
 

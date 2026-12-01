@@ -68,6 +68,8 @@ pub struct ImageShare {
     pub(crate) cache: Mutex<Option<ImageCache>>,
     pub(crate) offers: Mutex<OfferTable>,
     lan_only_noted: AtomicBool,
+    /// 正在取一张图：同时只取一张（整张收在内存里，大图不能并发堆起来）。
+    pub(crate) fetching: AtomicBool,
 }
 
 impl ImageShare {
@@ -76,6 +78,7 @@ impl ImageShare {
             cache: Mutex::new(cache),
             offers: Mutex::new(OfferTable::new(MAX_OFFERS, OFFER_TTL)),
             lan_only_noted: AtomicBool::new(false),
+            fetching: AtomicBool::new(false),
         })
     }
 

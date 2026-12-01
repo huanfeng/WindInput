@@ -27,8 +27,10 @@ fn every_variant_roundtrips() {
             thumb_png: vec![0x89, b'P', b'N', b'G', 0, 255],
         }),
         Msg::ImageGet { id: "i1".into() },
-        Msg::ImageData {
+        Msg::ImageChunk {
             id: "i1".into(),
+            offset: 30_000,
+            total: 100_000,
             bytes: (0..=255u8).cycle().take(70_000).collect(),
         },
         Msg::Ack { id: "x".into() },
@@ -39,16 +41,39 @@ fn every_variant_roundtrips() {
     }
 }
 
-#[test]
-fn ten_mib_image_fits_in_a_frame() {
-    // 图片单张 ≤ 10 MB：二进制不走 JSON，帧体只比原图多一点头部。
-    let m = Msg::ImageData {
+fn chunk(offset: u64, total: u64, len: usize) -> Msg {
+    Msg::ImageChunk {
         id: "big".into(),
-        bytes: vec![7u8; 10 * 1024 * 1024],
-    };
+        offset,
+        total,
+        bytes: vec![7u8; len],
+    }
+}
+
+#[test]
+fn full_image_chunk_fits_in_a_frame() {
+    // 二进制不走 JSON：帧体只比一块多一点头部；整张大小只受 `total` 声明约束，不受帧上限。
+    let m = chunk(196 << 20, 200 << 20, MAX_IMAGE_CHUNK);
     let bytes = encode(&m).unwrap();
-    assert!(bytes.len() < 10 * 1024 * 1024 + 1024);
+    assert!(bytes.len() < MAX_IMAGE_CHUNK + 1024);
     assert_eq!(read_frame(&mut Cursor::new(bytes)).unwrap(), m);
+}
+
+/// 块为空、超过块上限、越过声明总量：解码即拒。
+#[test]
+fn bad_image_chunks_are_frame_errors() {
+    for m in [
+        chunk(0, 10, 0),
+        chunk(0, 16 << 20, MAX_IMAGE_CHUNK + 1),
+        chunk(8, 10, 3),
+        chunk(u64::MAX, u64::MAX, 1),
+    ] {
+        let bytes = encode(&m).unwrap();
+        assert!(
+            matches!(read_frame(&mut Cursor::new(bytes)), Err(LanError::Frame)),
+            "{m:?}"
+        );
+    }
 }
 
 #[test]
@@ -63,10 +88,7 @@ fn oversize_frame_rejected() {
 
 #[test]
 fn oversize_message_not_encoded() {
-    let m = Msg::ImageData {
-        id: "huge".into(),
-        bytes: vec![0u8; 13 * 1024 * 1024],
-    };
+    let m = chunk(0, 13 << 20, 13 << 20);
     assert!(matches!(encode(&m), Err(LanError::TooLarge)));
 }
 
@@ -136,8 +158,10 @@ fn debug_never_prints_content() {
     let s = format!("{:?}", Msg::Clip(c));
     assert!(!s.contains("secret"), "{s}");
 
-    let data = Msg::ImageData {
+    let data = Msg::ImageChunk {
         id: "i".into(),
+        offset: 0,
+        total: 3,
         bytes: vec![0xAB; 3],
     };
     let s = format!("{data:?}");

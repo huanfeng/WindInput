@@ -12,11 +12,15 @@ pub enum SyncNotice {
     BackgroundFailed(String),
     /// 后台轮产生冲突（K 个）。
     BackgroundConflict(u32),
-    /// 收到别的设备同步来的剪贴板（只带设备名，不带正文）。
+    /// 收到别的设备同步来的剪贴板（只带设备名，不带正文）。提示设为关时不产生。
     ClipReceived {
         from: String,
         /// 收到的是图片预告（要选中后才取原图）。
         image: bool,
+        /// 只说来源、不说怎么取（提示设为「简短」）。
+        brief: bool,
+        /// 文字已由同步进程写入系统剪贴板（开了自动写入）。
+        written: bool,
     },
     /// 同步进程的剪贴板图片提示（只在局域网、超过上限）。
     Clip(wind_sync_ipc::ClipNotice),
@@ -50,17 +54,20 @@ pub fn notice_text(n: &SyncNotice) -> String {
         SyncNotice::Disabled => "数据同步未启用".into(),
         SyncNotice::BackgroundFailed(r) => format!("数据同步出错：{r}"),
         SyncNotice::BackgroundConflict(k) => format!("同步产生 {k} 个冲突，请到设置页处理"),
-        SyncNotice::ClipReceived { from, image: false } => {
-            format!("收到来自 {from} 的剪贴板，输入 cojt 上屏")
-        }
-        SyncNotice::ClipReceived { from, image: true } => {
-            format!("收到来自 {from} 的图片，输入 cojt 取用")
-        }
+        SyncNotice::ClipReceived {
+            from,
+            image,
+            brief,
+            written,
+        } => clip_received_text(from, *image, *brief, *written),
         SyncNotice::Clip(wind_sync_ipc::ClipNotice::ImageLanOnly) => {
             "图片仅在同一局域网内同步".into()
         }
-        SyncNotice::Clip(wind_sync_ipc::ClipNotice::ImageTooLarge) => {
-            "图片超过 10 MB，未同步".into()
+        SyncNotice::Clip(wind_sync_ipc::ClipNotice::ImageTooLarge { max_mb }) => {
+            wind_sync_ipc::image_too_large_text(*max_mb)
+        }
+        SyncNotice::Clip(wind_sync_ipc::ClipNotice::IncomingTooLarge { max_mb }) => {
+            wind_sync_ipc::incoming_too_large_text(*max_mb)
         }
         SyncNotice::Clip(wind_sync_ipc::ClipNotice::IdConflict) => {
             wind_sync_ipc::ID_CONFLICT_TEXT.into()
@@ -74,6 +81,18 @@ pub fn notice_text(n: &SyncNotice) -> String {
             format!("图片已放入剪贴板，可按 {paste} 粘贴")
         }
         SyncNotice::ClipImageFailed(e) => format!("图片获取失败：{e}"),
+    }
+}
+
+/// 收到剪贴板的提示文案。图片从不自动写入，总是去 `cojt` 取。
+pub fn clip_received_text(from: &str, image: bool, brief: bool, written: bool) -> String {
+    let what = if image { "图片" } else { "剪贴板" };
+    let head = format!("收到来自 {from} 的{what}");
+    match (brief, image, written) {
+        (true, _, _) => head,
+        (false, true, _) => format!("{head}，输入 cojt 取用"),
+        (false, false, true) => format!("{head}，已写入系统剪贴板，可直接粘贴"),
+        (false, false, false) => format!("{head}，输入 cojt 上屏"),
     }
 }
 

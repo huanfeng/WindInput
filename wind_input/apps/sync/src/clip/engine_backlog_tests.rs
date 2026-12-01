@@ -9,6 +9,8 @@ const ON: ClipSettings = ClipSettings {
     enabled: true,
     auto_write: false,
     images: false,
+    notify: wind_sync_ipc::ClipNotify::Full,
+    image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
 };
 const PLAIN: CopyFlags = CopyFlags { excluded: false };
 
@@ -220,7 +222,7 @@ fn same_dev_peer_is_reported_as_conflict() {
     assert_eq!(conflicts(), 1);
 }
 
-/// 取原图的连接第一条就是 ImageGet，回复（最大 10 MB）在慢网上要很久：一收到合规的第一条消息就算握手完成，
+/// 取原图的连接第一条就是 ImageGet，回复（大图逐块发）在慢网上要很久：一收到合规的第一条消息就算握手完成，
 /// 不能被握手时限切断（这里时限 300 ms，接收方 1 秒后才开始读）。
 #[test]
 fn slow_image_reply_is_not_cut_by_handshake_deadline() {
@@ -258,8 +260,14 @@ fn slow_image_reply_is_not_cut_by_handshake_deadline() {
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(1000));
-    match ch.recv() {
-        Ok(Msg::ImageData { bytes, .. }) => assert_eq!(bytes.len(), big.len()),
-        other => panic!("原图被切断: {other:?}"),
+    let mut got = Vec::new();
+    while got.len() < big.len() {
+        match ch.recv() {
+            Ok(Msg::ImageChunk { bytes, offset, .. }) if offset == got.len() as u64 => {
+                got.extend_from_slice(&bytes)
+            }
+            other => panic!("原图被切断: {other:?}"),
+        }
     }
+    assert!(got == big);
 }

@@ -12,6 +12,8 @@ const IMG: ClipSettings = ClipSettings {
     enabled: true,
     auto_write: false,
     images: true,
+    notify: wind_sync_ipc::ClipNotify::Full,
+    image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
 };
 const PLAIN: CopyFlags = CopyFlags { excluded: false };
 
@@ -247,20 +249,232 @@ fn image_write_registers_hash_before_writing() {
 }
 
 #[test]
-fn over_10mb_not_offered() {
+fn over_limit_not_offered() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let two = ClipSettings {
+        image_max_mb: 2,
+        ..IMG
+    };
+    let mut a = node(&net, "pc-a", &dek, two);
+    let b = node(&net, "pc-b", &dek, IMG);
+    wait_until("a 发现 b", || sees(&a.e, "pc-b"));
+    a.e.on_local_image(&png_over(2, 9), PLAIN);
+    assert_eq!(notices(&a.core), [ClipNotice::ImageTooLarge { max_mb: 2 }]);
+    a.e.on_local_image(&png(10), PLAIN);
+    wait_until("b 收到小图", || !offers(&b.core).is_empty());
+    assert_eq!(offers(&b.core).len(), 1);
+    assert_eq!(offers(&b.core)[0].2 as usize, png(10).len());
+}
+
+/// 比 `mb` MiB 大一点的「PNG」（PNG 头 + 填充）。
+fn png_over(mb: usize, seed: u8) -> Vec<u8> {
+    let mut b = png(seed);
+    b.resize(mb * 1024 * 1024 + 1, seed);
+    b
+}
+
+/// 发送方按设置的单张上限拒发，提示里是设置的值；改设置不用重建引擎就生效。
+#[test]
+fn sender_limit_follows_settings_without_rebuild() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let mut a = node(&net, "pc-a", &dek, IMG);
     let b = node(&net, "pc-b", &dek, IMG);
     wait_until("a 发现 b", || sees(&a.e, "pc-b"));
-    let mut big = png(9);
-    big.resize(crate::clip::image_cache::MAX_IMAGE + 1, 0);
-    a.e.on_local_image(&big, PLAIN);
-    assert_eq!(notices(&a.core), [ClipNotice::ImageTooLarge]);
-    a.e.on_local_image(&png(10), PLAIN);
-    wait_until("b 收到小图", || !offers(&b.core).is_empty());
+    a.e.on_local_image(&png_over(1, 21), PLAIN);
+    wait_until("b 收到 1 MB 多的图", || offers(&b.core).len() == 1);
+    assert!(notices(&a.core).is_empty());
+    a.e.set_settings(ClipSettings {
+        image_max_mb: 1,
+        ..IMG
+    });
+    a.e.on_local_image(&png_over(1, 22), PLAIN);
+    assert_eq!(notices(&a.core), [ClipNotice::ImageTooLarge { max_mb: 1 }]);
+    // 越界的 0 按 1 MB 夹住
+    a.e.set_settings(ClipSettings {
+        image_max_mb: 0,
+        ..IMG
+    });
+    a.e.on_local_image(&png_over(1, 23), PLAIN);
+    assert_eq!(
+        notices(&a.core)[1..],
+        [ClipNotice::ImageTooLarge { max_mb: 1 }]
+    );
+    a.e.set_settings(IMG);
+    a.e.on_local_image(&png_over(2, 24), PLAIN);
+    wait_until("b 收到 2 MB 多的图", || offers(&b.core).len() == 2);
+}
+
+/// 设置的上限同时决定缓存：单张随之、总量放宽到两倍（不低于 100 MiB）。
+#[test]
+fn cache_limits_follow_settings() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, IMG);
+    let total = |a: &Node| {
+        lock(&a.e.inbox.share().cache)
+            .as_ref()
+            .map(|c| c.max_total())
+            .unwrap()
+    };
+    assert_eq!(total(&a), 100 << 20);
+    a.e.set_settings(ClipSettings {
+        image_max_mb: 150,
+        ..IMG
+    });
+    assert_eq!(total(&a), 300 << 20);
+}
+
+fn offer_of(id: &str, size: u32) -> Msg {
+    Msg::ImageOffer(wind_lan::ImageOffer {
+        id: id.into(),
+        from: "pc-a".into(),
+        ts: 1,
+        size,
+        thumb_png: Vec::new(),
+    })
+}
+
+/// 接收方上限比发送方低：超过本机上限的预告照常回执（对方不必重发），但不列出、不会去取，并提示一次；
+/// 接收提示设为关闭时不提示。
+#[test]
+fn receiver_skips_offers_over_its_own_limit() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let small = ClipSettings {
+        image_max_mb: 1,
+        ..IMG
+    };
+    let mut b = node(&net, "pc-b", &dek, small);
+    let r =
+        b.e.on_inbound("pc-a", offer_of("pc-a-1-0001", 2 * 1024 * 1024));
+    assert!(matches!(r, Some(Msg::Ack { .. })), "仍回执");
+    assert!(offers(&b.core).is_empty());
+    assert_eq!(
+        notices(&b.core),
+        [ClipNotice::IncomingTooLarge { max_mb: 1 }]
+    );
+    assert!(b.e.image_fetcher().fetch("pc-a-1-0001").is_err());
+    // 上限内的照常列出
+    b.e.on_inbound("pc-a", offer_of("pc-a-1-0002", 1024 * 1024));
     assert_eq!(offers(&b.core).len(), 1);
-    assert_eq!(offers(&b.core)[0].2 as usize, png(10).len());
+    // 调高上限后，对方补发的同一预告可以列出（没被记成已见过）
+    b.e.set_settings(IMG);
+    b.e.on_inbound("pc-a", offer_of("pc-a-1-0001", 2 * 1024 * 1024));
+    assert_eq!(offers(&b.core).len(), 2);
+    b.e.set_settings(ClipSettings {
+        image_max_mb: 1,
+        notify: wind_sync_ipc::ClipNotify::Off,
+        ..IMG
+    });
+    b.e.on_inbound("pc-a", offer_of("pc-a-1-0003", 2 * 1024 * 1024));
+    assert_eq!(notices(&b.core).len(), 1, "提示关着不再提示");
+}
+
+/// 超过单帧上限（12 MiB）的图分块送达，逐字节相同。
+#[test]
+fn image_over_frame_limit_arrives_in_chunks() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, IMG);
+    let b = node(&net, "pc-b", &dek, IMG);
+    wait_until("a 发现 b", || sees(&a.e, "pc-b"));
+    let img = png_over(13, 31);
+    assert!(img.len() > wind_lan::MAX_FRAME);
+    a.e.on_local_image(&img, PLAIN);
+    wait_until("b 收到预告", || offers(&b.core).len() == 1);
+    let (_, id, size, _) = offers(&b.core).remove(0);
+    assert_eq!(size as usize, img.len());
+    assert_eq!(b.e.image_fetcher().fetch(&id), Ok(img.len()));
+    assert!(b.w.images.lock().unwrap()[0] == img, "逐字节相同");
+}
+
+/// 取图同时只取一张：上一张还在取时，再点选直接报忙、不去连。
+#[test]
+fn only_one_fetch_at_a_time() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let img = png(32);
+    let _peer = fake_peer(
+        &net,
+        &dek,
+        "pc-a",
+        "pc-a",
+        Duration::from_millis(800),
+        whole(img.clone()),
+    );
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
+    inject_offer(&mut b, "pc-a", "pc-a-1-0002", img.len() as u32);
+    wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
+    let f = b.e.image_fetcher();
+    let t = std::thread::spawn(move || f.fetch("pc-a-1-0001"));
+    std::thread::sleep(Duration::from_millis(300));
+    let e = b.e.image_fetcher().fetch("pc-a-1-0002").unwrap_err();
+    assert!(e.contains("另一张"), "{e}");
+    assert_eq!(t.join().unwrap(), Ok(img.len()));
+}
+
+/// 对端发来的块有任何不符（不衔接、越过预告、总量前后不一、收不齐就断）：不写剪贴板。
+#[test]
+fn malformed_chunk_sequences_are_rejected() {
+    let img = png(33);
+    let n = img.len() as u64;
+    let c = |offset: u64, total: u64, bytes: &[u8]| Msg::ImageChunk {
+        id: "pc-a-1-0001".into(),
+        offset,
+        total,
+        bytes: bytes.to_vec(),
+    };
+    let (head, tail) = img.split_at(img.len() / 2);
+    let h = head.len() as u64;
+    let cases: Vec<(&str, Vec<Msg>)> = vec![
+        ("跳过一段", vec![c(0, n, head), c(h + 1, n, &tail[1..])]),
+        (
+            "重叠",
+            vec![c(0, n, head), c(h - 1, n, &img[(h - 1) as usize..])],
+        ),
+        ("总量前后不一", vec![c(0, n, head), c(h, n + 1, tail)]),
+        ("总量超过预告", vec![c(0, n + 1, &img)]),
+        ("收不齐就断", vec![c(0, n, head)]),
+        (
+            "别的 id",
+            vec![Msg::ImageChunk {
+                id: "pc-a-1-9999".into(),
+                offset: 0,
+                total: n,
+                bytes: img.clone(),
+            }],
+        ),
+        ("不是块", vec![Msg::Ping]),
+    ];
+    for (what, replies) in cases {
+        let net = FakeNet::new();
+        let dek = Dek::generate();
+        let _peer = fake_peer(&net, &dek, "pc-a", "pc-a", Duration::ZERO, replies);
+        let mut b = node(&net, "pc-b", &dek, IMG);
+        inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
+        wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
+        assert!(b.e.image_fetcher().fetch("pc-a-1-0001").is_err(), "{what}");
+        assert!(b.w.images.lock().unwrap().is_empty(), "{what}：不写剪贴板");
+    }
+}
+
+/// 收到预告后才把上限调低：点选时不去取，说明原因。
+#[test]
+fn fetch_refuses_offer_over_lowered_limit() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut b = node(&net, "pc-b", &dek, IMG);
+    b.e.on_inbound("pc-a", offer_of("pc-a-1-0001", 2 * 1024 * 1024));
+    assert_eq!(offers(&b.core).len(), 1);
+    b.e.set_settings(ClipSettings {
+        image_max_mb: 1,
+        ..IMG
+    });
+    let e = b.e.image_fetcher().fetch("pc-a-1-0001").unwrap_err();
+    assert!(e.contains("上限 1 MB"), "{e}");
 }
 
 #[test]
@@ -414,14 +628,31 @@ fn lan_only_notice_is_once_across_rebuilds() {
     assert!(notices(&a2.core).is_empty(), "重建后不再提示");
 }
 
-/// 假对端：以 `announce_dev` 公告剪贴板服务，握手时自称 `handshake_dev`，收到取图请求后等 `delay` 再给 `bytes`。
+/// 整张图按 1 MiB 一块切成回复（id 固定为假对端的 `pc-a-1-0001`）。
+fn whole(img: Vec<u8>) -> Vec<Msg> {
+    let total = img.len() as u64;
+    img.chunks(1 << 20)
+        .scan(0u64, |off, part| {
+            let m = Msg::ImageChunk {
+                id: "pc-a-1-0001".into(),
+                offset: *off,
+                total,
+                bytes: part.to_vec(),
+            };
+            *off += part.len() as u64;
+            Some(m)
+        })
+        .collect()
+}
+
+/// 假对端：以 `announce_dev` 公告剪贴板服务，握手时自称 `handshake_dev`，收到取图请求后等 `delay` 再依次发 `replies`。
 fn fake_peer(
     net: &FakeNet,
     dek: &Dek,
     announce_dev: &str,
     handshake_dev: &'static str,
     delay: Duration,
-    bytes: Vec<u8>,
+    replies: Vec<Msg>,
 ) -> FakeDiscovery {
     let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = l.local_addr().unwrap().port();
@@ -432,9 +663,11 @@ fn fake_peer(
         let Ok(mut ch) = SecureChannel::accept(s, &psk, handshake_dev) else {
             return;
         };
-        if let Ok(Msg::ImageGet { id }) = ch.recv() {
+        if let Ok(Msg::ImageGet { .. }) = ch.recv() {
             std::thread::sleep(delay);
-            let _ = ch.send(&Msg::ImageData { id, bytes });
+            for m in &replies {
+                let _ = ch.send(m);
+            }
             std::thread::sleep(Duration::from_millis(500));
         }
     });
@@ -474,7 +707,7 @@ fn image_data_after_deadline_is_not_written() {
         "pc-a",
         "pc-a",
         Duration::from_millis(700),
-        img.clone(),
+        whole(img.clone()),
     );
     let mut b = node(&net, "pc-b", &dek, IMG);
     inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
@@ -495,7 +728,14 @@ fn image_from_peer_with_other_identity_is_rejected() {
     let dek = Dek::generate();
     let img = png(26);
     // 同圈密钥，但握手自报的设备号与发现到的不符
-    let _peer = fake_peer(&net, &dek, "pc-a", "pc-x", Duration::ZERO, img.clone());
+    let _peer = fake_peer(
+        &net,
+        &dek,
+        "pc-a",
+        "pc-x",
+        Duration::ZERO,
+        whole(img.clone()),
+    );
     let mut b = node(&net, "pc-b", &dek, IMG);
     inject_offer(&mut b, "pc-a", "pc-a-1-0001", img.len() as u32);
     wait_until("b 发现假对端", || sees(&b.e, "pc-a"));
@@ -538,7 +778,14 @@ fn fetch_waits_for_offering_peer_to_appear() {
     let f = b.e.image_fetcher();
     let t = std::thread::spawn(move || f.fetch("pc-a-1-0001"));
     std::thread::sleep(Duration::from_millis(500));
-    let _peer = fake_peer(&net, &dek, "pc-a", "pc-a", Duration::ZERO, img.clone());
+    let _peer = fake_peer(
+        &net,
+        &dek,
+        "pc-a",
+        "pc-a",
+        Duration::ZERO,
+        whole(img.clone()),
+    );
     assert_eq!(t.join().unwrap(), Ok(img.len()));
 }
 

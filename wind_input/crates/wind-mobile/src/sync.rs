@@ -275,12 +275,17 @@ impl CoreLink for InProcLink {
             } => self.image_offered(from_name, from_dev, id, size, thumb_png),
             FromSync::ClipNotice { kind } => {
                 let text = match kind {
-                    ClipNotice::ImageLanOnly => "图片仅在同一局域网内同步",
-                    ClipNotice::IdConflict => wind_sync_ipc::ID_CONFLICT_TEXT,
-                    ClipNotice::ImageTooLarge => "图片超过 10 MB，未同步",
+                    ClipNotice::ImageLanOnly => "图片仅在同一局域网内同步".to_string(),
+                    ClipNotice::IdConflict => wind_sync_ipc::ID_CONFLICT_TEXT.to_string(),
+                    ClipNotice::ImageTooLarge { max_mb } => {
+                        wind_sync_ipc::image_too_large_text(max_mb)
+                    }
+                    ClipNotice::IncomingTooLarge { max_mb } => {
+                        wind_sync_ipc::incoming_too_large_text(max_mb)
+                    }
                 };
                 if let Some(s) = lock(&self.shared.clip_sink).clone() {
-                    s.notice(text);
+                    s.notice(&text);
                 }
             }
         }
@@ -346,8 +351,11 @@ impl InProcLink {
         }
     }
 
-    /// [`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
+    /// [`CLIP_TOAST_MERGE`] 内连到的只提示第一条；提示设为关闭时一律不提示（文案的完整 / 简短由宿主按设置定）。
     fn clip_notify(&self) -> bool {
+        if lock(&self.shared.settings).clip.notify == wind_sync_ipc::ClipNotify::Off {
+            return false;
+        }
         let now = Instant::now();
         let mut at = lock(&self.shared.clip_toast_at);
         let merged = at.is_some_and(|t| now.saturating_duration_since(t) < CLIP_TOAST_MERGE);
@@ -597,7 +605,7 @@ impl MobileSync {
         let timeout = if import {
             Duration::from_millis(self.import_timeout_ms.load(Ordering::Relaxed))
         } else {
-            COMMAND_TIMEOUT
+            command_timeout(op)
         };
         match rx.recv_timeout(timeout) {
             Ok(r) => r,
@@ -681,7 +689,7 @@ impl MobileSync {
     }
 
     /// 用户点选了同步来的图片：向来源设备取原图，成功后交给宿主的 [`ClipSink::write_image`]。
-    /// 阻塞到取完（最多 60 秒），宿主应在后台线程调用。
+    /// 阻塞到取完（总时限按大小放宽，最多 10 分钟），宿主应在后台线程调用。
     pub fn fetch_image(&self, id: &str) -> Result<(), String> {
         self.send_command(Op::ClipFetchImage, json!({ "id": id }))
             .map(|_| ())
@@ -704,6 +712,16 @@ impl MobileSync {
 }
 
 const CLOSED: &str = "同步已关闭";
+
+/// 等命令回执的上限。取图的总时限由同步引擎按大小定（封顶 [`wind_sync_ipc::CLIP_FETCH_MAX`]），
+/// 这里须更长，免得外层先放弃而内层随后写了剪贴板。
+fn command_timeout(op: Op) -> Duration {
+    if op == Op::ClipFetchImage {
+        wind_sync_ipc::CLIP_FETCH_MAX + Duration::from_secs(15)
+    } else {
+        COMMAND_TIMEOUT
+    }
+}
 
 impl Drop for MobileSync {
     fn drop(&mut self) {

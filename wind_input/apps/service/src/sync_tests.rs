@@ -2247,6 +2247,76 @@ fn received_clip_toast_is_merged_and_never_shows_text() {
     assert_eq!(clip_notices(&r).len(), 2, "隔开之后再到的另提示");
 }
 
+/// 取图等回执的外层超时长于内层取图总时限的上限：内层到时就不写剪贴板，外层不会先放弃。
+#[test]
+fn clip_fetch_outer_timeout_outlasts_inner_deadline() {
+    assert!(CLIP_FETCH_TIMEOUT > wind_sync_ipc::CLIP_FETCH_MAX);
+    assert!(CLIP_FETCH_TIMEOUT > wind_sync_ipc::clip_fetch_deadline(u64::MAX));
+}
+
+/// 收到提示的文案：提示方式 × 自动写入 × 文字 / 图片。
+#[test]
+fn clip_received_text_matrix() {
+    use notices::clip_received_text as t;
+    // 完整：自动写入时不再提 cojt
+    assert_eq!(
+        t("书房", false, false, true),
+        "收到来自 书房 的剪贴板，已写入系统剪贴板，可直接粘贴"
+    );
+    assert_eq!(
+        t("书房", false, false, false),
+        "收到来自 书房 的剪贴板，输入 cojt 上屏"
+    );
+    // 图片从不自动写入
+    assert_eq!(
+        t("书房", true, false, false),
+        "收到来自 书房 的图片，输入 cojt 取用"
+    );
+    assert_eq!(
+        t("书房", true, false, true),
+        "收到来自 书房 的图片，输入 cojt 取用"
+    );
+    // 简短：只说来源
+    for w in [false, true] {
+        assert_eq!(t("书房", false, true, w), "收到来自 书房 的剪贴板");
+        assert_eq!(t("书房", true, true, w), "收到来自 书房 的图片");
+    }
+}
+
+fn clip_with(notify: wind_sync_ipc::ClipNotify, auto_write: bool) -> SyncSettings {
+    let mut s = clip_only();
+    s.clip.notify = notify;
+    s.clip.auto_write = auto_write;
+    s
+}
+
+/// 提示方式按设置：关闭时不弹，但内容照样进 core 历史；简短 / 自动写入改变文案。
+#[test]
+fn received_clip_toast_follows_notify_setting() {
+    use wind_sync_ipc::ClipNotify;
+    let (mut r, got) = rig_with_clip_hook(clip_with(ClipNotify::Off, false));
+    r.stub.send(clip_msg("a", "账号"));
+    r.stub.send(image_offer("img-1", 2048));
+    flush(&mut r);
+    assert_eq!(received_entries(&got).len(), 2, "关掉提示也照样收");
+    assert!(clip_notices(&r).is_empty(), "关掉提示后不弹");
+
+    let (mut r, _got) = rig_with_clip_hook(clip_with(ClipNotify::Brief, true));
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(notice_text(&shown[0]), "收到来自 手机 的剪贴板");
+
+    let (mut r, _got) = rig_with_clip_hook(clip_with(ClipNotify::Full, true));
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(
+        notice_text(&shown[0]),
+        "收到来自 手机 的剪贴板，已写入系统剪贴板，可直接粘贴"
+    );
+}
+
 /// 关掉剪贴板同步：通知 core 清空内存历史；文件同步的启停不受影响。
 #[test]
 fn turning_clip_off_clears_core_history() {
@@ -2316,10 +2386,13 @@ fn clip_image_notices_become_toasts() {
         kind: wind_sync_ipc::ClipNotice::ImageLanOnly,
     });
     r.stub.send(FromSync::ClipNotice {
-        kind: wind_sync_ipc::ClipNotice::ImageTooLarge,
+        kind: wind_sync_ipc::ClipNotice::ImageTooLarge { max_mb: 4 },
     });
     r.stub.send(FromSync::ClipNotice {
         kind: wind_sync_ipc::ClipNotice::IdConflict,
+    });
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::IncomingTooLarge { max_mb: 30 },
     });
     flush(&mut r);
     let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
@@ -2327,8 +2400,9 @@ fn clip_image_notices_become_toasts() {
         texts,
         [
             "图片仅在同一局域网内同步",
-            "图片超过 10 MB，未同步",
-            wind_sync_ipc::ID_CONFLICT_TEXT
+            "图片超过 4 MB，未同步",
+            wind_sync_ipc::ID_CONFLICT_TEXT,
+            "收到的图片超过本机上限 30 MB，未接收"
         ]
     );
 }
