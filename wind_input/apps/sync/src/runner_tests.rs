@@ -2998,3 +2998,60 @@ fn content_skip_prefixes_agree_with_resource_categories() {
         }
     }
 }
+
+/// 能跑同步的运行器（已建库、已确认身份），指定同步方式。
+fn runner_in_mode(
+    dir: &std::path::Path,
+    mode: wind_sync_ipc::SyncMode,
+) -> (Runner, Receiver<Input>) {
+    let (mut r, rx) = runner(dir);
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    r.state.identity_confirmed = true;
+    r.settings.mode = mode;
+    (r, rx)
+}
+
+/// 写一个会被判为「相对上次同步有改动」的本机文件。
+fn touch_user_file(r: &Runner, rel: &str) {
+    let p = r.abs(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, format!("# {}\n", now_unix())).unwrap();
+}
+
+/// 定时与实时到点自行起一轮；手动只在被要求时（`sync_now`）才起。
+#[test]
+fn manual_mode_never_schedules_by_itself_but_obeys_sync_now() {
+    use wind_sync_ipc::SyncMode::*;
+    for (mode, scheduled) in [(Periodic, true), (Realtime, true), (Manual, false)] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut r, _rx) = runner_in_mode(d.path(), mode);
+        r.kick();
+        assert_eq!(r.next_wake(Instant::now()).is_some(), scheduled, "{mode:?}");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), Manual);
+    r.command(Op::SyncNow, &json!({})).unwrap();
+    assert!(r.next_wake(Instant::now()).is_some(), "手动点击要立即跑");
+}
+
+/// 失败后的自动重试（退避）手动模式下也不做：等用户再点。
+#[test]
+fn manual_mode_does_not_retry_after_a_failed_round() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_in_mode(d.path(), wind_sync_ipc::SyncMode::Manual);
+    r.periodic_at = Instant::now();
+    assert!(r.next_wake(Instant::now()).is_none());
+}
+
+/// 只有实时模式把本机文件变化当触发；定时与手动忽略。
+#[test]
+fn only_realtime_mode_reacts_to_file_changes() {
+    use wind_sync_ipc::SyncMode::*;
+    for (mode, reacts) in [(Realtime, true), (Periodic, false), (Manual, false)] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut r, _rx) = runner_in_mode(d.path(), mode);
+        touch_user_file(&r, "config.toml");
+        r.on_fs("config.toml");
+        assert_eq!(r.debounce_until.is_some(), reacts, "{mode:?}");
+    }
+}

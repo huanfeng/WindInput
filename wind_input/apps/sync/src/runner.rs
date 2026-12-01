@@ -913,7 +913,8 @@ impl Runner {
         if self.force_now || self.auto_now {
             return Some(now);
         }
-        if self.cfg.on_demand {
+        // 宿主自行安排（手机端）或用户选了手动：只有上面的强制 / auto 才会起一轮
+        if self.cfg.on_demand || !self.settings.mode.schedules() {
             return None;
         }
         let mut t = self.periodic_at;
@@ -1061,7 +1062,9 @@ impl Runner {
 
     /// 文件事件：与已同步内容或我们刚写的内容一致的（回声）忽略。
     fn on_fs(&mut self, rel: &str) {
-        if !self.runnable()
+        // 只有实时模式把文件变化当触发；定时与手动靠间隔或手动点击
+        if !self.settings.mode.watches_files()
+            || !self.runnable()
             || !in_scope(rel)
             || skipped(&self.settings.content.skip_prefixes(), rel)
         {

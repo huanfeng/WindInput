@@ -99,6 +99,37 @@ fn on() -> bool {
     true
 }
 
+/// 同步方式：什么时候自动跑一轮。三档都响应「立即同步」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncMode {
+    /// 本机文件变化后很快同步，另按间隔定时、启动后与改设置后也会同步。
+    Realtime,
+    /// 只在手动点击时同步：不定时、不监听文件、不在启动或改设置后自动跑，失败也不自动重试。
+    Manual,
+    /// 只按间隔定时（含启动后、改设置后的首轮），不因文件变化触发。
+    /// 兜底变体：不认识的值也落到这里，不让整份设置解析失败。
+    #[default]
+    #[serde(other)]
+    Periodic,
+}
+
+impl SyncMode {
+    fn is_default(&self) -> bool {
+        *self == SyncMode::default()
+    }
+
+    /// 本机文件变化是否触发同步。
+    pub fn watches_files(self) -> bool {
+        self == SyncMode::Realtime
+    }
+
+    /// 是否按时间自行调度（定时、启动后、改设置后、失败重试）。
+    pub fn schedules(self) -> bool {
+        self != SyncMode::Manual
+    }
+}
+
 /// 同步内容开关：各类内容是否参与同步，缺省全开。
 ///
 /// 前三项管学习类数据；后三项管体量大的资源类文件，关闭即整类退出同步（本机文件保留，远端对象原样留给其他设备）。
@@ -173,6 +204,9 @@ pub struct SyncSettings {
     pub backend: Option<Backend>,
     #[serde(default = "default_interval")]
     pub interval_min: u32,
+    /// 同步方式；缺省（含旧配置、不认识的值）为定时，缺省时不写出。
+    #[serde(skip_serializing_if = "SyncMode::is_default")]
+    pub mode: SyncMode,
     /// 本机在设备名册里的名字；空则由同步进程取主机名。不随同步传播。
     pub device_name: String,
     /// 不校验存储服务的 HTTPS 证书（自建服务用自签名证书时由用户显式打开）。
@@ -190,6 +224,7 @@ impl Default for SyncSettings {
             enabled: false,
             backend: None,
             interval_min: DEFAULT_INTERVAL_MIN,
+            mode: SyncMode::default(),
             device_name: String::new(),
             skip_cert_verify: false,
             content: SyncContent::default(),

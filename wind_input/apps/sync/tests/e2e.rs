@@ -584,8 +584,12 @@ fn write(root: &Path, rel: &str, c: &str) {
 #[test]
 fn file_changes_trigger_sync_after_debounce_and_echo_is_suppressed() {
     let remote = MemBackend::new();
-    let mut a = Node::new(&remote, true);
-    let mut b = Node::new(&remote, true);
+    let realtime = SyncSettings {
+        mode: wind_sync_ipc::SyncMode::Realtime,
+        ..settings()
+    };
+    let mut a = Node::with(&remote, true, realtime.clone());
+    let mut b = Node::with(&remote, true, realtime);
     a.setup();
     a.put("config.toml", "a = 1\n");
     a.sync();
@@ -616,6 +620,28 @@ fn file_changes_trigger_sync_after_debounce_and_echo_is_suppressed() {
     let b_runs = b.syncing_count();
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(b.syncing_count(), b_runs, "回声应被抑制");
+}
+
+/// 默认的定时模式与手动模式：本机文件变了也不自己起一轮（实时模式才会，见上一条）。
+#[test]
+fn periodic_and_manual_modes_ignore_file_changes() {
+    for mode in [
+        wind_sync_ipc::SyncMode::Periodic,
+        wind_sync_ipc::SyncMode::Manual,
+    ] {
+        let remote = MemBackend::new();
+        let mut a = Node::with(&remote, true, SyncSettings { mode, ..settings() });
+        a.setup();
+        a.put("config.toml", "a = 1\n");
+        a.sync();
+        let runs = a.syncing_count();
+        write(&a.user(), "config.toml", "a = 2\n");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(a.syncing_count(), runs, "{mode:?}：文件变化不应触发同步");
+        // 手动点击照常同步，改动随之上传
+        a.sync();
+        assert!(a.syncing_count() > runs, "{mode:?}：手动同步要能跑");
+    }
 }
 
 // ── 审查修复 ────────────────────────────────────────────
