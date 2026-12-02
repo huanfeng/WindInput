@@ -262,9 +262,11 @@ fn score_node_inner(word: &str, code: &str, weight: i32, function_word_credit: b
     let mut log_prob = if weight > 0 {
         (weight as f64 / DICT_TOTAL).ln()
     } else {
-        // w ≤ 0 = 词库对存疑 / 非标准读音的标记，等价于「频次 0.5」（同 librime `DBL_EPSILON`）。
+        // w ≤ 0 = rime 词库「近乎禁用」的约定（雾凇叠字、错音错字、存疑读音都靠它沉底），
+        // 取 librime 编译期的 `log(DBL_EPSILON)`，比 w=1 低约 36 nat。按「频次 0.5」算只低 0.7，
+        // 这类词会靠少一个节点胜过「三个+点」这样的真实拆分。
         // 不按各字平均估分：由高频字组成的存疑词会借此拿到虚高基础分。
-        (0.5 / DICT_TOTAL).ln()
+        (f64::EPSILON / DICT_TOTAL).ln()
     };
 
     // 虚词优待是一件事的两半（加成 + 豁免每词罚），判据绑一次、两处共用，免得改一处漏一处。

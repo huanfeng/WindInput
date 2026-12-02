@@ -4241,6 +4241,10 @@ impl PinyinEngine {
                         && !c.is_partial
                         && c.code == completed
                         && !(c.is_synthesized && !c.meta.is_user_dict && !c.meta.is_temp_dict)
+                        // w≤0 是词库「近乎禁用」的标记（`三个丶`），不配把整句「三个点」压到它后面。
+                        // 门槛只到 0、不套 6.5b 的 `SENTENCE_YIELD_WEIGHT_FLOOR`：w=1~49 是真实词条
+                        // （评测里 `hezeshi` 的「菏泽市」w=21），照旧压住合成整句。
+                        && c.weight > 0
                 })
                 .map(|c| c.weight)
                 .max();

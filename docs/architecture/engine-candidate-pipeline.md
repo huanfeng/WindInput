@@ -405,7 +405,7 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
 >   用来看用户词进图后到底输给了哪条。
 
 节点打分（lattice.rs `score_node()`）：以 `ln(weight / DICT_TOTAL)` 为基础（`weight` 即词条自身的
-词典权重，`w ≤ 0` 走 `0.5/T` 兜底，对齐 librime 的 `DBL_EPSILON` 思路），叠加单字实词惩罚(-3.0)/虚词加成(+2.0)/
+词典权重，`w ≤ 0` 取 `ln(DBL_EPSILON/T)`，与 librime 编译期 `log(DBL_EPSILON)` 同义——「近乎禁用」，比 w=1 低约 36 nat），叠加单字实词惩罚(-3.0)/虚词加成(+2.0)/
 多字词典词加成(+3.0×√字数×freq_factor)/OOV 字符均值(-2.0) 等调整。
 
 > ⚠️ **残码待定音节（②c）走 `score_node_partial_final()`，不给单字虚词优待**。虚词优待合计

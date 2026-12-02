@@ -5214,3 +5214,96 @@ q = ["iu", "ui"]
     assert!(hints_of(&r, "对").is_empty());
     assert!(hints_of(&r, "丢").is_empty());
 }
+
+// ── w=0 词条是「近乎禁用」，不是「频次 0.5」 ───────────────────────────────────
+
+/// 「三个丶」(w=0) 是 rime-ice 叠字段的词条，约定 w=0 = 无其他选择时才露出（librime 编译期
+/// `log(DBL_EPSILON)`）。同码有「三个」+「点」这对真实竞争者时，整句「三个点」必须居首，
+/// 「三个丶」留在候选里排其后。
+///
+/// 两处缺一不可：词图打分把 w=0 抬成 w≈0.5 时 Viterbi 直接选中它；6.5 无闸门时即使选对了
+/// 整句，也会被 w=0 的精确整词压到其后。
+#[test]
+fn zero_weight_exact_word_does_not_beat_real_split() {
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("san".to_string(), "三".to_string(), 43_160, 0);
+    raw.merge_single("ge".to_string(), "个".to_string(), 215_733, 1);
+    raw.merge_single("dian".to_string(), "点".to_string(), 111_245, 2);
+    raw.merge_single("sange".to_string(), "三个".to_string(), 35_798, 3);
+    raw.merge_single("sangedian".to_string(), "三个丶".to_string(), 0, 4);
+    let e = PinyinEngine::new(Config::default(), CachedDict::Memory(raw));
+    let r = e.convert("sangedian", 50).unwrap();
+
+    let texts: Vec<_> = r.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts.first(), Some(&"三个点"), "整句应居首，实际 {texts:?}");
+    let pos = |t: &str| texts.iter().position(|x| *x == t);
+    assert!(
+        pos("三个丶").is_some_and(|p| p > 0),
+        "「三个丶」仍应在候选里、排在整句之后，实际 {texts:?}"
+    );
+}
+
+/// 对照：整串只有这一个整词、没有可拆的竞争者时，w=0 的整词照常居首
+/// （`阿拉斯加地区` 这类长尾词不能被一刀切掉）。
+#[test]
+fn zero_weight_exact_word_still_leads_when_unique() {
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("ge".to_string(), "个".to_string(), 215_733, 0);
+    raw.merge_single("dian".to_string(), "点".to_string(), 111_245, 1);
+    raw.merge_single("gedian".to_string(), "个丶".to_string(), 0, 2);
+    let e = PinyinEngine::new(Config::default(), CachedDict::Memory(raw));
+    let r = e.convert("gedian", 50).unwrap();
+    // 此处「个点」仍是 Viterbi 的合成整句；整词 w=0 被闸门放过，整句不再降级。
+    let sentence = r
+        .candidates
+        .iter()
+        .find(|c| c.text == "个点")
+        .expect("应有整句");
+    assert!(
+        !sentence.is_sentence_demoted,
+        "w=0 的精确整词不配让整句让位"
+    );
+}
+
+/// 对照：整串没有任何拆分时，w=0 的整词是唯一解，照常居首。
+#[test]
+fn zero_weight_exact_word_leads_without_any_split() {
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("sangedian".to_string(), "三个丶".to_string(), 0, 0);
+    let e = PinyinEngine::new(Config::default(), CachedDict::Memory(raw));
+    let r = e.convert("sangedian", 50).unwrap();
+    assert_eq!(
+        r.candidates.first().map(|c| c.text.as_str()),
+        Some("三个丶")
+    );
+}
+
+/// 6.5 闸门的边界：只挡 w≤0。w=1 这样的低频词条是真实词条，照旧让合成整句降级
+/// （评测里 `hezeshi` 的「菏泽市」w=21 不能被「和则是」顶掉）。
+#[test]
+fn positive_weight_exact_word_still_demotes_sentence() {
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("ni".to_string(), "你".to_string(), 492_791, 0);
+    raw.merge_single("hao".to_string(), "好".to_string(), 124_546, 1);
+    raw.merge_single("nihao".to_string(), "拟好".to_string(), 1, 2);
+    let e = PinyinEngine::new(Config::default(), CachedDict::Memory(raw));
+    let r = e.convert("nihao", 50).unwrap();
+    let sent = r
+        .candidates
+        .iter()
+        .find(|c| c.text == "你好")
+        .expect("应有整句");
+    assert!(sent.is_sentence_demoted, "w=1 的精确整词须让整句降级");
+}
+
+/// w≤0 的词条在词图里比 w=1 低一个量级，而不是「差不多」：对齐 librime 的
+/// `log(w>0 ? w : DBL_EPSILON)`。
+#[test]
+fn score_node_zero_weight_is_far_below_weight_one() {
+    let w0 = lattice::score_node("三个丶", "sangedian", 0);
+    let w1 = lattice::score_node("三个丶", "sangedian", 1);
+    assert!(
+        w1 - w0 > 30.0,
+        "w=0 应比 w=1 低 30 nat 以上，实际 {w0} vs {w1}"
+    );
+}

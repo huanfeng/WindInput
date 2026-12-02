@@ -27,6 +27,21 @@
 
 ---
 
+## 2026-12-02 · 权重 0 的词条不再抢整句首位（0.136）
+- 合入：待填；范围：拼音方案（全拼 / 双拼 / 九宫格），含混输里的拼音侧。
+- 变化：`sangedian` 前：首位「三个丶」（雾凇叠字词，w=0）→ 后：首位「三个点」，「三个丶」排第 2。
+  同类：叠字段 `三个X` / `两个X`、`base` / `ext` 里权重 0 的半截词（如 `beifangdi`「北方地」）。
+  评测里 A/C 类共 8 条样本期望词本身 w=0，首选改为更常用的拆分：`zhonghuaren` 前「种花人」→ 后「中华人」，
+  `lvxingguanli` 「履行管理」→「旅行管理」，`naxiezhong`「哪些种」→「那些中」。w≥1 的词条一律不变。
+  另：corrections 的错音条目（`yingai`→「应该」w=0）不再因 w=0 而居首，仍在候选里（第 2 位），
+  纠错提示由误读表承担。
+- 触发条件：出厂即生效。整串只有该词条一个整词、无可拆分时仍居首（`sangedian` 只剩「三个丶」时不变）。
+- 回退旧行为：无（设计变更：对齐 librime 的 w=0 =「近乎禁用」）。
+- 钉住的测试：`wind-engine/src/pinyin/mod_tests.rs`（`zero_weight_exact_word_does_not_beat_real_split`、
+  `zero_weight_exact_word_leads_without_any_split`、`positive_weight_exact_word_still_demotes_sentence`、
+  `score_node_zero_weight_is_far_below_weight_one`）
+- 来源：内部（输入 `sangedian` 出现「三个丶」）
+
 ## 2026-11-28 · 空码时入缓冲符号（出厂 `-`）也进编码栏（0.134）
 - 范围：所有方案；以五笔等码表方案最明显。
 - 变化：五笔打 `qqqx`（4 码无候选）再按 `-`。前：`-` 不进编码栏，被「空码时标点键功能」
