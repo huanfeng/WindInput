@@ -81,6 +81,7 @@ mod pinyin_user_word_merge;
 mod pinyin_user_word_no_boundary_tier;
 mod pinyin_user_word_short_input;
 mod pinyin_zero_weight_yield;
+mod raw_baseline_read_gate;
 mod scheme_settings;
 mod shuangpin_abbrev_probe;
 mod shuangpin_coverage;

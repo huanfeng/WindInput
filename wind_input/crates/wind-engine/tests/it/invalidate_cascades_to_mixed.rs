@@ -148,3 +148,42 @@ fn invalidating_english_leaves_mixed_alone_when_english_merge_is_off() {
         "混输没借英文子引擎，改英文配置不该让它重建"
     );
 }
+
+/// 英文混入只在混输方案自己的设置里开（全局基线关）：改英文配置必须照常牵连这个混输。
+/// 扇出若拿全局基线判「混输用不用英文」，会把它误判成没借英文而不重建，混输继续握着旧英文引擎。
+#[test]
+fn invalidating_english_reaches_mixed_that_enables_english_in_its_own_scheme() {
+    let dir = data_dir();
+    if !fixtures_present(&dir) {
+        eprintln!("跳过：缺少英文方案或混输方案");
+        return;
+    }
+    let mut cfg = Config::default();
+    cfg.schema.available = vec![MIXED.into(), "english".into()];
+    cfg.schema.active = MIXED.into();
+    assert!(!cfg.schema.mix.enable_english);
+    let ov = std::env::temp_dir().join(format!(
+        "wind_inv_cascade_own_scheme_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ov);
+    std::fs::create_dir_all(&ov).unwrap();
+    std::fs::write(
+        ov.join(format!("{MIXED}.toml")),
+        "[engine.mixed]\nenable_english = true\n",
+    )
+    .unwrap();
+    let mgr = EngineManager::with_store_override(&cfg, Some(&dir), None, Some(ov));
+    assert!(mgr.ensure_schema(MIXED), "前提：混输方案应能加载");
+    assert!(
+        mgr.is_loaded("english"),
+        "前提：方案里开了英文混入，混输借了英文引擎"
+    );
+
+    write_override(&mgr, "english");
+
+    assert!(
+        !mgr.is_loaded(MIXED),
+        "混输借着英文子引擎，改英文配置必须让它重建"
+    );
+}

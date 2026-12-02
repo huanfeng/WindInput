@@ -447,12 +447,16 @@ pub struct EngineManager {
     data_dir: Option<std::path::PathBuf>,
     /// redb 持久化存储（用户词/临时词层；None=无持久化，如纯测试/REPL）
     store: Option<Arc<wind_store::Store>>,
-    /// 全局码表配置（公共基线；方案经 schema_overrides 的 [engine.codetable] 段逐字段覆盖）。
+    /// 码表类型内置默认（只是「方案没写的项」的兜底基线，**不是生效值**）。
+    /// 只经 [`Self::codetable_base`] 取，且只能再喂给 `codetable_baseline` / `resolve_codetable`
+    /// 折叠；直接读它的字段会漏掉方案级设置（`tests/it/raw_baseline_read_gate.rs` 守门）。
     /// Mutex 以支持热重载（变更后清空引擎缓存按新策略重建）。
     codetable: Mutex<wind_config::CodetableGlobal>,
-    /// 全局混输配置（融合策略；全局唯一，无方案级 override）。Mutex 以支持热重载。
+    /// 混输类型内置默认（基线，不是生效值）。只经 [`Self::mix_base`] 取，取生效值用
+    /// `mix_settings_of`。Mutex 以支持热重载。
     mix: Mutex<wind_config::MixGlobal>,
-    /// 全局英文配置（英文方案的行为与调频；全局唯一）。Mutex 以支持热重载。
+    /// 英文类型内置默认（基线，不是生效值）。只经 [`Self::english_base`] 取，取生效值用
+    /// `english_settings_of`。Mutex 以支持热重载。
     english: Mutex<wind_config::config::EnglishGlobal>,
     /// 共享英文引擎缓存——「英文候选混入」与混输的英文子引擎取的是同一份。
     ///
@@ -1209,21 +1213,19 @@ impl EngineManager {
         self.shuangpin_reverse()?.encode_all(syllables)
     }
 
-    /// 拼音方案编码提示:返回主码表中 `text` 实际对应的编码,不存在返回空。用反向索引取
+    /// 编码提示:返回码源方案（[`Self::code_source_schema`]：码表方案=自身，混输=主码表成员，
+    /// 拼音=全局主码表）中 `text` 实际对应的编码,不存在返回空。用反向索引取
     /// 实际码,不按字生成码(生成码常与码表实际码不一致)。
+    /// 与 `${code_rev_all}` 同一码源：从虎码进临拼就查虎码，不去查 available 首位的五笔。
     /// 返回 `None` 表示反查索引尚未就绪，不是「查不到」——见 [`Self::word_codes_in`]
     /// 的三态说明。展示类调用方 `unwrap_or_default()` 即可。
     /// 含用户层：同长时系统码优先，用户码只在词库没有该长度的码时才出（见 `TextCodeView::hint_code`）。
     pub fn codetable_reverse_hint(&self, text: &str) -> Option<String> {
-        let primary = self
-            .primary_codetable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if primary.is_empty() {
-            return Some(String::new()); // 没有主码表＝确定没有编码可显示，不是「没就绪」
+        let source = self.code_source_schema();
+        if source.is_empty() {
+            return Some(String::new()); // 没有码源＝确定没有编码可显示，不是「没就绪」
         }
-        let v = self.text_codes(&primary);
+        let v = self.text_codes(&source);
         if !v.system_ready() {
             return None;
         }
@@ -2918,12 +2920,8 @@ impl EngineManager {
             }
             // 先记代次、后读配置：读到的配置不会比代次旧。
             let generation = self.engines_gen.load(std::sync::atomic::Ordering::Acquire);
-            let codetable_cfg = self
-                .codetable
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let mix_cfg = self.mix.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let codetable_cfg = self.codetable_base();
+            let mix_cfg = self.mix_base();
             let pinyin_cfg = self
                 .pinyin
                 .lock()
@@ -4061,23 +4059,15 @@ impl EngineManager {
         // 只摘 `engines` 条目、不递归走整个 `invalidate_schema`：混输自身配置没变，派生缓存
         // 仍有效，且递归在「混输套混输」下绕不出来。取 id 时就丢掉 `Arc`，让旧引擎尽早释放。
         //
-        // english 那一支额外看 `enable_english`：`loaded_mixed_dependents` 对 english 一律返回
-        // 全部混输，开关关着时混输手里根本没有英文子引擎，摘了只是白白重建。`mix` 只在
-        // `reload_from_config` 里与 `engines.clear()` 一起更新，读到的就是在世混输构建时的值。
-        let english_unused_by_mixed = schema_id == ENGLISH_SCHEMA
-            && !self
-                .mix
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .enable_english;
-        let dependents: Vec<String> = if english_unused_by_mixed {
-            Vec::new()
-        } else {
-            self.loaded_mixed_dependents(schema_id)
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect()
-        };
+        // english 那一支额外看各混输自己的 `enable_english`：`loaded_mixed_dependents` 对 english
+        // 一律返回全部混输，没开英文混入的混输手里根本没有英文子引擎，摘了只是白白重建。
+        // 开关是方案级设置（混输自己的 `[engine.mixed]`），不能拿全局基线判。
+        let dependents: Vec<String> = self
+            .loaded_mixed_dependents(schema_id)
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| schema_id != ENGLISH_SCHEMA || self.mix_settings_of(id).enable_english)
+            .collect();
         for mixed_id in dependents {
             debug!("失效 {schema_id}：连带失效混输方案 {mixed_id}（它捧着旧的成员子引擎）");
             self.engines
@@ -4189,6 +4179,28 @@ impl EngineManager {
         // 出锁后再通知：回调是上层代码（RPC 广播），不在持锁期间执行。
         self.on_active_changed(schema_id);
         true
+    }
+
+    /// 码表类型内置默认的快照。**基线不是生效值**：取生效值走 `codetable_settings` /
+    /// `effective_codetable`；本函数只供折叠函数当基线。
+    fn codetable_base(&self) -> wind_config::CodetableGlobal {
+        self.codetable
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 混输类型内置默认的快照，用法同 [`Self::codetable_base`]；生效值走 `mix_settings_of`。
+    fn mix_base(&self) -> wind_config::MixGlobal {
+        self.mix.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 英文类型内置默认的快照，用法同 [`Self::codetable_base`]；生效值走 `english_settings_of`。
+    fn english_base(&self) -> wind_config::config::EnglishGlobal {
+        self.english
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// 当前生效的全局拼音配置（已套覆盖层）。测试 / 诊断用。
@@ -5114,11 +5126,7 @@ impl EngineManager {
             &format!("schema {schema_id}"),
         );
         let wildcard = if schema.engine.engine_type.eq_ignore_ascii_case("codetable") {
-            let global = self
-                .codetable
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let global = self.codetable_base();
             let eff = Self::codetable_baseline(Some(&schema), &global)
                 .for_scheme(ct)
                 .0;
@@ -5290,11 +5298,7 @@ impl EngineManager {
         schema_id: &str,
         mixed: bool,
     ) -> wind_config::CodetableGlobal {
-        let global = self
-            .codetable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let global = self.codetable_base();
         // 混输方案自身无独立 codetable 配置，override 从其 primary_schema（主码表方案）读取
         let resolve_id = if mixed {
             Self::read_schema(
@@ -5372,11 +5376,7 @@ impl EngineManager {
         ) {
             return self.english_freq_profile();
         }
-        let global = self
-            .codetable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let global = self.codetable_base();
         let ct = Self::resolve_codetable(
             &self.codetable_owner_id(schema_id),
             self.data_dir.as_deref(),
@@ -5405,13 +5405,9 @@ impl EngineManager {
     /// 默认（位置提升模型不读它们）。
     ///
     /// 仅 `strategy = "position"` 时被消费；`top`/`step` 直接比 `count`/`last_used`。
+    #[cfg(test)]
     pub fn codetable_freq_profile(&self) -> wind_store::freq::FreqProfile {
-        let ct = self
-            .codetable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .frequency
-            .half_life;
+        let ct = self.codetable_base().frequency.half_life;
         let def = wind_store::freq::FreqProfile::default();
         wind_store::freq::FreqProfile {
             half_life_hours: Self::resolve_half_life(ct, def.half_life_hours),
@@ -5430,11 +5426,7 @@ impl EngineManager {
     /// 而基线分普通/特殊两种（见 [`Self::codetable_baseline`]），UI 侧算不出来。
     /// 与 `resolve_codetable` 只差取全局镜像的方式（那个是关联函数，供 `build_engine` 用）。
     pub fn effective_codetable(&self, schema_id: &str) -> wind_config::CodetableGlobal {
-        let global = self
-            .codetable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let global = self.codetable_base();
         Self::resolve_codetable(
             schema_id,
             self.data_dir.as_deref(),
@@ -5448,11 +5440,7 @@ impl EngineManager {
     /// 设置页三态控件的「跟随值」（取消覆盖后会变成的值）；[`Self::effective_codetable`] 是
     /// 当前实际在跑的值。UI 自己算不出来，理由同那里。
     pub fn followed_codetable(&self, schema_id: &str) -> wind_config::CodetableGlobal {
-        let global = self
-            .codetable
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let global = self.codetable_base();
         // override_dir 传 None ＝ `read_schema` 不合并 override 层。
         Self::resolve_codetable(schema_id, self.data_dir.as_deref(), &global, None)
     }
@@ -5647,7 +5635,7 @@ impl EngineManager {
 
     /// 指定混输方案的融合设置，取法同 [`Self::pinyin_settings_of`]。
     pub fn mix_settings_of(&self, schema_id: &str) -> Arc<wind_config::MixGlobal> {
-        let base = self.mix.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let base = self.mix_base();
         self.scheme_settings_cached(
             &self.mix_settings_cache,
             schema_id,
@@ -5659,11 +5647,7 @@ impl EngineManager {
 
     /// 指定英文方案的设置，取法同 [`Self::pinyin_settings_of`]。
     pub fn english_settings_of(&self, schema_id: &str) -> Arc<wind_config::config::EnglishGlobal> {
-        let base = self
-            .english
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let base = self.english_base();
         self.scheme_settings_cached(
             &self.english_settings_cache,
             schema_id,
@@ -5861,11 +5845,7 @@ impl EngineManager {
         use wind_config::config_schema::SchemeKind;
         Ok(match kind {
             SchemeKind::Codetable => {
-                let global = self
-                    .codetable
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let global = self.codetable_base();
                 toml::Value::try_from(match def {
                     Some(d) => {
                         Self::codetable_baseline(Some(d), &global)
@@ -5886,18 +5866,14 @@ impl EngineManager {
                 toml::Value::try_from(p)?
             }
             SchemeKind::Mixed => {
-                let base = self.mix.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let base = self.mix_base();
                 toml::Value::try_from(match def {
                     Some(d) => base.for_scheme(&d.engine.mixed).0,
                     None => base,
                 })?
             }
             SchemeKind::English => {
-                let base = self
-                    .english
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let base = self.english_base();
                 toml::Value::try_from(match def {
                     Some(d) => base.for_scheme(&d.engine.english).0,
                     None => base,
@@ -6433,11 +6409,7 @@ impl EngineManager {
             _ => {
                 // 按方案折叠后的调频段，不是全局镜像：基线（普通方案=全局、特殊方案=
                 // 内置默认）叠加该方案 `[engine.codetable.frequency]` 的稀疏覆盖。
-                let global = self
-                    .codetable
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let global = self.codetable_base();
                 let ct = Self::resolve_codetable(
                     &self.codetable_owner_id(&id),
                     self.data_dir.as_deref(),
