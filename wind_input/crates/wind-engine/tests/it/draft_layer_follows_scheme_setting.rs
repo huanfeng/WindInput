@@ -84,3 +84,39 @@ fn draft_is_recalled_when_scheme_enables_auto_phrase() {
 fn draft_stays_hidden_when_auto_phrase_is_off() {
     assert!(!recalled("off", false));
 }
+
+/// 运行中经设置页写方案设置打开开关：引擎随失效重建，草稿层立刻挂上。
+#[test]
+fn enabling_auto_phrase_at_runtime_attaches_the_draft_layer() {
+    let id = uid("live");
+    let dir = std::env::temp_dir().join(format!("wind_dls_{id}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ov = dir.join("ov");
+    std::fs::create_dir_all(&ov).unwrap();
+    let _g = Cleanup {
+        id: id.clone(),
+        dir: dir.clone(),
+    };
+    write_fixture(&dir, &id);
+    let store = Arc::new(wind_store::Store::open(dir.join("user_data.db")).unwrap());
+    store
+        .add_drafts(&id, &[("uuiv".to_string(), "自造草稿".to_string())])
+        .unwrap();
+    let mut cfg = Config::default();
+    cfg.schema.available = vec![id.clone()];
+    cfg.schema.active = id.clone();
+    let m = EngineManager::with_store_override(&cfg, Some(&dir), Some(store), Some(ov));
+    let has = |m: &EngineManager| {
+        m.convert("uuiv", 20)
+            .candidates
+            .iter()
+            .any(|c| c.text == "自造草稿")
+    };
+    assert!(!has(&m), "前提：开关关着时草稿不出现");
+
+    let value: toml::Value =
+        toml::from_str("[engine.codetable.auto_phrase]\nenabled = true\n").unwrap();
+    m.write_schema_override(&id, &value).unwrap();
+
+    assert!(has(&m), "写入方案设置后草稿层应挂上");
+}
