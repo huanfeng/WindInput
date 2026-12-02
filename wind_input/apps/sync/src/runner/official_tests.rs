@@ -371,6 +371,50 @@ fn refresh_usage_uses_account_not_listing() {
     );
 }
 
+/// 本轮上传后外层用量就是上传后的值，明细与它一致（开头取的那次早于上传）。
+#[test]
+fn round_shows_usage_after_its_uploads() {
+    let fake = FakeCloud::start();
+    let da = tempfile::tempdir().unwrap();
+    let (mut a, rxa) = runner(da.path(), &fake, "pc");
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    round(&mut a, &rxa);
+    let before = a.status().official.unwrap().used;
+    write(da.path(), FILE, &"x = 1\n".repeat(200));
+    round(&mut a, &rxa);
+    let st = a.status();
+    let used = st.official.unwrap().used;
+    assert!(used > before, "{before} -> {used}");
+    assert_eq!(used, fake.usage().0, "与服务端此刻一致");
+    let u = st.usage.unwrap();
+    assert_eq!(
+        (u.total, u.provider.unwrap().used),
+        (used, used),
+        "明细同源"
+    );
+}
+
+/// 手动刷新也更新外层用量。
+#[test]
+fn refresh_usage_updates_account_line() {
+    let fake = FakeCloud::start();
+    let da = tempfile::tempdir().unwrap();
+    let (mut a, rxa) = runner(da.path(), &fake, "pc");
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    round(&mut a, &rxa);
+    fake.set_usage(4096, 100_000);
+    a.command(Op::RefreshUsage, &Value::Null).unwrap();
+    loop {
+        if let i @ Input::UsageDone(_) = rxa.recv_timeout(Duration::from_secs(20)).unwrap() {
+            a.handle(i);
+            break;
+        }
+    }
+    let st = a.status();
+    assert_eq!(st.official.unwrap().used, 4096);
+    assert_eq!(st.usage.unwrap().total, 4096);
+}
+
 #[test]
 fn fingerprint_keeps_token_for_same_account_only() {
     let fake = FakeCloud::start();

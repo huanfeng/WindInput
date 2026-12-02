@@ -64,8 +64,8 @@ pub enum Input {
     Eof,
     /// 工作线程跑完了一轮同步。
     RoundDone(Box<Round>),
-    /// 手动刷新的空间占用统计完成：(统计时的库, 结果)。
-    UsageDone(Box<(String, Result<wind_sync_ipc::Usage, String>)>),
+    /// 手动刷新的空间占用统计完成。
+    UsageDone(Box<commands::UsageDone>),
     /// 登录线程结束。
     LoginDone(Box<login::LoginDone>),
     /// 后台扫描出的「相对上次同步有变化的本机文件」：(扫描序号, 相对路径)。序号不是当前的就是过期结果。
@@ -947,8 +947,18 @@ impl Runner {
     }
 
     /// 记下官方同步账号状态（取到时的库须仍是当前库）。
+    /// 官方同步的空间占用就是账号用量，同步改掉明细缓存，两处始终是同一次读取的值。
     fn record_account(&mut self, lib: Option<&str>, acct: AccountStatus, now: u64) {
         if lib.is_some() && lib == library_id(self.settings.backend.as_ref()).as_deref() {
+            if let Some(ulib) = learn_library(&self.settings, &self.secrets) {
+                let u = usage::from_account(&acct, now);
+                let same = self.usage.as_ref().is_some_and(|c| {
+                    c.library == ulib && c.usage.total == u.total && c.usage.provider == u.provider
+                });
+                if !same {
+                    self.apply_usage(ulib, Ok(u), now);
+                }
+            }
             self.official = Some(OfficialSeen {
                 acct,
                 checked_at: now,
@@ -1092,9 +1102,20 @@ impl Runner {
         match i {
             Input::RoundDone(r) => self.finish_round(*r),
             Input::UsageDone(d) => {
-                let (lib, r) = *d;
+                let commands::UsageDone {
+                    lib,
+                    library_id,
+                    result,
+                } = *d;
                 self.usage_busy = false;
-                self.apply_usage(lib, r, now_unix());
+                let now = now_unix();
+                match result {
+                    Ok(commands::UsageResult::Account(a)) => {
+                        self.record_account(library_id.as_deref(), a, now)
+                    }
+                    Ok(commands::UsageResult::Measured(u)) => self.apply_usage(lib, Ok(u), now),
+                    Err(e) => self.apply_usage(lib, Err(e), now),
+                }
                 self.report();
             }
             Input::LoginDone(d) => {
@@ -1322,8 +1343,10 @@ impl Runner {
         if let Some(lib) = &level_lib {
             self.level_checked = Some((lib.clone(), Instant::now()));
         }
-        let usage_lib =
-            learn_library(&self.settings, &self.secrets).filter(|lib| self.usage_due(lib, now));
+        let official = matches!(self.settings.backend, Some(Target::Official { .. }));
+        // 官方同步的占用随账号状态更新，不在轮次里统计
+        let usage_lib = learn_library(&self.settings, &self.secrets)
+            .filter(|lib| !official && self.usage_due(lib, now));
         self.usage_busy = usage_lib.is_some();
         let echo_before = lock(&self.echo).clone();
         let want = local_info(&self.settings, &self.cfg.device_hint, &self.state, now);
@@ -1353,7 +1376,6 @@ impl Runner {
             self.cfg.link.clone(),
         );
         let content = self.settings.content;
-        let official = matches!(self.settings.backend, Some(Target::Official { .. }));
         let cancel = self.cancel.clone();
         let tx = self.tx.clone();
         self.report();
@@ -1487,20 +1509,25 @@ impl Runner {
                                 Err(e) => log!("写设备信息失败: {}", sync_error(&e)),
                             }
                         }
+                        // 官方同步：本轮写过远端就重取账号，显示的是写入后的用量（开头那次早于本轮上传）
+                        if official
+                            && !ctx.pull_only
+                            && matches!(&r, Ok(rep) if !rep.skipped)
+                            && !cancel.load(Ordering::SeqCst)
+                        {
+                            match backend.account() {
+                                Ok(Some(a)) => account = Some(a),
+                                Ok(None) => {}
+                                Err(e) => log!("取账号状态失败: {}", backend_error(&e)),
+                            }
+                        }
                         // 空间占用放在本轮全部写入之后，不影响本轮成败；中途可被取消
                         if let (Some(lib), Ok(rep)) = (usage_lib, &r)
                             && !rep.skipped
                             && !cancel.load(Ordering::SeqCst)
                         {
-                            // 官方同步用服务端口径，不遍历同步根
-                            usage = if official {
-                                account
-                                    .as_ref()
-                                    .map(|a| (lib, Ok(usage::from_account(a, now))))
-                            } else {
-                                let stop = || cancel.load(Ordering::SeqCst);
-                                Some((lib, usage::measure(&*backend, &dek, &stop)))
-                            };
+                            let stop = || cancel.load(Ordering::SeqCst);
+                            usage = Some((lib, usage::measure(&*backend, &dek, &stop)));
                         }
                         Ok(r)
                     }

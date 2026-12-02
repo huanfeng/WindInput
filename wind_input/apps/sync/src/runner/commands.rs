@@ -659,20 +659,24 @@ impl Runner {
             Some(wind_sync_ipc::Backend::Official { .. })
         );
         let cancel = self.cancel.clone();
-        let reply = UsageReply(Some((self.tx.clone(), lib)));
+        let reply = UsageReply(Some((
+            self.tx.clone(),
+            lib,
+            library_id(settings.backend.as_ref()),
+        )));
         std::thread::Builder::new()
             .name("sync-usage".into())
             .spawn(move || {
                 let stop = || cancel.load(Ordering::SeqCst);
                 let r = factory.build(&settings, &password).and_then(|b| {
-                    // 官方同步用服务端口径，不遍历同步根
+                    // 官方同步用服务端口径，不遍历同步根；账号状态一并带回，外层用量随之更新
                     if official {
                         match b.account().map_err(|e| backend_error(&e))? {
-                            Some(a) => Ok(crate::usage::from_account(&a, now_unix())),
+                            Some(a) => Ok(UsageResult::Account(a)),
                             None => Err("服务端没有返回用量".into()),
                         }
                     } else {
-                        crate::usage::measure(&*b, &dek, &stop)
+                        crate::usage::measure(&*b, &dek, &stop).map(UsageResult::Measured)
                     }
                 });
                 reply.send(r);
@@ -716,21 +720,44 @@ fn passphrase_arg(args: &Value) -> Result<Option<&str>, String> {
 /// 统计线程异常退出时的错误文案。
 pub(super) const USAGE_ABORTED: &str = "统计异常中止";
 
+/// 手动统计的结果：遍历同步根得出的占用，或官方同步的账号状态。
+#[derive(Debug)]
+pub enum UsageResult {
+    Measured(wind_sync_ipc::Usage),
+    Account(wind_sync::AccountStatus),
+}
+
+/// 手动统计完成：统计时的库（学习库键、存储库号）与结果。
+#[derive(Debug)]
+pub struct UsageDone {
+    pub lib: String,
+    pub library_id: Option<String>,
+    pub result: Result<UsageResult, String>,
+}
+
 /// 手动统计的回执：线程 panic 展开时也回一条失败，主循环才会清掉「统计中」。
-struct UsageReply(Option<(Sender<Input>, String)>);
+struct UsageReply(Option<(Sender<Input>, String, Option<String>)>);
 
 impl UsageReply {
-    fn send(mut self, r: Result<wind_sync_ipc::Usage, String>) {
-        if let Some((tx, lib)) = self.0.take() {
-            let _ = tx.send(Input::UsageDone(Box::new((lib, r))));
+    fn send(mut self, result: Result<UsageResult, String>) {
+        if let Some((tx, lib, library_id)) = self.0.take() {
+            let _ = tx.send(Input::UsageDone(Box::new(UsageDone {
+                lib,
+                library_id,
+                result,
+            })));
         }
     }
 }
 
 impl Drop for UsageReply {
     fn drop(&mut self) {
-        if let Some((tx, lib)) = self.0.take() {
-            let _ = tx.send(Input::UsageDone(Box::new((lib, Err(USAGE_ABORTED.into())))));
+        if let Some((tx, lib, library_id)) = self.0.take() {
+            let _ = tx.send(Input::UsageDone(Box::new(UsageDone {
+                lib,
+                library_id,
+                result: Err(USAGE_ABORTED.into()),
+            })));
         }
     }
 }

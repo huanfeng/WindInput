@@ -164,6 +164,11 @@ impl FakeCloud {
         g.used = used;
         g.quota = quota;
     }
+    /// 当前 `(used, quota)`。
+    pub fn usage(&self) -> (u64, u64) {
+        let g = self.g();
+        (g.used, g.quota)
+    }
     /// `usage.state`：`active` / `read_only` / `purged` / `none`。
     pub fn set_state(&self, s: &str) {
         self.g().state = s.into();
@@ -869,6 +874,8 @@ fn sign(g: &mut State, v: &Value, base: &str) -> Resp {
         );
     }
     g.sign_batches.push(parsed.len());
+    // 与真服务端一样：签上传时按申报大小预占用量
+    g.used = g.used.saturating_add(put_bytes);
     let expires_at = time_value(g, Some(now_secs() + SIGN_TTL));
     let mut out = Vec::with_capacity(parsed.len());
     for (key, put) in parsed {
