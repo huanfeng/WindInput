@@ -4987,6 +4987,9 @@ fn theme_package_rpc_contract() {
     assert_eq!(prev["display_name"], r["display_name"]);
     assert_eq!(prev["asset_count"], r["asset_count"]);
     assert_eq!(prev["has_preview"], r["has_preview"]);
+    // 解压后体积 = theme.toml + 两个资源文件的字节数（预览图、无关文件不计）。
+    let theme_len = std::fs::metadata(src.join("theme.toml")).unwrap().len();
+    assert_eq!(prev["unpacked_bytes"], json!(theme_len + 2 + 1));
     assert_eq!(prev["author"], json!("某人"));
     assert_eq!(prev["version"], json!("1.2"));
 
@@ -5546,4 +5549,27 @@ fn keys_overview_degraded_is_registered_as_sidecar() {
         READONLY_SIDECAR_FIELDS.contains(&"keysOverviewDegraded"),
         "旁路字段漏登记：{READONLY_SIDECAR_FIELDS:?}"
     );
+}
+
+/// 导入请求的来源解析：只有带条目 ID 的 market 才记市场，其余一律按用户选文件。
+#[test]
+fn install_origin_from_params() {
+    type C = wind_coordinator::Coordinator;
+    let kind = |p: Value| <C as WebDataRpc>::origin_from_params(&p).kind();
+    assert_eq!(kind(json!({})), "file");
+    assert_eq!(kind(json!({ "origin": { "kind": "file" } })), "file");
+    assert_eq!(kind(json!({ "origin": { "kind": "weird" } })), "file");
+    // market 缺条目 ID：写出来也无法回查，退回 file。
+    assert_eq!(
+        kind(json!({ "origin": { "kind": "market", "market_id": " " } })),
+        "file"
+    );
+    let o = <C as WebDataRpc>::origin_from_params(
+        &json!({ "origin": { "kind": "market", "market_id": "m1", "version": "1.2" } }),
+    );
+    assert!(matches!(
+        o,
+        wind_transfer::source::Origin::Market { ref market_id, ref version, .. }
+            if market_id == "m1" && version == "1.2"
+    ));
 }

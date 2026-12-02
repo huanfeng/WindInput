@@ -51,6 +51,11 @@ fn export_then_import_round_trips() {
     assert_eq!(preview.author, "某人");
     assert_eq!(preview.version, "1.2");
     assert_eq!(preview.asset_count, 1);
+    // theme.toml + assets/bg.png；Thumbs.db 与 preview.png 不计。
+    assert_eq!(
+        preview.unpacked_bytes,
+        (THEME_TEXT.len() + b"bg-bytes".len()) as u64
+    );
     assert!(preview.has_preview);
 
     let dst = t.path().join("themes").join("shuimo");

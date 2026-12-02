@@ -5,4 +5,5 @@ pub mod bundle;
 pub mod envelope;
 pub mod merge;
 pub mod scheme;
+pub mod source;
 pub mod theme;

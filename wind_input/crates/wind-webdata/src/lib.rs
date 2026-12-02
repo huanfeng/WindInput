@@ -3951,6 +3951,63 @@ pub trait WebDataRpc: WebDataHost {
         wind_config::Config::user_config_dir().map(|u| u.join("themes"))
     }
 
+    /// 安装来源表路径（用户数据目录下）。
+    fn install_sources_path(&self) -> Option<std::path::PathBuf> {
+        wind_config::Config::user_config_dir().map(|u| u.join(wind_transfer::source::SOURCES_FILE))
+    }
+
+    /// 记录来源。失败只记日志：来源只是标注，不得让已经成功的导入报错。
+    fn record_install_origin(
+        &self,
+        category: &str,
+        id: &str,
+        origin: wind_transfer::source::Origin,
+    ) {
+        let Some(p) = self.install_sources_path() else {
+            return;
+        };
+        if let Err(e) = wind_transfer::source::record(&p, category, id, origin) {
+            tracing::warn!("记录安装来源失败（{category}/{id}）: {e:#}");
+        }
+    }
+
+    fn forget_install_origin(&self, category: &str, id: &str) {
+        let Some(p) = self.install_sources_path() else {
+            return;
+        };
+        if let Err(e) = wind_transfer::source::forget(&p, category, id) {
+            tracing::warn!("清理安装来源失败（{category}/{id}）: {e:#}");
+        }
+    }
+
+    /// 导入请求带的来源：`origin: {kind:"market", market_id, version}` 记市场，
+    /// 缺省或 kind 不认识一律按用户选文件（`file`）。market_id 为空的 market 也退回 `file`，
+    /// 免得写出无法回查的市场记录。
+    fn origin_from_params(params: &Value) -> wind_transfer::source::Origin {
+        use wind_transfer::source::Origin;
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let o = params.get("origin");
+        let text = |k: &str| {
+            o.and_then(|o| o.get(k))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string()
+        };
+        if text("kind") == "market" && !text("market_id").is_empty() {
+            Origin::Market {
+                market_id: text("market_id"),
+                version: text("version"),
+                at,
+            }
+        } else {
+            Origin::File { at }
+        }
+    }
+
     fn web_theme_preview(&self, params: &Value) -> anyhow::Result<Value> {
         let name = str_param(params, "name")?;
         let dirs = self.theme_dirs();
@@ -4024,6 +4081,7 @@ pub trait WebDataRpc: WebDataHost {
         }
         std::fs::remove_dir_all(&target)?;
         theme_render::forget_theme(name);
+        self.forget_install_origin("theme", name);
         Ok(json!({ "ok": true }))
     }
 
@@ -4190,11 +4248,12 @@ pub trait WebDataRpc: WebDataHost {
             "author": p.author,
             "version": p.version,
             "asset_count": p.asset_count,
+            "unpacked_bytes": p.unpacked_bytes,
             "has_preview": p.has_preview,
         }))
     }
 
-    /// `theme.importPackage { path, slug?, force? }`：主题包落盘。
+    /// `theme.importPackage { path, slug?, force?, origin? }`：主题包落盘。
     ///
     /// 回执形状与 `theme.importFromText` 一致（ok/slug/display_name/reloaded/conflict）。
     fn web_theme_import_package(&self, params: &Value) -> anyhow::Result<Value> {
@@ -4227,6 +4286,7 @@ pub trait WebDataRpc: WebDataHost {
                 })
         })?;
 
+        self.record_install_origin("theme", &theme_id, Self::origin_from_params(params));
         let reloaded = self.theme_reload_if_current(&theme_id);
         Ok(json!({
             "ok": true,
@@ -4548,6 +4608,7 @@ pub trait WebDataRpc: WebDataHost {
             .filter(|s| !s.is_empty());
         // 复用右键菜单的 list_themes_full 顺序，保证与菜单一致 (#5/主题)。
         let dirs = self.theme_search_dirs();
+        let sources = self.install_sources_path();
         let out: Vec<Value> = self
             .list_themes_full()
             .into_iter()
@@ -4576,6 +4637,24 @@ pub trait WebDataRpc: WebDataHost {
                         .unwrap_or_default(),
                     "base": base,
                 });
+                // 体积与来源只给用户主题：内置主题在安装目录里，量它没有意义。
+                if !builtin {
+                    let size = dir_bytes(std::path::Path::new(item["dir"].as_str().unwrap_or("")));
+                    item["size_bytes"] = json!(size);
+                    if let Some(o) = sources
+                        .as_deref()
+                        .and_then(|p| wind_transfer::source::lookup(p, "theme", &id))
+                    {
+                        item["origin"] = json!(o.kind());
+                        if let wind_transfer::source::Origin::Market {
+                            market_id, version, ..
+                        } = &o
+                        {
+                            item["market_id"] = json!(market_id);
+                            item["market_version"] = json!(version);
+                        }
+                    }
+                }
                 if with_skin {
                     let (skin, animated) = wind_theme::load_resolved_dirs(&dirs, &id, false)
                         .map(|t| theme_skin_summary(&t))
@@ -4588,6 +4667,20 @@ pub trait WebDataRpc: WebDataHost {
             .collect();
         Ok(json!(out))
     }
+}
+
+/// 目录内全部普通文件的字节数（不跟随符号链接）。读不动的条目按 0 算：这只是给人看的体积。
+fn dir_bytes(dir: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
 }
 
 /// 主题是否带异形皮肤、皮肤是否会动：装饰写了事件状态机，或框图 / 装饰图（含 srcset 的各档）

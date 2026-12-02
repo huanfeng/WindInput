@@ -115,6 +115,8 @@ pub struct ThemePreview {
     pub version: String,
     /// 包内资源条目数（不含 theme.toml / package.toml / preview.png）。
     pub asset_count: usize,
+    /// 解压后落盘的字节数（theme.toml 与 assets/** 的声明大小之和，不含 package.toml / preview.png）。
+    pub unpacked_bytes: u64,
     /// 包内是否带市场预览图。
     pub has_preview: bool,
 }
@@ -373,6 +375,7 @@ pub fn preview_package(package: &Path) -> anyhow::Result<ThemePreview> {
     wind_theme::validate_text(&text)?;
     check_skin_refs_in_package(&text, &s)?;
     let (tname, tauthor, tversion) = meta_from_theme_text(&text);
+    let unpacked_bytes = payload_declared_bytes(package, &s)?;
     let p = &s.meta.package;
     let pick = |a: &str, b: String| {
         if a.is_empty() { b } else { a.to_string() }
@@ -386,8 +389,19 @@ pub fn preview_package(package: &Path) -> anyhow::Result<ThemePreview> {
             .iter()
             .filter(|(_, rel)| rel != THEME_ENTRY_NAME)
             .count(),
+        unpacked_bytes,
         has_preview: s.has_preview,
     })
+}
+
+/// 落盘条目的声明大小之和。只读中央目录；`scan` 已把单条与总量卡在上限内，这里不会溢出。
+fn payload_declared_bytes(package: &Path, s: &Scanned) -> anyhow::Result<u64> {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(package)?)?;
+    let mut total: u64 = 0;
+    for (name, _) in &s.payload {
+        total = total.saturating_add(archive.by_name(name)?.size());
+    }
+    Ok(total)
 }
 
 /// 解包到 `target_dir`（= `<主题目录>/<id>`）。
