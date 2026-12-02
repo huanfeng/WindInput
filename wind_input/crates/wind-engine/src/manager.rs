@@ -7523,11 +7523,12 @@ impl EngineManager {
                 // 自动造词的草稿层（`docs/design/auto-phrase-draft-layer.md`）。只在开关打开时挂，
                 // 关着的用户不为它在每次精确查询上多付一次 redb 读。TTL 在注册时固定，改配置
                 // 靠重建引擎生效（方案切换与配置重载本就会重建）。
-                if codetable_cfg.auto_phrase.enabled {
+                // 开关取方案折叠后的 `eff`：设置页写的是方案级，读全局基线会让造出的词召不回。
+                if eff.auto_phrase.enabled {
                     dm.register_layer(Box::new(wind_store::StoreDraftLayer::new(
                         store.clone(),
                         schema_id,
-                        i64::from(codetable_cfg.auto_phrase.draft_ttl_hours) * 3600,
+                        i64::from(eff.auto_phrase.draft_ttl_hours) * 3600,
                     )));
                 }
             }

@@ -14,6 +14,7 @@ mod codetable_sentence_probe;
 mod codetable_split_probe;
 mod codetable_user_word_weight;
 mod convert_slow_codes_probe;
+mod draft_layer_follows_scheme_setting;
 mod english_engine_is_shared;
 mod english_merge_exact_only;
 mod english_merge_pinyin_complete;
