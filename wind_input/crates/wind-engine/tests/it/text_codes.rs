@@ -164,3 +164,44 @@ fn aux_code_schemas_in_use_includes_temp_pinyin_target() {
     );
     assert_eq!(m.aux_code_schemas_in_use(), vec![id.clone()]);
 }
+
+/// ★ 临拼 / 注释的 `${code_rev}` 跟着当前码表方案走，不固定查全局主码表：
+/// 虎码里进临拼不能去查排在 available 首位的五笔。
+#[test]
+fn codetable_hint_follows_active_codetable_not_global_primary() {
+    let primary = uid("hint_pri");
+    let active = uid("hint_act");
+    let dir = std::env::temp_dir().join(format!("wind_text_codes_it_{active}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _g1 = Cleanup {
+        id: primary.clone(),
+        dir: dir.clone(),
+    };
+    let _g2 = Cleanup {
+        id: active.clone(),
+        dir: dir.clone(),
+    };
+    write_wbx(&dir.join("schemas"), &primary);
+    write_wbx(&dir.join("schemas"), &active);
+    // 当前方案里「工」的码与主码表不同，用来区分查的是谁。
+    std::fs::write(
+        dir.join(format!("schemas/{active}/{active}.dict.yaml")),
+        "---\nname: wbx\nversion: \"1\"\ncolumns:\n  - code\n  - text\n  - weight\n...\n\
+         tuja\t工\t100\n",
+    )
+    .unwrap();
+    let store = Arc::new(wind_store::Store::open(&dir.join("store.redb")).unwrap());
+    let mut cfg = Config::default();
+    cfg.schema.available = vec![primary.clone(), active.clone()];
+    cfg.schema.primary_codetable = primary.clone();
+    cfg.schema.active = active.clone();
+    let m = EngineManager::with_store_override(&cfg, Some(&dir), Some(store), None::<PathBuf>);
+    assert!(m.ensure_schema(&active));
+    assert!(m.prewarm_text_codes(&primary));
+    assert!(m.prewarm_text_codes(&active));
+    assert_eq!(
+        m.codetable_reverse_hint("工").as_deref(),
+        Some("tuja"),
+        "码表方案下查自身词库"
+    );
+}

@@ -1594,7 +1594,7 @@ impl crate::coordinator::Coordinator {
     ///
     /// 变量语义与 [`Self::eval_var`] 逐项对齐，仅两点差异：
     /// - `char` —— 本入口独有：注释段不需要它（候选文本已在注释左边），而反查产物要自带被查的字；
-    /// - `code_rev` —— 恒取主码表反查，不带注释段那道「仅拼音来源候选」门控：剪贴板文本不是
+    /// - `code_rev` —— 取码源方案（`code_source_schema`）反查，不带注释段那道「仅拼音来源候选」门控：剪贴板文本不是
     ///   用户打出来的，反查正是这里的目的。
     /// - `shuangpin` —— 同义，但只能按词推断读音再编码（没有词条真值 `code`+`boundary`）。
     pub(crate) fn eval_text_var(
@@ -1755,7 +1755,7 @@ impl crate::coordinator::Coordinator {
     /// 可用变量：
     /// - `code_hint` —— 引擎产的编码提示（码表前缀候选的剩余编码、混输来源标记 `拼`），取自
     ///   `Candidate::comment`，这是该字段的唯一消费点。
-    /// - `code_rev` / `code_rev_all` —— 主码表整词反查编码（单个最长全码 / 全部码位）。仅对拼音来源
+    /// - `code_rev` / `code_rev_all` —— 码源方案整词反查编码（单个最长全码 / 全部码位；码表方案=自身，拼音=全局主码表）。仅对拼音来源
     ///   候选生效：码表方案下候选的码就是用户自己打的。
     /// - `shuangpin` —— 候选的双拼编码，由 code+boundary 算出；全拼方案下装了双拼方案照样有值。
     /// - `code` / `code_all` —— `code_rev` / `code_rev_all` 的永久兼容别名，不进文档站：模板是自由
