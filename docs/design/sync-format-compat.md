@@ -1,6 +1,6 @@
 # 同步远端格式的版本兼容
 
-> 状态：已实施（分支 feat/sync-format-level），未合 main。目标版本 0.136（与 `sync-compression.md` 一起交付，压缩是第一个用上它的格式变化）。
+> 状态：已实施，已合 main。目标版本 0.136（与 `sync-compression.md` 一起交付，压缩是第一个用上它的格式变化）。
 > 相关：`data-sync.md` §4–5、`sync-messaging.md` §3.2（设备名册）、`sync-learned-data.md`。
 
 ## 1. 要求

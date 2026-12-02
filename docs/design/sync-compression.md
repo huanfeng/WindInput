@@ -1,6 +1,6 @@
 # 同步对象压缩
 
-> 状态：已实施（分支 feat/sync-format-level），未合 main。目标版本 0.136。启用条件依赖 `sync-format-compat.md`（格式级别 2）。
+> 状态：已实施，已合 main。目标版本 0.136。启用条件依赖 `sync-format-compat.md`（格式级别 2）。
 > 相关：`data-sync.md` §4–5、`sync-learned-data.md`（学习数据通道已 deflate）。
 
 ## 1. 目标
