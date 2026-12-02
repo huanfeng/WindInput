@@ -5424,8 +5424,21 @@ impl Coordinator {
     /// 拆分串取引擎对整串缓冲的切分（`preedit_split_body` / 码表整句的 `preedit_codetable_body`），
     /// 不随高亮候选变——否则高亮一动，光标的停靠点就跟着变。对不上缓冲（双拼等）→ `None`。
     fn caret_syllable_stops(state: &State) -> Option<Vec<usize>> {
-        [&state.preedit_split_body, &state.preedit_codetable_body]
+        // 连续辅助码：整串被带辅码的整句吃下时，引擎的双拼切分不认辅码字母、整体错开一位，
+        // 改用该整句自带的辅码感知切分。取列表里第一个，不随高亮变。
+        let aux_split = state
+            .sentence_pool
+            .iter()
+            .chain(&state.candidates)
+            .filter(|c| c.consumed_length == state.input_buffer.len())
+            .filter(|c| c.meta.aux_keys.as_ref().is_some_and(|k| !k.is_empty()))
+            .find_map(|c| c.meta.preedit_split.as_deref());
+        aux_split
             .into_iter()
+            .chain([
+                state.preedit_split_body.as_str(),
+                state.preedit_codetable_body.as_str(),
+            ])
             .filter(|split| split.contains('\''))
             .find_map(|split| preedit_cursor::syllable_stops(&state.input_buffer, split))
     }

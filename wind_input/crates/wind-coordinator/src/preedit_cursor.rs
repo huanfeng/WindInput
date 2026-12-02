@@ -158,6 +158,11 @@ pub(crate) fn syllable_stops(buffer: &str, split: &str) -> Option<Vec<usize>> {
                 at += 1;
                 stops.push(at);
             }
+            // 连续辅助码的编码栏在辅码前插分隔符（空格 / `·` 等，不在缓冲里）：跳过，也不作停靠点
+            // ——辅码字母归前一个音节，光标要停在辅码之后。
+            if !ch.is_alphanumeric() && !buffer[at..].starts_with(ch) {
+                continue;
+            }
             let len = ch.len_utf8();
             let piece = buffer.get(at..at + len)?;
             if !piece.eq_ignore_ascii_case(ch.encode_utf8(&mut [0; 4])) {

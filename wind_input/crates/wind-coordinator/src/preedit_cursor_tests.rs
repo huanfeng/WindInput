@@ -255,3 +255,12 @@ fn ctrl_jump_works_mid_syllable_and_needs_two_syllables() {
     assert_eq!(syllable_jump(&s, 3, true, false), Some(5));
     assert_eq!(syllable_jump(&[0, 5], 2, true, false), None, "单音节不跳");
 }
+
+#[test]
+fn stops_skip_aux_separator_and_keep_aux_with_previous_syllable() {
+    // 缓冲 `xwdei` + 后续；编码栏 `xw'de i'mj`：辅码 `i` 前的空格不在缓冲里，停靠点在辅码之后。
+    assert_eq!(
+        syllable_stops("xwdeimj", "xw'de i'mj"),
+        Some(vec![0, 2, 5, 7])
+    );
+}

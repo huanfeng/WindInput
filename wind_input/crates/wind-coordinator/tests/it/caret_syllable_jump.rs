@@ -212,3 +212,58 @@ fn temp_pinyin_overlay_follows_same_rules() {
         "仍在临拼里，组合没被清掉"
     );
 }
+
+/// 自然码双拼 + 连续辅助码：`de` 后补的辅码 `x` 不能让后面的停靠点整体错开一位。
+fn sp_aux_coord() -> Option<(std::sync::Arc<Coordinator>, PathBuf)> {
+    let d = data_dir().join("schemas");
+    if !d.join("shuangpin.schema.toml").is_file() || !d.join("aux_code/flypy_full.txt").is_file() {
+        eprintln!("跳过：缺双拼方案或辅码表");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("wind_caret_sp_aux_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ov = dir.join("ov");
+    std::fs::create_dir_all(&ov).unwrap();
+    std::fs::write(
+        ov.join("shuangpin.toml"),
+        "[engine.pinyin.shuangpin]\nlayout = \"ziranma\"\n",
+    )
+    .unwrap();
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["shuangpin".into(), "pinyin".into()];
+    cfg.schema.active = "shuangpin".into();
+    cfg.input.default.chinese_mode = true;
+    cfg.schema.pinyin.aux_code.enabled = true;
+    cfg.schema.pinyin.aux_code.direct = true;
+    let store = std::sync::Arc::new(wind_store::Store::open(dir.join("s.redb")).unwrap());
+    let c = Coordinator::new_headless_with_store_override(cfg, Some(&data_dir()), store, Some(ov));
+    Some((c, dir))
+}
+
+#[test]
+fn shuangpin_continuous_aux_stops_land_on_syllable_ends() {
+    let Some((c, dir)) = sp_aux_coord() else {
+        return;
+    };
+    // 先打整句，再把光标挪到 `de` 之后补辅码 `x`（与用户的操作一致）。
+    type_code(&c, "xwjddemjlihlde");
+    for _ in 0..4 {
+        left(&c);
+    }
+    type_code(&c, "i");
+    // 辅码 `i` 之后是停靠点；之后每一步落在整音节末尾（显示串 `xw'jd'de i'mj'li'hl'de`）。
+    assert_eq!(
+        c.debug_preedit(),
+        "xw'jd'de i'mj'li'hl'de",
+        "前提：i 被当作辅码"
+    );
+    let mut seen = vec![];
+    for _ in 0..4 {
+        right(&c);
+        seen.push(c.debug_ui_caret_bytes());
+    }
+    assert_eq!(seen, [13, 16, 19, 22], "→ 每步整音节，不停在 m|j 之间");
+    right(&c);
+    assert_eq!(c.debug_ui_caret_bytes(), 2, "末尾 → 回绕到第一个音节之后");
+    let _ = std::fs::remove_dir_all(dir);
+}
