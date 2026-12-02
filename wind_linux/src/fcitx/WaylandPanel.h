@@ -407,6 +407,9 @@ private:
     zwp_relative_pointer_manager_v1* relPtrMgr_ = nullptr;
     zwp_relative_pointer_v1* relPtr_ = nullptr;
     double dragAccX_ = 0, dragAccY_ = 0; // 相对位移里还没折成整像素的部分
+    // 本次拖动是否收到过非零相对位移。绝对坐标设备（虚拟机 / 数位板）的相对位移恒为 0，
+    // 没收到就按绝对坐标拖。
+    bool relMoved_ = false;
     LayerSurf* pointerLayer_ = nullptr; // 指针此刻在哪个 layer surface 上（不在为空）
     // 跟随光标、合成在 popup 里的状态气泡：它在 popup 位图里的矩形（像素）。它也收鼠标
     // （悬停保持、右键菜单），所以要进 popup 的输入区。

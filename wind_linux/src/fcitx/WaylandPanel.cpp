@@ -197,7 +197,7 @@ struct WaylandListeners {
             if (WaylandCandidatePanel::isPanel(*ls)) {
                 if (!ls->dragging) {
                     self->panelPointer(*ls, PANEL_POINTER_MOTION, 0);
-                } else if (!self->relPtr_) {
+                } else if (!self->relPtr_ || !self->relMoved_) {
                     const int32_t dx = int32_t(std::lround(self->layerPtrX_ - ls->grabX));
                     const int32_t dy = int32_t(std::lround(self->layerPtrY_ - ls->grabY));
                     self->movePanelDrag(*ls, dx, dy);
@@ -207,7 +207,7 @@ struct WaylandListeners {
                 }
                 return;
             }
-            if (ls->dragging && !self->relPtr_) {
+            if (ls->dragging && (!self->relPtr_ || !self->relMoved_)) {
                 self->moveStatusDrag(*ls, self->layerPtrX_, self->layerPtrY_);
             }
             return;
@@ -359,6 +359,10 @@ struct WaylandListeners {
     {
         auto* self = static_cast<WaylandCandidatePanel*>(data);
         if (LayerSurf* ls = self->pointerLayer_; ls && ls->dragging) {
+            if (dx == 0 && dy == 0) {
+                return;
+            }
+            self->relMoved_ = true;
             if (WaylandCandidatePanel::isPanel(*ls)) {
                 self->movePanelDragBy(*ls, wl_fixed_to_double(dx), wl_fixed_to_double(dy));
             } else {
@@ -2073,6 +2077,7 @@ void WaylandCandidatePanel::beginStatusDrag(LayerSurf& ls, double x, double y)
     ls.grabY = y;
     ls.dragging = true;
     dragAccX_ = dragAccY_ = 0;
+    relMoved_ = false;
     WIND_DEBUG() << "开始拖动状态气泡 @(" << left << "," << top << ") 相对指针 "
                 << (relPtr_ ? "有" : "无");
     layers_[ls.kind].hideTimer.reset();
@@ -2506,6 +2511,7 @@ void WaylandCandidatePanel::beginPanelDrag(LayerSurf& ls)
     mapLayer(dragPreview_);
     commitLayer(ls);
     dragAccX_ = dragAccY_ = 0;
+    relMoved_ = false;
     WIND_DEBUG() << "开始拖动 layer 面板 kind=" << ls.kind << " @(" << ls.mLeft << "," << ls.mTop
                  << ") 相对指针 " << (relPtr_ ? "有" : "无");
 }
