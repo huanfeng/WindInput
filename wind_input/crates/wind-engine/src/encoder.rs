@@ -170,6 +170,81 @@ where
     }
 }
 
+/// 一个词最多出几个码（各字候选码的组合数上限，同 librime `kEncoderDfsLimit`）。
+pub const ENCODE_COMBO_LIMIT: usize = 32;
+
+/// 多码版 [`encode_text`]：`codes_of(ch, need)` 给出该字的全部候选码（首个为首选）。
+///
+/// 取字口径同 [`encode_text`]。各字候选做笛卡尔积（先出现的字变化最慢），每个组合按公式出码，
+/// 去重保序，最多 [`ENCODE_COMBO_LIMIT`] 个组合。首个结果（各字都取首选）即主码；主码失败
+/// 整词失败，其余组合失败只跳过该组合。
+pub fn encode_text_all<F>(
+    word: &str,
+    spec: &EncoderSpec,
+    codes_of: F,
+) -> Result<Vec<String>, EncodeError>
+where
+    F: Fn(char, usize) -> Vec<String>,
+{
+    let mut cs = word.chars();
+    if let (Some(c), None) = (cs.next(), cs.next()) {
+        let v = codes_of(c, 1);
+        return if v.is_empty() {
+            Err(EncodeError::MissingCode { ch: c })
+        } else {
+            Ok(v)
+        };
+    }
+    let has_code = |c: char| !codes_of(c, 1).is_empty();
+    let han: String = word.chars().filter(|&c| is_han(c) || has_code(c)).collect();
+    let mut hs = han.chars();
+    match (hs.next(), hs.next()) {
+        (None, _) => return Err(EncodeError::NoHanChars),
+        (Some(c), None) => {
+            let v = codes_of(c, 1);
+            return if v.is_empty() {
+                Err(EncodeError::MissingCode { ch: c })
+            } else {
+                Ok(v)
+            };
+        }
+        _ => {}
+    }
+
+    // 主码那一遍顺带记下每个字的候选（`need` 由公式决定，只有这里拿得到）。
+    let lists: std::cell::RefCell<Vec<(char, Vec<String>)>> = Default::default();
+    let primary = calc_word_code_by(&han, spec, |c, need| {
+        let v = codes_of(c, need);
+        let first = v.first().cloned();
+        lists.borrow_mut().push((c, v));
+        first
+    })?;
+    let lists = lists.into_inner();
+
+    let mut out = vec![primary];
+    let total: usize = lists.iter().map(|(_, v)| v.len().max(1)).product();
+    for n in 1..total.min(ENCODE_COMBO_LIMIT) {
+        // 组合序号拆成各字下标：末字变化最快。
+        let mut rest = n;
+        let mut pick: Vec<(char, &str)> = Vec::with_capacity(lists.len());
+        for (c, v) in lists.iter().rev() {
+            pick.push((*c, v[rest % v.len()].as_str()));
+            rest /= v.len();
+        }
+        let chosen = |c: char, _: usize| {
+            pick.iter()
+                .find(|(p, _)| *p == c)
+                .map(|(_, code)| code.to_string())
+        };
+        if let Ok(code) = calc_word_code_by(&han, spec, chosen)
+            && !out.contains(&code)
+        {
+            out.push(code);
+        }
+    }
+    Ok(out)
+}
+
 /// 按方案编码规则计算词组编码。
 ///
 /// `code_of` 提供单字全码（见 `EngineManager::single_char_full_codes` 的全码判据：

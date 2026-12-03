@@ -337,3 +337,75 @@ fn word_longer_than_all_rules_reports_no_matching_rule() {
         EncodeError::NoMatchingRule { word_len: 3 }
     );
 }
+
+fn list_codes(c: char, _need: usize) -> Vec<String> {
+    let v: &[&str] = match c {
+        '班' => &["npaa", "pnaa"],
+        '级' => &["jiaa"],
+        '长' => &["cqaa", "taaa"],
+        _ => &[],
+    };
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn encode_all_combines_candidates_primary_first() {
+    assert_eq!(
+        encode_text_all("班级", &wubi_spec(), list_codes).unwrap(),
+        vec!["npji", "pnji"]
+    );
+}
+
+#[test]
+fn encode_all_first_char_varies_slowest() {
+    assert_eq!(
+        encode_text_all("班长", &wubi_spec(), list_codes).unwrap(),
+        vec!["npcq", "npta", "pncq", "pnta"]
+    );
+}
+
+#[test]
+fn encode_all_dedups_identical_results() {
+    let codes = |c: char, _: usize| -> Vec<String> {
+        match c {
+            '班' => vec!["npaa".into(), "npbb".into()],
+            '级' => vec!["jiaa".into()],
+            _ => vec![],
+        }
+    };
+    assert_eq!(
+        encode_text_all("班级", &wubi_spec(), codes).unwrap(),
+        vec!["npji"]
+    );
+}
+
+#[test]
+fn encode_all_caps_combinations() {
+    let codes =
+        |_c: char, _: usize| -> Vec<String> { vec!["aaaa".into(), "bbbb".into(), "cccc".into()] };
+    let r = encode_text_all("一二三四五六", &wubi_spec(), codes).unwrap();
+    assert!(r.len() <= ENCODE_COMBO_LIMIT, "{}", r.len());
+    assert_eq!(r[0], "aaaa");
+}
+
+#[test]
+fn encode_all_single_char_returns_its_candidates() {
+    assert_eq!(
+        encode_text_all("班", &wubi_spec(), list_codes).unwrap(),
+        vec!["npaa", "pnaa"]
+    );
+}
+
+#[test]
+fn encode_all_missing_char_fails_whole_word() {
+    assert!(matches!(
+        encode_text_all("班某", &wubi_spec(), list_codes),
+        Err(EncodeError::MissingCode { ch: '某' })
+    ));
+}
+
+#[test]
+fn encode_text_takes_primary_of_all() {
+    let one = |c: char, n: usize| list_codes(c, n).into_iter().next();
+    assert_eq!(encode_text("班长", &wubi_spec(), one).unwrap(), "npcq");
+}
