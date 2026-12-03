@@ -5,14 +5,13 @@ use std::path::PathBuf;
 use wind_config::Config;
 use wind_engine::EngineManager;
 
-const SCHEMA: &str = "stemt";
 const STEM_HEAD: &str =
     "---\nname: stemt\ncolumns:\n  - text\n  - code\n  - weight\n  - stem\n...\n";
 const PLAIN_HEAD: &str = "---\nname: stemt\n...\n";
 
 const SCHEMA_TOML: &str = r#"
 [schema]
-id = "stemt"
+id = "__ID__"
 name = "stem 测试"
 
 [engine]
@@ -23,7 +22,7 @@ max_code_length = 4
 
 [[dictionaries]]
 id = "stemt_main"
-path = "stemt/stemt.dict.yaml"
+path = "__ID__/main.dict.yaml"
 type = "rime_codetable"
 default = true
 
@@ -40,8 +39,10 @@ formula = "AaBaCaCb"
 "#;
 
 /// 每个用例一份独立数据目录，用完即删。
+/// 每个夹具独立的方案 id：缓存目录按方案 id 分槽，共用 id 的用例并行时会互相踩。
 struct Fixture {
     dir: PathBuf,
+    id: String,
     mgr: EngineManager,
 }
 
@@ -52,21 +53,26 @@ impl Drop for Fixture {
 }
 
 fn fixture(tag: &str, head: &str, body: &str) -> Fixture {
-    let dir = std::env::temp_dir().join(format!("wi-stem-{}-{tag}", std::process::id()));
+    let id = format!("stemt_{tag}_{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("wi-{id}"));
     let _ = std::fs::remove_dir_all(&dir);
     let schemas = dir.join("schemas");
-    std::fs::create_dir_all(schemas.join(SCHEMA)).unwrap();
-    std::fs::write(schemas.join(format!("{SCHEMA}.schema.toml")), SCHEMA_TOML).unwrap();
+    std::fs::create_dir_all(schemas.join(&id)).unwrap();
     std::fs::write(
-        schemas.join(SCHEMA).join("stemt.dict.yaml"),
+        schemas.join(format!("{id}.schema.toml")),
+        SCHEMA_TOML.replace("__ID__", &id),
+    )
+    .unwrap();
+    std::fs::write(
+        schemas.join(&id).join("main.dict.yaml"),
         format!("{head}{body}"),
     )
     .unwrap();
     let mut cfg = Config::default();
-    cfg.schema.available = vec![SCHEMA.to_string()];
-    cfg.schema.active = SCHEMA.to_string();
+    cfg.schema.available = vec![id.clone()];
+    cfg.schema.active = id.clone();
     let mgr = EngineManager::new(&cfg, Some(&dir));
-    Fixture { dir, mgr }
+    Fixture { dir, id, mgr }
 }
 
 #[test]
@@ -77,10 +83,10 @@ fn stem_overrides_codes_when_forming_words() {
         "班\tpnaa\t100\n班\tnpaa\t50\tnpaa\n级\tjiaa\t100\n",
     );
     assert_eq!(
-        f.mgr.encode_word_codes(SCHEMA, "班级", &[]).unwrap(),
+        f.mgr.encode_word_codes(&f.id, "班级", &[]).unwrap(),
         vec!["npji"]
     );
-    assert_eq!(f.mgr.encode_word(SCHEMA, "班级").unwrap(), "npji");
+    assert_eq!(f.mgr.encode_word(&f.id, "班级").unwrap(), "npji");
 }
 
 #[test]
@@ -91,7 +97,7 @@ fn all_stems_participate() {
         "的\tu\t9\tun\n的\tuni\t9\tud\n人\tren\t9\n",
     );
     assert_eq!(
-        f.mgr.encode_word_codes(SCHEMA, "的人", &[]).unwrap(),
+        f.mgr.encode_word_codes(&f.id, "的人", &[]).unwrap(),
         vec!["unre", "udre"]
     );
 }
@@ -104,18 +110,15 @@ fn without_stem_all_significant_full_codes_participate() {
         "班\tpnaa\t100\n班\tnpaa\t50\n级\tjiaa\t100\n",
     );
     assert_eq!(
-        f.mgr.encode_word_codes(SCHEMA, "班级", &[]).unwrap(),
+        f.mgr.encode_word_codes(&f.id, "班级", &[]).unwrap(),
         vec!["pnji", "npji"]
     );
-    assert_eq!(f.mgr.encode_word(SCHEMA, "班级").unwrap(), "pnji");
+    assert_eq!(f.mgr.encode_word(&f.id, "班级").unwrap(), "pnji");
     assert_eq!(
-        f.mgr.encode_words_all(SCHEMA, &["班级", "某"]),
+        f.mgr.encode_words_all(&f.id, &["班级", "某"]),
         vec![vec!["pnji".to_string(), "npji".to_string()], vec![]]
     );
-    assert_eq!(
-        f.mgr.encode_words(SCHEMA, &["班级", "某"]),
-        vec!["pnji", ""]
-    );
+    assert_eq!(f.mgr.encode_words(&f.id, &["班级", "某"]), vec!["pnji", ""]);
 }
 
 #[test]
@@ -125,9 +128,9 @@ fn single_char_uses_full_code_not_stem() {
         STEM_HEAD,
         "班\tpnaa\t100\n班\tnpaa\t50\tnpaa\n级\tjiaa\t100\n",
     );
-    assert_eq!(f.mgr.encode_word(SCHEMA, "班").unwrap(), "pnaa");
+    assert_eq!(f.mgr.encode_word(&f.id, "班").unwrap(), "pnaa");
     assert_eq!(
-        f.mgr.encode_word_codes(SCHEMA, "班", &[]).unwrap(),
+        f.mgr.encode_word_codes(&f.id, "班", &[]).unwrap(),
         vec!["pnaa", "npaa"]
     );
 }
@@ -141,7 +144,7 @@ fn hint_does_not_override_stem() {
     );
     let hints = vec![('班', "pn".to_string())];
     assert_eq!(
-        f.mgr.encode_word_codes(SCHEMA, "班级", &hints).unwrap(),
+        f.mgr.encode_word_codes(&f.id, "班级", &hints).unwrap(),
         vec!["npji"]
     );
 }
