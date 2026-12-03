@@ -54,7 +54,7 @@ zstd 需 `zstd-sys`（C），只多省约 5%。
 ### Stage 1：格式级别机制（`wind-sync`）
 **内容**：`FORMAT_LEVEL = 2`；`Meta` 加 `read_level`/`write_level`（缺省 1，序列化时为 1 则省略）且 `format` 保持 2；
 `DeviceInfo.level`；`raise_level`（只升不降、回读核对）；引擎第 0 步判定 → `SyncError::NeedsUpdate{mode,have,need}` 或强制只拉取；
-`CryptoError::TooNew` 与学习文件头 `FormatError::Version` 归入「需要更新」。
+`CryptoError::TooNew` 归入「需要更新」（学习数据的版本过高仍按学习数据失败处理，见兼容文档 §4）。
 **测试**：旧 meta（无字段）解析为 1；高 `read_level` 整轮停、不写任何远端对象；高 `write_level` 只拉取、远端对象不变；
 `raise_level` 并发与不降级；0.135 形态的 meta 字节被新版读写后旧解析器仍接受（`format: 2`）。
 **状态**：Complete
@@ -90,6 +90,6 @@ zstd 需 `zstd-sys`（C），只多省约 5%。
 
 ## 7. 已知局限
 
-- 0.134/0.135 设备的局限见兼容文档 §8；官方同步由服务端拦截（§9），没有这条局限。
+- 0.134/0.135 设备的局限见兼容文档 §8；官方同步在服务端启用版本把关后由服务端拦截（§9），没有这条局限。
 - 一台长期不开机的旧设备会让远端一直停在级别 1；在设备页移除它即可。
 - 密文长度会多透露一点内容的可压缩性；服务端无法向明文里注入可控内容，不构成 CRIME 类攻击面，学习数据通道已有同样取舍。
