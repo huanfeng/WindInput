@@ -188,6 +188,8 @@ pub(crate) struct ColumnSpec {
     /// 未声明 `columns:` 时取第 3 列，对齐 librime 默认列序 `[text, code, weight]`。
     /// 声明之外的列一律不读（如 `wubi86_jidian_extra_district` 第 4 列是区划编号）。
     weight_col: Option<usize>,
+    /// stem（构词码）列下标；声明了 `stem` 列才 `Some`。
+    stem_col: Option<usize>,
     /// 本词库的 code 列是否承载音节语义（→ 算 boundary、出简拼、去空格拼平）。
     ///
     /// 判据 = code 列采样到空格，或 text 列在 code 列之前。空格是音节的正面证据，接住编码在前
@@ -210,6 +212,7 @@ impl ColumnSpec {
             text_col,
             code_col,
             weight_col: Some(2),
+            stem_col: None,
             has_syllables,
         }
     }
@@ -285,7 +288,7 @@ fn parse_columns_header(header: &str) -> ColumnsDecl {
         return ColumnsDecl::Absent;
     }
     let find = |k: &str| names.iter().position(|n| n == k);
-    // stem 等未支持的列名占位但不取用——占位会顺延其后各列的下标，必须计入。
+    // 其他未支持的列名占位但不取用——占位会顺延其后各列的下标，必须计入。
     let Some(text_col) = find("text") else {
         return ColumnsDecl::MissingText;
     };
@@ -296,6 +299,7 @@ fn parse_columns_header(header: &str) -> ColumnsDecl {
         text_col,
         code_col,
         weight_col: find("weight"),
+        stem_col: find("stem"),
         has_syllables: false, // 由 resolve_columns 采样正文后填入
     })
 }
@@ -1123,6 +1127,55 @@ fn rime_body_offset(content: &str) -> Option<usize> {
     } else {
         None
     }
+}
+
+/// 读出「单字 → stem 列表」：按字首次出现顺序，每字 stem 去重保文件序。
+///
+/// 只登记单字行、code 与 stem 均非空的行；无正文、列声明残缺或无 stem 列返回空。
+pub fn scan_stems(content: &str, _path: &Path) -> Vec<(char, Vec<String>)> {
+    let Some(off) = rime_body_offset(content) else {
+        return Vec::new();
+    };
+    let body = &content[off..];
+    let cutoff = find_no_comment_directive(body);
+    let header = &content[..off];
+    let ColumnsDecl::Usable(spec) = parse_columns_header(header) else {
+        return Vec::new();
+    };
+    let Some(stem_col) = spec.stem_col else {
+        return Vec::new();
+    };
+    let mut out: Vec<(char, Vec<String>)> = Vec::new();
+    let mut index: std::collections::HashMap<char, usize> = std::collections::HashMap::new();
+    for (line, comments_on) in body_lines(body, 0, cutoff) {
+        if trim_line_end(line).is_empty() || (comments_on && line.starts_with('#')) {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        let (Some(text), Some(code), Some(stem)) = (
+            parts.get(spec.text_col),
+            parts.get(spec.code_col),
+            parts.get(stem_col),
+        ) else {
+            continue;
+        };
+        let (code, stem) = (code.trim(), stem.trim());
+        let mut chars = text.chars();
+        let (Some(ch), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        if code.is_empty() || stem.is_empty() {
+            continue;
+        }
+        let idx = *index.entry(ch).or_insert_with(|| {
+            out.push((ch, Vec::new()));
+            out.len() - 1
+        });
+        if !out[idx].1.iter().any(|s| s == stem) {
+            out[idx].1.push(stem.to_string());
+        }
+    }
+    out
 }
 
 /// 并行解析 rime `.dict.yaml` 正文为 `(全拼条目, 简拼条目)` 两组。
