@@ -1792,7 +1792,8 @@ impl MessageHandler for Coordinator {
                 } else if !state.input_buffer.is_empty() || !state.committed_text.is_empty() {
                     // 空码空格：按 space_on_empty_behavior（对齐 Go handleSpace 空码分支）——
                     // "clear" 清空编码；否则上屏「已转换前缀 + 剩余拼音原码」。
-                    if self.rt().config.input.space_on_empty_behavior == "clear" {
+                    let space_policy = self.space_empty_code_policy();
+                    if space_policy == crate::coordinator::SpaceEmptyCodePolicy::Clear {
                         state.committed_text.clear();
                         state.committed_segs.clear();
                         state.input_buffer.clear();
@@ -1824,6 +1825,8 @@ impl MessageHandler for Coordinator {
                     if self.english_space_enabled_in(&state) {
                         text.push(' ');
                     }
+                    // `commit_space` 档：原码后补空格（已补过英文空格则不重复）。
+                    self.append_empty_code_space(&state, space_policy, &mut text);
                     state.input_buffer.clear();
                     state.input_buffer_cased.clear();
                     state.candidates.clear();

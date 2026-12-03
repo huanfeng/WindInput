@@ -754,7 +754,8 @@ impl Coordinator {
                     // 无候选（空码空格）：按 space_on_empty_behavior，与主路同一判据——
                     // "clear" 连已选段一起丢；否则上屏「引导字母 + 已选段 + 剩余原码」，
                     // 引导字母归还同回车（见 `guide_to_return`），快捷输入同一臂同口径。
-                    if self.rt().config.input.space_on_empty_behavior == "clear" {
+                    let space_policy = self.space_empty_code_policy();
+                    if space_policy == crate::coordinator::SpaceEmptyCodePolicy::Clear {
                         self.exit_temp_pinyin(state);
                         self.notify_ui_hide();
                         return KeyAction::ClearComposition;
@@ -773,7 +774,8 @@ impl Coordinator {
                         "{}{}{}",
                         guide, state.committed_text, state.temp_pinyin_buffer
                     );
-                    let out = self.maybe_convert(state, &raw_text);
+                    let mut out = self.maybe_convert(state, &raw_text);
+                    self.append_empty_code_space(state, space_policy, &mut out);
                     // 原码类上屏也进上屏历史（转换前形态，同回车）；原码不记词频。
                     self.push_commit_history(&raw_text);
                     self.exit_temp_pinyin(state);

@@ -2874,7 +2874,8 @@ impl Coordinator {
                 // 空码空格：按 space_on_empty_behavior，与主路同一判据。"clear" 连已选段一起丢；否则上屏
                 // 「引导字母 + 已选段 + 剩余原码」。字母引导键（z_key_action = "mix:<id>"）归还同回车，
                 // 见 `guide_to_return`。
-                if self.rt().config.input.space_on_empty_behavior == "clear" {
+                let space_policy = self.space_empty_code_policy();
+                if space_policy == crate::coordinator::SpaceEmptyCodePolicy::Clear {
                     return commit_text(self, state, String::new());
                 }
                 let guide = Self::guide_to_return(&state.mix_prefix, &state.committed_text);
@@ -2892,11 +2893,12 @@ impl Coordinator {
                 self.learn_mix_literal(state);
                 let out = self.maybe_convert(state, &raw_text);
                 // 含英文成员的实例对齐临英空格兜底：全角态转全角、按临英开关补空格。数字透镜原样上屏。
-                let out = if self.mix_raw_counts_as_english(state) {
+                let mut out = if self.mix_raw_counts_as_english(state) {
                     Self::mix_english_width(state, &out) + self.mix_english_space(state)
                 } else {
                     out
                 };
+                self.append_empty_code_space(state, space_policy, &mut out);
                 commit_text(self, state, out)
             }
             keymap::VK_RETURN => {

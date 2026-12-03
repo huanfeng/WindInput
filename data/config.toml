@@ -698,7 +698,7 @@ english_case_cycle_key = ""
 alt_commit = "off"
 # 空码（打了码但一个候选都没有，多半是打错了）时，终结键怎么处置这串废码。
 #   enter_behavior           回车          commit | clear
-#   space_on_empty_behavior  空格          commit | clear
+#   space_on_empty_behavior  空格          commit | commit_space | clear
 #   punct_on_empty_behavior  标点/符号键   commit | clear | clear_no_input
 #
 # 这一族其实有两根轴：「废码上不上屏」与「按下的这个键本身出不出字符」。
@@ -707,6 +707,7 @@ alt_commit = "off"
 #   clear_no_input  废码丢弃，键也不出——整个按键当没按过（**仅标点有这一态**）
 # 回车/空格的 clear 本就落在「键也不出」那一格（回车不换行、空格不插空格），所以它们
 # 不需要、也不该有 clear_no_input——加了只会得到两个行为一样、用户无从分辨的选项。
+# 空格另有 commit_space：废码上屏，并把空格也输出（混着打英文，空格不被吃掉）。
 # 标点的 clear 之所以照常出标点：标点是用户真正想输入的可见字符，吞掉等于吞掉用户意图。
 # 想让标点也一起吞掉（拿标点当「取消这串废码」的键）就选 clear_no_input。
 #

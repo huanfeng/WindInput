@@ -29,7 +29,24 @@
 把标点当成「取消废码」的键。**它只属于标点**：回车/空格的 `clear` 本就在吞键那一格，
 给它们加同名值只会得到两个行为完全相同、用户无从分辨的选项。
 
-值域清单在 `config_schema.rs` 的 `EMPTY_CODE_BEHAVIOR_VALUES`（回车/空格两态）与
+### 空格多一态 `commit_space`
+
+空格是可见字符，「废码上屏、键也出」这一格对它有意义：混着打英文（五笔/拼音下直接打一长串
+英文，长到不匹配任何编码）时，空格要作为词间空格输出，而不是被 `commit` 吞掉。所以
+`space_on_empty_behavior` 比回车多一值：
+
+| 值 | 语义 |
+|---|---|
+| `commit`（默认） | 上屏「已转换前缀 + 剩余原码」，空格不出 |
+| `commit_space` | 同上，并补一个空格（全角态补全角空格；已被英文补空格补过则不重复） |
+| `clear` | 丢弃整段，空格不出 |
+
+只作用于空码空格，与方案无关；主路、临时拼音、快捷输入三处消费点同一判据，唯一解释器是
+`Coordinator::space_empty_code_policy`（返回枚举）。回车没有这一态：回车的「键」是换行，
+上屏原码后再换行不是任何人想要的。
+
+值域清单在 `config_schema.rs` 的 `EMPTY_CODE_BEHAVIOR_VALUES`（回车两态）、
+`SPACE_EMPTY_CODE_BEHAVIOR_VALUES`（空格三态）与
 `PUNCT_EMPTY_CODE_BEHAVIOR_VALUES`（标点三态）；唯一解释器是
 `Coordinator::punct_empty_code_policy`，返回枚举而非 bool——bool 判据加第三态时，漏接的
 出口会静默落进 `else`，而 `match` 的漏接是编译错误。

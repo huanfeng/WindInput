@@ -27,6 +27,14 @@
 
 ---
 
+## 2026-12-03 · 空码空格可选「原码上屏并补空格」（0.136）
+- 合入：待填；范围：主输入路 / 临时拼音 / 快捷输入，与方案无关
+- 变化：打了码但无候选时按空格。前（`commit`）：上屏原码，空格被吞，`hello world` 的空格丢失 → 后（`commit_space`）：上屏原码并补一个空格
+- 触发条件：需把 `input.space_on_empty_behavior` 设为 `commit_space`；出厂仍是 `commit`，默认行为不变
+- 回退旧行为：`input.space_on_empty_behavior = "commit"`
+- 钉住的测试：`raw_commit_history::main_space_commit_space_appends_space`、`overlay_space_no_candidate::{temp_pinyin,quick_input}_space_commit_space_appends_space`
+- 来源：GH#391
+
 ## 2026-12-02 · 权重 0 的词条不再抢整句首位（0.136）
 - 合入：24ca0da51；范围：拼音方案（全拼 / 双拼 / 九宫格），含混输里的拼音侧。
 - 变化：`sangedian` 前：首位「三个丶」（雾凇叠字词，w=0）→ 后：首位「三个点」，「三个丶」排第 2。

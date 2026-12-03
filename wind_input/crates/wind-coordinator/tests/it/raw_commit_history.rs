@@ -252,6 +252,20 @@ fn main_ni_then_no_candidates(coord: &Coordinator) {
     assert_no_candidates(coord);
 }
 
+/// `commit_space`：主输入路上屏「已选段 + 剩余原码」并补一个空格；默认 `commit` 不补。
+#[test]
+fn main_space_commit_space_appends_space() {
+    skip_without_data!();
+    for (value, expected) in [("commit_space", "你vvvvvvvv "), ("commit", "你vvvvvvvv")] {
+        let coord = open_with("pinyin", |c| c.input.space_on_empty_behavior = value.into());
+        main_ni_then_no_candidates(&coord);
+        match coord.handle_key_event(&key(VK_SPACE, 0)) {
+            KeyAction::InsertText { text, .. } => assert_eq!(text, expected, "档位 {value}"),
+            other => panic!("无候选按空格应上屏，实际: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn main_space_raw_commit_enters_history() {
     skip_without_data!();

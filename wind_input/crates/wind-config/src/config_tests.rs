@@ -2416,13 +2416,16 @@ fn test_empty_code_behavior_registry_values_match_impl() {
             other => panic!("{key} 须登记为 Enum 而非 {other:?}"),
         }
     };
-    for key in ["input.enter_behavior", "input.space_on_empty_behavior"] {
-        assert_eq!(
-            values_of(key),
-            ["commit", "clear"],
-            "{key} 的值域须恰为 commit/clear——它的 clear 已是吞键态，别把标点那个新值扩散过来"
-        );
-    }
+    assert_eq!(
+        values_of("input.enter_behavior"),
+        ["commit", "clear"],
+        "回车的值域须恰为 commit/clear——它的 clear 已是吞键态，别把标点那个新值扩散过来"
+    );
+    assert_eq!(
+        values_of("input.space_on_empty_behavior"),
+        ["commit", "commit_space", "clear"],
+        "空格比回车多 commit_space（原码上屏并补空格）——加值前先确认 Coordinator::space_empty_code_policy 分了那一支"
+    );
     assert_eq!(
         values_of("input.punct_on_empty_behavior"),
         ["commit", "clear", "clear_no_input"],

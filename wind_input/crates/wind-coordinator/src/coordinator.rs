@@ -804,6 +804,20 @@ pub(crate) fn engine_reload_needed(
         || old.pinyin_effective(overlay) != new.pinyin_effective(overlay)
 }
 
+/// 空码（缓冲非空但无候选）时空格键的处置。值域见 `input.space_on_empty_behavior`。
+///
+/// 与回车同族，但多一格：空格是「可见字符」，用户混着打英文时需要「原码上屏、空格也出」，
+/// 否则 `hello world` 的空格被吞掉。唯一解释器是 [`Coordinator::space_empty_code_policy`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpaceEmptyCodePolicy {
+    /// 上屏原码，空格键本身不出字符（出厂）。
+    Commit,
+    /// 上屏原码，并补上空格键应出的那个空格。
+    CommitWithSpace,
+    /// 丢弃废码，空格也不出。
+    Clear,
+}
+
 /// 空码时按标点/符号键怎么处置这串废码（`input.punct_on_empty_behavior` 的解释结果）。
 ///
 /// 这一族配置有两根轴（废码上不上屏 × 键字符出不出），值域是合法组合的枚举：
@@ -3122,6 +3136,33 @@ impl Coordinator {
             return PunctEmptyCodePolicy::Commit;
         }
         self.punct_empty_code_policy_for(state, &state.input_buffer)
+    }
+
+    /// 空码空格的处置。调用方只在「没有可上屏的候选」时才会问它，故这里不再判空码。
+    /// 未知值落回 `Commit`（存量非法值已由 `migrate_empty_code_behavior_value` 归一，此处只是防御）。
+    pub(crate) fn space_empty_code_policy(&self) -> SpaceEmptyCodePolicy {
+        match self.rt().config.input.space_on_empty_behavior.as_str() {
+            "clear" => SpaceEmptyCodePolicy::Clear,
+            "commit_space" => SpaceEmptyCodePolicy::CommitWithSpace,
+            _ => SpaceEmptyCodePolicy::Commit,
+        }
+    }
+
+    /// `CommitWithSpace` 档：给上屏文本补空格（全角态补全角空格）。文本为空、或已以空格结尾
+    /// （英文补空格 `commit_space` 已补过）时不重复补。
+    pub(crate) fn append_empty_code_space(
+        &self,
+        state: &State,
+        policy: SpaceEmptyCodePolicy,
+        text: &mut String,
+    ) {
+        if policy != SpaceEmptyCodePolicy::CommitWithSpace
+            || text.is_empty()
+            || text.ends_with([' ', '\u{3000}'])
+        {
+            return;
+        }
+        text.push(if state.full_width { '\u{3000}' } else { ' ' });
     }
 
     /// 同 [`Self::punct_empty_code_policy`]，但「编码」取调用方给的缓冲——独占模式
