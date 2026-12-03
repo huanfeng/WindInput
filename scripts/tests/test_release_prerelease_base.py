@@ -4,6 +4,7 @@ release.sh 末尾无 main 守卫，source 会进菜单，所以按名字抽出�
 """
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -24,6 +25,7 @@ def check(version: str, stable: str):
     return subprocess.run(["bash", "-c", script, "bash", version, stable], capture_output=True, text=True)
 
 
+@unittest.skipIf(sys.platform == "win32", "release.sh 只在 Linux 侧发版用，Windows runner 的 bash 环境不同")
 class PrereleaseBaseTest(unittest.TestCase):
     def test_higher_base_passes(self):
         self.assertEqual(check("0.136.0-beta.1", "0.135.0").returncode, 0)
