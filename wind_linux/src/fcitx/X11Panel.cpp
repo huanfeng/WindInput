@@ -326,6 +326,7 @@ void X11CandidatePanel::destroyWindow(Surface& s)
         s.colormap = 0;
     }
     s.pixW = s.pixH = 0;
+    s.winW = s.winH = 0;
     s.mapped = false;
     s.hovered = false;
     if (drag_.active && &s == surfaceOf(drag_.kind)) {
@@ -337,18 +338,19 @@ void X11CandidatePanel::destroyWindow(Surface& s)
     }
 }
 
-void X11CandidatePanel::upload(Surface& s, const SharedFrame& f)
+void X11CandidatePanel::upload(Surface& s, const SharedFrame& f, uint32_t winW, uint32_t winH)
 {
-    if (s.pixW != f.width || s.pixH != f.height) {
+    if (!s.pixmap || s.winW != winW || s.winH != winH) {
         if (s.pixmap) {
             xcb_free_pixmap(conn_, s.pixmap);
         }
         s.pixmap = xcb_generate_id(conn_);
-        xcb_create_pixmap(conn_, s.depth, s.pixmap, s.window, uint16_t(f.width),
-                          uint16_t(f.height));
-        s.pixW = f.width;
-        s.pixH = f.height;
+        xcb_create_pixmap(conn_, s.depth, s.pixmap, s.window, uint16_t(winW), uint16_t(winH));
+        s.winW = winW;
+        s.winH = winH;
     }
+    s.pixW = f.width;
+    s.pixH = f.height;
     // 服务端给的是 BGRA 预乘 alpha，小端下恰好就是 32 位 ARGB visual 的像素格式（合成器
     // 也要预乘）。深度 24 的 ZPixmap 同样是每像素 4 字节 BGRx，alpha 字节被忽略。
     const uint32_t rowBytes = f.width * 4;
@@ -363,16 +365,34 @@ void X11CandidatePanel::upload(Surface& s, const SharedFrame& f)
     }
     // 单个请求有长度上限（无 BIG-REQUESTS 时 256KB），按行切块。
     uint32_t maxBytes = xcb_get_maximum_request_length(conn_) * 4 - 64;
-    uint32_t rowsPerChunk = std::max<uint32_t>(1, maxBytes / rowBytes);
-    for (uint32_t y = 0; y < f.height; y += rowsPerChunk) {
-        uint32_t rows = std::min(rowsPerChunk, f.height - y);
-        xcb_put_image(conn_, XCB_IMAGE_FORMAT_Z_PIXMAP, s.pixmap, s.gc, uint16_t(f.width),
-                      uint16_t(rows), 0, int16_t(y), 0, s.depth, rows * rowBytes,
-                      src + size_t(y) * rowBytes);
+    auto putRect = [&](const uint8_t* data, uint32_t stride, uint32_t x0, uint32_t y0, uint32_t w,
+                       uint32_t h) {
+        uint32_t rb = w * 4;
+        uint32_t rowsPerChunk = std::max<uint32_t>(1, maxBytes / rb);
+        for (uint32_t y = 0; y < h; y += rowsPerChunk) {
+            uint32_t rows = std::min(rowsPerChunk, h - y);
+            // 逐行紧凑：stride 与行宽一致时可整块发，否则调用方已去掉填充。
+            xcb_put_image(conn_, XCB_IMAGE_FORMAT_Z_PIXMAP, s.pixmap, s.gc, uint16_t(w),
+                          uint16_t(rows), int16_t(x0), int16_t(y0 + y), 0, s.depth, rows * rb,
+                          data + size_t(y) * stride);
+        }
+    };
+    putRect(src, rowBytes, 0, 0, f.width, f.height);
+    // 窗口比内容大：右侧与下侧补透明（位图新建时内容未定义，也靠这两块盖住）。
+    if (winW > f.width || winH > f.height) {
+        const size_t rightBytes = size_t(winW > f.width ? winW - f.width : 0) * winH * 4;
+        const size_t bottomBytes = size_t(f.width) * (winH > f.height ? winH - f.height : 0) * 4;
+        std::vector<uint8_t> zero(std::max(rightBytes, bottomBytes), 0);
+        if (winW > f.width) {
+            putRect(zero.data(), (winW - f.width) * 4, f.width, 0, winW - f.width, winH);
+        }
+        if (winH > f.height) {
+            putRect(zero.data(), f.width * 4, 0, f.height, f.width, winH - f.height);
+        }
     }
     // 位图挂成窗口背景：重绘（被遮挡后露出）由 X 服务器自己做，不用处理 Expose。
     xcb_change_window_attributes(conn_, s.window, XCB_CW_BACK_PIXMAP, &s.pixmap);
-    xcb_clear_area(conn_, 0, s.window, 0, 0, uint16_t(f.width), uint16_t(f.height));
+    xcb_clear_area(conn_, 0, s.window, 0, 0, uint16_t(winW), uint16_t(winH));
 }
 
 void X11CandidatePanel::applyShape(Surface& s, const SharedFrame& f, uint8_t kind)
@@ -409,7 +429,19 @@ Rect X11CandidatePanel::workArea() const
 
 bool X11CandidatePanel::present(Surface& s, const SharedFrame& f, const Rect& r, bool raise)
 {
-    uint32_t geo[] = {uint32_t(r.x), uint32_t(r.y), f.width, f.height, XCB_STACK_MODE_ABOVE};
+    // 候选窗显示期间只增不缩（见 Surface::winW）；隐藏后再显示按内容尺寸重新取。
+    uint32_t winW = f.width;
+    uint32_t winH = f.height;
+    if (&s == &cand_ && s.argb && s.mapped) {
+        if (f.width > s.winW) {
+            // 要变宽时多留一截，输入过程中不用每多一个字就改一次窗口尺寸。
+            winW = std::min<uint32_t>(f.width + 256, std::max<uint32_t>(f.width, screen_->width_in_pixels));
+        } else {
+            winW = s.winW;
+        }
+        winH = std::max(winH, s.winH);
+    }
+    uint32_t geo[] = {uint32_t(r.x), uint32_t(r.y), winW, winH, XCB_STACK_MODE_ABOVE};
     uint16_t mask = XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH
         | XCB_CONFIG_WINDOW_HEIGHT;
     if (raise) {
@@ -418,7 +450,7 @@ bool X11CandidatePanel::present(Surface& s, const SharedFrame& f, const Rect& r,
     xcb_configure_window(conn_, s.window, mask, geo);
     s.x = r.x;
     s.y = r.y;
-    upload(s, f);
+    upload(s, f, winW, winH);
     if (!s.argb) {
         applyShape(s, f, XCB_SHAPE_SK_BOUNDING); // 输入区随之裁掉
     } else if (s.overlay && !s.panel) {
@@ -552,6 +584,10 @@ void X11CandidatePanel::applyCandidateInput()
         candInputApplied_.reset();
     }
     auto region = candidateInputRegion(skin_, cand_.pixW, cand_.pixH);
+    if (!region && (cand_.winW > cand_.pixW || cand_.winH > cand_.pixH)) {
+        // 窗口比内容大：透明边不收鼠标。
+        region = std::vector<Rect>{Rect{0, 0, int32_t(cand_.pixW), int32_t(cand_.pixH)}};
+    }
     if (region == candInputApplied_) {
         return;
     }

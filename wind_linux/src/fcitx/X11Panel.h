@@ -140,8 +140,12 @@ private:
         xcb_colormap_t colormap = 0;
         bool argb = false;
         uint8_t depth = 0;
-        uint32_t pixW = 0;
+        uint32_t pixW = 0; // 最近一帧内容的尺寸
         uint32_t pixH = 0;
+        // 窗口 / 背景位图的实际尺寸（≥ 内容尺寸）。候选窗显示期间只增不缩，多出来的边用透明填，
+        // 不再在显示中收窄窗口——KWin 在窗口改尺寸的瞬间抓到「新几何、旧缓冲」会报错并闪烁。
+        uint32_t winW = 0;
+        uint32_t winH = 0;
         bool mapped = false;
         int32_t x = 0; // 窗口左上（根窗口坐标），最近一次 present / 拖动
         int32_t y = 0;
@@ -175,7 +179,7 @@ private:
     /// 摘窗口并归位它的交互态（悬停 / 拖动），不动它的自动隐藏计时器——计时器回调里调用时
     /// 不能销毁正在执行的自己。
     void unmapWindow(Surface& s);
-    void upload(Surface& s, const SharedFrame& frame);
+    void upload(Surface& s, const SharedFrame& frame, uint32_t winW, uint32_t winH);
     void applyShape(Surface& s, const SharedFrame& frame, uint8_t kind);
     Surface* overlay(uint32_t kind);
     /// 工具栏 / 软键盘的 Surface；别的 kind 返回空。
