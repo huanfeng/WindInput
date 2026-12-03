@@ -15,6 +15,11 @@ name: Release Published
 # wind-setting 的 src/update/mod.rs::Artifact。macOS 产物按「有则同步」处理:补同步老 Release
 # 时它不存在,不该拖垮 Windows 那半。
 #
+# 测试版(beta,设计见 docs/design/beta-channel.md):预发布不改 latest*.json 的顶层(顶层只描述最新
+# 正式版),只把 beta 写进可选键 `beta`;正式版发布时旧 beta 仍比新正式版新才保留,否则清掉。
+# R2 只留「当前正式版 + 当前 beta」两套包。手动触发勾 withdraw_beta 可撤回坏 beta(清 `beta` + 删包)。
+# winget / Scoop 仍只收正式版。
+#
 # 配置项(Settings → Secrets and variables → Actions)。缺任一项时对应 job 跳过而非失败:
 #   Variables:
 #     DOCS_REPO    文档仓 owner/name,如 huanfeng/WindInputDocs
@@ -44,6 +49,11 @@ on:
         required: false
         type: boolean
         default: false
+      withdraw_beta:
+        description: "撤回测试版:latest*.json 里 beta 等于 tag 的清掉并删其包,不下载不上传(tag 填要撤回的 beta tag)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read          # gh release download / view
@@ -51,24 +61,20 @@ permissions:
 jobs:
   notify-docs:
     name: 通知文档仓同步更新记录
-    if: ${{ !inputs.r2_only }}
+    # 撤回 beta 时不通知:那次的 tag 是被撤回的 beta,发出去文档仓会把它重新写回。
+    if: ${{ !inputs.r2_only && !inputs.withdraw_beta }}
     runs-on: ubuntu-latest
     env:
       DOCS_REPO: ${{ vars.DOCS_REPO }}
       PAT: ${{ secrets.DOCS_REPO_PAT }}
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      PRERELEASE: ${{ github.event.release.prerelease || false }}
     steps:
       # 文档仓侧由 .github/workflows/sync-changelog.yml 接收 changelog-updated,
       # 取 Release body 的 user-facing 标记块写入 data/releases.json 并开 PR 自动合并。
       # 该仓另有每天 04:00 CST 的 schedule 兜底,故此处失败只会退化为最长约一天的延迟。
+      # 预发布同样通知:文档仓脚本自行区分,beta 只更新 latest*.json 的 beta,不进更新记录。
       - name: 发送 repository_dispatch
         run: |
-          # 预发布不进文档站(文档仓脚本也会跳过,这里先不发,省一次空跑)。判据同 sync-to-r2。
-          if [ "$PRERELEASE" = "true" ] || [[ "${TAG#v}" == *-* ]]; then
-            echo "::notice::$TAG 是预发布版本,不通知文档仓。"
-            exit 0
-          fi
           if [ -z "$DOCS_REPO" ] || [ -z "$PAT" ]; then
             echo "::warning::未配置 vars.DOCS_REPO 或 secrets.DOCS_REPO_PAT,跳过通知;文档仓的每日 schedule 会兜底同步。"
             exit 0
@@ -85,6 +91,10 @@ jobs:
   sync-to-r2:
     name: 同步安装包与升级元数据到 R2
     runs-on: ubuntu-latest
+    # latest*.json 是「读 → 改 → 写回」:正式版与 beta(或撤回)并发跑会互相覆盖对方写进去的内容,串行执行。
+    concurrency:
+      group: r2-update-manifest
+      cancel-in-progress: false
     env:
       R2_BUCKET: ${{ vars.R2_BUCKET }}
       R2_BASE_URL: ${{ vars.R2_BASE_URL }}
@@ -92,24 +102,42 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       PRERELEASE: ${{ github.event.release.prerelease || false }}
+      WITHDRAW_BETA: ${{ inputs.withdraw_beta || false }}
     steps:
-      - name: 检查 R2 配置是否完整
+      # 三种模式,写入 RELEASE_MODE 供后续步骤分支:
+      #   stable    正式版:生成顶层,旧 beta 仍比它新就沿用,否则清掉
+      #   beta      预发布:顶层一字不动,只写 `beta`(判据与 winget / Scoop 相同:勾了 pre-release 或版本号带 '-')
+      #   withdraw  手动撤回:不下载不上传,只清 `beta` 并删其包
+      # MANIFEST_PREFIX 是三份 latest*.json 生成步骤共用的中间文件前缀:正式版直接生成 latest*.json,
+      # beta 生成 cand-latest*.json 作为片段,再由合并脚本写进 R2 现行清单的 `beta`。
+      - name: 检查 R2 配置并确定发布模式
         id: gate
         run: |
           VERSION="${TAG#v}"
-          # 预发布不进 R2:latest*.json 是正式版的升级开关,写进去全体用户就会被应用内升级
-          # 推到预发布;清理步骤还会删掉上一个正式版的安装包。beta 只走 GitHub 预发布。
-          # 判据与 winget / Scoop 相同:Release 勾了 pre-release,或版本号带 '-'。
-          if [ "$PRERELEASE" = "true" ] || [[ "$VERSION" == *-* ]]; then
-            echo "::notice::$TAG 是预发布版本,不同步 R2(不改应用内升级元数据)。"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          elif [ -z "$R2_BUCKET" ] || [ -z "$R2_BASE_URL" ] \
+          if [ -z "$R2_BUCKET" ] || [ -z "$R2_BASE_URL" ] \
              || [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "::warning::R2 配置不完整(vars.R2_BUCKET / vars.R2_BASE_URL / secrets.CLOUDFLARE_API_TOKEN / secrets.CLOUDFLARE_ACCOUNT_ID),跳过 R2 同步。"
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ "$WITHDRAW_BETA" = "true" ]; then
+            MODE=withdraw PREFIX="" PUBLISH=false
+          elif [ "$PRERELEASE" = "true" ] || [[ "$VERSION" == *-* ]]; then
+            MODE=beta PREFIX="cand-" PUBLISH=true
+          else
+            MODE=stable PREFIX="" PUBLISH=true
+          fi
+          echo "::notice::$TAG 的 R2 同步模式: $MODE"
+          {
+            echo "skip=false"
+            echo "mode=$MODE"
+            echo "publish=$PUBLISH"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "VERSION=$VERSION"
+            echo "RELEASE_MODE=$MODE"
+            echo "MANIFEST_PREFIX=$PREFIX"
+          } >> "$GITHUB_ENV"
 
       # 只取合并脚本:老 tag(补同步)里没有它,所以固定从 main 取;它不含任何版本相关状态。
       - name: 检出升级清单合并脚本
@@ -134,7 +162,7 @@ jobs:
       # WindInput-Setup-<版本>.exe。dev.ps1 的 exeUrl 直接用产物名拼 CDN 地址,
       # 故 R2 上的对象名必须与之逐字一致,否则在线升级会下到 404。
       - name: 从 Release 下载安装包与发布说明
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.publish == 'true'
         id: dl
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -205,26 +233,115 @@ jobs:
           ls -lh ./dl
 
       # 记下 R2 上当前指向的版本,留到最后再删 —— 先删后传会留出一个
-      # 「latest.json 指向的对象已不存在」的窗口。
-      - name: 记录 R2 上的前一版本
+      # 「latest.json 指向的对象已不存在」的窗口。现行清单整份存为 base-latest*.json:
+      # beta 以它为底只改 `beta`,正式版从它沿用仍有效的 beta,清理步骤从它取旧 beta 版本。
+      - name: 记录 R2 上的前一版本并取现行清单
         if: steps.gate.outputs.skip != 'true'
         id: prev
+        env:
+          DL_MAC: ${{ steps.dl.outputs.mac }}
+          DL_LINUX: ${{ steps.dl.outputs.linux }}
         run: |
-          # 两平台各记各的。macOS 的发布起步晚于 Windows,latest-mac.json 在首次 mac 发布前
+          # 取不到或不是 JSON 对象都当作「R2 上没有」:不留 base 文件。
+          fetch_base() {
+            if curl -fsSL "${R2_BASE_URL}/$1" -o "base-$1.tmp" 2>/dev/null \
+               && jq -e 'type == "object"' "base-$1.tmp" >/dev/null 2>&1; then
+              mv "base-$1.tmp" "base-$1"
+            else
+              rm -f "base-$1.tmp"
+            fi
+          }
+          field() { if [ -f "base-$1" ]; then jq -r "$2 // empty" "base-$1"; fi; }
+          for M in latest.json latest-mac.json latest-linux.json; do fetch_base "$M"; done
+
+          # 三平台各记各的。macOS 的发布起步晚于 Windows,latest-mac.json 在首次 mac 发布前
           # 并不存在;共用一个 PREV 会拿 Windows 的版本号去删压根不存在的 mac 对象(无害),
           # 或反过来在 mac 落后一版时误删仍在服役的 mac 包(有害)。
-          PREV=$(curl -fsSL "${R2_BASE_URL}/latest.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || echo "")
-          PREV_MAC=$(curl -fsSL "${R2_BASE_URL}/latest-mac.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || echo "")
-          PREV_LINUX=$(curl -fsSL "${R2_BASE_URL}/latest-linux.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || echo "")
+          PREV=$(field latest.json .version)
+          PREV_MAC=$(field latest-mac.json .version)
+          PREV_LINUX=$(field latest-linux.json .version)
           echo "previous on R2: win=${PREV:-<none>} mac=${PREV_MAC:-<none>} linux=${PREV_LINUX:-<none>}"
-          echo "version=$PREV" >> "$GITHUB_OUTPUT"
-          echo "mac_version=$PREV_MAC" >> "$GITHUB_OUTPUT"
-          echo "linux_version=$PREV_LINUX" >> "$GITHUB_OUTPUT"
+          echo "previous beta on R2: win=$(field latest.json .beta.version) mac=$(field latest-mac.json .beta.version) linux=$(field latest-linux.json .beta.version)"
+
+          # 本次实际要同步的平台:Release 上有包,且(beta 时)R2 上已有该平台的正式版清单可写入。
+          MAC="${DL_MAC:-false}" LINUX="${DL_LINUX:-false}"
+          if [ "$RELEASE_MODE" = beta ]; then
+            # beta 只写进现行清单的 `beta`,顶层不动;Windows 清单取不到就不能发(否则会写出一份没有正式版的清单)。
+            if [ ! -f base-latest.json ]; then
+              echo "::error::取不到或解析不了 ${R2_BASE_URL}/latest.json,不能把 beta 写到空清单上。"
+              exit 1
+            fi
+            if [ "$MAC" = true ] && [ ! -f base-latest-mac.json ]; then
+              echo "::warning::R2 上没有 latest-mac.json,本次 macOS 不发 beta。"
+              MAC=false
+            fi
+            if [ "$LINUX" = true ] && [ ! -f base-latest-linux.json ]; then
+              echo "::warning::R2 上没有 latest-linux.json,本次 Linux 不发 beta。"
+              LINUX=false
+            fi
+            # 先于任何上传把不变量查一遍(合并脚本写入时还会再查):带预发布后缀、严格大于各平台正式版。
+            BASES=(base-latest.json)
+            if [ "$MAC" = true ]; then BASES+=(base-latest-mac.json); fi
+            if [ "$LINUX" = true ]; then BASES+=(base-latest-linux.json); fi
+            python3 - "$VERSION" "${BASES[@]}" <<'PY'
+          import json, sys
+          sys.path.insert(0, "scripts")
+          from merge_update_manifest import is_prerelease, semver_key
+          ver, bases = sys.argv[1], sys.argv[2:]
+          if not is_prerelease(ver):
+              print(f"::error::{ver} 按测试版发布,但版本号没有预发布后缀(-beta.N 之类)")
+              sys.exit(1)
+          for f in bases:
+              stable = json.load(open(f, encoding="utf-8")).get("version")
+              if not isinstance(stable, str) or semver_key(ver) <= semver_key(stable):
+                  print(f"::error::测试版 {ver} 必须大于 {f.removeprefix('base-')} 的正式版 {stable}")
+                  sys.exit(1)
+          PY
+          elif [ "$RELEASE_MODE" = stable ] && [ ! -f base-latest.json ]; then
+            echo "::notice::R2 上取不到 latest.json(首发或暂时不可达);若原先挂着 beta,本次不会沿用。"
+          fi
+          {
+            echo "version=$PREV"
+            echo "mac_version=$PREV_MAC"
+            echo "linux_version=$PREV_LINUX"
+            echo "mac=$MAC"
+            echo "linux=$LINUX"
+          } >> "$GITHUB_OUTPUT"
+
+      # 三份 latest*.json 的收尾共用这一个函数:按模式写入 / 沿用 beta,再上传。
+      # 生成步骤只负责把本次的清单写到 ${MANIFEST_PREFIX}latest*.json。
+      - name: 准备升级元数据收尾函数
+        if: steps.gate.outputs.publish == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/finalize-manifest.sh" <<'EOF'
+          # 用法: finalize_manifest latest.json | latest-mac.json | latest-linux.json
+          finalize_manifest() {
+            local name="$1" cand="${MANIFEST_PREFIX}$1" base="base-$1" old new
+            if [ "$RELEASE_MODE" = beta ]; then
+              # 顶层一字不动:以 R2 现行清单为底,本次生成的清单作为片段写进 `beta`(脚本校验不变量)。
+              python3 scripts/merge_update_manifest.py --base "$base" --beta-fragment "$cand" -o "$name"
+            elif [ -f "$base" ] && jq -e 'has("beta")' "$base" >/dev/null; then
+              # 正式版:旧 beta 仍比新正式版新就沿用,否则(已转正)丢掉。
+              python3 scripts/merge_update_manifest.py --base "$name" --carry-beta-from "$base" -o "$name"
+              old=$(jq -r '.beta.version // empty' "$base")
+              new=$(jq -r '.beta.version // empty' "$name")
+              if [ "$old" = "$new" ]; then
+                echo "$name: 沿用 beta $old"
+              else
+                echo "$name: beta $old 不再比正式版新,已清掉"
+              fi
+            fi
+            cat "$name"
+            wrangler r2 object put --remote "$R2_BUCKET/$name" \
+              --file "$name" --content-type "application/json; charset=utf-8"
+          }
+          EOF
+          echo "MANIFEST_LIB=$RUNNER_TEMP/finalize-manifest.sh" >> "$GITHUB_ENV"
 
       # 上传顺序是契约:先 exe 后 latest.json。json 是开关,反过来会让客户端
       # 看到新版本却下载到 404(dev.ps1:1181 同款约定)。
       - name: 上传安装包到 R2
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.publish == 'true'
         run: |
           wrangler r2 object put --remote "$R2_BUCKET/WindInput-Setup-${VERSION}.exe" \
             --file "./dl/WindInput-Setup-${VERSION}.exe" \
@@ -235,7 +352,7 @@ jobs:
 
       # ARM64 安装包:同样先传包后传 json(下面 latest.json 步骤才会引用它)。
       - name: ARM64 - 上传安装包
-        if: steps.gate.outputs.skip != 'true' && steps.dl.outputs.arm64 == 'true'
+        if: steps.gate.outputs.publish == 'true' && steps.dl.outputs.arm64 == 'true'
         run: |
           F="WindInput-Setup-${VERSION}-arm64.exe"
           wrangler r2 object put --remote "$R2_BUCKET/$F" --file "./dl/$F" \
@@ -244,7 +361,7 @@ jobs:
             --content-type "text/plain; charset=utf-8"
 
       - name: 上传发布说明到 R2
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.publish == 'true'
         run: |
           wrangler r2 object put --remote "$R2_BUCKET/WindInput-${VERSION}-Release.md" \
             --file "./dl/WindInput-${VERSION}-Release.md" \
@@ -256,8 +373,9 @@ jobs:
       # 一个被截断的同名文件会被当成完整包安装)。size 必须是 JSON 数字而非字符串,
       # 故用 jq --argjson 构造。
       - name: 生成并上传 latest.json
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.publish == 'true'
         run: |
+          OUT="${MANIFEST_PREFIX}latest.json"
           EXE="./dl/WindInput-Setup-${VERSION}.exe"
           SHA=$(awk '{print $1}' "./dl/WindInput-Setup-${VERSION}.exe.sha256")
           SIZE=$(stat -c %s "$EXE")
@@ -277,27 +395,27 @@ jobs:
             --arg publishedAt "$PUBLISHED_AT" \
             '{version: $version, tag: $tag, channel: "stable", exeUrl: $exeUrl,
               sha256: $sha256, size: $size, releaseNotesUrl: $releaseNotesUrl,
-              publishedAt: $publishedAt}' > latest.json
+              publishedAt: $publishedAt}' > "$OUT"
           # ARM64:以 exes.arm64 并入,顶层 x64 字段原样不动。脚本会校验 sidecar 与实际哈希一致、
           # 版本 / 渠道与 base 一致,不满足就非 0 退出 → 本步失败、latest.json 不会被改写。
           if [ "${{ steps.dl.outputs.arm64 }}" = "true" ]; then
-            python3 scripts/merge_update_manifest.py --base latest.json \
+            python3 scripts/merge_update_manifest.py --base "$OUT" \
               --arm64-exe "./dl/WindInput-Setup-${VERSION}-arm64.exe" \
               --arm64-url "${R2_BASE_URL}/WindInput-Setup-${VERSION}-arm64.exe" \
-              -o latest.json
+              -o "$OUT"
           fi
-          cat latest.json
-          wrangler r2 object put --remote "$R2_BUCKET/latest.json" \
-            --file latest.json \
-            --content-type "application/json; charset=utf-8"
+          # shellcheck source=/dev/null
+          . "$MANIFEST_LIB"
+          finalize_manifest latest.json
 
       # macOS:同样的契约,只是安装包字段叫 pkgUrl 而非 exeUrl —— 两平台各用各的键,
       # 让「客户端读到另一平台的元数据」这类串档在解析阶段就被拒,而不是下完才发现装不上
       # (客户端侧的对应实现见 wind-setting src/update/mod.rs 的 Artifact)。
       # 发布说明两平台共用同一份 md,不重复上传。
       - name: macOS - 上传安装包与 latest-mac.json
-        if: steps.gate.outputs.skip != 'true' && steps.dl.outputs.mac == 'true'
+        if: steps.gate.outputs.publish == 'true' && steps.prev.outputs.mac == 'true'
         run: |
+          OUT="${MANIFEST_PREFIX}latest-mac.json"
           PKG="./dl/WindInput-${VERSION}-macOS.pkg"
           SHA=$(awk '{print $1}' "$PKG.sha256")
           ACTUAL=$(sha256sum "$PKG" | awk '{print $1}')
@@ -321,18 +439,19 @@ jobs:
             --arg publishedAt "$PUBLISHED_AT" \
             '{version: $version, tag: $tag, channel: "stable", pkgUrl: $pkgUrl,
               sha256: $sha256, size: $size, releaseNotesUrl: $releaseNotesUrl,
-              publishedAt: $publishedAt}' > latest-mac.json
-          cat latest-mac.json
-          wrangler r2 object put --remote "$R2_BUCKET/latest-mac.json" \
-            --file latest-mac.json --content-type "application/json; charset=utf-8"
+              publishedAt: $publishedAt}' > "$OUT"
+          # shellcheck source=/dev/null
+          . "$MANIFEST_LIB"
+          finalize_manifest latest-mac.json
 
       # Linux:同样的契约(先传包后传 json),元数据按架构给出。键名 debs 与 exeUrl / pkgUrl 都不同,
       # 客户端读到别的平台的元数据在解析阶段就会被拒。目前客户端侧还没有 Linux 在线升级的消费方
       # (升级走 apt / 手动下载),这份 json 先作为官网下载页与后续升级功能的数据源,并用来记「R2 上
       # 当前指向哪个版本」,让下面的清理步骤能删旧包。
       - name: Linux - 上传安装包与 latest-linux.json
-        if: steps.gate.outputs.skip != 'true' && steps.dl.outputs.linux == 'true'
+        if: steps.gate.outputs.publish == 'true' && steps.prev.outputs.linux == 'true'
         run: |
+          OUT="${MANIFEST_PREFIX}latest-linux.json"
           DEBS='{}'
           for ARCH in amd64 arm64; do
             F="WindInput-${VERSION}-linux-${ARCH}.deb"
@@ -380,13 +499,13 @@ jobs:
             --arg publishedAt "$PUBLISHED_AT" \
             '{version: $version, tag: $tag, channel: "stable", debs: $debs}
               + (if ($rpms | length) > 0 then {rpms: $rpms} else {} end)
-              + {releaseNotesUrl: $releaseNotesUrl, publishedAt: $publishedAt}' > latest-linux.json
-          cat latest-linux.json
-          wrangler r2 object put --remote "$R2_BUCKET/latest-linux.json" \
-            --file latest-linux.json --content-type "application/json; charset=utf-8"
+              + {releaseNotesUrl: $releaseNotesUrl, publishedAt: $publishedAt}' > "$OUT"
+          # shellcheck source=/dev/null
+          . "$MANIFEST_LIB"
+          finalize_manifest latest-linux.json
 
       - name: 校验 R2 公开地址可达
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.publish == 'true'
         run: |
           set -e
           EXPECTED_EXE_SIZE=$(stat -c %s "./dl/WindInput-Setup-${VERSION}.exe")
@@ -422,13 +541,13 @@ jobs:
             check "${R2_BASE_URL}/$F" "$(stat -c %s "./dl/$F")"
             check "${R2_BASE_URL}/$F.sha256" ""
           fi
-          if [ "${{ steps.dl.outputs.mac }}" = "true" ]; then
+          if [ "${{ steps.prev.outputs.mac }}" = "true" ]; then
             EXPECTED_PKG_SIZE=$(stat -c %s "./dl/WindInput-${VERSION}-macOS.pkg")
             check "${R2_BASE_URL}/WindInput-${VERSION}-macOS.pkg" "$EXPECTED_PKG_SIZE"
             check "${R2_BASE_URL}/WindInput-${VERSION}-macOS.pkg.sha256" ""
             check "${R2_BASE_URL}/latest-mac.json" ""
           fi
-          if [ "${{ steps.dl.outputs.linux }}" = "true" ]; then
+          if [ "${{ steps.prev.outputs.linux }}" = "true" ]; then
             for ARCH in amd64 arm64; do
               F="WindInput-${VERSION}-linux-${ARCH}.deb"
               check "${R2_BASE_URL}/$F" "$(stat -c %s "./dl/$F")"
@@ -445,17 +564,56 @@ jobs:
           fi
           echo "R2 对象全部校验通过。"
 
+      # 撤回坏 beta:清单里的 beta 正是本次 tag 指名的那个,才清掉再回传;包由下面的 beta 清理步骤删。
+      # 指名核对防止撤回期间新发的 beta 被误撤。各平台的 beta 可能不同步(某次 beta 缺了 mac 包,
+      # mac 仍挂着上一个 beta),对不上的平台不动并告警,要撤就以那个 tag 再跑一次。
+      - name: 撤回 beta
+        if: steps.gate.outputs.mode == 'withdraw'
+        run: |
+          if [ ! -f base-latest.json ]; then
+            echo "::error::取不到或解析不了 ${R2_BASE_URL}/latest.json,无法确认 beta,不撤回。"
+            exit 1
+          fi
+          FOUND=() OTHER=0
+          for M in latest.json latest-mac.json latest-linux.json; do
+            [ -f "base-$M" ] || { echo "$M: R2 上没有,跳过"; continue; }
+            BV=$(jq -r '.beta.version // empty' "base-$M")
+            [ -n "$BV" ] || { echo "$M: 没有 beta,跳过"; continue; }
+            if [ "$BV" != "$VERSION" ]; then
+              echo "::warning::$M 的 beta 是 $BV,不是要撤回的 $TAG,不动它。"
+              OTHER=1
+              continue
+            fi
+            FOUND+=("$M")
+          done
+          if [ ${#FOUND[@]} -eq 0 ]; then
+            if [ "$OTHER" = 1 ]; then
+              echo "::error::R2 上没有哪份清单挂着 $TAG,tag 填错了?(什么都没改)"
+              exit 1
+            fi
+            echo "::notice::R2 上没有挂着 beta,无可撤回。"
+            exit 0
+          fi
+          for M in "${FOUND[@]}"; do
+            python3 scripts/merge_update_manifest.py --base "base-$M" --clear-beta -o "$M"
+            cat "$M"
+            wrangler r2 object put --remote "$R2_BUCKET/$M" \
+              --file "$M" --content-type "application/json; charset=utf-8"
+          done
+          echo "::notice::已撤回 beta $VERSION(${FOUND[*]})"
+
       # 校验通过后才清理旧版本,失败时旧版本原样留着仍可下载。
       # 只删按当前命名口径拼出的对象;更早的 Go 版遗留对象(WindInput-<版本>-Setup.exe)
       # 命名不同,不会被误删,需要时手工清理。
+      # 只清正式版的上一版;beta 不动顶层,它的旧包由下一步按 `beta` 的变化清。
       - name: 清理 R2 上的旧版本对象
-        if: steps.gate.outputs.skip != 'true'
+        if: steps.gate.outputs.mode == 'stable'
         env:
           PREV_VERSION: ${{ steps.prev.outputs.version }}
           PREV_MAC: ${{ steps.prev.outputs.mac_version }}
-          MAC_SYNCED: ${{ steps.dl.outputs.mac }}
+          MAC_SYNCED: ${{ steps.prev.outputs.mac }}
           PREV_LINUX: ${{ steps.prev.outputs.linux_version }}
-          LINUX_SYNCED: ${{ steps.dl.outputs.linux }}
+          LINUX_SYNCED: ${{ steps.prev.outputs.linux }}
         run: |
           # macOS / Linux 侧此刻指向的版本:本次同步了就是新版本,没同步则仍是原来那个。
           if [ "$MAC_SYNCED" = "true" ]; then MAC_CUR="$VERSION"; else MAC_CUR="$PREV_MAC"; fi
@@ -504,9 +662,63 @@ jobs:
             echo "Linux: 无需清理(本次同步=${LINUX_SYNCED:-false}, 前一版本=${PREV_LINUX:-<none>})"
           fi
 
+      # 三种模式共用:R2 上只留「当前正式版 + 当前 beta」。某平台的旧 beta(base 里的 beta.version)
+      # 若已不在本次写回的清单里(被新 beta 替换、随正式版转正清掉、被撤回),删它在该平台的包;
+      # 本次没写回的平台清单原样未动,它的旧 beta 仍在服役,不删。发布说明各平台共用,
+      # 只有三份清单此刻都不再引用该版本时才删。
+      - name: 清理 R2 上被替换的旧 beta
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          # 某平台此刻的清单:本次写回过的是 latest*.json,没写回的仍是 base-latest*.json。
+          current() { if [ -f "$1" ]; then echo "$1"; elif [ -f "base-$1" ]; then echo "base-$1"; fi; }
+          REFS=" "
+          for M in latest.json latest-mac.json latest-linux.json; do
+            F=$(current "$M")
+            if [ -n "$F" ]; then
+              REFS+="$(jq -r '[.version, .beta.version | values] | join(" ")' "$F") "
+            fi
+          done
+          GONE=()
+          for M in latest.json latest-mac.json latest-linux.json; do
+            [ -f "base-$M" ] || continue
+            OLD=$(jq -r '.beta.version // empty' "base-$M")
+            [ -n "$OLD" ] || continue
+            NEW=$(jq -r '.beta.version // empty' "$(current "$M")")
+            if [ "$OLD" = "$NEW" ]; then
+              echo "$M: beta $OLD 仍在服役,保留其包"
+              continue
+            fi
+            echo "$M: 清理旧 beta $OLD 的包"
+            case "$M" in
+              latest.json)
+                for F in "WindInput-Setup-${OLD}.exe" "WindInput-Setup-${OLD}-arm64.exe"; do
+                  wrangler r2 object delete --remote "$R2_BUCKET/$F" || true
+                  wrangler r2 object delete --remote "$R2_BUCKET/$F.sha256" || true
+                done ;;
+              latest-mac.json)
+                wrangler r2 object delete --remote "$R2_BUCKET/WindInput-${OLD}-macOS.pkg" || true
+                wrangler r2 object delete --remote "$R2_BUCKET/WindInput-${OLD}-macOS.pkg.sha256" || true ;;
+              latest-linux.json)
+                for F in deb:amd64 deb:arm64 rpm:x86_64 rpm:aarch64; do
+                  F="WindInput-${OLD}-linux-${F#*:}.${F%%:*}"
+                  wrangler r2 object delete --remote "$R2_BUCKET/$F" || true
+                  wrangler r2 object delete --remote "$R2_BUCKET/$F.sha256" || true
+                done ;;
+            esac
+            GONE+=("$OLD")
+          done
+          for OLD in $(printf '%s\n' "${GONE[@]}" | sort -u); do
+            if [[ "$REFS" == *" $OLD "* ]]; then
+              echo "发布说明 $OLD 仍被某平台清单引用,保留"
+            else
+              wrangler r2 object delete --remote "$R2_BUCKET/WindInput-${OLD}-Release.md" || true
+            fi
+          done
+          [ ${#GONE[@]} -gt 0 ] || echo "beta: 无需清理"
+
   winget:
     name: 提交 winget 清单
-    if: ${{ !inputs.r2_only }}
+    if: ${{ !inputs.r2_only && !inputs.withdraw_beta }}
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -588,7 +800,7 @@ jobs:
   # 官方 Nonportable 桶(若收录)由其机器人按 checkver/autoupdate 跟进,与此无关。
   scoop:
     name: 通知 Scoop 桶
-    if: ${{ !inputs.r2_only }}
+    if: ${{ !inputs.r2_only && !inputs.withdraw_beta }}
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
