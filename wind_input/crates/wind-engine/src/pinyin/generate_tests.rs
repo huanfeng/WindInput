@@ -226,7 +226,7 @@ fn common_count_keeps_readings_above_ratio_of_top() {
     let dict = dict_from(&[
         ("xing", "行", 1000),
         ("hang", "行", 300),
-        ("heng", "行", 50),
+        ("heng", "行", 10),
         ("ni", "你", 9),
     ]);
     let idx = CharPinyinIndex::build(&dict);
