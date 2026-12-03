@@ -1,17 +1,27 @@
 use super::*;
 
-fn sample() -> HashMap<char, Vec<String>> {
-    [('工', "aaaa"), ('王', "ggg"), ('㐀', "xyzw"), ('𠀀', "q")]
-        .into_iter()
-        .map(|(c, s)| (c, vec![s.to_string()]))
-        .collect()
+fn sample() -> CharCodes {
+    CharCodes {
+        full: [('工', "aaaa"), ('王', "ggg"), ('㐀', "xyzw"), ('𠀀', "q")]
+            .into_iter()
+            .map(|(c, s)| (c, vec![s.to_string()]))
+            .collect(),
+        stems: HashMap::new(),
+    }
 }
 
 #[test]
 fn roundtrip_keeps_multiple_codes_in_order() {
     let mut m = sample();
-    m.insert('班', vec!["pnaa".to_string(), "npaa".to_string()]);
-    assert_eq!(parse(&serialize(&m)).unwrap(), m);
+    m.full
+        .insert('班', vec!["pnaa".to_string(), "npaa".to_string()]);
+    m.stems.insert('班', vec!["np".to_string()]);
+    m.stems
+        .insert('的', vec!["un".to_string(), "ud".to_string()]);
+    let back = parse(&serialize(&m)).unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.forming('班'), Some(&vec!["np".to_string()]));
+    assert_eq!(back.forming('工'), Some(&vec!["aaaa".to_string()]));
 }
 
 #[test]
@@ -30,12 +40,12 @@ fn roundtrip_preserves_every_entry_including_astral_chars() {
     let m = sample();
     let back = parse(&serialize(&m)).unwrap();
     assert_eq!(back, m);
-    assert!(back.contains_key(&'𠀀'), "非 BMP 字符不能丢");
+    assert!(back.full.contains_key(&'𠀀'), "非 BMP 字符不能丢");
 }
 
 #[test]
 fn empty_table_roundtrips() {
-    let m = HashMap::new();
+    let m = CharCodes::default();
     assert_eq!(parse(&serialize(&m)).unwrap(), m);
 }
 
@@ -65,16 +75,19 @@ fn foreign_or_future_files_are_rejected() {
 /// 空编码与超 255 字节的编码在写端就被丢掉，不写进文件。
 #[test]
 fn unrepresentable_codes_are_dropped_at_write_time() {
-    let m: HashMap<char, Vec<String>> = [
-        ('空', vec![String::new()]),
-        ('长', vec!["a".repeat(MAX_CODE_LEN + 1)]),
-        ('好', vec!["vb".to_string()]),
-    ]
-    .into_iter()
-    .collect();
+    let m = CharCodes {
+        full: [
+            ('空', vec![String::new()]),
+            ('长', vec!["a".repeat(MAX_CODE_LEN + 1)]),
+            ('好', vec!["vb".to_string()]),
+        ]
+        .into_iter()
+        .collect(),
+        stems: HashMap::new(),
+    };
     let back = parse(&serialize(&m)).unwrap();
-    assert_eq!(back.len(), 1, "只有合法的那条该留下");
-    assert_eq!(back.get(&'好'), Some(&vec!["vb".to_string()]));
+    assert_eq!(back.full.len(), 1, "只有合法的那条该留下");
+    assert_eq!(back.full.get(&'好'), Some(&vec!["vb".to_string()]));
 }
 
 #[test]

@@ -688,7 +688,7 @@ const MERGED_CACHE_TAG: &str = "merged/v1";
 pub const REVERSE_INDEX_RESIDENT_MAX: usize = 3 * 1024 * 1024;
 
 /// 单字全码表缓存项：`(方案 id, 汉字 → 全码)`。见 `EngineManager::single_char_codes`。
-type SingleCharCodeCache = (String, Arc<HashMap<char, Vec<String>>>);
+type SingleCharCodeCache = (String, Arc<wind_dict::charcodes::CharCodes>);
 
 // schema ⊕ schema_overrides 的深合并在 wind_config::schema::merge_toml：方案包导出折叠
 // override 时必须与引擎加载视图同源，合并实现只允许存在一份。
@@ -1394,11 +1394,8 @@ impl EngineManager {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|(id, m)| {
-                let mut bytes = m.capacity() * (size_of::<(char, String)>() + 1);
-                for s in m.values() {
-                    bytes += s.capacity();
-                }
-                (id.clone(), bytes, 1 + m.len())
+                let (bytes, blocks) = m.heap_estimate();
+                (id.clone(), bytes, blocks)
             });
         MemoryReport {
             engines,
@@ -2172,7 +2169,7 @@ impl EngineManager {
     }
 
     /// 取 `schema_id` 的单字全码表，缺则构建并缓存（只留一份，见字段注释）。
-    fn single_char_full_codes(&self, schema_id: &str) -> Arc<HashMap<char, Vec<String>>> {
+    fn single_char_full_codes(&self, schema_id: &str) -> Arc<wind_dict::charcodes::CharCodes> {
         self.single_char_used
             .store(self.use_clock_now(), std::sync::atomic::Ordering::Relaxed);
         {
@@ -2196,9 +2193,9 @@ impl EngineManager {
 
     /// 按方案构建单字全码表。上限闸取该方案的 `engine.codetable.max_code_length`
     /// （0 = 不设闸，非定长码方案退化为纯「最长优先」）。读不到方案/词库时返回空表。
-    fn build_single_char_codes_for(&self, schema_id: &str) -> HashMap<char, Vec<String>> {
+    fn build_single_char_codes_for(&self, schema_id: &str) -> wind_dict::charcodes::CharCodes {
         let Some(data_dir) = self.data_dir.as_deref() else {
-            return HashMap::new();
+            return Default::default();
         };
         let Some(schema) = Self::read_schema_in(
             schema_id,
@@ -2206,12 +2203,12 @@ impl EngineManager {
             self.override_dir.as_deref(),
             self.user_text_dir(),
         ) else {
-            return HashMap::new();
+            return Default::default();
         };
         let cap = schema.engine.codetable.max_code_length;
         let dicts = Self::load_dicts_individually(&schema, &data_dir.join("schemas"));
         if dicts.is_empty() {
-            return HashMap::new();
+            return Default::default();
         }
         let cache = Self::single_char_codes_cache_path(schema_id);
         let digests = Self::single_char_codes_source_digests(&dicts, cap);
@@ -2229,7 +2226,7 @@ impl EngineManager {
                     info!(
                         "Reused single-char full-code cache: {} ({} chars, cap={}, {} dicts)",
                         schema_id,
-                        m.len(),
+                        m.full.len(),
                         cap,
                         dicts.len()
                     );
@@ -2242,11 +2239,10 @@ impl EngineManager {
 
         // ② 重建。
         let t0 = std::time::Instant::now();
-        let mut idx = wind_dict::cached::build_single_char_full_codes_from(&dicts, cap);
-        Self::apply_stems(
-            &mut idx,
-            Self::collect_stems(&schema, &data_dir.join("schemas")),
-        );
+        let idx = wind_dict::charcodes::CharCodes {
+            full: wind_dict::cached::build_single_char_full_codes_from(&dicts, cap),
+            stems: Self::collect_stems(&schema, &data_dir.join("schemas")),
+        };
         let built = t0.elapsed();
 
         // ③ 落盘。不像反查索引那样写完再从盘打开：这张表是 MB 以内的常驻 HashMap，重读
@@ -2268,7 +2264,7 @@ impl EngineManager {
         info!(
             "Built single-char full-code table: {} ({} chars, cap={}, {} dicts, {:?})",
             schema_id,
-            idx.len(),
+            idx.full.len(),
             cap,
             dicts.len(),
             built
@@ -2296,6 +2292,9 @@ impl EngineManager {
                 continue;
             }
             let path = Self::resolve_dict_file(&spec.path, schemas_dir);
+            if !Self::dict_header_has_stem(&path) {
+                continue; // 绝大多数词库没有 stem 列，不必整份读入
+            }
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;
             };
@@ -2311,13 +2310,24 @@ impl EngineManager {
         out
     }
 
-    /// 带 stem 的字构词只用 stem：整体替换该字的候选码（表里没有也插入）。
-    fn apply_stems(codes: &mut HashMap<char, Vec<String>>, stems: HashMap<char, Vec<String>>) {
-        for (ch, list) in stems {
-            if !list.is_empty() {
-                codes.insert(ch, list);
+    /// 只读到 `...` 为止，判断词库头部是否声明了 stem 列。
+    fn dict_header_has_stem(path: &Path) -> bool {
+        use std::io::BufRead;
+        let Ok(f) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut header = String::new();
+        for line in std::io::BufReader::new(f).lines() {
+            let Ok(line) = line else {
+                return false;
+            };
+            if line.trim_end() == "..." {
+                return wind_dict::codetable::header_has_stem_column(&header);
             }
+            header.push_str(&line);
+            header.push('\n');
         }
+        false
     }
 
     /// 多码版 [`Self::encode_word_with_hints`]：返回该词全部构词码，首个为主码。
@@ -2345,9 +2355,13 @@ impl EngineManager {
         } else {
             self.reverse_index_if_ready(schema_id)
         };
-        encoder::encode_text_all(word, &spec, |c, need| {
-            let list = codes.get(&c).cloned().unwrap_or_default();
-            if let Some(idx) = index.as_deref()
+        encoder::encode_text_all(word, &spec, |c, need, forming| {
+            if forming && let Some(stems) = codes.stems.get(&c) {
+                return stems.clone(); // 带 stem 的字构词只用 stem，不按提示收窄
+            }
+            let list = codes.full.get(&c).cloned().unwrap_or_default();
+            if forming
+                && let Some(idx) = index.as_deref()
                 && let Some((_, hint)) = hints.iter().find(|(h, _)| *h == c)
             {
                 let key = c.to_string();
@@ -2375,8 +2389,13 @@ impl EngineManager {
         let out: Vec<Vec<String>> = words
             .iter()
             .map(|w| {
-                encoder::encode_text_all(w, &spec, |c, _| {
-                    codes.get(&c).cloned().unwrap_or_default()
+                encoder::encode_text_all(w, &spec, |c, _, forming| {
+                    let list = if forming {
+                        codes.forming(c)
+                    } else {
+                        codes.full.get(&c)
+                    };
+                    list.cloned().unwrap_or_default()
                 })
                 .unwrap_or_else(|_| {
                     failed += 1;

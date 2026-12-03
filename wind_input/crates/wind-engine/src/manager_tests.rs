@@ -3795,15 +3795,21 @@ fn mixed_retry_does_not_pick_up_uncleared_shared_english() {
 }
 
 #[test]
-fn apply_stems_replaces_and_inserts() {
-    let mut codes: HashMap<char, Vec<String>> = HashMap::new();
-    codes.insert('班', vec!["pnaa".into(), "npaa".into()]);
-    codes.insert('级', vec!["jiaa".into()]);
-    let mut stems = HashMap::new();
-    stems.insert('班', vec!["npaa".to_string()]);
-    stems.insert('的', vec!["un".to_string(), "ud".to_string()]);
-    EngineManager::apply_stems(&mut codes, stems);
-    assert_eq!(codes[&'班'], vec!["npaa"]);
-    assert_eq!(codes[&'的'], vec!["un", "ud"]);
-    assert_eq!(codes[&'级'], vec!["jiaa"]);
+fn dict_header_has_stem_reads_only_header() {
+    let dir = std::env::temp_dir().join(format!("wi-stemhead-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let with = dir.join("a.dict.yaml");
+    std::fs::write(
+        &with,
+        "---\nname: a\ncolumns:\n  - text\n  - code\n  - stem\n...\n的\tu\tun\n",
+    )
+    .unwrap();
+    let without = dir.join("b.dict.yaml");
+    std::fs::write(&without, "---\nname: b\n...\n的\tu\n").unwrap();
+    assert!(EngineManager::dict_header_has_stem(&with));
+    assert!(!EngineManager::dict_header_has_stem(&without));
+    assert!(!EngineManager::dict_header_has_stem(
+        &dir.join("missing.dict.yaml")
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
 }

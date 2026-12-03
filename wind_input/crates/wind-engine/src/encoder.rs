@@ -173,7 +173,8 @@ where
 /// 一个词最多出几个码（各字候选码的组合数上限，同 librime `kEncoderDfsLimit`）。
 pub const ENCODE_COMBO_LIMIT: usize = 32;
 
-/// 多码版 [`encode_text`]：`codes_of(ch, need)` 给出该字的全部候选码（首个为首选）。
+/// 多码版 [`encode_text`]：`codes_of(ch, need, forming)` 给出该字的全部候选码（首个为首选）；
+/// `forming` 为真表示用于词组构词（码源据此改用构词码），单字直取时为假。
 ///
 /// 取字口径同 [`encode_text`]。各字候选做笛卡尔积（先出现的字变化最慢），每个组合按公式出码，
 /// 去重保序，最多 [`ENCODE_COMBO_LIMIT`] 个组合。首个结果（各字都取首选）即主码；主码失败
@@ -184,24 +185,24 @@ pub fn encode_text_all<F>(
     codes_of: F,
 ) -> Result<Vec<String>, EncodeError>
 where
-    F: Fn(char, usize) -> Vec<String>,
+    F: Fn(char, usize, bool) -> Vec<String>,
 {
     let mut cs = word.chars();
     if let (Some(c), None) = (cs.next(), cs.next()) {
-        let v = codes_of(c, 1);
+        let v = codes_of(c, 1, false);
         return if v.is_empty() {
             Err(EncodeError::MissingCode { ch: c })
         } else {
             Ok(v)
         };
     }
-    let has_code = |c: char| !codes_of(c, 1).is_empty();
+    let has_code = |c: char| !codes_of(c, 1, false).is_empty();
     let han: String = word.chars().filter(|&c| is_han(c) || has_code(c)).collect();
     let mut hs = han.chars();
     match (hs.next(), hs.next()) {
         (None, _) => return Err(EncodeError::NoHanChars),
         (Some(c), None) => {
-            let v = codes_of(c, 1);
+            let v = codes_of(c, 1, false);
             return if v.is_empty() {
                 Err(EncodeError::MissingCode { ch: c })
             } else {
@@ -214,7 +215,7 @@ where
     // 主码那一遍顺带记下每个字的候选（`need` 由公式决定，只有这里拿得到）。
     let lists: std::cell::RefCell<Vec<(char, Vec<String>)>> = Default::default();
     let primary = calc_word_code_by(&han, spec, |c, need| {
-        let v = codes_of(c, need);
+        let v = codes_of(c, need, true);
         let first = v.first().cloned();
         lists.borrow_mut().push((c, v));
         first
