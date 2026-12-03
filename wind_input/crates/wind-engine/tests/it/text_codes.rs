@@ -190,7 +190,7 @@ fn codetable_hint_follows_active_codetable_not_global_primary() {
          tuja\t工\t100\n",
     )
     .unwrap();
-    let store = Arc::new(wind_store::Store::open(&dir.join("store.redb")).unwrap());
+    let store = Arc::new(wind_store::Store::open(dir.join("store.redb")).unwrap());
     let mut cfg = Config::default();
     cfg.schema.available = vec![primary.clone(), active.clone()];
     cfg.schema.primary_codetable = primary.clone();
