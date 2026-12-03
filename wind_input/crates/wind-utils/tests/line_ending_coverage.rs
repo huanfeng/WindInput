@@ -142,6 +142,10 @@ const ALLOWED: &[(&str, &str)] = &[
 /// 它们拿到的已是上游入口规整过的文本。「谁负责」只有人能判断，调用链变了要回来核对这份清单。
 const DELEGATED: &[(&str, &str)] = &[
     (
+        "generate.rs::surname_reading",
+        "读内嵌的姓氏表常量，不是用户文件",
+    ),
+    (
         "charset_def.rs::parse_docs",
         "第一步就是 split_head_body，它归一化",
     ),
