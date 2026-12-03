@@ -107,6 +107,27 @@ latest_remote_version() {
         | semver_sort | tail -1
 }
 
+# 最新正式版 (不含预发布), 取远端 tag; 没有则输出空。
+latest_remote_stable_version() {
+    git -C "$PRODUCT_ROOT" ls-remote --tags --refs origin 'v*' 2>/dev/null \
+        | sed 's#.*refs/tags/v##' \
+        | while read -r v; do if valid_version "$v" && [[ "$v" != *-* ]]; then printf '%s\n' "$v"; fi; done \
+        | semver_sort | tail -1
+}
+
+# 预发布 x.y.z-<pre> 的基号 x.y.z 必须严格大于最新正式版 (stable 为空则不限制)。
+# 否则 beta 通道会把低于 / 等于正式版的 beta 推给用户。正式版与转正不经此检查。
+check_prerelease_base() {
+    local v="$1" stable="$2" base
+    [[ "$v" == *-* ]] || return 0
+    [ -n "$stable" ] || return 0
+    base="${v%%-*}"
+    if [ "$base" = "$stable" ] || [ "$(printf '%s\n%s\n' "$stable" "$base" | semver_sort | tail -1)" != "$base" ]; then
+        err "预发布 $v 的基号 $base 必须大于最新正式版 $stable (例如 beta 应发 ${stable%.*}.$(( ${stable##*.} + 1 ))-beta.N 或更高)"
+        return 1
+    fi
+}
+
 # 版本号升序 (每行一个)。预发布排在同号正式版之前: 0.127.0-beta.2 < 0.127.0-beta.10 < 0.127.0。
 semver_sort() {
     awk '{ core = $0; pre = ""; i = index($0, "-")
@@ -355,6 +376,8 @@ do_push() {
     local v="$1" force="${2:-0}" br tag name mode d done_list=() main_tag_kept=0
     br="$(manifest_branch)"
     tag="v$v"
+
+    check_prerelease_base "$v" "$(latest_remote_stable_version)" || return 1
 
     cyan "\n准备发布 $tag  (目标分支: $br)"
 

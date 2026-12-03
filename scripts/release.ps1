@@ -305,13 +305,13 @@ function Get-ManifestBranch {
 }
 
 # ---------- 查询最新的已发布 tag (远端为准, tag 是版本真源) ----------
-function Get-LatestTag ([string]$repoPath, [switch]$LocalOnly) {
+function Get-LatestTag ([string]$repoPath, [switch]$LocalOnly, [switch]$StableOnly) {
     $versions = @()
     if ($LocalOnly) {
         $out = Get-GitValue $repoPath @("tag", "--list", "v*")
         foreach ($line in ($out -split "`n")) {
             $sv = ConvertTo-SemVer $line.Trim()
-            if ($sv) { $versions += $sv }
+            if ($sv -and -not ($StableOnly -and $sv.Pre)) { $versions += $sv }
         }
     } else {
         # --refs 过滤掉 ^{} 解引用行
@@ -319,7 +319,7 @@ function Get-LatestTag ([string]$repoPath, [switch]$LocalOnly) {
         foreach ($line in ($out -split "`n")) {
             if ($line -match 'refs/tags/(\S+)$') {
                 $sv = ConvertTo-SemVer $Matches[1]
-                if ($sv) { $versions += $sv }
+                if ($sv -and -not ($StableOnly -and $sv.Pre)) { $versions += $sv }
             }
         }
     }
@@ -327,6 +327,21 @@ function Get-LatestTag ([string]$repoPath, [switch]$LocalOnly) {
     $max = $versions[0]
     foreach ($v in $versions) { if ((Compare-SemVer $v $max) -gt 0) { $max = $v } }
     return $max
+}
+
+# 预发布 x.y.z-<pre> 的基号 x.y.z 必须严格大于最新正式版; 正式版与转正不经此检查。
+# ⚠️ 与 release.sh 的 check_prerelease_base 同口径。
+function Test-PrereleaseBase ([string]$tag, [string]$repoPath) {
+    $sv = ConvertTo-SemVer $tag
+    if (-not $sv -or -not $sv.Pre) { return $true }
+    $stable = Get-LatestTag $repoPath -StableOnly
+    if (-not $stable) { return $true }
+    $base = ConvertTo-SemVer ("{0}.{1}.{2}" -f $sv.Major, $sv.Minor, $sv.Patch)
+    if ((Compare-SemVer $base $stable) -le 0) {
+        ErrMsg ("预发布 {0} 的基号 {1} 必须大于最新正式版 {2}" -f $sv.Raw, $base.Raw, $stable.Raw)
+        return $false
+    }
+    return $true
 }
 
 # ============================================================
@@ -498,6 +513,8 @@ function Invoke-Release {
     Write-Host "  执行顺序   : $(($Repos.Name) -join ' → ')"
     if ($Force) { Warn "  模式       : Force (允许覆盖已存在的 tag)" }
     Cyan "=============================================================="
+
+    if ($needTag -and -not (Test-PrereleaseBase $tag (Join-Path $WorkRoot $MainRepo))) { return 1 }
 
     # ---------- [1/3] 预检 ----------
     Write-Host ""
