@@ -1,10 +1,24 @@
 use super::*;
 
-fn sample() -> HashMap<char, String> {
+fn sample() -> HashMap<char, Vec<String>> {
     [('工', "aaaa"), ('王', "ggg"), ('㐀', "xyzw"), ('𠀀', "q")]
         .into_iter()
-        .map(|(c, s)| (c, s.to_string()))
+        .map(|(c, s)| (c, vec![s.to_string()]))
         .collect()
+}
+
+#[test]
+fn roundtrip_keeps_multiple_codes_in_order() {
+    let mut m = sample();
+    m.insert('班', vec!["pnaa".to_string(), "npaa".to_string()]);
+    assert_eq!(parse(&serialize(&m)).unwrap(), m);
+}
+
+#[test]
+fn v1_files_are_rejected() {
+    let mut img = serialize(&sample());
+    img[4..8].copy_from_slice(&1u32.to_le_bytes());
+    assert!(parse(&img).is_err(), "v1 是一字一码，必须重建");
 }
 
 /// 基本盘：非 BMP 字符（`𠀀` U+20000）必须原样回来。
@@ -51,16 +65,16 @@ fn foreign_or_future_files_are_rejected() {
 /// 空编码与超 255 字节的编码在写端就被丢掉，不写进文件。
 #[test]
 fn unrepresentable_codes_are_dropped_at_write_time() {
-    let m: HashMap<char, String> = [
-        ('空', String::new()),
-        ('长', "a".repeat(MAX_CODE_LEN + 1)),
-        ('好', "vb".to_string()),
+    let m: HashMap<char, Vec<String>> = [
+        ('空', vec![String::new()]),
+        ('长', vec!["a".repeat(MAX_CODE_LEN + 1)]),
+        ('好', vec!["vb".to_string()]),
     ]
     .into_iter()
     .collect();
     let back = parse(&serialize(&m)).unwrap();
     assert_eq!(back.len(), 1, "只有合法的那条该留下");
-    assert_eq!(back.get(&'好').map(String::as_str), Some("vb"));
+    assert_eq!(back.get(&'好'), Some(&vec!["vb".to_string()]));
 }
 
 #[test]

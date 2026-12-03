@@ -19,7 +19,7 @@
 - 注释、提交信息简短，一句结论，不写 GH#、日期、实测过程。
 - 单元测试放 `<mod>_tests.rs`（`#[cfg(test)] #[path = "<mod>_tests.rs"] mod tests;`）。
 - 口径常量（spec §5，原样）：
-  - 有效全码：码长 ≤ `max_code_length`（0 = 不设闸）的码里取最长码长那一档；档内 `weight >= total * 0.05` 才保留，`total` = 该字全部（≤闸）编码权重之和；排序：权重降序、码字典序升序。`total <= 0` 时档内全部保留。
+  - 有效全码：码长 ≤ `max_code_length`（0 = 不设闸）的码里取最长码长那一档；档内 `weight >= total * 0.05` 才保留，`total` = 该档（最长码长档）权重之和；排序：权重降序、码字典序升序。`total <= 0` 时档内全部保留。
   - stem：单字行、code 非空、stem 非空才登记；同字多条 stem 去重按文件序全部保留；跨词库按 `enabled_dict_specs` 顺序拼接去重；带 stem 的字候选码 = 它的 stem 列表（不过码长闸）。
   - 组合上限 `32`；去重保序；主码 = 各字取首个候选的组合。
   - 不实现 `exclude_patterns`。

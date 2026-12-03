@@ -688,7 +688,7 @@ const MERGED_CACHE_TAG: &str = "merged/v1";
 pub const REVERSE_INDEX_RESIDENT_MAX: usize = 3 * 1024 * 1024;
 
 /// 单字全码表缓存项：`(方案 id, 汉字 → 全码)`。见 `EngineManager::single_char_codes`。
-type SingleCharCodeCache = (String, Arc<HashMap<char, String>>);
+type SingleCharCodeCache = (String, Arc<HashMap<char, Vec<String>>>);
 
 // schema ⊕ schema_overrides 的深合并在 wind_config::schema::merge_toml：方案包导出折叠
 // override 时必须与引擎加载视图同源，合并实现只允许存在一份。
@@ -2172,7 +2172,7 @@ impl EngineManager {
     }
 
     /// 取 `schema_id` 的单字全码表，缺则构建并缓存（只留一份，见字段注释）。
-    fn single_char_full_codes(&self, schema_id: &str) -> Arc<HashMap<char, String>> {
+    fn single_char_full_codes(&self, schema_id: &str) -> Arc<HashMap<char, Vec<String>>> {
         self.single_char_used
             .store(self.use_clock_now(), std::sync::atomic::Ordering::Relaxed);
         {
@@ -2196,7 +2196,7 @@ impl EngineManager {
 
     /// 按方案构建单字全码表。上限闸取该方案的 `engine.codetable.max_code_length`
     /// （0 = 不设闸，非定长码方案退化为纯「最长优先」）。读不到方案/词库时返回空表。
-    fn build_single_char_codes_for(&self, schema_id: &str) -> HashMap<char, String> {
+    fn build_single_char_codes_for(&self, schema_id: &str) -> HashMap<char, Vec<String>> {
         let Some(data_dir) = self.data_dir.as_deref() else {
             return HashMap::new();
         };
@@ -2323,7 +2323,7 @@ impl EngineManager {
             self.reverse_index_if_ready(schema_id)
         };
         encoder::encode_text(word, &spec, |c, need| {
-            let full = codes.get(&c);
+            let full = codes.get(&c).and_then(|v| v.first());
             if let Some(idx) = index.as_deref()
                 && let Some((_, hint)) = hints.iter().find(|(h, _)| *h == c)
             {
@@ -2357,15 +2357,17 @@ impl EngineManager {
         let mut failed = 0usize;
         let out: Vec<String> = words
             .iter()
-            .map(
-                |w| match encoder::encode_text(w, &spec, |c, _| codes.get(&c).cloned()) {
+            .map(|w| {
+                match encoder::encode_text(w, &spec, |c, _| {
+                    codes.get(&c).and_then(|v| v.first()).cloned()
+                }) {
                     Ok(code) => code,
                     Err(_) => {
                         failed += 1;
                         String::new()
                     }
-                },
-            )
+                }
+            })
             .collect();
         // 逐条打日志在万级批量下反而淹没有用信息，只汇总一行。
         if failed > 0 {

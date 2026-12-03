@@ -1,4 +1,4 @@
-//! `.wscc`：单字全码表（单字 → 该字的全码）的序列化格式。
+//! `.wscc`：单字全码表（单字 → 该字的有效全码列表）的序列化格式。
 //!
 //! # 为什么它需要落盘
 //!
@@ -24,7 +24,8 @@
 //! # 文件布局
 //!
 //! - Header (16 B)：magic `WSCC` + version u32 + entry_count u32 + reserved u32
-//! - Entry[entry_count]：char u32（Unicode 标量值）+ code_len u8 + code 字节
+//! - Entry[entry_count]：char u32（Unicode 标量值）+ code_len u8 + code 字节；同字多码为相邻多条，
+//!   顺序即列表顺序
 //!
 //! 条目**不排序**：读端是 `HashMap`，顺序没有语义，排序只会给写端平添一次 n log n。
 //! 这与 `.wridx` 刻意按 text 字节序排恰好相反——那边的前缀顺扫依赖有序，这边不依赖。
@@ -36,7 +37,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"WSCC";
-const VERSION: u32 = 1;
+/// v2：同字可有多个码（相邻条目，按列表顺序）。
+const VERSION: u32 = 2;
 const HEADER_LEN: usize = 16;
 
 /// 单条编码的字节上限（`code_len` 是 u8）。超限的条目在序列化时**整条丢弃**。
@@ -46,18 +48,20 @@ const HEADER_LEN: usize = 16;
 const MAX_CODE_LEN: usize = u8::MAX as usize;
 
 /// 序列化成 `.wscc` 镜像。
-pub fn serialize(map: &HashMap<char, String>) -> Vec<u8> {
+pub fn serialize(map: &HashMap<char, Vec<String>>) -> Vec<u8> {
     let mut entries: Vec<u8> = Vec::with_capacity(map.len() * 8);
     let mut count: u32 = 0;
-    for (ch, code) in map {
-        let bytes = code.as_bytes();
-        if bytes.is_empty() || bytes.len() > MAX_CODE_LEN {
-            continue;
+    for (ch, codes) in map {
+        for code in codes {
+            let bytes = code.as_bytes();
+            if bytes.is_empty() || bytes.len() > MAX_CODE_LEN {
+                continue;
+            }
+            entries.extend_from_slice(&(*ch as u32).to_le_bytes());
+            entries.push(bytes.len() as u8);
+            entries.extend_from_slice(bytes);
+            count += 1;
         }
-        entries.extend_from_slice(&(*ch as u32).to_le_bytes());
-        entries.push(bytes.len() as u8);
-        entries.extend_from_slice(bytes);
-        count += 1;
     }
     let mut out = Vec::with_capacity(HEADER_LEN + entries.len());
     out.extend_from_slice(MAGIC);
@@ -74,7 +78,7 @@ pub fn serialize(map: &HashMap<char, String>) -> Vec<u8> {
 /// 少一条就是那个字所在的词整词取码失败（`encode_word` 的 `MissingCode`）。
 /// 半份表会把「缓存坏了」变成「某些词莫名其妙造不出来」，那是最难查的一类故障。
 /// 调用方拿到 `Err` 直接重建即可，代价只是这一次启动慢一点。
-pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, String>> {
+pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, Vec<String>>> {
     if bytes.len() < HEADER_LEN {
         anyhow::bail!("wscc: 文件短于文件头（{} B）", bytes.len());
     }
@@ -86,11 +90,12 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, String>> {
         anyhow::bail!("wscc: 版本 {version} 不是 {VERSION}");
     }
     let count = u32::from_le_bytes(bytes[8..12].try_into()?) as usize;
-    let mut map = HashMap::with_capacity(count);
+    let mut map: HashMap<char, Vec<String>> = HashMap::with_capacity(count);
+    let mut n = 0usize;
     let mut p = HEADER_LEN;
     for _ in 0..count {
         if p + 5 > bytes.len() {
-            anyhow::bail!("wscc: 条目在第 {} 条处截断", map.len());
+            anyhow::bail!("wscc: 条目在第 {n} 条处截断");
         }
         let cp = u32::from_le_bytes(bytes[p..p + 4].try_into()?);
         let Some(ch) = char::from_u32(cp) else {
@@ -99,17 +104,18 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, String>> {
         let len = bytes[p + 4] as usize;
         p += 5;
         if p + len > bytes.len() {
-            anyhow::bail!("wscc: 编码在第 {} 条处截断", map.len());
+            anyhow::bail!("wscc: 编码在第 {n} 条处截断");
         }
         let code = std::str::from_utf8(&bytes[p..p + len])?.to_string();
         p += len;
-        map.insert(ch, code);
+        n += 1;
+        map.entry(ch).or_default().push(code);
     }
     Ok(map)
 }
 
 /// 读并解析 `path`。
-pub fn read(path: &Path) -> anyhow::Result<HashMap<char, String>> {
+pub fn read(path: &Path) -> anyhow::Result<HashMap<char, Vec<String>>> {
     parse(&std::fs::read(path)?)
 }
 
