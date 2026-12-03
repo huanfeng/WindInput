@@ -598,3 +598,10 @@ fn full_codes_respect_cap() {
     let idx = first_codes(&[("abcde", "甲", 9), ("abcd", "甲", 1)]);
     assert_eq!(idx[&'甲'], vec!["abcd"]);
 }
+
+/// 同 rime：负权重拖低总和时，负权重码不被放行。
+#[test]
+fn full_codes_negative_weights_follow_rime_threshold() {
+    let idx = first_codes(&[("aaaa", "丙", 10), ("bbbb", "丙", -5), ("cccc", "丙", -5)]);
+    assert_eq!(idx[&'丙'], vec!["aaaa"]);
+}

@@ -25,7 +25,7 @@
 //!
 //! - Header (16 B)：magic `WSCC` + version u32 + entry_count u32 + reserved u32
 //! - Entry[entry_count]：char u32（Unicode 标量值）+ code_len u8 + code 字节；同字多码为相邻多条，
-//!   顺序即列表顺序
+//!   顺序即列表顺序；`code_len` 最高位为 1 的是构词码（stem），低 7 位是长度
 //!
 //! 条目**不排序**：读端是 `HashMap`，顺序没有语义，排序只会给写端平添一次 n log n。
 //! 这与 `.wridx` 刻意按 text 字节序排恰好相反——那边的前缀顺扫依赖有序，这边不依赖。
@@ -37,20 +37,57 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"WSCC";
-/// v2：同字可有多个码（相邻条目，按列表顺序）。
+/// v2：同字可有多个码（相邻条目，按列表顺序）；`code_len` 最高位标记构词码。
 const VERSION: u32 = 2;
 const HEADER_LEN: usize = 16;
 
-/// 单条编码的字节上限（`code_len` 是 u8）。超限的条目在序列化时**整条丢弃**。
+/// 单条编码的字节上限（`code_len` 低 7 位）。超限的条目在序列化时**整条丢弃**。
 ///
 /// 丢弃而非截断：截断出来的是一个能被查到、却打不出那个字的错码，
 /// 与 `build_single_char_full_codes_from` 「码源与词库同源」的前提直接冲突。
-const MAX_CODE_LEN: usize = u8::MAX as usize;
+const MAX_CODE_LEN: usize = 0x7F;
 
-/// 序列化成 `.wscc` 镜像。
-pub fn serialize(map: &HashMap<char, Vec<String>>) -> Vec<u8> {
-    let mut entries: Vec<u8> = Vec::with_capacity(map.len() * 8);
-    let mut count: u32 = 0;
+/// `code_len` 最高位：该条是构词码（stem）而非全码。
+const STEM_FLAG: u8 = 0x80;
+
+/// 单字码表：全码（单字取码用）与构词码（词组取码优先用）分开存。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CharCodes {
+    /// 字 → 有效全码列表（首个为首选）。
+    pub full: HashMap<char, Vec<String>>,
+    /// 字 → 构词码列表；有则词组构词只用它。
+    pub stems: HashMap<char, Vec<String>>,
+}
+
+impl CharCodes {
+    /// 诊断：(堆字节估算, 堆分配块数)。
+    pub fn heap_estimate(&self) -> (usize, usize) {
+        let mut bytes = 0usize;
+        let mut blocks = 0usize;
+        for m in [&self.full, &self.stems] {
+            bytes += m.capacity() * (size_of::<(char, Vec<String>)>() + 1);
+            blocks += 1 + m.len();
+            for v in m.values() {
+                bytes += v.capacity() * size_of::<String>();
+                blocks += v.len();
+                bytes += v.iter().map(String::capacity).sum::<usize>();
+            }
+        }
+        (bytes, blocks)
+    }
+
+    /// 构词用的候选码：有 stem 用 stem，否则用全码。
+    pub fn forming(&self, c: char) -> Option<&Vec<String>> {
+        self.stems.get(&c).or_else(|| self.full.get(&c))
+    }
+}
+
+fn push_entries(
+    entries: &mut Vec<u8>,
+    count: &mut u32,
+    map: &HashMap<char, Vec<String>>,
+    flag: u8,
+) {
     for (ch, codes) in map {
         for code in codes {
             let bytes = code.as_bytes();
@@ -58,11 +95,19 @@ pub fn serialize(map: &HashMap<char, Vec<String>>) -> Vec<u8> {
                 continue;
             }
             entries.extend_from_slice(&(*ch as u32).to_le_bytes());
-            entries.push(bytes.len() as u8);
+            entries.push(bytes.len() as u8 | flag);
             entries.extend_from_slice(bytes);
-            count += 1;
+            *count += 1;
         }
     }
+}
+
+/// 序列化成 `.wscc` 镜像。
+pub fn serialize(codes: &CharCodes) -> Vec<u8> {
+    let mut entries: Vec<u8> = Vec::with_capacity(codes.full.len() * 8);
+    let mut count: u32 = 0;
+    push_entries(&mut entries, &mut count, &codes.full, 0);
+    push_entries(&mut entries, &mut count, &codes.stems, STEM_FLAG);
     let mut out = Vec::with_capacity(HEADER_LEN + entries.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -78,7 +123,7 @@ pub fn serialize(map: &HashMap<char, Vec<String>>) -> Vec<u8> {
 /// 少一条就是那个字所在的词整词取码失败（`encode_word` 的 `MissingCode`）。
 /// 半份表会把「缓存坏了」变成「某些词莫名其妙造不出来」，那是最难查的一类故障。
 /// 调用方拿到 `Err` 直接重建即可，代价只是这一次启动慢一点。
-pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, Vec<String>>> {
+pub fn parse(bytes: &[u8]) -> anyhow::Result<CharCodes> {
     if bytes.len() < HEADER_LEN {
         anyhow::bail!("wscc: 文件短于文件头（{} B）", bytes.len());
     }
@@ -90,7 +135,7 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, Vec<String>>> {
         anyhow::bail!("wscc: 版本 {version} 不是 {VERSION}");
     }
     let count = u32::from_le_bytes(bytes[8..12].try_into()?) as usize;
-    let mut map: HashMap<char, Vec<String>> = HashMap::with_capacity(count);
+    let mut out = CharCodes::default();
     let mut p = HEADER_LEN;
     for n in 0..count {
         if p + 5 > bytes.len() {
@@ -100,20 +145,26 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, Vec<String>>> {
         let Some(ch) = char::from_u32(cp) else {
             anyhow::bail!("wscc: 非法 Unicode 标量值 {cp:#x}");
         };
-        let len = bytes[p + 4] as usize;
+        let tag = bytes[p + 4];
+        let len = (tag & !STEM_FLAG) as usize;
         p += 5;
         if p + len > bytes.len() {
             anyhow::bail!("wscc: 编码在第 {n} 条处截断");
         }
         let code = std::str::from_utf8(&bytes[p..p + len])?.to_string();
         p += len;
+        let map = if tag & STEM_FLAG != 0 {
+            &mut out.stems
+        } else {
+            &mut out.full
+        };
         map.entry(ch).or_default().push(code);
     }
-    Ok(map)
+    Ok(out)
 }
 
 /// 读并解析 `path`。
-pub fn read(path: &Path) -> anyhow::Result<HashMap<char, Vec<String>>> {
+pub fn read(path: &Path) -> anyhow::Result<CharCodes> {
     parse(&std::fs::read(path)?)
 }
 

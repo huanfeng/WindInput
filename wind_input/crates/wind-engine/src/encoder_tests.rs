@@ -338,7 +338,7 @@ fn word_longer_than_all_rules_reports_no_matching_rule() {
     );
 }
 
-fn list_codes(c: char, _need: usize) -> Vec<String> {
+fn list_codes(c: char, _need: usize, _forming: bool) -> Vec<String> {
     let v: &[&str] = match c {
         '班' => &["npaa", "pnaa"],
         '级' => &["jiaa"],
@@ -366,7 +366,7 @@ fn encode_all_first_char_varies_slowest() {
 
 #[test]
 fn encode_all_dedups_identical_results() {
-    let codes = |c: char, _: usize| -> Vec<String> {
+    let codes = |c: char, _: usize, _: bool| -> Vec<String> {
         match c {
             '班' => vec!["npaa".into(), "npbb".into()],
             '级' => vec!["jiaa".into()],
@@ -381,8 +381,9 @@ fn encode_all_dedups_identical_results() {
 
 #[test]
 fn encode_all_caps_combinations() {
-    let codes =
-        |_c: char, _: usize| -> Vec<String> { vec!["aaaa".into(), "bbbb".into(), "cccc".into()] };
+    let codes = |_c: char, _: usize, _: bool| -> Vec<String> {
+        vec!["aaaa".into(), "bbbb".into(), "cccc".into()]
+    };
     let r = encode_text_all("一二三四五六", &wubi_spec(), codes).unwrap();
     assert!(r.len() <= ENCODE_COMBO_LIMIT, "{}", r.len());
     assert_eq!(r[0], "aaaa");
@@ -406,6 +407,21 @@ fn encode_all_missing_char_fails_whole_word() {
 
 #[test]
 fn encode_text_takes_primary_of_all() {
-    let one = |c: char, n: usize| list_codes(c, n).into_iter().next();
+    let one = |c: char, n: usize| list_codes(c, n, true).into_iter().next();
     assert_eq!(encode_text("班长", &wubi_spec(), one).unwrap(), "npcq");
+}
+
+#[test]
+fn encode_all_single_char_uses_full_not_forming() {
+    let codes = |_c: char, _: usize, forming: bool| -> Vec<String> {
+        if forming {
+            vec!["np".into()]
+        } else {
+            vec!["pnaa".into()]
+        }
+    };
+    assert_eq!(
+        encode_text_all("班", &wubi_spec(), codes).unwrap(),
+        vec!["pnaa"]
+    );
 }

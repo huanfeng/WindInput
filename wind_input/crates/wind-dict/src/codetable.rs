@@ -1129,6 +1129,11 @@ fn rime_body_offset(content: &str) -> Option<usize> {
     }
 }
 
+/// 头部（`...` 之前）是否声明了 `stem` 列。供调用方先读头部、没有 stem 列就不读正文。
+pub fn header_has_stem_column(header: &str) -> bool {
+    matches!(parse_columns_header(header), ColumnsDecl::Usable(s) if s.stem_col.is_some())
+}
+
 /// 读出「单字 → stem 列表」：按字首次出现顺序，每字 stem 去重保文件序。
 ///
 /// 只登记单字行、code 与 stem 均非空的行；无正文、列声明残缺或无 stem 列返回空。

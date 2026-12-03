@@ -781,11 +781,11 @@ pub fn build_single_char_full_codes_from(
         .map(|(ch, (_, mut codes))| {
             codes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             let total: i64 = codes.iter().map(|(_, w)| i64::from(*w)).sum();
-            // 同 rime `has_significant_weight`：占该档权重 ≥5% 才参与构词；首选恒保留。
+            // 同 rime `has_significant_weight`（`!(w < total * 5%)`）；首选恒保留。
             let kept = codes
                 .iter()
                 .enumerate()
-                .filter(|(i, (_, w))| *i == 0 || total <= 0 || i64::from(*w) * 20 >= total)
+                .filter(|(i, (_, w))| *i == 0 || i64::from(*w) * 20 >= total)
                 .map(|(_, (c, _))| c.clone())
                 .collect();
             (ch, kept)

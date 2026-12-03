@@ -117,3 +117,31 @@ fn without_stem_all_significant_full_codes_participate() {
         vec!["pnji", ""]
     );
 }
+
+#[test]
+fn single_char_uses_full_code_not_stem() {
+    let f = fixture(
+        "single",
+        STEM_HEAD,
+        "班\tpnaa\t100\n班\tnpaa\t50\tnpaa\n级\tjiaa\t100\n",
+    );
+    assert_eq!(f.mgr.encode_word(SCHEMA, "班").unwrap(), "pnaa");
+    assert_eq!(
+        f.mgr.encode_word_codes(SCHEMA, "班", &[]).unwrap(),
+        vec!["pnaa", "npaa"]
+    );
+}
+
+#[test]
+fn hint_does_not_override_stem() {
+    let f = fixture(
+        "hint",
+        STEM_HEAD,
+        "班\tpnaa\t100\n班\tnpaa\t50\tnpaa\n级\tjiaa\t100\n",
+    );
+    let hints = vec![('班', "pn".to_string())];
+    assert_eq!(
+        f.mgr.encode_word_codes(SCHEMA, "班级", &hints).unwrap(),
+        vec!["npji"]
+    );
+}
