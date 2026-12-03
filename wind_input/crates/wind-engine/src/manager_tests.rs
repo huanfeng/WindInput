@@ -3793,3 +3793,17 @@ fn mixed_retry_does_not_pick_up_uncleared_shared_english() {
     assert!(published, "混输 B 应已建好发布");
     assert!(!stale_alive, "重来那一轮的混输捧着已失效的旧英文引擎");
 }
+
+#[test]
+fn apply_stems_replaces_and_inserts() {
+    let mut codes: HashMap<char, Vec<String>> = HashMap::new();
+    codes.insert('班', vec!["pnaa".into(), "npaa".into()]);
+    codes.insert('级', vec!["jiaa".into()]);
+    let mut stems = HashMap::new();
+    stems.insert('班', vec!["npaa".to_string()]);
+    stems.insert('的', vec!["un".to_string(), "ud".to_string()]);
+    EngineManager::apply_stems(&mut codes, stems);
+    assert_eq!(codes[&'班'], vec!["npaa"]);
+    assert_eq!(codes[&'的'], vec!["un", "ud"]);
+    assert_eq!(codes[&'级'], vec!["jiaa"]);
+}
