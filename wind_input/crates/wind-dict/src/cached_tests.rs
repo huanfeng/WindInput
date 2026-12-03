@@ -234,12 +234,12 @@ fn single_char_full_code_prefers_longest_within_cap() {
     let cd = CachedDict::Memory(d);
     let idx = cd.build_single_char_full_codes(4);
     assert_eq!(
-        idx.get(&'工').map(String::as_str),
+        idx.get(&'工').and_then(|v| v.first()).map(String::as_str),
         Some("aaaa"),
         "简码权重再高也不能当全码"
     );
     assert_eq!(
-        idx.get(&'中').map(String::as_str),
+        idx.get(&'中').and_then(|v| v.first()).map(String::as_str),
         Some("khk"),
         "超 max_code_length 的怪码应被上限闸排除，即使它更长、权重更高"
     );
@@ -255,6 +255,7 @@ fn single_char_full_code_cap_zero_disables_gate() {
     assert_eq!(
         cd.build_single_char_full_codes(0)
             .get(&'中')
+            .and_then(|v| v.first())
             .map(String::as_str),
         Some("khkkhk"),
         "cap=0 应不设闸，取最长"
@@ -273,8 +274,14 @@ fn single_char_full_code_breaks_ties_by_weight_then_code() {
     d.merge_single("aa".into(), "式".into(), 50, 3);
     let cd = CachedDict::Memory(d);
     let idx = cd.build_single_char_full_codes(4);
-    assert_eq!(idx.get(&'大').map(String::as_str), Some("de"));
-    assert_eq!(idx.get(&'式').map(String::as_str), Some("aa"));
+    assert_eq!(
+        idx.get(&'大').and_then(|v| v.first()).map(String::as_str),
+        Some("de")
+    );
+    assert_eq!(
+        idx.get(&'式').and_then(|v| v.first()).map(String::as_str),
+        Some("aa")
+    );
 }
 
 /// 只收单字：多字词条不得进入全码表（否则「你好」会被当成一个"字"）。
@@ -425,8 +432,14 @@ fn union_of_dicts_equals_merged_dict_for_single_char_codes() {
         build_single_char_full_codes_from(&[CachedDict::Memory(a), CachedDict::Memory(b)], 4);
     let via_merged = CachedDict::Memory(merged).build_single_char_full_codes(4);
     assert_eq!(union, via_merged);
-    assert_eq!(union.get(&'工').map(String::as_str), Some("aaaa"));
-    assert_eq!(union.get(&'中').map(String::as_str), Some("khk"));
+    assert_eq!(
+        union.get(&'工').and_then(|v| v.first()).map(String::as_str),
+        Some("aaaa")
+    );
+    assert_eq!(
+        union.get(&'中').and_then(|v| v.first()).map(String::as_str),
+        Some("khk")
+    );
 }
 
 #[test]
@@ -551,4 +564,37 @@ fn english_ranks_reorder_prefix_and_invalidate_cache() {
     assert_eq!(got[3], "productive", "写了权重的条目不得被名次覆盖");
     drop(ranked);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn first_codes(rows: &[(&str, &str, i32)]) -> std::collections::HashMap<char, Vec<String>> {
+    let mut d = CodetableDict::empty();
+    for (i, (code, text, w)) in rows.iter().enumerate() {
+        d.merge_single(code.to_string(), text.to_string(), *w, i as i32);
+    }
+    CachedDict::Memory(d).build_single_char_full_codes(4)
+}
+
+/// 同长全码里占该档权重 ≥5% 的都保留，按权重降序；简码不参与。
+#[test]
+fn full_codes_keep_all_significant_codes_of_longest_length() {
+    let idx = first_codes(&[("pn", "班", 500), ("pnaa", "班", 100), ("npaa", "班", 50)]);
+    assert_eq!(idx[&'班'], vec!["pnaa", "npaa"]);
+}
+
+#[test]
+fn full_codes_drop_insignificant_weight() {
+    let idx = first_codes(&[("aaaa", "工", 1000), ("aaab", "工", 10)]);
+    assert_eq!(idx[&'工'], vec!["aaaa"]);
+}
+
+#[test]
+fn full_codes_zero_total_keeps_all_longest() {
+    let idx = first_codes(&[("bbbb", "乙", 0), ("aaaa", "乙", 0)]);
+    assert_eq!(idx[&'乙'], vec!["aaaa", "bbbb"]);
+}
+
+#[test]
+fn full_codes_respect_cap() {
+    let idx = first_codes(&[("abcde", "甲", 9), ("abcd", "甲", 1)]);
+    assert_eq!(idx[&'甲'], vec!["abcd"]);
 }

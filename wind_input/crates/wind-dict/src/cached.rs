@@ -679,18 +679,18 @@ impl CachedDict {
         build_reverse_index_from(std::slice::from_ref(self))
     }
 
-    /// 构建单字全码表：汉字 → 该字在本词库中的全码。供码表造词按 `[[encoder.rules]]`
+    /// 构建单字全码表：汉字 → 该字在本词库中的有效全码（首个为首选）。供码表造词按 `[[encoder.rules]]`
     /// 公式组装词组编码（`wind_engine::encoder`）。
     ///
     /// 全码判据（按序）：
     /// 1. 滤掉码长 > `max_code_length` 的编码（`0` = 不设闸），否则扩展库的怪长码会成为「最长码」；
     /// 2. 最长码长（简码位数不够公式取码）；
-    /// 3. 权重降序；
-    /// 4. 码字典序升序。不能用「首次出现」：内存模式遍历 `HashMap`，顺序不确定。
+    /// 3. 该档内权重占比 ≥5% 的都保留（同 rime），按权重降序；
+    /// 4. 同权重按码字典序升序。不能用「首次出现」：内存模式遍历 `HashMap`，顺序不确定。
     pub fn build_single_char_full_codes(
         &self,
         max_code_length: usize,
-    ) -> std::collections::HashMap<char, String> {
+    ) -> std::collections::HashMap<char, Vec<String>> {
         build_single_char_full_codes_from(std::slice::from_ref(self), max_code_length)
     }
 
@@ -745,15 +745,15 @@ pub fn serialize_reverse_index_from(dicts: &[CachedDict]) -> Vec<u8> {
     crate::reverseidx::serialize(pairs)
 }
 
-/// 从多个词库构建单字全码表。判据与单库版一致（见 [`CachedDict::build_single_char_full_codes`]），
-/// 且对条目到达顺序不敏感，故并集与合并结果等价。
+/// 从多个词库构建单字全码表：字 → 有效全码列表（首个为首选）。判据与单库版一致（见
+/// [`CachedDict::build_single_char_full_codes`]），对条目到达顺序不敏感，故并集与合并结果等价。
 pub fn build_single_char_full_codes_from(
     dicts: &[CachedDict],
     max_code_length: usize,
-) -> std::collections::HashMap<char, String> {
+) -> std::collections::HashMap<char, Vec<String>> {
     use std::collections::HashMap;
-    // 值存 (code, weight)；weight 仅用于比较，不外传。
-    let mut best: HashMap<char, (String, i32)> = HashMap::new();
+    // 每字只留最长码长那一档的 (code, weight)；同码多条取最大权重。
+    let mut tiers: HashMap<char, (usize, Vec<(String, i32)>)> = HashMap::new();
     for d in dicts {
         d.for_each_entry(&mut |code, text, weight| {
             let mut it = text.chars();
@@ -764,23 +764,33 @@ pub fn build_single_char_full_codes_from(
             if len == 0 || (max_code_length > 0 && len > max_code_length) {
                 return;
             }
-            match best.get(&ch) {
-                Some((cur, cur_w)) => {
-                    let cur_len = cur.chars().count();
-                    let better = len > cur_len
-                        || (len == cur_len
-                            && (weight > *cur_w || (weight == *cur_w && code < cur.as_str())));
-                    if better {
-                        best.insert(ch, (code.to_string(), weight));
-                    }
-                }
-                None => {
-                    best.insert(ch, (code.to_string(), weight));
-                }
+            let tier = tiers.entry(ch).or_insert((len, Vec::new()));
+            if len > tier.0 {
+                *tier = (len, Vec::new());
+            } else if len < tier.0 {
+                return;
+            }
+            match tier.1.iter_mut().find(|(c, _)| c == code) {
+                Some((_, w)) => *w = (*w).max(weight),
+                None => tier.1.push((code.to_string(), weight)),
             }
         });
     }
-    best.into_iter().map(|(k, (code, _))| (k, code)).collect()
+    tiers
+        .into_iter()
+        .map(|(ch, (_, mut codes))| {
+            codes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let total: i64 = codes.iter().map(|(_, w)| i64::from(*w)).sum();
+            // 同 rime `has_significant_weight`：占该档权重 ≥5% 才参与构词；首选恒保留。
+            let kept = codes
+                .iter()
+                .enumerate()
+                .filter(|(i, (_, w))| *i == 0 || total <= 0 || i64::from(*w) * 20 >= total)
+                .map(|(_, (c, _))| c.clone())
+                .collect();
+            (ch, kept)
+        })
+        .collect()
 }
 
 /// [`for_each_code_group`] 交出的一条：文本借自词库，另带排序与音节所需的原始字段。
