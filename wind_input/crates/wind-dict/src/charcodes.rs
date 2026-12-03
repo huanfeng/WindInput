@@ -91,9 +91,8 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, Vec<String>>> {
     }
     let count = u32::from_le_bytes(bytes[8..12].try_into()?) as usize;
     let mut map: HashMap<char, Vec<String>> = HashMap::with_capacity(count);
-    let mut n = 0usize;
     let mut p = HEADER_LEN;
-    for _ in 0..count {
+    for n in 0..count {
         if p + 5 > bytes.len() {
             anyhow::bail!("wscc: 条目在第 {n} 条处截断");
         }
@@ -108,7 +107,6 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<HashMap<char, Vec<String>>> {
         }
         let code = std::str::from_utf8(&bytes[p..p + len])?.to_string();
         p += len;
-        n += 1;
         map.entry(ch).or_default().push(code);
     }
     Ok(map)
