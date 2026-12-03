@@ -26,11 +26,11 @@
     "wind-setting": {
       "flake": false,
       "locked": {
-        "lastModified": 1794669694,
-        "narHash": "sha256-MUnarmxLMiL8nwF+Gh6Qp2jwnWv/vl7s/K9Q0FPJrqI=",
+        "lastModified": 1796105630,
+        "narHash": "sha256-E3zoysQ7Su77o0m6H7DTIr4XVEWO13oIlcapWWo6NuY=",
         "owner": "huanfeng",
         "repo": "wind-setting",
-        "rev": "9bca68ce55839b570c9a3c3b521e20c581f7a262",
+        "rev": "1a047007929e46712e6741c5764e364872bcdcea",
         "type": "github"
       },
       "original": {
@@ -42,11 +42,11 @@
     "wind-ui-rust": {
       "flake": false,
       "locked": {
-        "lastModified": 1794671420,
-        "narHash": "sha256-rdl9mdkAL7ZfXQn47rXDWWEHRIAqdTdei4R6HqkuGGI=",
+        "lastModified": 1796097479,
+        "narHash": "sha256-SEHoO1NZSarD/qeQ9SoshTnjGex00HNV2GwtusFmSaQ=",
         "owner": "huanfeng",
         "repo": "wind-ui-rust",
-        "rev": "b6a4933b6024ea77e74644ba406dfb2bf87684f2",
+        "rev": "e94780cee10328dbc596ccc435896eb3008ecd9a",
         "type": "github"
       },
       "original": {
