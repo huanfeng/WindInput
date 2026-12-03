@@ -2242,7 +2242,11 @@ impl EngineManager {
 
         // ② 重建。
         let t0 = std::time::Instant::now();
-        let idx = wind_dict::cached::build_single_char_full_codes_from(&dicts, cap);
+        let mut idx = wind_dict::cached::build_single_char_full_codes_from(&dicts, cap);
+        Self::apply_stems(
+            &mut idx,
+            Self::collect_stems(&schema, &data_dir.join("schemas")),
+        );
         let built = t0.elapsed();
 
         // ③ 落盘。不像反查索引那样写完再从盘打开：这张表是 MB 以内的常驻 HashMap，重读
@@ -2282,6 +2286,115 @@ impl EngineManager {
         Some(dg)
     }
 
+    /// 方案各码表词库的 stem（构词码）：按启用顺序逐库读源文件，同字 stem 拼接去重保序。
+    ///
+    /// 只在重建单字全码表时调用；拼音、英文词库没有构词码，跳过。
+    fn collect_stems(schema: &Schema, schemas_dir: &Path) -> HashMap<char, Vec<String>> {
+        let mut out: HashMap<char, Vec<String>> = HashMap::new();
+        for spec in Self::enabled_dict_specs(schema) {
+            if !matches!(spec.dict_type.as_str(), "" | "rime_codetable") {
+                continue;
+            }
+            let path = Self::resolve_dict_file(&spec.path, schemas_dir);
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for (ch, stems) in wind_dict::codetable::scan_stems(&content, &path) {
+                let slot = out.entry(ch).or_default();
+                for s in stems {
+                    if !slot.contains(&s) {
+                        slot.push(s);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 带 stem 的字构词只用 stem：整体替换该字的候选码（表里没有也插入）。
+    fn apply_stems(codes: &mut HashMap<char, Vec<String>>, stems: HashMap<char, Vec<String>>) {
+        for (ch, list) in stems {
+            if !list.is_empty() {
+                codes.insert(ch, list);
+            }
+        }
+    }
+
+    /// 多码版 [`Self::encode_word_with_hints`]：返回该词全部构词码，首个为主码。
+    ///
+    /// 有提示的字收窄为按用户实际所打挑出的那一条（挑不出则用候选表）；其余字用单字表的
+    /// 全部候选（带 stem 的字即其全部 stem），组合规则见 [`encoder::encode_text_all`]。
+    pub fn encode_word_codes(
+        &self,
+        schema_id: &str,
+        word: &str,
+        hints: &[(char, String)],
+    ) -> Result<Vec<String>, encoder::EncodeError> {
+        let schema = Self::read_schema(
+            schema_id,
+            self.data_dir.as_deref(),
+            self.override_dir.as_deref(),
+        );
+        let cap = schema
+            .as_ref()
+            .map_or(0, |s| s.engine.codetable.max_code_length);
+        let spec = schema.and_then(|s| s.encoder).unwrap_or_default();
+        let codes = self.single_char_full_codes(schema_id);
+        let index = if hints.is_empty() {
+            None
+        } else {
+            self.reverse_index_if_ready(schema_id)
+        };
+        encoder::encode_text_all(word, &spec, |c, need| {
+            let list = codes.get(&c).cloned().unwrap_or_default();
+            if let Some(idx) = index.as_deref()
+                && let Some((_, hint)) = hints.iter().find(|(h, _)| *h == c)
+            {
+                let key = c.to_string();
+                let all = idx.codes_of(&key).into_iter().flat_map(|l| l.iter());
+                let full = list.first().map(String::as_str);
+                if let Some(code) = encoder::pick_hinted_code(hint, full, all, cap, need) {
+                    return vec![code];
+                }
+            }
+            list
+        })
+    }
+
+    /// 多码版 [`Self::encode_words`]：同序等长，取不到码的位置为空列表。
+    pub fn encode_words_all(&self, schema_id: &str, words: &[&str]) -> Vec<Vec<String>> {
+        let spec = Self::read_schema(
+            schema_id,
+            self.data_dir.as_deref(),
+            self.override_dir.as_deref(),
+        )
+        .and_then(|s| s.encoder)
+        .unwrap_or_default();
+        let codes = self.single_char_full_codes(schema_id);
+        let mut failed = 0usize;
+        let out: Vec<Vec<String>> = words
+            .iter()
+            .map(|w| {
+                encoder::encode_text_all(w, &spec, |c, _| {
+                    codes.get(&c).cloned().unwrap_or_default()
+                })
+                .unwrap_or_else(|_| {
+                    failed += 1;
+                    Vec::new()
+                })
+            })
+            .collect();
+        if failed > 0 {
+            tracing::debug!(
+                "encode_words_all({}): {}/{} 个词取不到码",
+                schema_id,
+                failed,
+                words.len()
+            );
+        }
+        out
+    }
+
     /// 按方案的 `[[encoder.rules]]` 为词计算码表词组编码（造词/加词统一入口）。
     ///
     /// 单字全码取自该方案的码表词库：码源必须与词库同源，造出来的词才打得出来（拆字表之类
@@ -2306,37 +2419,8 @@ impl EngineManager {
         word: &str,
         hints: &[(char, String)],
     ) -> Result<String, encoder::EncodeError> {
-        let schema = Self::read_schema(
-            schema_id,
-            self.data_dir.as_deref(),
-            self.override_dir.as_deref(),
-        );
-        let cap = schema
-            .as_ref()
-            .map_or(0, |s| s.engine.codetable.max_code_length);
-        let spec = schema.and_then(|s| s.encoder).unwrap_or_default();
-        let codes = self.single_char_full_codes(schema_id);
-        // 反查索引只在真有提示时才取（不阻塞：没就绪就当没有提示）。
-        let index = if hints.is_empty() {
-            None
-        } else {
-            self.reverse_index_if_ready(schema_id)
-        };
-        encoder::encode_text(word, &spec, |c, need| {
-            let full = codes.get(&c).and_then(|v| v.first());
-            if let Some(idx) = index.as_deref()
-                && let Some((_, hint)) = hints.iter().find(|(h, _)| *h == c)
-            {
-                let key = c.to_string();
-                let all = idx.codes_of(&key).into_iter().flat_map(|l| l.iter());
-                if let Some(code) =
-                    encoder::pick_hinted_code(hint, full.map(String::as_str), all, cap, need)
-                {
-                    return Some(code);
-                }
-            }
-            full.cloned()
-        })
+        self.encode_word_codes(schema_id, word, hints)
+            .map(|mut v| v.swap_remove(0))
     }
 
     /// 批量版 [`Self::encode_word`]：规则完全一致，但方案只读一次（`read_schema` 没有缓存，
@@ -2346,39 +2430,10 @@ impl EngineManager {
     /// 跳过失败项会让其后所有词错位配到别人的码上。
     /// 文本口径（单字直取、非汉字跳过）与单条版同一个 [`encoder::encode_text`]。
     pub fn encode_words(&self, schema_id: &str, words: &[&str]) -> Vec<String> {
-        let spec = Self::read_schema(
-            schema_id,
-            self.data_dir.as_deref(),
-            self.override_dir.as_deref(),
-        )
-        .and_then(|s| s.encoder)
-        .unwrap_or_default();
-        let codes = self.single_char_full_codes(schema_id);
-        let mut failed = 0usize;
-        let out: Vec<String> = words
-            .iter()
-            .map(|w| {
-                match encoder::encode_text(w, &spec, |c, _| {
-                    codes.get(&c).and_then(|v| v.first()).cloned()
-                }) {
-                    Ok(code) => code,
-                    Err(_) => {
-                        failed += 1;
-                        String::new()
-                    }
-                }
-            })
-            .collect();
-        // 逐条打日志在万级批量下反而淹没有用信息，只汇总一行。
-        if failed > 0 {
-            tracing::debug!(
-                "encode_words({}): {}/{} 个词取不到码",
-                schema_id,
-                failed,
-                words.len()
-            );
-        }
-        out
+        self.encode_words_all(schema_id, words)
+            .into_iter()
+            .map(|v| v.into_iter().next().unwrap_or_default())
+            .collect()
     }
 
     /// 解析主码表方案 id:config 显式指定优先;否则取 available 中首个 codetable 类型方案;都无返回空。
