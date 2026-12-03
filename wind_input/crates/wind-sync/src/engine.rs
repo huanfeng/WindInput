@@ -187,8 +187,8 @@ pub fn sync_once(
     match run(backend, &mut mapped, state, dek, ctx) {
         Ok(r) => {
             state.retry.record_success();
-            // 只拉取轮没写过，不能说明空间已腾出
-            if !ctx.pull_only {
+            // 只拉取轮（含远端级别高于本机写入级别）没写过，不能说明空间已腾出
+            if !ctx.pull_only && r.update_notice.is_none() {
                 state.quota_hit = false;
             }
             Ok(localize_report(r, &ctx.ns))

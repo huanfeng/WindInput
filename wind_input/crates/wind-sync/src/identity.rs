@@ -76,6 +76,8 @@ pub fn join_group(
     ns: &Namespace,
     mode: Overwrite,
 ) -> Result<JoinReport, SyncError> {
+    // 远端被新版本升级过时清单可能读不懂，会被当成「组里没有」而删掉本机设置
+    crate::remote::check_readable(b)?;
     let key = dek.files_key();
     // 远端清单不可信：范围外或畸形路径（含 `..`）一律丢弃，不写本地。
     let mut g: BTreeMap<String, Entry> = BTreeMap::new();
@@ -147,6 +149,7 @@ pub fn claim_device(
     if !valid_id(dev) {
         return Err(SyncError::Local(format!("设备号 {dev} 不可用")));
     }
+    crate::remote::check_readable(b)?;
     let latest = latest_manifests(b, &dek.files_key())?
         .into_iter()
         .find(|m| m.device == dev);

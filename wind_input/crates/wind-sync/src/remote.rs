@@ -27,9 +27,19 @@ pub fn require_access(meta: &Meta, need: Access) -> Result<(), SyncError> {
 /// 会写/删远端数据的命令（重置、移除设备、回收…）前调用：远端级别高于本机写入级别则拒绝。
 /// 远端未初始化或 meta 读不懂时放行，由各命令自己的检查处理。
 pub fn check_writable(b: &dyn Backend) -> Result<(), SyncError> {
+    check_access(b, Access::ReadWrite)
+}
+
+/// 只读远端、据此改本机的命令（加入设备组、认领设备号）前调用：远端级别高于本机读取级别则拒绝，
+/// 免得读不懂的清单被当成「远端没有」而删掉本机内容。
+pub fn check_readable(b: &dyn Backend) -> Result<(), SyncError> {
+    check_access(b, Access::ReadOnly)
+}
+
+fn check_access(b: &dyn Backend, need: Access) -> Result<(), SyncError> {
     match b.get(&manifest::meta_key())? {
         Some(raw) => match Meta::from_json(&raw) {
-            Ok(m) => require_access(&m, Access::ReadWrite),
+            Ok(m) => require_access(&m, need),
             Err(_) => Ok(()),
         },
         None => Ok(()),
@@ -38,21 +48,34 @@ pub fn check_writable(b: &dyn Backend) -> Result<(), SyncError> {
 
 /// 把远端格式级别升到 `target`（读写同升、只升不降）。返回是否真的改了 meta。
 /// 调用方须先确认所有设备都支持 `target`，并先经 [`Backend::set_level`] 向服务端登记。
+///
+/// 只改两个级别字段，其余字段（含本机不认识的）原样保留。写之前再读一次，meta 被删（重置进行中）
+/// 或被改写就放弃，不把旧 meta 写回去。
 pub fn raise_level(b: &dyn Backend, dek: &Dek, target: u32) -> Result<bool, SyncError> {
     if target > FORMAT_LEVEL {
         return Err(SyncError::Local(format!("本机不支持格式级别 {target}")));
     }
-    let mut meta = read_meta(b)?;
+    let key = manifest::meta_key();
+    let raw = b.get(&key)?.ok_or(SyncError::NotInitialized)?;
+    let meta = Meta::from_json(&raw)?;
     if !meta.verify(dek) {
         return Err(CryptoError::BadKey.into());
     }
     if meta.read_level >= target && meta.write_level >= target {
         return Ok(false);
     }
-    meta.read_level = meta.read_level.max(target);
-    meta.write_level = meta.write_level.max(target);
-    let raw = meta.to_json();
-    b.put(&manifest::meta_key(), &raw)?;
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|_| CryptoError::UnsupportedMeta)?;
+    let obj = v.as_object_mut().ok_or(CryptoError::UnsupportedMeta)?;
+    obj.insert("read_level".into(), meta.read_level.max(target).into());
+    obj.insert("write_level".into(), meta.write_level.max(target).into());
+    let out = serde_json::to_vec_pretty(&v).expect("meta 可序列化");
+    if b.get(&key)?.as_deref() != Some(raw.as_slice()) {
+        return Err(SyncError::Local(
+            "远端 meta 在升级期间被改动，稍后再试".into(),
+        ));
+    }
+    b.put(&key, &out)?;
     // 回读核对：并发重置写出了别的密钥的 meta 时不算成功
     let back = read_meta(b)?;
     if !back.verify(dek) || back.read_level < target || back.write_level < target {

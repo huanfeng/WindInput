@@ -269,3 +269,100 @@ fn server_refusal_leaves_meta_untouched() {
     );
     assert_eq!(meta_levels(&b), (1, 1));
 }
+
+#[test]
+fn raise_level_keeps_fields_it_does_not_know() {
+    let (b, dek) = setup();
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&b.raw_get(&manifest::meta_key()).unwrap()).unwrap();
+    v["future"] = serde_json::json!({"x": 1});
+    b.raw_put(&manifest::meta_key(), serde_json::to_vec(&v).unwrap());
+    assert!(remote::raise_level(&b, &dek, 2).unwrap());
+    let v: serde_json::Value =
+        serde_json::from_slice(&b.raw_get(&manifest::meta_key()).unwrap()).unwrap();
+    assert_eq!(v["future"], serde_json::json!({"x": 1}));
+    assert_eq!(
+        (v["read_level"].as_u64(), v["write_level"].as_u64()),
+        (Some(2), Some(2))
+    );
+}
+
+/// 读到 meta 之后它被删掉（另一台正在重置）：放弃，不把旧 meta 写回去。
+#[test]
+fn raise_level_gives_up_when_meta_changes_underneath() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wind_sync::backend::{Backend, BackendError, ObjMeta};
+
+    struct ResetAfterFirstRead<'a> {
+        inner: &'a MemBackend,
+        reads: AtomicUsize,
+    }
+    impl Backend for ResetAfterFirstRead<'_> {
+        fn list(&self, prefix: &str) -> Result<Vec<ObjMeta>, BackendError> {
+            self.inner.list(prefix)
+        }
+        fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BackendError> {
+            let r = self.inner.get(key);
+            if key == manifest::meta_key() && self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                self.inner.delete(key)?;
+            }
+            r
+        }
+        fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BackendError> {
+            self.inner.put(key, bytes)
+        }
+        fn delete(&self, key: &str) -> Result<(), BackendError> {
+            self.inner.delete(key)
+        }
+    }
+
+    let (b, dek) = setup();
+    let w = ResetAfterFirstRead {
+        inner: &b,
+        reads: AtomicUsize::new(0),
+    };
+    assert!(remote::raise_level(&w, &dek, 2).is_err());
+    assert!(
+        b.raw_get(&manifest::meta_key()).is_none(),
+        "没有写回旧 meta"
+    );
+}
+
+/// 读不懂的远端不能拿来覆盖本机：加入设备组、认领设备号都先过读级别。
+#[test]
+fn join_and_claim_refuse_when_read_level_above_ours() {
+    let (b, dek) = setup();
+    let mut a = Dev::new("a", &dek);
+    a.local.set("config.toml", "a = 1\n");
+    a.sync(&b).unwrap();
+    set_levels(&b, FORMAT_LEVEL + 1, FORMAT_LEVEL + 1);
+    let mut c = Dev::new("c", &dek);
+    c.local.set("config.toml", "mine\n");
+    let e = wind_sync::identity::join_group(
+        &b,
+        &mut c.local,
+        &mut c.state,
+        &dek,
+        &ns(),
+        wind_sync::identity::Overwrite::Theirs,
+    )
+    .unwrap_err();
+    assert!(e.is_update_required(), "{e:?}");
+    assert_eq!(c.local.text("config.toml").as_deref(), Some("mine\n"));
+    let e = wind_sync::identity::claim_device(&b, &mut c.state, &dek, "a").unwrap_err();
+    assert!(e.is_update_required(), "{e:?}");
+}
+
+/// 远端写入级别高于本机的只拉取轮没写过远端，不清「空间已满」标记。
+#[test]
+fn level_pull_only_round_keeps_quota_hit() {
+    let (b, dek) = setup();
+    let mut a = Dev::new("a", &dek);
+    a.local.set("config.toml", "a = 1\n");
+    a.sync(&b).unwrap();
+    set_levels(&b, 1, FORMAT_LEVEL + 1);
+    let mut c = Dev::new("c", &dek);
+    c.state.quota_hit = true;
+    c.sync(&b).unwrap();
+    assert!(c.state.quota_hit);
+}

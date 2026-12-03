@@ -242,8 +242,8 @@ pub struct Runner {
     /// 重置远端、换存储、换密钥都是新库，要重新检查）；上次检查的库与时间。
     level_settled: Option<String>,
     level_checked: Option<(String, Instant)>,
-    /// 远端级别高于本机时给用户的更新提示（停止或只拉取）。
-    update_notice: Option<String>,
+    /// 远端级别高于本机时给用户的更新提示（停止或只拉取），按同步库（学习库键）记：换库后不再显示。
+    update_notice: Option<(String, String)>,
     /// 空间占用：缓存、统计中、最近失败原因、失败后下次自动重试的时间（unix 秒）。
     usage: Option<usage::Cached>,
     usage_busy: bool,
@@ -889,7 +889,7 @@ impl Runner {
             usage_error: self.usage_error.clone(),
             official: self.official_status(),
             login: self.login.clone(),
-            update_notice: self.update_notice.clone(),
+            update_notice: self.current_update_notice(),
         }
     }
 
@@ -964,6 +964,12 @@ impl Runner {
                 checked_at: now,
             });
         }
+    }
+
+    /// 属于当前同步库的更新提示。
+    fn current_update_notice(&self) -> Option<String> {
+        let (lib, n) = self.update_notice.as_ref()?;
+        (Some(lib) == learn_library(&self.settings, &self.secrets).as_ref()).then(|| n.clone())
     }
 
     /// 属于当前同步库的空间占用缓存。
@@ -1617,12 +1623,15 @@ impl Runner {
         if let Some((lib, x)) = &r.raise {
             self.apply_raise(lib, x);
         }
-        self.update_notice = match &r.result {
-            Ok(Ok(rep)) if !rep.skipped => rep.update_notice.clone(),
-            Ok(Err(e)) if e.is_update_required() => Some(sync_error(e)),
+        let notice = match &r.result {
+            Ok(Ok(rep)) if !rep.skipped => Some(rep.update_notice.clone()),
+            Ok(Err(e)) if e.is_update_required() => Some(Some(sync_error(e))),
             // 失败、跳过的轮次判断不了，保留原提示
-            _ => self.update_notice.clone(),
+            _ => None,
         };
+        if let Some(n) = notice {
+            self.update_notice = learn_library(&self.settings, &self.secrets).zip(n);
+        }
         match &r.learn {
             Some(Ok(())) => {
                 self.learn_last_ok = r.now;

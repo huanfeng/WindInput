@@ -3356,6 +3356,13 @@ fn read_level_above_ours_waits_for_an_update_without_backoff() {
     );
     assert_eq!(r.state.retry.failures, 0);
     assert!(r.state.retry.halted.is_none());
+    let dek = r.secrets.dek.clone();
+    r.secrets.dek = Some(wind_sync::crypto::Dek::generate().to_base64());
+    assert!(
+        r.status().update_notice.is_none(),
+        "换了同步库不再显示旧库的提示"
+    );
+    r.secrets.dek = dek;
     assert!(
         mem.keys(&manifest::device_dir_prefix("pc"))
             .iter()
