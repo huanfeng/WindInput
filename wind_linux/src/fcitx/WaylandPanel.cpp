@@ -67,6 +67,11 @@ struct WaylandListeners {
         static_cast<WaylandCandidatePanel*>(data)->onGlobalRemove(name);
     }
 
+    static void previewFrameDone(void* data, wl_callback* cb, uint32_t)
+    {
+        static_cast<WaylandCandidatePanel*>(data)->onPreviewFrame(cb);
+    }
+
     static void bufferRelease(void* data, wl_buffer* b)
     {
         static_cast<WaylandCandidatePanel*>(data)->releaseBuffer(b);
@@ -507,6 +512,7 @@ const wl_registry_listener kRegistryListener = {WaylandListeners::registryGlobal
 const wl_buffer_listener kBufferListener = {WaylandListeners::bufferRelease};
 const zwp_input_popup_surface_v2_listener kPopupListener = {WaylandListeners::popupRect};
 const wl_callback_listener kRetiredSyncListener = {WaylandListeners::retiredSynced};
+const wl_callback_listener kPreviewFrameListener = {WaylandListeners::previewFrameDone};
 // name / description 是 wl_output v4 的事件（libwayland 1.20 起的头文件才有）：头文件没有时只绑 v3，
 // 收不到名字（host.display 与 pos.* 都不报 output）。逐成员赋值免得各版本头文件成员数不同。
 #ifdef WL_OUTPUT_NAME_SINCE_VERSION
@@ -779,6 +785,8 @@ void WaylandCandidatePanel::teardown(bool alive)
         if (relPtrMgr_) {
             zwp_relative_pointer_manager_v1_destroy(relPtrMgr_);
         }
+        dropPreviewFrame();
+        dropPreviewBuffer();
         for (LayerSurf* ls : {&statusLs_, &toastLs_, &panels_[0], &panels_[1], &dragPreview_}) {
             if (ls->layer) {
                 zwlr_layer_surface_v1_destroy(ls->layer);
@@ -855,6 +863,10 @@ void WaylandCandidatePanel::teardown(bool alive)
             wl_display_flush(display_);
         }
     }
+    previewFrameCb_ = nullptr;
+    previewDirty_ = false;
+    previewBuf_ = nullptr;
+    previewPix_.clear();
     for (LayerSurf* ls : {&statusLs_, &toastLs_, &panels_[0], &panels_[1], &dragPreview_}) {
         ls->surface = nullptr;
         ls->layer = nullptr;
@@ -1305,7 +1317,7 @@ bool WaylandCandidatePanel::present(fcitx::InputContext* ic)
 }
 
 wl_buffer* WaylandCandidatePanel::makeBuffer(const uint8_t* data, uint32_t w, uint32_t h,
-                                             uint32_t stride)
+                                             uint32_t stride, bool autoRelease)
 {
     const size_t size = size_t(stride) * h;
     int fd = memfd_create("windinput-frame", MFD_CLOEXEC);
@@ -1329,7 +1341,9 @@ wl_buffer* WaylandCandidatePanel::makeBuffer(const uint8_t* data, uint32_t w, ui
     wl_buffer* buf = wl_shm_pool_create_buffer(pool, 0, int32_t(w), int32_t(h), int32_t(stride),
                                                WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
-    wl_buffer_add_listener(buf, &kBufferListener, this);
+    if (autoRelease) {
+        wl_buffer_add_listener(buf, &kBufferListener, this);
+    }
     return buf;
 }
 
@@ -1957,6 +1971,7 @@ void WaylandCandidatePanel::layerConfigured(LayerSurf& ls, uint32_t serial)
 
 void WaylandCandidatePanel::commitLayer(LayerSurf& ls)
 {
+    const auto t0 = std::chrono::steady_clock::now();
     const SharedFrame& f = ls.frame;
     // 拖动源保持映射和输入区域，透明像素保留按下时的隐式抓取。
     // 预览单独映射到目标输出；跨屏不拆源角色，松手仍能收到。
@@ -1965,8 +1980,19 @@ void WaylandCandidatePanel::commitLayer(LayerSurf& ls)
     if (dragSource) {
         transparent.resize(f.bgra.size(), 0);
     }
-    wl_buffer* buf = makeBuffer(dragSource ? transparent.data() : f.bgra.data(),
-                                 f.width, f.height, f.stride);
+    wl_buffer* buf = nullptr;
+    if (&ls == &dragPreview_) {
+        // 预览像素在拖动中不变：同一份内容复用同一个 buffer，只在内容变了才重建
+        if (!previewBuf_ || previewPix_ != f.bgra) {
+            dropPreviewBuffer();
+            previewBuf_ = makeBuffer(f.bgra.data(), f.width, f.height, f.stride, false);
+            previewPix_ = f.bgra;
+        }
+        buf = previewBuf_;
+    } else {
+        buf = makeBuffer(dragSource ? transparent.data() : f.bgra.data(), f.width, f.height,
+                         f.stride);
+    }
     if (!buf) {
         return;
     }
@@ -1985,15 +2011,61 @@ void WaylandCandidatePanel::commitLayer(LayerSurf& ls)
     } else {
         wl_surface_damage(ls.surface, 0, 0, int32_t(f.width), int32_t(f.height));
     }
+    if (&ls == &dragPreview_ && !previewFrameCb_) {
+        previewFrameCb_ = wl_surface_frame(ls.surface);
+        wl_callback_add_listener(previewFrameCb_, &kPreviewFrameListener, this);
+        previewFrameAt_ = std::chrono::steady_clock::now();
+    }
     wl_surface_commit(ls.surface);
     wl_display_flush(display_);
     ls.mapped = true;
+    if (&ls == &dragPreview_) {
+        ++dragCommits_;
+        dragCommitUs_ += std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - t0).count();
+    }
+}
+
+void WaylandCandidatePanel::dropPreviewBuffer()
+{
+    if (previewBuf_) {
+        wl_buffer_destroy(previewBuf_);
+        previewBuf_ = nullptr;
+    }
+    previewPix_.clear();
+}
+
+void WaylandCandidatePanel::dropPreviewFrame()
+{
+    if (previewFrameCb_) {
+        wl_callback_destroy(previewFrameCb_);
+        previewFrameCb_ = nullptr;
+    }
+    previewDirty_ = false;
+}
+
+void WaylandCandidatePanel::onPreviewFrame(wl_callback* cb)
+{
+    wl_callback_destroy(cb);
+    if (cb != previewFrameCb_) {
+        return;
+    }
+    previewFrameCb_ = nullptr;
+    if (previewDirty_) {
+        previewDirty_ = false;
+        if (dragPreview_.layer && dragPreview_.wanted) {
+            mapLayer(dragPreview_);
+        }
+    }
 }
 
 void WaylandCandidatePanel::hideLayer(LayerSurf& ls)
 {
     ls.wanted = false;
     ls.dragging = false;
+    if (&ls == &dragPreview_) {
+        dropPreviewFrame();
+    }
     if (!ls.surface || !display_) {
         return;
     }
@@ -2078,6 +2150,8 @@ void WaylandCandidatePanel::beginStatusDrag(LayerSurf& ls, double x, double y)
     ls.dragging = true;
     dragAccX_ = dragAccY_ = 0;
     relMoved_ = false;
+    dragMotions_ = dragCommits_ = 0;
+    dragT0_ = std::chrono::steady_clock::now();
     WIND_DEBUG() << "开始拖动状态气泡 @(" << left << "," << top << ") 相对指针 "
                 << (relPtr_ ? "有" : "无");
     layers_[ls.kind].hideTimer.reset();
@@ -2091,6 +2165,7 @@ void WaylandCandidatePanel::moveStatusDrag(LayerSurf& ls, double x, double y)
     // 指针坐标是相对 surface 的：surface 跟着动以后，指针仍应停在按下时那一点
     const int32_t dx = int32_t(std::lround(x - ls.grabX));
     const int32_t dy = int32_t(std::lround(y - ls.grabY));
+    ++dragMotions_;
     if (dx == 0 && dy == 0) {
         return;
     }
@@ -2106,6 +2181,7 @@ void WaylandCandidatePanel::moveStatusDrag(LayerSurf& ls, double x, double y)
     zwlr_layer_surface_v1_set_margin(ls.layer, ls.mTop, 0, 0, ls.mLeft);
     wl_surface_commit(ls.surface);
     wl_display_flush(display_);
+    ++dragCommits_;
 }
 
 void WaylandCandidatePanel::ensureRelativePointer()
@@ -2139,6 +2215,11 @@ void WaylandCandidatePanel::endStatusDrag(LayerSurf& ls)
         return;
     }
     ls.dragging = false;
+    WIND_INFO() << "状态气泡拖动结束：motion " << dragMotions_ << " 次，commit " << dragCommits_
+                << " 次，历时 "
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - dragT0_).count()
+                << "ms";
     if (auto at = statusContentOrigin(); at && cb_.statusMoved) {
         cb_.statusMoved(at->first, at->second);
     }
@@ -2508,10 +2589,14 @@ void WaylandCandidatePanel::beginPanelDrag(LayerSurf& ls)
     dragPreview_.mTop = ls.mTop;
     dragPreview_.mRight = dragPreview_.mBottom = 0;
     dragPreview_.wanted = true;
+    dropPreviewBuffer();
     mapLayer(dragPreview_);
     commitLayer(ls);
     dragAccX_ = dragAccY_ = 0;
     relMoved_ = false;
+    dragMotions_ = dragCommits_ = 0;
+    dragCommitUs_ = 0;
+    dragT0_ = std::chrono::steady_clock::now();
     WIND_DEBUG() << "开始拖动 layer 面板 kind=" << ls.kind << " @(" << ls.mLeft << "," << ls.mTop
                  << ") 相对指针 " << (relPtr_ ? "有" : "无");
 }
@@ -2521,6 +2606,7 @@ void WaylandCandidatePanel::movePanelDrag(LayerSurf& ls, int32_t dx, int32_t dy)
     if (!ls.layer || (dx == 0 && dy == 0)) {
         return;
     }
+    ++dragMotions_;
     ls.dragX += dx;
     ls.dragY += dy;
     std::vector<Rect> outputs;
@@ -2544,6 +2630,14 @@ void WaylandCandidatePanel::movePanelDrag(LayerSurf& ls, int32_t dx, int32_t dy)
     dragPreview_.mLeft = r.x - out.x;
     dragPreview_.mTop = r.y - out.y;
     dragPreview_.wanted = true;
+    if (previewFrameCb_ && dragPreview_.layer && dragPreview_.configured
+        && std::chrono::steady_clock::now() - previewFrameAt_ < std::chrono::milliseconds(100)) {
+        previewDirty_ = true; // 上一帧还没呈现：只记位置，回调到了再提交
+        return;
+    }
+    if (previewFrameCb_) {
+        dropPreviewFrame(); // 回调迟迟不来（被遮挡 / 合成器不发）：不再等，直接提交
+    }
     mapLayer(dragPreview_);
 }
 
@@ -2563,9 +2657,16 @@ void WaylandCandidatePanel::endPanelDrag(LayerSurf& ls, bool report, bool restor
         return;
     }
     ls.dragging = false;
+    WIND_INFO() << "面板拖动结束：motion " << dragMotions_ << " 次，commit " << dragCommits_
+                << " 次（累计 " << dragCommitUs_ << "us，帧 " << ls.frame.width << "x"
+                << ls.frame.height << "），历时 "
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - dragT0_).count()
+                << "ms";
     const uint32_t target = dragPreview_.outputName;
     const int32_t left = dragPreview_.mLeft, top = dragPreview_.mTop;
     hideLayer(dragPreview_);
+    dropPreviewBuffer();
     if (!report) {
         if (restoreSource && ls.mapped && ls.layer) {
             commitLayer(ls);

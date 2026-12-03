@@ -24,6 +24,7 @@
 // 同样走 layer-shell，不碰 v1 面板（KWin 全局只认一个面板）。
 #pragma once
 
+#include <chrono>
 #include "Codec.h"
 #include "ExtProtocol.h"
 #include "Menu.h"
@@ -241,7 +242,8 @@ private:
     void hidePopup();
     void dropPopup();
     /// 位图 → wl_buffer（memfd + wl_shm）；失败返回 nullptr。
-    wl_buffer* makeBuffer(const uint8_t* data, uint32_t w, uint32_t h, uint32_t stride);
+    wl_buffer* makeBuffer(const uint8_t* data, uint32_t w, uint32_t h, uint32_t stride,
+                          bool autoRelease = true);
     /// 位图像素 → 合成器的逻辑尺寸（viewporter / 整数 buffer scale）。
     void applyScale(wl_surface* s, wp_viewport*& vp, uint32_t w, uint32_t h);
     void releaseBuffer(wl_buffer* b);
@@ -410,6 +412,20 @@ private:
     // 本次拖动是否收到过非零相对位移。绝对坐标设备（虚拟机 / 数位板）的相对位移恒为 0，
     // 没收到就按绝对坐标拖。
     bool relMoved_ = false;
+    // 状态气泡拖动统计：motion 次数、实际 commit 次数、起点时间（结束时打一行日志）
+    uint32_t dragMotions_ = 0, dragCommits_ = 0;
+    int64_t dragCommitUs_ = 0;
+    // 面板拖动预览：像素不变，复用同一个 wl_buffer（自己管生命周期，不挂 release 监听）；
+    // 提交用 wl_surface.frame 节流，一帧最多提交一次，期间的位移只累积、回调到了再按最新位置补一次。
+    wl_buffer* previewBuf_ = nullptr;
+    std::vector<uint8_t> previewPix_;
+    wl_callback* previewFrameCb_ = nullptr;
+    bool previewDirty_ = false;
+    std::chrono::steady_clock::time_point previewFrameAt_;
+    void dropPreviewBuffer();
+    void dropPreviewFrame();
+    void onPreviewFrame(wl_callback* cb);
+    std::chrono::steady_clock::time_point dragT0_;
     LayerSurf* pointerLayer_ = nullptr; // 指针此刻在哪个 layer surface 上（不在为空）
     // 跟随光标、合成在 popup 里的状态气泡：它在 popup 位图里的矩形（像素）。它也收鼠标
     // （悬停保持、右键菜单），所以要进 popup 的输入区。
