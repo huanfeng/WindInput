@@ -257,8 +257,7 @@ impl Coordinator {
                 continue;
             }
             match self.encode_and_dedup(&sc, &text, &code_hints, true) {
-                Ok(Some(code)) => items.push((code, text)),
-                Ok(None) => {}
+                Ok(codes) => items.extend(codes.into_iter().map(|c| (c, text.clone()))),
                 Err(e) => match failed.iter_mut().find(|(k, _)| *k == e.kind()) {
                     Some((_, n)) => *n += 1,
                     None => failed.push((e.kind(), 1)),

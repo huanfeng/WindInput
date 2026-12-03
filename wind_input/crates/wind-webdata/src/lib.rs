@@ -2342,13 +2342,26 @@ pub trait WebDataRpc: WebDataHost {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(json!({ "codes": self.encode_texts(schema, &texts) }))
+        let all = self.encode_texts_all(schema, &texts);
+        let codes: Vec<&str> = all
+            .iter()
+            .map(|v| v.first().map_or("", String::as_str))
+            .collect();
+        Ok(json!({ "codes": codes, "allCodes": all }))
     }
 
     /// 出码统一入口：拼音类方案出拼音码，其余（码表/混输）按方案 `[[encoder.rules]]` 出词组码，
     /// 单字直取其全码（词组公式不接受单字，见 `EngineManager::encode_words`）。
     /// 返回与 `texts` 同序等长，失败位置为空串。一次性准备在这一层之下完成，单元素切片无额外代价。
     fn encode_texts(&self, schema: &str, texts: &[String]) -> Vec<String> {
+        self.encode_texts_all(schema, texts)
+            .into_iter()
+            .map(|v| v.into_iter().next().unwrap_or_default())
+            .collect()
+    }
+
+    /// 多码版 [`Self::encode_texts`]：码表方案给出全部构词码（首个为主码），失败位置为空列表。
+    fn encode_texts_all(&self, schema: &str, texts: &[String]) -> Vec<Vec<String>> {
         if texts.is_empty() {
             return Vec::new();
         }
@@ -2361,7 +2374,7 @@ pub trait WebDataRpc: WebDataHost {
         if !is_pinyin {
             // 与自动造词/快捷加词同一取码入口（码源=码表词库自身，规则=方案声明的公式），
             // 见 docs/design/codetable-auto-phrase.md §2「码源统一」。
-            return self.engine_mgr().encode_words(schema, &refs);
+            return self.engine_mgr().encode_words_all(schema, &refs);
         }
         // 优先词级消歧（多音字按词典权重），引擎无果时回退逐字反查表。
         // 两条路都回带空格的音节码（与 word_item 同形）；写入侧 normalize_add_code 会拆回扁平 key，
@@ -2376,6 +2389,7 @@ pub trait WebDataRpc: WebDataHost {
             .into_iter()
             .zip(&refs)
             .map(|(code, text)| code.unwrap_or_else(|| reverse.gen_pinyin(text)))
+            .map(|c| if c.is_empty() { Vec::new() } else { vec![c] })
             .collect()
     }
 

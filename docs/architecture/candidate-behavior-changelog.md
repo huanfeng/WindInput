@@ -27,6 +27,14 @@
 
 ---
 
+## 2026-12-03 · 码表造词按 stem 与多全码出码（0.136）
+- 合入：待填；范围：码表方案的自动造词（草稿层）、纯词表导入、`dict.encodeWords`
+- 变化：字有多个同长全码时，词的编码由一个变为多个（jjm「班级」类词）；词库给字写了 stem 列时按 stem 构词（虎码「的」code `u` stem `un`：「的人」由 `uire` 变 `unre`）。手工加词对话框仍只给主码
+- 触发条件：出厂即生效；单码方案（五笔86/98/06）结果不变
+- 回退旧行为：无（设计变更）
+- 钉住的测试：`wind-engine/tests/stem_encoding.rs::without_stem_all_significant_full_codes_participate`、`::stem_overrides_codes_when_forming_words`
+- 来源：内部（通用词库设计 §5）
+
 ## 2026-12-03 · 空码空格可选「原码上屏并补空格」（0.136）
 - 合入：待填；范围：主输入路 / 临时拼音 / 快捷输入，与方案无关
 - 变化：打了码但无候选时按空格。前（`commit`）：上屏原码，空格被吞，`hello world` 的空格丢失 → 后（`commit_space`）：上屏原码并补一个空格

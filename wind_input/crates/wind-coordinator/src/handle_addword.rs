@@ -279,11 +279,10 @@ impl Coordinator {
         Some(PhraseSchemas { encode, write })
     }
 
-    /// 给一个词取码并过两道查重闸；通过则返回它的码表词组码。
+    /// 给一个词取全部构词码，逐码过查重闸，返回需要写入的码（空 = 全部已存在）。
     ///
-    /// 返回：`Err` = 取码失败（调用方据此汇总 info 日志）；`Ok(None)` = 查重命中、不必造；
-    /// `Ok(Some(code))` = 可造。`code_hints` 是各字上屏时用户实际选中的码，
-    /// 取码优先按它取位，见 `EngineManager::encode_word_with_hints`。
+    /// 返回：`Err` = 取码失败（调用方据此汇总 info 日志）。`code_hints` 是各字上屏时用户实际
+    /// 选中的码，取码优先按它取位，见 `EngineManager::encode_word_codes`。
     ///
     /// 两道查重（系统词库 / 用户词库）：造一个本来就打得出的词只会多一条重复项。
     /// `also_skip_temp` 供草稿层用：临时词库已有即用户已用过，再记草稿只占容量。
@@ -293,10 +292,10 @@ impl Coordinator {
         word: &str,
         code_hints: &[(char, String)],
         also_skip_temp: bool,
-    ) -> Result<Option<String>, wind_engine::encoder::EncodeError> {
-        let code = match self
+    ) -> Result<Vec<String>, wind_engine::encoder::EncodeError> {
+        let codes = match self
             .engine_mgr
-            .encode_word_with_hints(&sc.encode, word, code_hints)
+            .encode_word_codes(&sc.encode, word, code_hints)
         {
             Ok(c) => c,
             Err(e) => {
@@ -312,28 +311,34 @@ impl Coordinator {
             .engine_mgr
             .word_codes_in(&sc.encode, word)
             .unwrap_or_default();
-        if existing.split('/').any(|c| c == code) {
-            debug!("auto-phrase: 系统词库已有 {} -> {}，跳过", code, word);
-            return Ok(None);
-        }
         let Some(store) = self.store.as_ref() else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        // 查重②用户词库：同「码+词」已存在则不再写（否则候选会出现重复项）。
-        if let Ok(recs) = store.get_user_words(&sc.write, &code)
-            && recs.iter().any(|r| r.text == word)
-        {
-            debug!("auto-phrase: 用户词库已有 {} -> {}，跳过", code, word);
-            return Ok(None);
-        }
-        if also_skip_temp
-            && let Ok(recs) = store.get_temp_words(&sc.write, &code)
-            && recs.iter().any(|r| r.text == word)
-        {
-            debug!("draft: 临时词库已有 {} -> {}，不再记草稿", code, word);
-            return Ok(None);
-        }
-        Ok(Some(code))
+        let fresh = codes
+            .into_iter()
+            .filter(|code| {
+                if existing.split('/').any(|c| c == code) {
+                    debug!("auto-phrase: 系统词库已有 {} -> {}，跳过", code, word);
+                    return false;
+                }
+                // 查重②用户词库：同「码+词」已存在则不再写（否则候选会出现重复项）。
+                if let Ok(recs) = store.get_user_words(&sc.write, code)
+                    && recs.iter().any(|r| r.text == word)
+                {
+                    debug!("auto-phrase: 用户词库已有 {} -> {}，跳过", code, word);
+                    return false;
+                }
+                if also_skip_temp
+                    && let Ok(recs) = store.get_temp_words(&sc.write, code)
+                    && recs.iter().any(|r| r.text == word)
+                {
+                    debug!("draft: 临时词库已有 {} -> {}，不再记草稿", code, word);
+                    return false;
+                }
+                true
+            })
+            .collect();
+        Ok(fresh)
     }
 
     /// 临时词库上限淘汰。按写入次数节流——每次造词都全表扫描代价过高，而上限本身
