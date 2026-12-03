@@ -220,3 +220,23 @@ fn unknown_char_returns_none() {
     // "你X"：X 无任何读音
     assert_eq!(gen_py(entries, "你X"), None);
 }
+
+#[test]
+fn common_count_keeps_readings_above_ratio_of_top() {
+    let dict = dict_from(&[
+        ("xing", "行", 1000),
+        ("hang", "行", 300),
+        ("heng", "行", 50),
+        ("ni", "你", 9),
+    ]);
+    let idx = CharPinyinIndex::build(&dict);
+    assert_eq!(idx.common_count('行'), Some(2));
+    assert_eq!(idx.common_count('你'), Some(1));
+    assert_eq!(idx.common_count('某'), None);
+}
+
+#[test]
+fn common_count_zero_top_weight_keeps_only_first() {
+    let dict = dict_from(&[("a", "阿", 0), ("e", "阿", 0)]);
+    assert_eq!(CharPinyinIndex::build(&dict).common_count('阿'), Some(1));
+}
