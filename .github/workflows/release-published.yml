@@ -256,6 +256,8 @@ jobs:
       # 记下 R2 上当前指向的版本,留到最后再删 —— 先删后传会留出一个
       # 「latest.json 指向的对象已不存在」的窗口。现行清单整份存为 base-latest*.json:
       # beta 以它为底只改 `beta`,正式版从它沿用仍有效的 beta,清理步骤从它取旧 beta 版本。
+      # 现行清单直接从桶里读,不走 R2_BASE_URL:公开域名前有 CDN 缓存(EdgeOne),刚写过的
+      # latest*.json 可能读到旧的,拿旧的做「读 → 改 → 写」会回退正式版或撤回落空。
       - name: 记录 R2 上的前一版本并取现行清单
         if: steps.gate.outputs.skip != 'true'
         id: prev
@@ -263,17 +265,36 @@ jobs:
           DL_MAC: ${{ steps.dl.outputs.mac }}
           DL_LINUX: ${{ steps.dl.outputs.linux }}
         run: |
-          # 取不到或不是 JSON 对象都当作「R2 上没有」:不留 base 文件。
+          # 键不存在(该平台还没发布过)当作「R2 上没有」,不留 base 文件;内容不是 JSON 对象同样处理。
+          # 其他错误(网络 / 鉴权 / 服务端)重试后仍失败就让本步失败:没读到真实现状就不能改写清单。
+          # 「键不存在」的判据是 wrangler 4 对远端 404 的固定报错文本 "The specified key does not exist."。
           fetch_base() {
-            if curl -fsSL "${R2_BASE_URL}/$1" -o "base-$1.tmp" 2>/dev/null \
-               && jq -e 'type == "object"' "base-$1.tmp" >/dev/null 2>&1; then
-              mv "base-$1.tmp" "base-$1"
-            else
-              rm -f "base-$1.tmp"
-            fi
+            local name="$1" tmp="base-$1.tmp" log attempt
+            for attempt in 1 2 3; do
+              rm -f "$tmp"
+              if log=$(wrangler r2 object get --remote "$R2_BUCKET/$name" --file "$tmp" 2>&1); then
+                if jq -e 'type == "object"' "$tmp" >/dev/null 2>&1; then
+                  mv "$tmp" "base-$name"
+                else
+                  echo "::warning::R2 上的 $name 不是 JSON 对象,按没有处理。"
+                  rm -f "$tmp"
+                fi
+                return 0
+              fi
+              rm -f "$tmp"
+              if grep -qF 'The specified key does not exist' <<<"$log"; then
+                echo "$name: R2 上没有"
+                return 0
+              fi
+              printf '%s\n' "$log" >&2
+              echo "::warning::从 R2 读取 $name 失败(第 $attempt 次)"
+              if [ "$attempt" -lt 3 ]; then sleep 10; fi
+            done
+            echo "::error::从 R2 读取 $name 连续失败(不是键不存在),没读到现行清单,不继续。"
+            return 1
           }
           field() { if [ -f "base-$1" ]; then jq -r "$2 // empty" "base-$1"; fi; }
-          for M in latest.json latest-mac.json latest-linux.json; do fetch_base "$M"; done
+          for M in latest.json latest-mac.json latest-linux.json; do fetch_base "$M" || exit 1; done
 
           # 三平台各记各的。macOS 的发布起步晚于 Windows,latest-mac.json 在首次 mac 发布前
           # 并不存在;共用一个 PREV 会拿 Windows 的版本号去删压根不存在的 mac 对象(无害),
@@ -289,7 +310,7 @@ jobs:
           if [ "$RELEASE_MODE" = beta ]; then
             # beta 只写进现行清单的 `beta`,顶层不动;Windows 清单取不到就不能发(否则会写出一份没有正式版的清单)。
             if [ ! -f base-latest.json ]; then
-              echo "::error::取不到或解析不了 ${R2_BASE_URL}/latest.json,不能把 beta 写到空清单上。"
+              echo "::error::R2 上没有或解析不了 latest.json,不能把 beta 写到空清单上。"
               exit 1
             fi
             if [ "$MAC" = true ] && [ ! -f base-latest-mac.json ]; then
@@ -319,7 +340,7 @@ jobs:
                   sys.exit(1)
           PY
           elif [ "$RELEASE_MODE" = stable ] && [ ! -f base-latest.json ]; then
-            echo "::notice::R2 上取不到 latest.json(首发或暂时不可达);若原先挂着 beta,本次不会沿用。"
+            echo "::notice::R2 上没有可用的 latest.json,按首次发布处理。"
           fi
           {
             echo "version=$PREV"
@@ -592,7 +613,7 @@ jobs:
         if: steps.gate.outputs.mode == 'withdraw'
         run: |
           if [ ! -f base-latest.json ]; then
-            echo "::error::取不到或解析不了 ${R2_BASE_URL}/latest.json,无法确认 beta,不撤回。"
+            echo "::error::R2 上没有或解析不了 latest.json,无法确认 beta,不撤回。"
             exit 1
           fi
           FOUND=() OTHER=0

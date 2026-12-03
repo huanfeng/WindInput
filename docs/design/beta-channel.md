@@ -77,6 +77,7 @@
 `release-published.yml` 的 `sync-to-r2`：
 
 - 预发布不再整段跳过，按「勾了 pre-release 或版本号带 `-`」进 beta 模式（与 winget / Scoop 同判据）：上传 beta 安装包 / sidecar / Release.md 到 R2（先包后 json，契约同前），再取 R2 现有 `latest*.json`，用脚本写入 `beta` 后回传。**顶层不改。** R2 上取不到某平台的正式版清单时，该平台不发 beta（Windows 取不到则整体报错）。
+- 现行清单用 `wrangler r2 object get` 直接从桶里读，不走 `R2_BASE_URL`：公开域名前的 EdgeOne 会缓存 `latest.json`，拿旧的做「读 → 改 → 写」会回退正式版、让撤回落空。键不存在（该平台首发）当作没有；其他读取错误重试后仍失败则整个 job 失败，不带着残缺的底继续（正式版也一样，用 `r2_only` 补跑）。
 - 正式版分支：生成顶层后，取旧清单里的 `beta` 按不变量 2 处理再合并。
 - 三种模式 `stable` / `beta` / `withdraw`，由 gate 步骤写入 `RELEASE_MODE`；`sync-to-r2` 用 concurrency 组 `r2-update-manifest`（不取消进行中的）串行化「读 → 改 → 写」。
 - R2 清理：保留「当前正式版 + 当前 beta」。新 beta 发布时删上一个 beta 的包；正式版发布时若 beta 被清掉，同时删该 beta 的包。清理仍在 json 回传之后（沿用先传后删，避免窗口）。
@@ -125,7 +126,7 @@
 - 老客户端：忽略未知的 `beta` 键，行为不变。已在在野版本的解析上确认无 `deny_unknown_fields`（实施时再用 v0.135.0 的解析代码喂带 `beta` 的样例做回归）。
 - beta 写坏的风险只影响 opt-in 用户：解析失败静默退回 stable。
 - 数据兼容：beta 可能改配置 / 数据格式，所以不做降级。发版说明（release-notes skill）要求 beta 说明写明「升级前先备份」。
-- 清单一致性：R2 与文档站两份的 `beta` 必须同构，靠共享测试夹具与 3.3 的取舍说明兜底。
+- 清单一致性：R2 与文档站两份的 `beta` 必须同构，靠共享测试夹具与 3.3 的取舍说明兜底。已知的短暂不一致：正式版缺 mac 包时，R2 不改写 `latest-mac.json`（mac 的 beta 留着），文档站按版本号清掉 mac 的 `beta`；方向是少给 beta，安全，下次带 mac 包的发布后两边重新一致。
 - 镜像：WindInputSite `mirrors.ts` 的 `latestVersion` 会把已登记的 beta 镜像当成「最新版」（基号更高），且 `beta.10` 与 `beta.2` 按字符串比。不要为 beta 登记镜像；`release-mirror` 本就跳过预发布。
 - 网关：`WindInputSite/worker/src/env.ts` 的 `parseArtifact` 对带预发布后缀的文件名是否能解析、`githubUrl` 回落是否正确，**实施第一步先核对并加测试**；不能解析则 beta 包会不计数且无镜像，需补正则。
 
