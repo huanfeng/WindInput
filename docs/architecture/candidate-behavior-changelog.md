@@ -27,6 +27,14 @@
 
 ---
 
+## 2026-12-03 · 拼音纯词表导入补多音备选读音、可按人名注音（0.136）
+- 合入：待填；范围：拼音方案的纯词表导入（`dict.encodeWords`）
+- 变化：没被整词 / 子词定下读音的多音字，额外写入常用次读音（每词 ≤4，备选行权重减半），如「行人」前：只有 xing ren → 后：xing ren + hang ren；勾「按人名处理」时姓氏按姓氏读音，如「曾国藩」zeng guo fan 在首位。手工加词仍只用主读音
+- 触发条件：导入纯词表时「多音字生成备选读音」默认开；「按人名处理」默认关
+- 回退旧行为：导入时取消勾选「多音字生成备选读音」
+- 钉住的测试：`wind-engine/src/pinyin/generate_tests.rs::unresolved_polyphone_gets_common_alternate`、`::name_mode_uses_surname_reading_first`
+- 来源：内部（通用词库设计 §6）
+
 ## 2026-12-03 · 码表造词按 stem 与多全码出码（0.136）
 - 合入：待填；范围：码表方案的自动造词（草稿层）、纯词表导入、`dict.encodeWords`
 - 变化：字有多个同长全码时，词的编码由一个变为多个（jjm「班级」类词）；词库给字写了 stem 列时按 stem 构词（虎码「的」code `u` stem `un`：「的人」由 `uire` 变 `unre`）。手工加词对话框仍只给主码

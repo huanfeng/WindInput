@@ -41,7 +41,19 @@ pub trait ReadingTable {
 }
 
 /// 次读音权重 ≥ 该字最高读音权重 × 本比例才算常用（备选读音只取常用者）。
-pub(crate) const COMMON_READING_RATIO: f64 = 0.1;
+pub(crate) const COMMON_READING_RATIO: f64 = 0.02;
+
+/// 实际生效的比例：评测扫参时可用环境变量 `WIND_PINYIN_COMMON_RATIO` 覆盖，否则取常量。
+fn common_reading_ratio() -> f64 {
+    static R: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *R.get_or_init(|| {
+        std::env::var("WIND_PINYIN_COMMON_RATIO")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|r: &f64| *r > 0.0)
+            .unwrap_or(COMMON_READING_RATIO)
+    })
+}
 
 /// 汉字 → 读音反向索引。
 ///
@@ -132,7 +144,7 @@ impl CharPinyinIndex {
             if i == 0 || rows[i - 1].0 != c {
                 top = w;
                 common = 1;
-            } else if top > 0 && f64::from(w) >= f64::from(top) * COMMON_READING_RATIO {
+            } else if top > 0 && f64::from(w) >= f64::from(top) * common_reading_ratio() {
                 common = common.saturating_add(1);
             }
             idx.arena.push_str(STANDARD_SYLLABLES[sid as usize]);
