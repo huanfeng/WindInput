@@ -5149,6 +5149,13 @@ impl Engine for PinyinEngine {
         generate::generate_word_pinyin(&self.dict, idx, word)
     }
 
+    fn generate_word_readings(&self, word: &str, opts: generate::ReadingOptions) -> Vec<String> {
+        let idx = self
+            .char_pinyin_idx
+            .get_or_init(|| CharPinyinIndex::build(&self.dict));
+        generate::generate_word_readings(&self.dict, idx, word, opts)
+    }
+
     fn is_possible_pinyin_sequence(&self, prefix: &str) -> bool {
         let prefix = &self.normalize_gate_input(prefix);
         // 条件1：整个前缀本身是某合法音节的前缀（如 zhon→zhong），长度 >=2 过滤单字母简拼。
