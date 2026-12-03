@@ -250,6 +250,27 @@ fn every_registered_field_survives_layering() {
     }
 }
 
+/// Quicker 置顶文本窗会盖住候选框，出厂走宿主渲染；用户层显式写 false 能关掉。
+#[test]
+fn shipped_host_render_covers_quicker_and_user_can_opt_out() {
+    let data_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data"));
+    let has = |hosts: Vec<String>| hosts.iter().any(|p| p.eq_ignore_ascii_case("Quicker.exe"));
+    assert!(has(
+        AppCompat::load_layered(Some(data_dir), None, None).host_render_processes()
+    ));
+
+    let user = std::env::temp_dir().join(format!("wind-compat-quicker-{}", std::process::id()));
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(
+        user.join("compat.toml"),
+        "[[apps]]\nprocess = \"Quicker.exe\"\nhost_render = false\n",
+    )
+    .unwrap();
+    let off = AppCompat::load_layered(Some(data_dir), None, Some(&user)).host_render_processes();
+    std::fs::remove_dir_all(&user).unwrap();
+    assert!(!has(off));
+}
+
 /// 开始菜单一族与便笺不执行宿主转发的启动请求，出厂必须由服务拉起；用户层显式写 false 能关掉。
 #[test]
 fn shipped_launch_by_service_covers_restricted_hosts() {

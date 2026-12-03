@@ -276,6 +276,11 @@ comment = "Win11 便笺：不执行宿主转发的启动请求，加词转设置
 launch_by_service = true
 
 [[apps]]
+process = "Quicker.exe"
+comment = "Quicker 置顶文本窗口：候选框会被置顶窗口盖住，改由宿主代理渲染"
+host_render = true
+
+[[apps]]
 process = "EXCEL.EXE"
 comment = "Excel：进单元格前先在编辑栏报坐标，fast 首显会落在编辑栏，改用 wait"
 first_show_mode = "wait"
