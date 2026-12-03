@@ -1,6 +1,6 @@
 //! 细胞词库重注音评测：去掉拼音后重新注音，与原拼音比对。
 //!
-//! 跑法：`cargo test --release -p wind-engine --test pinyin_regen_eval -- --ignored --nocapture`；
+//! 跑法：`cargo test --release -p wind-engine --features eval --test pinyin_regen_eval -- --ignored --nocapture`；
 //! 扫阈值时加环境变量 `WIND_PINYIN_COMMON_RATIO=<比例>`。指标：主读音命中率、任一读音命中率、
 //! 平均读音数（见 docs/design/universal-dicts.md §6.5）。
 

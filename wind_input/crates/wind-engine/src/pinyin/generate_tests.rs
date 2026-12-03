@@ -352,3 +352,12 @@ fn readings_are_capped_and_primary_first() {
 fn unknown_char_yields_nothing() {
     assert!(readings(&dict_hang(), "行某", ReadingOptions::default()).is_empty());
 }
+
+#[test]
+fn name_mode_without_alternates_gives_single_reading() {
+    let o = ReadingOptions {
+        alternates: false,
+        as_name: true,
+    };
+    assert_eq!(readings(&dict_hang(), "曾国藩", o), vec!["zeng guo fan"]);
+}
