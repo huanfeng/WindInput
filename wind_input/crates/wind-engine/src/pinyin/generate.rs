@@ -34,7 +34,14 @@ pub trait ReadingTable {
     fn reading_count(&self, c: char) -> Option<usize>;
     /// 第 `i` 个读音（按权重降序，`i < reading_count`）；越界或没收录为 `None`。
     fn reading(&self, c: char, i: usize) -> Option<&str>;
+    /// 常用读音数（读音序的前缀，≥ 1）；没收录的字为 `None`。
+    fn common_count(&self, c: char) -> Option<usize> {
+        self.reading_count(c).map(|_| 1)
+    }
 }
+
+/// 次读音权重 ≥ 该字最高读音权重 × 本比例才算常用（备选读音只取常用者）。
+pub(crate) const COMMON_READING_RATIO: f64 = 0.1;
 
 /// 汉字 → 读音反向索引。
 ///
@@ -59,6 +66,8 @@ pub struct CharPinyinIndex {
 struct CharEntry {
     ch: char,
     reading_end: u32,
+    /// 常用读音数（前缀长度，≥ 1，截到 255）。
+    common: u8,
 }
 
 impl CharPinyinIndex {
@@ -116,7 +125,16 @@ impl CharPinyinIndex {
                     .sum(),
             ),
         };
-        for (i, &(c, sid, _)) in rows.iter().enumerate() {
+        let mut top = 0i32;
+        let mut common = 0u8;
+        for (i, &(c, sid, w)) in rows.iter().enumerate() {
+            // 字内已按权重降序，满足阈值的恰是前缀。
+            if i == 0 || rows[i - 1].0 != c {
+                top = w;
+                common = 1;
+            } else if top > 0 && f64::from(w) >= f64::from(top) * COMMON_READING_RATIO {
+                common = common.saturating_add(1);
+            }
             idx.arena.push_str(STANDARD_SYLLABLES[sid as usize]);
             // 偏移存 u32：读音池约 0.2 MB、读音 5 万条，离上限差四个数量级。
             debug_assert!(u32::try_from(idx.arena.len()).is_ok(), "读音池超出 u32");
@@ -129,6 +147,7 @@ impl CharPinyinIndex {
                 idx.entries.push(CharEntry {
                     ch: c,
                     reading_end: idx.reading_ends.len() as u32,
+                    common,
                 });
             }
         }
@@ -176,6 +195,11 @@ impl ReadingTable for CharPinyinIndex {
 
     fn reading_count(&self, c: char) -> Option<usize> {
         self.range_of(c).map(|r| r.len())
+    }
+
+    fn common_count(&self, c: char) -> Option<usize> {
+        let i = self.entries.binary_search_by_key(&c, |e| e.ch).ok()?;
+        Some(usize::from(self.entries[i].common.max(1)))
     }
 
     fn reading(&self, c: char, i: usize) -> Option<&str> {
