@@ -576,6 +576,12 @@ cargo test -p wind-rpc --test wind_setting_assets
   用户在「检查更新」里开「接收测试版」），**不进** winget / Scoop；文档站只更新 `latest*.json` 的 `beta`，`releases.json` 仍只含正式版。
   发 beta 前基号须大于最新正式版（`release.sh` / `release.ps1` 校验）。契约见 [docs/design/beta-channel.md](docs/design/beta-channel.md)，
   发布 / 撤回 / 恢复步骤见 release-from-linux.md 第 11 节；首个 beta 之前先把 beta 通道合进 main（合并脚本从 main 取）。
+  - 发 beta：`release.sh push 0.136.0-beta.1`（或菜单 5），其后 `wait` / `sign-draft` 与正式版一样；撤回坏 beta：`release.sh withdraw-beta 0.136.0-beta.1`（菜单 `w`）
+    ——自动完成「预发布改回草稿 → 触发 `release-published.yml` 撤回 → 等文档仓撤回 PR 合并」，拒绝撤正式版。
+  - 代理（agent）须知：beta 的发布、撤回都是**对外生效**的生产操作（改 R2 清单、通知文档站），只在用户明确要求时做，别为「验证」顺手发；
+    要真实验证就用**不带 `v` 的临时 tag**（如 `0.136.0-beta.1`，不触发 `release.yml` 的 `v*` 全量构建）建预发布，跑完立即撤回并删 Release/tag；
+    动手前先存一份生产 `latest*.json` 快照，撤回后逐字节比对。撤回后 CDN 仍会缓存已删的包一段时间，属正常。
+  - 改 beta 相关的 `release-published.yml` / `merge_update_manifest.py` 须保持「顶层稳定字段逐字节不变」这条不变量，并跑 `python3 -m unittest discover -s scripts/tests -p 'test_*.py'`。
 - 包管理器（winget `WindInput.WindInput` / Scoop `windinput-np`，在自有桶 huanfeng/scoop-bucket，Nonportable 待收录）只是调用标准安装包，
   清单开关绑定 wind-installer 的提权、退出码与 ARP 键名；契约与上架步骤见
   [docs/design/package-managers.md](docs/design/package-managers.md)。
