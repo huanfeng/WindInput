@@ -6799,6 +6799,25 @@ impl EngineManager {
             .collect()
     }
 
+    /// 多读音版 [`Self::generate_words_pinyin`]：同序等长，生成不出的位置为空列表。
+    pub fn generate_words_readings(
+        &self,
+        schema_id: &str,
+        texts: &[&str],
+        opts: crate::pinyin::generate::ReadingOptions,
+    ) -> Vec<Vec<String>> {
+        if !self.ensure_loaded(schema_id) {
+            return vec![Vec::new(); texts.len()];
+        }
+        let Some(engine) = self.loaded_engine(schema_id) else {
+            return vec![Vec::new(); texts.len()];
+        };
+        texts
+            .iter()
+            .map(|t| engine.generate_word_readings(t, opts))
+            .collect()
+    }
+
     /// 「被定制版 hide 掉的方案仍被引用」的告警，每个 id 每进程只打一次。
     ///
     /// [`Self::read_schema`] 在热路径上，不节流会刷爆日志；这是定制者的一次性配置错误

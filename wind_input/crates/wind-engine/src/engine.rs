@@ -326,6 +326,16 @@ pub trait Engine: Send + Sync {
         None
     }
 
+    /// 纯词表注音：主读音在首，其后为备选读音（见 `pinyin::generate::generate_word_readings`）。
+    /// 默认只给 [`Self::generate_word_pinyin`] 的那一个。
+    fn generate_word_readings(
+        &self,
+        word: &str,
+        _opts: crate::pinyin::generate::ReadingOptions,
+    ) -> Vec<String> {
+        self.generate_word_pinyin(word).into_iter().collect()
+    }
+
     /// 反查某条已知 `(code, text)` 在词典里记录的音节边界；查不到或非拼音方案返回 0
     /// （= 无边界信息，消费方降级）。
     ///
