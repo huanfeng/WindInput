@@ -17,14 +17,18 @@ header（下载表）与 footer（文档链接）由 `docs/release-notes/` 模�
 
 ```bash
 cat docs/VERSION                        # 本次版本号
-git tag --list 'v0.*' --sort=-v:refname | head -3
+# 上一版（与 scripts/gen-release-notes.sh 同一取法，按历史拓扑取最近的 tag）：
+git describe --tags --abbrev=0 --match 'v*' --exclude 'v*-*' HEAD^   # 写正式版：上一个正式版
+git describe --tags --abbrev=0 --match 'v*' HEAD^                    # 写测试版：上一个 tag（含 beta）
 git log -1 --format='%ci' v<上一版>     # 拿到上一版 tag 的时间戳，供跨仓过滤
 ```
 
-> **测试版（`x.y.z-beta.N`）的区间基准不同**：beta 说明写「相对上一个 tag」（含上一个 beta，
-> `git tag --list 'v0.*' --sort=-v:refname | head -3` 的第一个），只讲这一轮 beta 新增的；
-> 正式版仍是「相对上一个正式版」，要跳过预发布 tag（beta 转正时合并所有 beta 的改动）。
-> 其余规则（四类、先删再写、写作规约、不写 GH#/日期）两者通用。
+> 本次 tag 已打时，把 `HEAD^` 换成 `v<本次版本>^`。不要用 `git tag --sort=-v:refname` 取上一版：
+> 它把 `v0.127.0-beta.1` 排在 `v0.127.0` 之前，转正后的下一轮 beta 会错拿旧 beta 当基准。
+>
+> **测试版（`x.y.z-beta.N`）的区间基准不同**：beta 说明写「相对上一个 tag」（含上一个 beta），
+> 只讲这一轮 beta 新增的；正式版仍是「相对上一个正式版」，跳过预发布 tag（beta 转正时合并所有 beta 的改动）。
+> 其余规则（第二节四类、第三节「先删再写」、第四节写作规约、不写 GH#/日期）两者通用。
 
 ### 2. 主仓提交
 
