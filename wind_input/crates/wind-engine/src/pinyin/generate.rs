@@ -269,23 +269,187 @@ pub fn generate_word_pinyin(
     word: &str,
 ) -> Option<String> {
     let runes: Vec<char> = word.chars().collect();
+    let pieces = resolve_pieces(dict, index, &runes, word)?;
+    Some(join_pieces(pieces.iter().map(|p| p.text.as_str())))
+}
+
+/// 注音的一段：多字子词或整词（已定），或单个字（未定，可补备选读音）。
+struct Piece {
+    /// 带空格的音节码。
+    text: String,
+    /// 未定的单字；已定的段为 `None`。
+    open: Option<char>,
+}
+
+fn join_pieces<'a>(texts: impl Iterator<Item = &'a str>) -> String {
+    let mut b = SpacedCode::new(8);
+    for t in texts {
+        b.push_segment(t);
+    }
+    b.finish()
+}
+
+/// 三级注音，保留「哪些字位已被整词 / 子词定下」。含无读音字符时为 `None`。
+fn resolve_pieces(
+    dict: &CachedDict,
+    index: &(impl ReadingTable + ?Sized),
+    runes: &[char],
+    word: &str,
+) -> Option<Vec<Piece>> {
     if runes.is_empty() {
         return None;
     }
     // 1) 整词命中
-    if let Some(r) = infer_whole_word_code(dict, index, &runes, word) {
-        return Some(r);
+    if let Some(r) = infer_whole_word_code(dict, index, runes, word) {
+        return Some(vec![Piece {
+            text: r,
+            open: None,
+        }]);
     }
     // 2) 子词切分 + 整体读音继承
-    if let Some(r) = infer_by_subword_segmentation(dict, index, &runes) {
-        return Some(r);
+    if let Some(p) = infer_by_subword_segmentation(dict, index, runes) {
+        return Some(p);
     }
     // 3) 兜底：逐字代表读音（每字一音节）
-    let mut b = SpacedCode::new(runes.len());
-    for &r in &runes {
-        b.push_syllable(index.representative(r)?);
+    runes
+        .iter()
+        .map(|&r| {
+            Some(Piece {
+                text: index.representative(r)?.to_string(),
+                open: Some(r),
+            })
+        })
+        .collect()
+}
+
+/// 为纯词表注音的选项（`dict.encodeWords` 的 `polyphone` / `asName`）。
+#[derive(Clone, Copy, Debug)]
+pub struct ReadingOptions {
+    /// 为未定的多音字位补常用次读音。
+    pub alternates: bool,
+    /// 按人名处理：开头的姓氏按姓氏读音。
+    pub as_name: bool,
+}
+
+impl Default for ReadingOptions {
+    fn default() -> Self {
+        Self {
+            alternates: true,
+            as_name: false,
+        }
     }
-    Some(b.finish())
+}
+
+/// 每词最多几个读音（含主读音）。
+pub const MAX_WORD_READINGS: usize = 4;
+
+/// 姓氏读音表：`姓<TAB>读音`，复姓读音以空格分隔音节。
+const SURNAMES: &str = include_str!("surnames.txt");
+
+/// 词首的姓氏（最长匹配）→（字数，读音）。
+fn surname_reading(word: &str) -> Option<(usize, &'static str)> {
+    SURNAMES
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(name, _)| !name.is_empty() && word.starts_with(name))
+        .max_by_key(|(name, _)| name.chars().count())
+        .map(|(name, py)| (name.chars().count(), py.trim()))
+}
+
+/// 纯词表注音：主读音同 [`generate_word_pinyin`]（人名模式下姓氏位换成姓氏读音），其后是备选读音。
+///
+/// 备选只补在没被整词 / 子词定下的单字位上，只取常用次读音（[`ReadingTable::common_count`]），
+/// 按「偏离主读音的字位数」由少到多枚举，总数不超过 [`MAX_WORD_READINGS`]。生成不出时为空。
+pub fn generate_word_readings(
+    dict: &CachedDict,
+    index: &(impl ReadingTable + ?Sized),
+    word: &str,
+    opts: ReadingOptions,
+) -> Vec<String> {
+    let runes: Vec<char> = word.chars().collect();
+    let Some(pieces) = resolve_pieces(dict, index, &runes, word) else {
+        return Vec::new();
+    };
+    let mut primary: Vec<String> = pieces.iter().map(|p| p.text.clone()).collect();
+    let mut alts: Vec<Vec<String>> = vec![Vec::new(); pieces.len()];
+
+    if opts.alternates {
+        for (i, p) in pieces.iter().enumerate() {
+            let Some(c) = p.open else { continue };
+            let n = index.common_count(c).unwrap_or(1);
+            alts[i] = (1..n)
+                .filter_map(|k| index.reading(c, k))
+                .map(str::to_string)
+                .collect();
+        }
+    }
+
+    if opts.as_name
+        && let Some((k, py)) = surname_reading(word)
+    {
+        let syls: Vec<&str> = py.split(' ').collect();
+        // 只在姓氏各字都还没被整词 / 子词定下时替换。
+        if syls.len() == k && pieces.len() >= k && pieces[..k].iter().all(|p| p.open.is_some()) {
+            for (i, syl) in syls.iter().enumerate() {
+                if primary[i] != *syl {
+                    let old = std::mem::replace(&mut primary[i], (*syl).to_string());
+                    alts[i].retain(|a| a != syl);
+                    alts[i].insert(0, old);
+                }
+            }
+        }
+    }
+
+    let mut out = vec![join_pieces(primary.iter().map(String::as_str))];
+    let slots: Vec<usize> = (0..alts.len()).filter(|&i| !alts[i].is_empty()).collect();
+    for depth in 1..=slots.len() {
+        if out.len() >= MAX_WORD_READINGS {
+            break;
+        }
+        push_deviations(&slots, depth, 0, &mut Vec::new(), &primary, &alts, &mut out);
+    }
+    out.truncate(MAX_WORD_READINGS);
+    out
+}
+
+/// 枚举恰好偏离 `depth` 个字位的读音组合（字位从前到后、读音序从小到大），追加进 `out`。
+fn push_deviations(
+    slots: &[usize],
+    depth: usize,
+    from: usize,
+    chosen: &mut Vec<(usize, usize)>,
+    primary: &[String],
+    alts: &[Vec<String>],
+    out: &mut Vec<String>,
+) {
+    if out.len() >= MAX_WORD_READINGS {
+        return;
+    }
+    if chosen.len() == depth {
+        let texts = primary.iter().enumerate().map(|(i, t)| {
+            chosen
+                .iter()
+                .find(|(p, _)| *p == i)
+                .map_or(t.as_str(), |(p, k)| alts[*p][*k].as_str())
+        });
+        let r = join_pieces(texts);
+        if !out.contains(&r) {
+            out.push(r);
+        }
+        return;
+    }
+    for si in from..slots.len() {
+        let pos = slots[si];
+        for k in 0..alts[pos].len() {
+            chosen.push((pos, k));
+            push_deviations(slots, depth, si + 1, chosen, primary, alts, out);
+            chosen.pop();
+            if out.len() >= MAX_WORD_READINGS {
+                return;
+            }
+        }
+    }
 }
 
 /// 用词典真值表为整词推断读音：枚举每字读音笛卡尔积，找到第一个能查回该词的组合。
@@ -373,7 +537,7 @@ fn infer_by_subword_segmentation(
     dict: &CachedDict,
     index: &(impl ReadingTable + ?Sized),
     runes: &[char],
-) -> Option<String> {
+) -> Option<Vec<Piece>> {
     let n = runes.len();
     if n < 2 {
         return None;
@@ -442,17 +606,24 @@ fn infer_by_subword_segmentation(
     }
     spans.reverse();
 
-    let mut b = SpacedCode::new(n);
-    for sp in &spans {
-        if !sp.code.is_empty() {
-            // 多字子词段：段内音节边界就在空格里，直接并入（无需平移）。
-            b.push_segment(&sp.code);
-        } else {
-            // 单字段：用代表读音（本身即一个音节）
-            b.push_syllable(index.representative(runes[sp.from])?);
-        }
-    }
-    Some(b.finish())
+    spans
+        .iter()
+        .map(|sp| {
+            Some(if sp.code.is_empty() {
+                // 单字段：代表读音，未定
+                Piece {
+                    text: index.representative(runes[sp.from])?.to_string(),
+                    open: Some(runes[sp.from]),
+                }
+            } else {
+                // 多字子词段：段内音节边界就在空格里
+                Piece {
+                    text: sp.code.clone(),
+                    open: None,
+                }
+            })
+        })
+        .collect()
 }
 
 /// 层 4 求解的路径枚举上限（见 [`super::dag::SegGraph::paths_with_edges`]）。
