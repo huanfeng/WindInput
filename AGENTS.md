@@ -572,6 +572,10 @@ cargo test -p wind-rpc --test wind_setting_assets
   `release.yml` 的 `build-windows-arm64`（windows-2022 + MSVC 交叉）是 `publish` 的硬依赖，`sign-draft` 同一次会话里签两个架构，
   升级清单以 `exes.arm64` 并入 `latest.json`（`scripts/merge_update_manifest.py`），签名后用 `scripts/pe_tool.py` 校验 ARM64X 转发器未被破坏。
   流程、检查点与未验证项见 [docs/design/windows-arm64.md](docs/design/windows-arm64.md) 的「CI 与发布」与 release-from-linux.md 的「ARM64 包」；脚本自测 `python3 -m unittest discover -s scripts/tests -p 'test_*.py'`。
+- 预发布 `x.y.z-beta.N`（Release 勾 pre-release）是 opt-in 的测试版：进应用内升级（`latest*.json` 的可选 `beta` 子对象，
+  用户在「检查更新」里开「接收测试版」），**不进** winget / Scoop；文档站只更新 `latest*.json` 的 `beta`，`releases.json` 仍只含正式版。
+  发 beta 前基号须大于最新正式版（`release.sh` / `release.ps1` 校验）。契约见 [docs/design/beta-channel.md](docs/design/beta-channel.md)，
+  发布 / 撤回 / 恢复步骤见 release-from-linux.md 第 11 节；首个 beta 之前先把 beta 通道合进 main（合并脚本从 main 取）。
 - 包管理器（winget `WindInput.WindInput` / Scoop `windinput-np`，在自有桶 huanfeng/scoop-bucket，Nonportable 待收录）只是调用标准安装包，
   清单开关绑定 wind-installer 的提权、退出码与 ARP 键名；契约与上架步骤见
   [docs/design/package-managers.md](docs/design/package-managers.md)。

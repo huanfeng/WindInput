@@ -494,3 +494,42 @@ CI 挂了、或临门又改了一点时用。三条护栏：
    `gh run rerun`。
 
 相关：[code-signing.md](code-signing.md)（签名原理、五个接线点、4.3 签名机迁到编译机）
+
+---
+
+## 11. 测试版（beta）：发布、撤回与恢复
+
+设计与契约见 [beta-channel.md](beta-channel.md)。发布主流程（第 5–8 节）与正式版相同，版本号写 `x.y.z-beta.N`；下面只列差异。
+
+### 发布前
+
+- **先把 beta 通道的分支合进 main**。`release-published.yml` 的合并脚本是运行时从 `main` 稀疏检出的（老 tag 补同步也用它），main 上没有 `--beta-fragment` 等动作时，beta 发布、撤回、以及「已挂着 beta 时发正式版」都会失败。首个 beta 和任何真实 tag 的联调都要在合并之后。
+- `release.sh` / `release.ps1` 在 `push` 前校验：预发布基号 `x.y.z` 必须**严格大于**最新正式 tag（远端 tag 取非预发布最大者），否则报错退出。正式版与「beta 转正」不经此检查。
+
+### 检查点（beta 与正式版不同的几处）
+
+| 环节 | 判据 |
+|---|---|
+| Release | 勾 pre-release（`release.yml` 按版本号带 `-` 自动勾）；正文用 beta 变体写（release-notes skill），含升级前备份、回退须知、已知问题 |
+| R2 | `sync-to-r2` 走 beta 模式：`latest*.json` 顶层不动，只多一个 `beta`；R2 只留「当前正式版 + 当前 beta」两套包 |
+| 文档站 | notify-docs 要等 `sync-to-r2` 成功才发；文档仓只更新 `data/latest*.json` 的 `beta`，不写 `releases.json`，更新记录页与版本徽章不出现 beta |
+| 包管理器 | winget / Scoop 跳过，不动 |
+| 下载页 | 测试版区块只在 Windows 下显示；mac / Linux 用户只能在应用内「接收测试版」升级 |
+
+不要为 beta 在 WindInputSite 的 `mirrors.ts` 登记镜像：`latestVersion` 会把基号更高的 beta 当成「最新版」，`beta.10` 与 `beta.2` 还按字符串比；`release-mirror` 本就跳过预发布。
+
+### 撤回坏 beta
+
+```bash
+gh workflow run release-published.yml -f tag=v0.136.0-beta.2 -f withdraw_beta=true
+```
+
+它清掉 R2 三份 `latest*.json` 里 `beta` 恰为该 tag 的那份（对不上的平台不动并告警；全部对不上则报错退出，免得误撤新发的 beta）、删该 beta 的包，并以 `{tag, withdraw_beta: true}` 通知文档仓清掉站点那份 `latest*.json` 的 `beta`。winget / Scoop 不受影响。
+
+⚠️ **还要手动把 GitHub 上那个预发布删除或改回草稿**。否则之后文档仓被显式触发同步该 tag 时，会从 Release 重新组装出这个 beta。已升上来的用户不会被降级，只是不再收到它；他们停在该版本，等下一个 beta / 正式版。
+
+### 并发与恢复
+
+- `sync-to-r2` 的 concurrency 组 `r2-update-manifest` 保证 `latest*.json` 的「读 → 改 → 写」串行：最多一个在跑、一个排队，**第三个入队会取消排队中的那个**。某次正式版 / beta 同步被取消时，用 `gh workflow run release-published.yml -f tag=<tag> -f r2_only=true` 补跑。
+- 文档仓同步 PR 的分支 `auto/sync-changelog` 是共用的：beta 的 PR 没合并时，另一次同步重置了该分支，beta 的改动会丢。发现文档站没出现 beta，就用 workflow_dispatch 带 beta tag 重跑文档仓的 `sync-changelog`。
+- 文档站是客户端先读的源，合并 + 部署比 R2 慢分钟到小时级，beta 对 opt-in 用户晚到可接受。
