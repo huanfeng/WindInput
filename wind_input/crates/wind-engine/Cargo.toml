@@ -25,6 +25,12 @@ memmap2 = "0.9"
 aux-prof = []
 # 另在辅码校验的逐字判定里取 TSC（开销大，只用来看占比）。
 aux-prof-fine = ["aux-prof"]
+# 评测扫参：允许环境变量覆盖评测用的阈值（如 `WIND_PINYIN_COMMON_RATIO`），生产构建不开。
+eval = []
+
+[[test]]
+name = "pinyin_regen_eval"
+required-features = ["eval"]
 
 [target.'cfg(windows)'.dev-dependencies]
 # 只给「禁用词库后文件不再被占用」那条 e2e 用：判据必须走 `DeleteFileW`。

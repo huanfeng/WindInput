@@ -43,16 +43,23 @@ pub trait ReadingTable {
 /// 次读音权重 ≥ 该字最高读音权重 × 本比例才算常用（备选读音只取常用者）。
 pub(crate) const COMMON_READING_RATIO: f64 = 0.02;
 
-/// 实际生效的比例：评测扫参时可用环境变量 `WIND_PINYIN_COMMON_RATIO` 覆盖，否则取常量。
+/// 实际生效的比例。只有评测构建（`eval` 特性）才认环境变量 `WIND_PINYIN_COMMON_RATIO`，
+/// 生产恒用常量。
+#[cfg(feature = "eval")]
 fn common_reading_ratio() -> f64 {
     static R: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *R.get_or_init(|| {
         std::env::var("WIND_PINYIN_COMMON_RATIO")
             .ok()
             .and_then(|v| v.parse().ok())
-            .filter(|r: &f64| *r > 0.0)
+            .filter(|r: &f64| *r > 0.0 && *r <= 1.0)
             .unwrap_or(COMMON_READING_RATIO)
     })
+}
+
+#[cfg(not(feature = "eval"))]
+fn common_reading_ratio() -> f64 {
+    COMMON_READING_RATIO
 }
 
 /// 汉字 → 读音反向索引。
@@ -407,7 +414,10 @@ pub fn generate_word_readings(
                 if primary[i] != *syl {
                     let old = std::mem::replace(&mut primary[i], (*syl).to_string());
                     alts[i].retain(|a| a != syl);
-                    alts[i].insert(0, old);
+                    // 原读音只在允许备选时保留。
+                    if opts.alternates {
+                        alts[i].insert(0, old);
+                    }
                 }
             }
         }
