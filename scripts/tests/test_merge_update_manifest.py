@@ -136,5 +136,158 @@ class MergeTest(unittest.TestCase):
         self.assertIn("版本不一致", r.stderr)
 
 
+STABLE = {**BASE, "version": "0.135.0", "tag": "v0.135.0",
+          "exeUrl": "https://dl.windinput.com/WindInput-Setup-0.135.0.exe"}
+
+
+def _beta(version="0.136.0-beta.2", **kw):
+    b = {"version": version, "tag": "v" + version,
+         "exeUrl": f"https://dl.windinput.com/WindInput-Setup-{version}.exe",
+         "sha256": "c" * 64, "size": 48000000,
+         "releaseNotesUrl": f"https://dl.windinput.com/WindInput-{version}-Release.md",
+         "publishedAt": "2026-12-03T00:00:00Z"}
+    b.update(kw)
+    return b
+
+
+def _ent(sha="d" * 64):
+    return {"url": "https://dl.windinput.com/x", "sha256": sha, "size": 123}
+
+
+class BetaTest(unittest.TestCase):
+    def test_set_beta_adds_sub_object_and_top_level_untouched(self):
+        out = m.set_beta(STABLE, _beta())
+        self.assertEqual(out["beta"]["version"], "0.136.0-beta.2")
+        for k, v in STABLE.items():
+            self.assertEqual(out[k], v, k)
+        self.assertEqual(set(out) - set(STABLE), {"beta"})
+
+    def test_inputs_not_mutated(self):
+        s, b = copy.deepcopy(STABLE), _beta()
+        m.set_beta(s, b)
+        self.assertEqual((s, b), (STABLE, _beta()))
+
+    def test_beta_must_be_prerelease(self):
+        with self.assertRaises(m.ManifestError):
+            m.set_beta(STABLE, _beta("0.136.0"))
+
+    def test_beta_must_exceed_stable(self):
+        with self.assertRaises(m.ManifestError):
+            m.set_beta({**STABLE, "version": "0.136.0"}, _beta("0.136.0-beta.3"))
+        with self.assertRaises(m.ManifestError):
+            m.set_beta(STABLE, _beta("0.135.0-beta.1"))
+
+    def test_beta_overwrites_previous_beta(self):
+        base = m.set_beta(STABLE, _beta("0.136.0-beta.2"))
+        self.assertEqual(m.set_beta(base, _beta("0.136.0-beta.10"))["beta"]["version"], "0.136.0-beta.10")
+        self.assertEqual(m.set_beta(base, _beta("0.136.0-beta.1"))["beta"]["version"], "0.136.0-beta.1")
+        with self.assertRaises(m.ManifestError):
+            m.set_beta(base, _beta("0.135.0-beta.1"))
+
+    def test_semver_numeric_prerelease(self):
+        self.assertGreater(m.semver_key("0.136.0-beta.10"), m.semver_key("0.136.0-beta.2"))
+        self.assertGreater(m.semver_key("0.136.0"), m.semver_key("0.136.0-beta.9"))
+        self.assertGreater(m.semver_key("0.136.0-beta.2"), m.semver_key("0.135.9"))
+        self.assertEqual(m.semver_key("0.136.0+build5"), m.semver_key("0.136.0"))
+        self.assertTrue(m.is_prerelease("0.136.0-beta.2"))
+        self.assertFalse(m.is_prerelease("0.136.0"))
+
+    def test_drop_keeps_beta_when_newer_hotfix(self):
+        base = m.set_beta(STABLE, _beta())
+        self.assertIn("beta", m.drop_beta_if_le(base, "0.135.1"))
+
+    def test_drop_removes_beta_on_promotion(self):
+        base = m.set_beta(STABLE, _beta())
+        self.assertNotIn("beta", m.drop_beta_if_le(base, "0.136.0"))
+        self.assertNotIn("beta", m.drop_beta_if_le(base, "0.136.1"))
+        self.assertIn("beta", base)  # 不改入参
+
+    def test_beta_packages_validated(self):
+        bad = [
+            _beta(sha256="xyz"),
+            _beta(size=0),
+            _beta(exeUrl="http://dl.windinput.com/x.exe"),
+            _beta(exes={"arm64": {"url": "https://x/y"}}),
+        ]
+        no_pkg = _beta()
+        for k in ("exeUrl", "sha256", "size"):
+            del no_pkg[k]
+        bad.append(no_pkg)
+        for b in bad:
+            with self.assertRaises(m.ManifestError, msg=str(b)):
+                m.set_beta(STABLE, b)
+
+    def test_beta_platform_keys(self):
+        mac = {k: v for k, v in _beta().items() if k not in ("exeUrl", "sha256", "size")}
+        mac["pkgUrl"] = "https://dl.windinput.com/WindInput-0.136.0-beta.2.pkg"
+        mac.update(sha256="c" * 64, size=1000)
+        self.assertEqual(m.set_beta(STABLE, mac)["beta"]["pkgUrl"], mac["pkgUrl"])
+        linux = {k: v for k, v in _beta().items() if k not in ("exeUrl", "sha256", "size")}
+        linux["debs"] = {"amd64": _ent()}
+        linux["rpms"] = {"x86_64": _ent()}
+        self.assertIn("rpms", m.set_beta(STABLE, linux)["beta"])
+        with self.assertRaises(m.ManifestError):
+            m.set_beta(STABLE, {**_beta(), "channel": "dev", "evil": 1})
+        with self.assertRaises(m.ManifestError):
+            m.set_beta(STABLE, {**linux, "debs": {"amd64": {"url": "https://x"}}})
+
+    def test_clear_beta_and_idempotent(self):
+        base = m.set_beta(STABLE, _beta())
+        cleared = m.clear_beta(base)
+        self.assertNotIn("beta", cleared)
+        self.assertEqual(cleared, STABLE)
+        self.assertEqual(m.clear_beta(cleared), cleared)
+
+    def test_carry_keeps_beta_newer_than_new_stable(self):
+        old = m.set_beta(STABLE, _beta("0.136.0-beta.2"))
+        new = {**STABLE, "version": "0.135.1", "tag": "v0.135.1"}
+        self.assertEqual(m.carry_beta(new, old)["beta"]["version"], "0.136.0-beta.2")
+        self.assertNotIn("beta", new)
+
+    def test_carry_drops_beta_on_promotion(self):
+        old = m.set_beta(STABLE, _beta("0.136.0-beta.2"))
+        new = {**STABLE, "version": "0.136.0", "tag": "v0.136.0"}
+        self.assertEqual(m.carry_beta(new, old), new)
+
+    def test_carry_noop_without_old_beta(self):
+        self.assertEqual(m.carry_beta(STABLE, STABLE), STABLE)
+
+    def test_carry_drops_invalid_old_beta(self):
+        old = {**STABLE, "beta": _beta(sha256="bad")}
+        self.assertEqual(m.carry_beta(STABLE, old), STABLE)
+
+    def _cli(self, d, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), "--base", str(d / "b.json"), *args], **_RUN_KW)
+
+    def test_cli_beta_fragment(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "b.json").write_text(json.dumps(STABLE))
+        (d / "f.json").write_text(json.dumps({**_beta(), "channel": "stable"}))
+        r = self._cli(d, "--beta-fragment", str(d / "f.json"), "-o", str(d / "out.json"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads((d / "out.json").read_text())
+        self.assertEqual(out["beta"]["version"], "0.136.0-beta.2")
+        self.assertNotIn("channel", out["beta"])
+
+    def test_cli_drop_clear_carry_and_error(self):
+        d = Path(tempfile.mkdtemp())
+        with_beta = m.set_beta(STABLE, _beta())
+        (d / "b.json").write_text(json.dumps(with_beta))
+        r = self._cli(d, "--drop-beta-le", "0.136.0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("beta", json.loads(r.stdout))
+        r = self._cli(d, "--clear-beta")
+        self.assertNotIn("beta", json.loads(r.stdout))
+        (d / "new.json").write_text(json.dumps({**STABLE, "version": "0.135.1"}))
+        r = subprocess.run([sys.executable, str(SCRIPT), "--base", str(d / "new.json"),
+                            "--carry-beta-from", str(d / "b.json")], **_RUN_KW)
+        self.assertEqual(json.loads(r.stdout)["beta"]["version"], "0.136.0-beta.2")
+        (d / "f.json").write_text(json.dumps(_beta("0.136.0")))
+        r = self._cli(d, "--beta-fragment", str(d / "f.json"), "-o", str(d / "o.json"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ERROR", r.stderr)
+        self.assertFalse((d / "o.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
