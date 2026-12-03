@@ -61,32 +61,50 @@ permissions:
 jobs:
   notify-docs:
     name: 通知文档仓同步更新记录
-    # 撤回 beta 时不通知:那次的 tag 是被撤回的 beta,发出去文档仓会把它重新写回。
-    if: ${{ !inputs.r2_only && !inputs.withdraw_beta }}
+    # 文档站的 latest*.json 是客户端先读的源,它的 beta 必须与 R2 一致,所以等 sync-to-r2 跑完再决定:
+    #   正式版        照旧通知,不看 R2 结果(!cancelled() 让 R2 失败 / 跳过时也照发)
+    #   beta / 撤回   只有 sync-to-r2 成功且确实走了 beta / withdraw 模式才通知;R2 拒发、失败、
+    #                 或因配置不全整段跳过(mode 为空)时不通知,免得文档站挂上 R2 没有包的 beta
+    # 「是不是 beta / 撤回」的判据与 sync-to-r2 的 gate 相同:勾了 withdraw_beta、Release 勾了 pre-release、或 tag 带 '-'。
+    needs: sync-to-r2
+    if: >-
+      ${{ !cancelled() && !inputs.r2_only && (
+        !(inputs.withdraw_beta || github.event.release.prerelease
+          || contains(github.event.release.tag_name || inputs.tag, '-'))
+        || (needs.sync-to-r2.result == 'success'
+            && (needs.sync-to-r2.outputs.mode == 'beta' || needs.sync-to-r2.outputs.mode == 'withdraw'))
+      ) }}
     runs-on: ubuntu-latest
     env:
       DOCS_REPO: ${{ vars.DOCS_REPO }}
       PAT: ${{ secrets.DOCS_REPO_PAT }}
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      WITHDRAW_BETA: ${{ inputs.withdraw_beta || false }}
     steps:
       # 文档仓侧由 .github/workflows/sync-changelog.yml 接收 changelog-updated,
       # 取 Release body 的 user-facing 标记块写入 data/releases.json 并开 PR 自动合并。
       # 该仓另有每天 04:00 CST 的 schedule 兜底,故此处失败只会退化为最长约一天的延迟。
       # 预发布同样通知:文档仓脚本自行区分,beta 只更新 latest*.json 的 beta,不进更新记录。
+      # 撤回时 payload 多带 withdraw_beta: true,文档仓据此清掉 latest*.json 里的这个 beta;其余情况只有 tag。
       - name: 发送 repository_dispatch
         run: |
           if [ -z "$DOCS_REPO" ] || [ -z "$PAT" ]; then
             echo "::warning::未配置 vars.DOCS_REPO 或 secrets.DOCS_REPO_PAT,跳过通知;文档仓的每日 schedule 会兜底同步。"
             exit 0
           fi
-          jq -n --arg tag "$TAG" \
-            '{event_type: "changelog-updated", client_payload: {tag: $tag}}' \
+          jq -n --arg tag "$TAG" --argjson withdraw "$WITHDRAW_BETA" \
+            '{event_type: "changelog-updated",
+              client_payload: ({tag: $tag} + (if $withdraw then {withdraw_beta: true} else {} end))}' \
             | curl -fsS -X POST \
                 -H "Accept: application/vnd.github+json" \
                 -H "Authorization: Bearer $PAT" \
                 "https://api.github.com/repos/${DOCS_REPO}/dispatches" \
                 --data-binary @-
-          echo "已通知 ${DOCS_REPO} 同步 $TAG"
+          if [ "$WITHDRAW_BETA" = "true" ]; then
+            echo "已通知 ${DOCS_REPO} 撤回 beta $TAG"
+          else
+            echo "已通知 ${DOCS_REPO} 同步 $TAG"
+          fi
 
   sync-to-r2:
     name: 同步安装包与升级元数据到 R2
@@ -95,6 +113,9 @@ jobs:
     concurrency:
       group: r2-update-manifest
       cancel-in-progress: false
+    # 给 notify-docs 判断 beta / 撤回是否真的落到了 R2;配置不全跳过时为空。
+    outputs:
+      mode: ${{ steps.gate.outputs.mode }}
     env:
       R2_BUCKET: ${{ vars.R2_BUCKET }}
       R2_BASE_URL: ${{ vars.R2_BASE_URL }}
