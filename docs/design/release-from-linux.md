@@ -520,16 +520,22 @@ CI 挂了、或临门又改了一点时用。三条护栏：
 
 ### 撤回坏 beta
 
-```bash
-gh workflow run release-published.yml -f tag=v0.136.0-beta.2 -f withdraw_beta=true
-```
+按顺序做：
 
-它清掉 R2 三份 `latest*.json` 里 `beta` 恰为该 tag 的那份（对不上的平台不动并告警；全部对不上则报错退出，免得误撤新发的 beta）、删该 beta 的包，并以 `{tag, withdraw_beta: true}` 通知文档仓清掉站点那份 `latest*.json` 的 `beta`。winget / Scoop 不受影响。
+1. **先把 GitHub 上那个预发布删除或改回草稿**。下一步删掉 R2 上的包后，下载网关会回落 GitHub 的同名资产；而文档站那份 `latest*.json` 要等 PR 合并 + 部署才清掉 `beta`，这段时间里客户端仍会看到该 beta，Release 还在就能照样下到装上。先删 Release，这个窗口里下载只会失败。不删的话，之后文档仓被显式触发同步该 tag 时也会从 Release 重新组装出这个 beta。
+2. 再跑撤回：
 
-⚠️ **还要手动把 GitHub 上那个预发布删除或改回草稿**。否则之后文档仓被显式触发同步该 tag 时，会从 Release 重新组装出这个 beta。已升上来的用户不会被降级，只是不再收到它；他们停在该版本，等下一个 beta / 正式版。
+   ```bash
+   gh workflow run release-published.yml -f tag=v0.136.0-beta.2 -f withdraw_beta=true
+   ```
+
+   它清掉 R2 三份 `latest*.json` 里 `beta` 恰为该 tag 的那份（对不上的平台不动并告警；全部对不上则报错退出，免得误撤新发的 beta）、删该 beta 的包，并以 `{tag, withdraw_beta: true}` 通知文档仓清掉站点那份 `latest*.json` 的 `beta`。winget / Scoop 不受影响。
+3. 确认文档仓的撤回 PR 已合并（共用分支的风险见下一节）。
+
+已升上来的用户不会被降级，只是不再收到它；他们停在该版本，等下一个 beta / 正式版。
 
 ### 并发与恢复
 
-- `sync-to-r2` 的 concurrency 组 `r2-update-manifest` 保证 `latest*.json` 的「读 → 改 → 写」串行：最多一个在跑、一个排队，**第三个入队会取消排队中的那个**。某次正式版 / beta 同步被取消时，用 `gh workflow run release-published.yml -f tag=<tag> -f r2_only=true` 补跑。
-- 文档仓同步 PR 的分支 `auto/sync-changelog` 是共用的：beta 的 PR 没合并时，另一次同步重置了该分支，beta 的改动会丢。发现文档站没出现 beta，就用 workflow_dispatch 带 beta tag 重跑文档仓的 `sync-changelog`。
+- `sync-to-r2` 的 concurrency 组 `r2-update-manifest` 保证 `latest*.json` 的「读 → 改 → 写」串行：最多一个在跑、一个排队，**第三个入队会取消排队中的那个**。某次正式版 / beta 同步被取消，或读 R2 现行清单出错（非「键不存在」）而失败时，用 `gh workflow run release-published.yml -f tag=<tag> -f r2_only=true` 补跑（`r2_only` 不通知文档仓；beta 补跑后按下一条重跑文档仓同步）。
+- 文档仓同步 PR 的分支 `auto/sync-changelog` 是共用的：beta 或撤回的 PR 没合并时，另一次同步重置了该分支，改动会丢。发现文档站没出现 beta，就用 workflow_dispatch 带 beta tag 重跑文档仓的 `sync-changelog`；撤回丢了（站点仍挂着已撤回的 beta），撤回只认 `repository_dispatch`，重发一次即可：`gh api repos/<文档仓>/dispatches -f event_type=changelog-updated -f 'client_payload[tag]=v0.136.0-beta.2' -F 'client_payload[withdraw_beta]=true'`。
 - 文档站是客户端先读的源，合并 + 部署比 R2 慢分钟到小时级，beta 对 opt-in 用户晚到可接受。
