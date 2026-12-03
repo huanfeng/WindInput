@@ -265,7 +265,7 @@ jobs:
           DL_MAC: ${{ steps.dl.outputs.mac }}
           DL_LINUX: ${{ steps.dl.outputs.linux }}
         run: |
-          # 键不存在(该平台还没发布过)当作「R2 上没有」,不留 base 文件;内容不是 JSON 对象同样处理。
+          # 键不存在(该平台还没发布过)当作「R2 上没有」,不留 base 文件;内容不是 JSON 对象则失败。
           # 其他错误(网络 / 鉴权 / 服务端)重试后仍失败就让本步失败:没读到真实现状就不能改写清单。
           # 「键不存在」的判据是 wrangler 4 对远端 404 的固定报错文本 "The specified key does not exist."。
           fetch_base() {
@@ -273,20 +273,24 @@ jobs:
             for attempt in 1 2 3; do
               rm -f "$tmp"
               if log=$(wrangler r2 object get --remote "$R2_BUCKET/$name" --file "$tmp" 2>&1); then
+                # 每条路径都打出 wrangler 原文:「键不存在」的判据只读过源码,日志是首次真实运行的唯一证据。
+                printf '%s\n' "$log"
                 if jq -e 'type == "object"' "$tmp" >/dev/null 2>&1; then
                   mv "$tmp" "base-$name"
-                else
-                  echo "::warning::R2 上的 $name 不是 JSON 对象,按没有处理。"
-                  rm -f "$tmp"
+                  return 0
                 fi
-                return 0
+                # 该文件只由本工作流在 jq 校验后写入;读到的不是 JSON 对象说明桶里的数据被动过,
+                # 不能当首发继续(会写出不含 beta 的新清单并留下孤儿包)。
+                rm -f "$tmp"
+                echo "::error::R2 上的 $name 不是 JSON 对象,不继续。"
+                return 1
               fi
               rm -f "$tmp"
+              printf '%s\n' "$log"
               if grep -qF 'The specified key does not exist' <<<"$log"; then
                 echo "$name: R2 上没有"
                 return 0
               fi
-              printf '%s\n' "$log" >&2
               echo "::warning::从 R2 读取 $name 失败(第 $attempt 次)"
               if [ "$attempt" -lt 3 ]; then sleep 10; fi
             done
