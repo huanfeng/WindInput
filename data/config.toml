@@ -698,7 +698,7 @@ english_case_cycle_key = ""
 alt_commit = "off"
 # 空码（打了码但一个候选都没有，多半是打错了）时，终结键怎么处置这串废码。
 #   enter_behavior           回车          commit | clear
-#   space_on_empty_behavior  空格          commit | commit_space | clear
+#   space_on_empty_behavior  空格          commit | clear | commit_space
 #   punct_on_empty_behavior  标点/符号键   commit | clear | clear_no_input
 #
 # 这一族其实有两根轴：「废码上不上屏」与「按下的这个键本身出不出字符」。

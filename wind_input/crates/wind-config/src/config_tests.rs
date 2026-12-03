@@ -2423,7 +2423,7 @@ fn test_empty_code_behavior_registry_values_match_impl() {
     );
     assert_eq!(
         values_of("input.space_on_empty_behavior"),
-        ["commit", "commit_space", "clear"],
+        ["commit", "clear", "commit_space"],
         "空格比回车多 commit_space（原码上屏并补空格）——加值前先确认 Coordinator::space_empty_code_policy 分了那一支"
     );
     assert_eq!(

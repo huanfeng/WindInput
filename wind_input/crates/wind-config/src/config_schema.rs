@@ -92,7 +92,7 @@ const PAGE_KEY_OVERFLOW_VALUES: &[&str] = &["ignore", "commit_and_input"];
 const EMPTY_CODE_BEHAVIOR_VALUES: &[&str] = &["commit", "clear"];
 
 /// 空格比回车多一态 `commit_space`：上屏原码并补上空格（混着打英文时空格要出）。
-const SPACE_EMPTY_CODE_BEHAVIOR_VALUES: &[&str] = &["commit", "commit_space", "clear"];
+const SPACE_EMPTY_CODE_BEHAVIOR_VALUES: &[&str] = &["commit", "clear", "commit_space"];
 
 /// 上屏文本的换行形式。四态，语义与「为什么必须按应用配」见
 /// `app_compat::NewlineStyle`（本常量是它的值域在配置注册表里的镜像）。
