@@ -350,7 +350,8 @@ DBus 客户端能直接断言 `ForwardKey` 序列；代价是只作用于当前�
 ## 6b. 设置端（M3a 结论）
 
 - **能用**：`wind_setting` 在 Linux 原生编译、单测全绿；windui 默认走 X11（Wayland 会话经
-  XWayland，`WINDUI_BACKEND=wayland` 才试原生 Wayland），文字经 fontconfig，中文渲染正常。
+  XWayland，`WINDUI_BACKEND=wayland` 才试原生 Wayland）；wind-setting 自己在 Wayland 会话里把未设的
+  `WINDUI_BACKEND` 默认成 `wayland`（`main.rs` 的 `wants_native_wayland`，用户显式设值则尊重），文字经 fontconfig，中文渲染正常。
   控制 socket、用户目录、日志目录与服务同一套规则（`$XDG_RUNTIME_DIR/wind_input[_dev]_ctrl.sock`、
   `~/.config/WindInput[Dev]`），改设置写入用户 `config.toml` 并被服务热加载（实测）。
 - **入口**：应用菜单（`windinput-setting.desktop`，兼 `windinput://` 协议）、Fcitx5 状态区「清风输入法设置」
