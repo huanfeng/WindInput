@@ -30,6 +30,9 @@ pub fn reload_dict_files<H: WebDataHost + ?Sized>(
             if h.engine_mgr().universal_changed() {
                 r.push(wind_store::user_words::UNIVERSAL_CHANGED.to_string());
             }
+            if store.phrase_sets_changed() {
+                r.push(wind_store::user_words::PHRASE_SETS_CHANGED.to_string());
+            }
             r
         }
     };

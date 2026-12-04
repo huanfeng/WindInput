@@ -9760,7 +9760,7 @@ impl Coordinator {
     /// 注册表。用户词与 Shadow 由引擎 / 按键路径直接读表，不用重建。
     pub(crate) fn apply_user_text_changes(&self, changed: &[String]) {
         let has = |k: &str| changed.iter().any(|c| c == k);
-        if has("phrases") {
+        if has("phrases") || has(wind_store::user_words::PHRASE_SETS_CHANGED) {
             self.rebuild_phrases();
         }
         if has("quick_format") {
@@ -9782,9 +9782,10 @@ impl Coordinator {
         }
     }
 
-    /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效）。
+    /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效）。启用的短语集条目追加在
+    /// store 短语之后，按系统短语处理（不进用户短语编辑）。
     pub(crate) fn rebuild_phrases(&self) {
-        let recs: Vec<wind_phrase::PhraseSeed> = match self.store.as_ref() {
+        let mut recs: Vec<wind_phrase::PhraseSeed> = match self.store.as_ref() {
             Some(store) => store
                 .enabled_phrases_for_input()
                 .unwrap_or_default()
@@ -9800,6 +9801,27 @@ impl Coordinator {
                 .collect(),
             None => Vec::new(),
         };
+        if let Some(store) = self.store.as_ref() {
+            for set in store.enabled_phrase_sets() {
+                recs.extend(
+                    wind_phrase::PhraseLayer::parse_system_entries(&set.path)
+                        .into_iter()
+                        .filter(|e| e.enabled)
+                        .map(|e| wind_phrase::PhraseSeed {
+                            code: e.code,
+                            text: e.text,
+                            weight: e.weight,
+                            position: e.position,
+                            is_system: true,
+                            category: if e.category.is_empty() {
+                                set.label.clone()
+                            } else {
+                                e.category
+                            },
+                        }),
+                );
+            }
+        }
         let mut g = self.phrases.write().unwrap_or_else(|e| {
             warn!("phrases 写锁中毒，恢复后重建");
             e.into_inner()

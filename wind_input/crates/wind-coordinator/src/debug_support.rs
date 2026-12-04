@@ -336,6 +336,29 @@ impl Coordinator {
             .collect()
     }
 
+    /// 同 [`Self::debug_phrase_texts`]，但只看某一分类（`""` = 未分类）的短语（仅测试）。
+    pub fn debug_phrase_texts_in(&self, code: &str, category: &str) -> Vec<String> {
+        let clip = |_n: i64| String::new();
+        let reverse = |_: &str, _: &str, _: usize| String::new();
+        let host = wind_phrase::PhraseHost {
+            clip: &clip,
+            reverse: &reverse,
+        };
+        let cats = [category.to_string()];
+        let scope = wind_phrase::PhraseScope {
+            enabled: true,
+            categories: &cats,
+            exclude: &[],
+        };
+        self.phrases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .lookup(code, &[], &host, &scope)
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    }
+
     /// 三层合并后的软键盘映射表（测试/诊断用）：就是运行时那一份，不另算一遍。
     ///
     /// 暴露它是因为 `data < data_custom < %APPDATA%` 的按面合并在候选面/菜单上不可
