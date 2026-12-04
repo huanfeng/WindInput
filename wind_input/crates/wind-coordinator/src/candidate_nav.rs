@@ -57,6 +57,13 @@ impl Coordinator {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// 当前悬停目标有没有可能带出气泡：总开关开着，且是悬停提示开着或目标由按键设定。
+    #[cfg(windows)]
+    pub(crate) fn tooltip_can_show(&self) -> bool {
+        let tip = &self.rt().config.ui.tooltip;
+        tip.enabled && (tip.hover || self.tip_by_key.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// 当前鼠标悬停目标（原始 tag；-1 = 无）。
     pub(crate) fn hover_target(&self) -> i32 {
         self.hover_index.load(std::sync::atomic::Ordering::Relaxed)
