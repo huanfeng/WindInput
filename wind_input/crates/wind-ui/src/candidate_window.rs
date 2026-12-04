@@ -1930,7 +1930,8 @@ impl CandidateWindow {
 
     /// 气泡该跟哪个悬停目标：候选右键压制期间一律「无」（高亮照旧，只是不弹气泡）。
     fn tooltip_hover(&self) -> i32 {
-        if self.mouse.borrow().tip_hold.active() {
+        // 带内菜单（host-render）不经本地的右键压制，靠菜单可见本身压。
+        if self.mouse.borrow().tip_hold.active() || crate::popup_menu::menu_visible() {
             -1
         } else {
             self.hover
