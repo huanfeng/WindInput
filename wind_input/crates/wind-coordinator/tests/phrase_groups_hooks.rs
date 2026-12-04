@@ -219,6 +219,19 @@ fn duplicate_entry_goes_to_first_group() {
     assert_eq!(f.texts("zzsy"), ["符号"], "不出两条");
 }
 
+/// 先到的组关着：同款条目归启用的组，照样出。
+#[test]
+fn duplicate_entry_prefers_enabled_group() {
+    let f = fixture("dup_off", |d| {
+        write(&d.join("phrases/a.phrases.toml"), SYM);
+        write(&d.join("phrases/b.phrases.toml"), SYM);
+    });
+    f.store().set_phrase_group_enabled("a", false).unwrap();
+    f.changed();
+    assert_eq!(f.texts("zzsy"), ["符号"]);
+    assert_eq!(f.store().list_system_phrases().unwrap()[0].group, "b");
+}
+
 /// 恢复默认：单条开关回到文件值，权重刷回文件值。
 #[test]
 fn restore_defaults_resets_entries() {

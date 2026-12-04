@@ -35,6 +35,11 @@ fn fx(tag: &str) -> Fx {
         "[[phrases]]\ncode = \"zzsy\"\ntext = \"符号\"\n",
     )
     .unwrap();
+    std::fs::write(
+        phrases.join("other.phrases.toml"),
+        "[[phrases]]\ncode = \"zzot\"\ntext = \"别处\"\nplatform = \"no-such-platform\"\n",
+    )
+    .unwrap();
     let store = Arc::new(Store::open(dir.join("u.redb")).unwrap());
     let c = Coordinator::new_headless_with_store(Config::default(), Some(&dir.join("data")), store);
     Fx { dir, c }
@@ -291,6 +296,10 @@ fn list_reports_layers_defaults_and_shadowing() {
     assert_eq!(dt["offSchemas"], json!(["wubi86"]));
     assert_eq!(dt["defaultOffSchemas"], json!(["wubi86"]));
     assert_eq!(item(&l, "symbols")["label"], "symbols", "无 name 用 id");
+    assert!(
+        l.as_array().unwrap().iter().all(|v| v["id"] != "other"),
+        "本平台没有条目的随包组不列"
+    );
 
     f.rpc(
         "phraseGroups.import",

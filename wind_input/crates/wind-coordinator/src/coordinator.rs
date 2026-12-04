@@ -9843,7 +9843,9 @@ fn collect_phrase_groups(
             .map(|(id, path)| wind_store::phrase_groups::BuiltinGroupFile { id, path })
             .collect(),
     );
-    let groups = store.load_phrase_groups();
+    let mut groups = store.load_phrase_groups();
+    // 同键先到先得：启用的组排前，关着的组不该挡住启用组里的同款条目
+    groups.sort_by_key(|g| !g.enabled);
     let n = groups.len();
     let mut seen = std::collections::HashSet::new();
     let mut sys = Vec::new();

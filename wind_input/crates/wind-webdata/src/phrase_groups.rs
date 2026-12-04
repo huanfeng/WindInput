@@ -7,6 +7,7 @@ use super::str_param;
 use super::universal::{derive_id, ensure_same_market, origin_param, store, writable};
 use serde_json::{Value, json};
 use wind_phrase::SystemPhraseEntry;
+use wind_store::phrase_groups::GroupLayer;
 use wind_store::user_words::PHRASE_GROUPS_CHANGED;
 
 fn changed<H: WebDataRpc + ?Sized>(h: &H) {
@@ -41,6 +42,8 @@ pub(super) fn list<H: WebDataRpc + ?Sized>(h: &H, _params: &Value) -> anyhow::Re
     let items: Vec<Value> = store(h)?
         .phrase_groups()
         .into_iter()
+        // 本平台一条都没有的随包组（如电脑上的手机常用）不列
+        .filter(|g| g.layer != GroupLayer::Builtin || g.broken || !g.entries.is_empty())
         .map(|g| {
             let mut v = json!({
                 "id": g.id,

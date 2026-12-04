@@ -199,7 +199,10 @@ fn build_group(
     let default_enabled = doc.enabled.unwrap_or(true);
     let default_off_schemas = doc.off_schemas.clone().unwrap_or_default();
     let enabled = match reg {
-        Some(r) => r.enabled.unwrap_or(default_enabled),
+        // 用户层登记没写开关（只改过范围、或恢复过默认）仍按未启用
+        Some(r) => r
+            .enabled
+            .unwrap_or(layer == GroupLayer::Builtin && default_enabled),
         // 用户层文件缺登记 ⇒ 未启用（手工放进来或同步来的先不生效）
         None => layer == GroupLayer::Builtin && default_enabled,
     };
@@ -361,8 +364,8 @@ impl Store {
         })
     }
 
-    /// 恢复默认：删掉登记里的 `enabled` / `off_schemas`（来源保留）。随包组删空了连登记项一起删；
-    /// 用户层组留下只带 id 的登记项——没有登记的用户层组算未启用。
+    /// 恢复默认：随包组删掉登记里的 `enabled` / `off_schemas`，删空了连登记项一起删；用户层组只删
+    /// `off_schemas`（开关与来源保留）。
     pub fn reset_phrase_group(&self, id: &str) -> anyhow::Result<()> {
         self.ensure_writable()?;
         self.ensure_phrase_group(id)?;
@@ -374,7 +377,8 @@ impl Store {
             let Some(t) = list[i].as_table_mut() else {
                 return false;
             };
-            let a = t.remove("enabled").is_some();
+            // 用户层组没有「默认开关」：开关是装的时候定的，只恢复范围
+            let a = !user && t.remove("enabled").is_some();
             let b = t.remove("off_schemas").is_some();
             if !user && t.len() == 1 {
                 list.remove(i);
@@ -448,7 +452,24 @@ impl Store {
         std::fs::remove_file(&p)?;
         fold::remove_backup(&p);
         issues::clear(&p);
+        // 遮蔽着随包组时只去掉来源：开关与范围是随包组的登记，删用户版不该带走
+        let builtin = self.builtin_phrase_groups().iter().any(|b| b.id == id);
         self.modify_phrase_group_index(|list| {
+            if builtin {
+                let Some(t) = list
+                    .iter_mut()
+                    .find(|v| id_of(v) == Some(id))
+                    .and_then(|v| v.as_table_mut())
+                else {
+                    return false;
+                };
+                let changed = t.remove("origin").is_some();
+                if t.len() == 1 {
+                    list.retain(|v| id_of(v) != Some(id));
+                    return true;
+                }
+                return changed;
+            }
             let before = list.len();
             list.retain(|v| id_of(v) != Some(id));
             list.len() != before

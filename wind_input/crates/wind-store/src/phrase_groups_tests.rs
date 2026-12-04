@@ -101,7 +101,7 @@ fn header_defaults_registry_overrides_and_unregistered_user_is_off() {
     assert!(h.enabled);
     assert_eq!(h.off_schemas, ["wubi86"], "只写 enabled 时范围仍用文件头");
     assert_eq!(get(&s, "plain").off_schemas, ["pinyin"]);
-    assert!(get(&s, "u").enabled, "登记了但没写 enabled ⇒ 用文件头默认");
+    assert!(!get(&s, "u").enabled, "用户层登记没写 enabled 仍未启用");
 }
 
 /// 旧版单文件组没有 name 时显示「系统短语」。
@@ -124,8 +124,7 @@ fn broken_file_is_flagged() {
     assert_eq!(get(&s, "ok").entries.len(), 2);
 }
 
-/// 开关、范围、恢复默认：恢复默认只删 enabled / off_schemas，来源保留；随包组删空了连登记项一起删，
-/// 用户层组留下只带 id 的项（否则又变成「缺登记 = 未启用」）。
+/// 开关、范围、恢复默认：随包组删 enabled / off_schemas，删空了连登记项一起删；用户层组只恢复范围。
 #[test]
 fn switch_scope_and_reset() {
     let s = store("reset");
@@ -141,7 +140,7 @@ fn switch_scope_and_reset() {
     assert!(b.enabled && b.off_schemas.is_empty());
     assert!(registrations(&root).is_empty());
 
-    s.import_phrase_group("u", "", SET, Some(origin()), false)
+    s.import_phrase_group("u", "", SET, Some(origin()), true)
         .unwrap();
     s.set_phrase_group_scope("u", vec!["x".into()]).unwrap();
     s.reset_phrase_group("u").unwrap();
@@ -291,4 +290,32 @@ fn corrupt_index_falls_back_to_defaults() {
     std::fs::write(index_path(&root), "[[group\n").unwrap();
     assert!(!get(&s, "a").enabled);
     assert!(get(&s, "b").enabled);
+}
+
+/// 用户层组只设过范围（没写开关）仍按未启用。
+#[test]
+fn scope_on_unregistered_user_group_keeps_it_off() {
+    let s = store("scope_off");
+    let root = s.user_text_dir().to_path_buf();
+    std::fs::create_dir_all(dir(&root)).unwrap();
+    std::fs::write(source_path(&root, "u"), SET).unwrap();
+    s.set_phrase_group_scope("u", vec!["wubi86".into()])
+        .unwrap();
+    assert!(!get(&s, "u").enabled);
+}
+
+/// 删掉遮蔽随包组的用户版：随包组自己的开关与范围留着。
+#[test]
+fn deleting_shadow_keeps_builtin_registration() {
+    let s = store("shadow_reg");
+    builtin(&s, &[("b", "[[phrases]]\ncode = \"x\"\ntext = \"随包\"\n")]);
+    s.set_phrase_group_enabled("b", false).unwrap();
+    s.set_phrase_group_scope("b", vec!["wubi86".into()])
+        .unwrap();
+    s.import_phrase_group("b", "", SET, Some(origin()), true)
+        .unwrap();
+    s.delete_phrase_group("b").unwrap();
+    let g = get(&s, "b");
+    assert!(g.layer == GroupLayer::Builtin && g.origin.is_none());
+    assert_eq!(g.off_schemas, ["wubi86"]);
 }
