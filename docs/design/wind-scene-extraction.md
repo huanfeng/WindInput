@@ -45,7 +45,7 @@
 | 编号 | 缺口 | 补法 |
 |---|---|---|
 | G1 | 金样绕过 `skin_layout`、宽度钳制、`skin_fit_frame`、软件阴影、命中矩形 | 走非 Windows `show()` 录 mock 窗口缓冲摘要、`hit_rects`、margins、皮肤鼠标矩形 |
-| G2 | 出厂主题都没有 `[skin]` | 入库程序生成的小夹具主题：横竖、嵌入变体、分槽位、三档 z、`hit=pass`、avoid 遮罩、对齐点、1.0/1.5/2.0 |
+| G2 | 内置主题都没有 `[skin]` | 入库程序生成的小夹具主题：横竖、嵌入变体、分槽位、三档 z、`hit=pass`、avoid 遮罩、对齐点、1.0/1.5/2.0 |
 | G3 | 无动画帧金样 | 时间可注入（`refresh_skin_geom_at` / `skin_event_at`），录首帧、帧中、事件后、片段中与落定后、关动画首帧 |
 | G4 | 只录了 `build_tree(false)` | `above=true` × flip/swap × 横竖 |
 | G5 | 只有 scale 1.0 | default 主题补 1.5 / 2.0 |

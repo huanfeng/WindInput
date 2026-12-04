@@ -20,7 +20,7 @@
 - T1：仅窗口条件（仅类名 < 仅标题 < 类名+标题）
 - T2：仅进程名
 - T3：进程名 + 窗口条件（内部同 T1）
-- 同级：模式里非通配字符数少的先叠；再按层（出厂 < data_custom < 用户）与文件行序稳定排序。
+- 同级：模式里非通配字符数少的先叠；再按层（默认 < data_custom < 用户）与文件行序稳定排序。
 
 必须在**原始键值**上 `compose` 再反序列化（结构体上叠分不开裸 bool 的「没写」与 `false`，见
 `compat_overlay.rs:13`）。disabled 行不参与；行内 `unset` 跨级生效（= 本窗口回到全局默认）。
@@ -69,4 +69,4 @@
 | P3 | 标题段 C++ + 协议 + 推送开关 + 日志脱敏 | 编解码往返；新旧 DLL 互通；未推开关不采集 |
 | P4 | admin RPC（含 rename）、设置端兼容窗口、文档；可选标题变化检测 | rename / 校验 / 导入导出往返；设置端 mock |
 
-GH#175 出厂规则在本特性落地后由进程名改为 `class = "Chrome_WidgetWin_*"` + `MozillaWindowClass`。
+GH#175 内置规则在本特性落地后由进程名改为 `class = "Chrome_WidgetWin_*"` + `MozillaWindowClass`。

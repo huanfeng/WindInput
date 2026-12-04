@@ -31,7 +31,7 @@
 
 ```toml
 [engine.aux_code]
-files = ["schema:stroke"]                            # 全拼出厂（第 2 期后）
+files = ["schema:stroke"]                            # 全拼默认（第 2 期后）
 # files = ["schema:wubi86", "aux_code/flypy_full.txt"] # 多来源：先出现 = 高优
 enabled = true          # 不变，仍是总闸
 max_phrase_len = 4      # 不变
@@ -167,9 +167,9 @@ R8.1 勾选行：
   取 rime-frost 单字表 `8105` / `41448` 的字频（同字多音取最大），按对数压进约定值域
   `0~10000`——原始值最大 1537 万，直接写入每次加载都会触发越界告警。无字频的字为 0。
 - 方案段两项结构参数：`max_code_length = 64`（笔画码 1~52 码不定长，取大于最长码的值，
-  顶码 / 满码上屏 / 满码空码清空都不会触发）；`z_key_repeat = false`（z 是「折」，全局出厂的
+  顶码 / 满码上屏 / 满码空码清空都不会触发）；`z_key_repeat = false`（z 是「折」，全局默认的
   z 键重复上屏会占掉它的首选）。
-- 不进出厂 `schema.available`：方案管理里能看到、能启用，默认不在切换列表。
+- 不进默认 `schema.available`：方案管理里能看到、能启用，默认不在切换列表。
 - 全拼 `pinyin.schema.toml` 改为 `files = ["schema:stroke"]`。
 - **兼容**：用户 override 里已写的 `files = ["aux_code/stroke.txt"]` 不能失效——继续生成
   `stroke.txt`，不做迁移。

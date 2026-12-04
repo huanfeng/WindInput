@@ -160,7 +160,7 @@ Service arbitrated mode to ? (requested ?)  ← 服务端仲裁
 - 反方向：SSMS 在内部焦点切换时把 OPENCLOSE 写成「开」，英文态下被切成中文、第一键被吃。
 
 `compat.toml` 的 `ignore_host_ime_switch`（全局 `input.ignore_host_ime_switch`）忽略这类切换，开与关两个
-方向都拦。全局出厂关：gvim 一类宿主正确依赖值语义保存/恢复状态，全局开启等于回到第 2 节的钉死年代。
+方向都拦。全局默认关：gvim 一类宿主正确依赖值语义保存/恢复状态，全局开启等于回到第 2 节的钉死年代。
 
 系统热键 Ctrl+Space 与宿主写 compartment 走同一条通路、无来源可分；唯一可用的区分是伴随按键——系统热键
 触发时 Ctrl 正被按住，宿主自己写则没有按键（判据同 CapsLock 联动抑制窗）。DLL 在发消息时一并交代

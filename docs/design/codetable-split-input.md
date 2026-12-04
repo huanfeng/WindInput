@@ -45,8 +45,8 @@ flypy 给的分类（原帖配图）与本仓现状对照：
 
 | 切分 | 定义 | 本仓现状 |
 |---|---|---|
-| **顺切分·自动** | 打完四码自动切断与后面编码的关系（`zdup` → 自动上屏） | **已有**：`schema.codetable.auto_commit_at_full`（出厂关） |
-| **顺切分·手动** | 用空格或标点打断（`n_u_uw_` → 你是谁） | **已有**：空格上屏 + `schema.codetable.punct_commit`（出厂开） |
+| **顺切分·自动** | 打完四码自动切断与后面编码的关系（`zdup` → 自动上屏） | **已有**：`schema.codetable.auto_commit_at_full`（默认关） |
+| **顺切分·手动** | 用空格或标点打断（`n_u_uw_` → 你是谁） | **已有**：空格上屏 + `schema.codetable.punct_commit`（默认开） |
 | **逆切分·自动** | 打完的码若是**空码**，切出一个二简当前段、剩下的归后段（四码 2+2；三码无后继时 2+1） | **0.122 已实现**（含三码那一格）；符号段 0.122 当空码、0.123 起照样参与 |
 | **逆切分·手动** | 打完编码用切分键按规则重新切分（`ab`→`a\|b`、`abc`→`a\|bc`、`abcd`→`ab\|cd`） | 部分有：`manual_separator_key`（`'`）能显式指定硬边界，但只在 `sentence_input` 开启时放行，且走 Viterbi 而非固定规则。**本轮不做**（取舍 #2） |
 
@@ -95,7 +95,7 @@ fn decode_split(&self, input: &str, candidates: &[Candidate]) -> (Vec<Candidate>
 
 **四道门**（前三道与 `decode_sentence` 的三道门同构，逐条说明为何是这一条）：
 
-1. **功能开启**：`opts.split_input`（方案级，出厂 false）且**切点有效**（§3.1）。
+1. **功能开启**：`opts.split_input`（方案级，默认 false）且**切点有效**（§3.1）。
 2. **码长落在 `(2, max_code_length]`，且未满码时必须无更长后继**（2026-09-19 按需求方补充扩展）。
    - 为什么不是 `>`：超码长那一段归顶码与整句管（`handle_top_code` / `decode_sentence` 的闸门都在那里），
      两个功能抢同一个区间是整句已经踩过的坑（那篇 §11.6 顶码让位）。
@@ -342,7 +342,7 @@ weight 沿构造序压成单调不增 ⇒ 协调器重排后仍是构造序
 | `mixed::engine::truncation_tier` | `CodeTable if c.code == ctx.codetable_exact` |
 
 ⇒ 那个回避在混输链路上被整个绕过，切分候选照样落进**档 0**，压过拼音精确候选（档 1）。
-真机后果：混输方案（出厂就有 `wubi86_pinyin`）开了它，打任一五笔四码空码串（实测空码率 81%），
+真机后果：混输方案（默认就有 `wubi86_pinyin`）开了它，打任一五笔四码空码串（实测空码率 81%），
 首选会被一条机械拼接的组合占住——**而「不抢任何现有候选」正是本功能的立身之本**（取舍 #3）。
 
 ⇒ **`resolve_split_input` 在混输主引擎上恒返回 false**，方案写了会 `warn!` 一条。
@@ -387,7 +387,7 @@ weight 沿构造序压成单调不增 ⇒ 协调器重排后仍是构造序
 # 某音形方案的 .schema.toml
 [engine.codetable]
 max_code_length = 4
-split_input = true              # 逆切分自动切分。出厂 false
+split_input = true              # 逆切分自动切分。默认 false
 split_front_candidates = 1      # 前段取几条（§4.3）。0 或缺省 = 1
 split_trigger = "empty"         # "empty"（默认）| "no_exact"（§3 预留档）
 split_alt_display = "back"      # 次选显示形态："back"（默认，只显示后段）| "full"（§11）
@@ -496,7 +496,7 @@ cargo test -p wind-engine --test codetable_split_probe -- --ignored --nocapture
 
 ### 7.3 ⚠️ 五笔类码表开启时的一个具体后果：顶码会顶出垃圾
 
-`top_code_commit` **出厂是 true**。没开逆切分时，四码空码串的 `handle_top_code` 取首选取到
+`top_code_commit` **默认是 true**。没开逆切分时，四码空码串的 `handle_top_code` 取首选取到
 空字符串，由上层的短语/命令兜底（或不顶）；开了之后它取到的是切分候选 ⇒ **用户打错码、
 继续往下打时，那条拼凑出来的「节就」会被自动顶上屏**。
 
@@ -630,7 +630,7 @@ git worktree add --detach ../wt-baseline/WindInput main   # 基线 = 未含本�
 diff 两份输出 → 逐字相同（各 91 行、56 条候选行）
 ```
 
-⇒ 出厂配置（方案不写 `split_input`）下，候选集、候选序、无候选的那几格，与 main 分毫不差。
+⇒ 默认配置（方案不写 `split_input`）下，候选集、候选序、无候选的那几格，与 main 分毫不差。
 
 另一条交叉证据：既有测试**一条断言都没改**。本分支相对基点的删除行里，测试相关的只有 4 处
 `MixedRole::Primary` 结构体字面量补字段（编译需要），`git diff main -- manager.rs | grep '^-'`

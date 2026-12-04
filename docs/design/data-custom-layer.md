@@ -83,10 +83,10 @@ manifest 只负责「减法」与「身份」。
 **问题**：`Config::load` 是多层合并后**一次性** `try_into`，任何一层里一个类型
 不匹配的键都让整份 `Config` 返回 `Err`，而调用方几乎都是 `unwrap_or_default()`
 （`construct.rs:33`、`apps/repl`、`wind-mobile`）⇒ **用户方案/词库/按键/主题一起
-回落出厂值**，只留一行日志。
+回落默认值**，只留一行日志。
 
 加了 `data_custom` 之后风险被放大：**定制者的一个陈旧键会把终端用户的全部配置
-打回出厂**，而这个故障在没有 `data_custom` 的开发机上永远复现不出来。
+打回默认**，而这个故障在没有 `data_custom` 的开发机上永远复现不出来。
 
 **改动**：`try_into` 失败后，按**顶层段**逐段反序列化，只把失败的段替换为 L1 默认。
 
@@ -115,21 +115,21 @@ try_into(merged) 失败
 
 | 落点 | 不加闸的后果 |
 |---|---|
-| `materialize_key_actions`（config.rs） | 拿只剩出厂绑定的残表**整表覆盖**用户 `keys.key_actions`，并打一次性版本标记 ⇒ 用户自定义按键绑定从磁盘永久消失、**不会自愈**；毒若恰在该段还会被自己覆盖掉，事后无从归因 |
-| `cmd_export`（apps/service/src/config_cli.rs） | 静默导出一份「坏段已被出厂值替换」的 TOML，用户拿它做备份或回写 ⇒ **把丢失固化** |
+| `materialize_key_actions`（config.rs） | 拿只剩默认绑定的残表**整表覆盖**用户 `keys.key_actions`，并打一次性版本标记 ⇒ 用户自定义按键绑定从磁盘永久消失、**不会自愈**；毒若恰在该段还会被自己覆盖掉，事后无从归因 |
+| `cmd_export`（apps/service/src/config_cli.rs） | 静默导出一份「坏段已被默认值替换」的 TOML，用户拿它做备份或回写 ⇒ **把丢失固化** |
 
 判据统一为「相关段降级或整份降级 ⇒ 什么都不做」，与
 `preset_for_pruning` 取不到就退化为不清理同构。⚠️ 段名是**点分路径**（见下），
 判前缀而非精确相等。
 
-| `patch::writes`（wind-config，经 `config.applyPatch`） | Map 键（`custom_mappings` / `key_actions` 等）以**当前生效配置为种子**拼整表再覆盖用户层。降级时种子是出厂空表 ⇒ 用户真实的自定义标点映射被整表抹掉。P1 之后这条**可由第三方触发**：定制者在 `data_custom/config.toml` 把该键写成错类型，该定制版每个用户每次 load 都降级 |
+| `patch::writes`（wind-config，经 `config.applyPatch`） | Map 键（`custom_mappings` / `key_actions` 等）以**当前生效配置为种子**拼整表再覆盖用户层。降级时种子是默认空表 ⇒ 用户真实的自定义标点映射被整表抹掉。P1 之后这条**可由第三方触发**：定制者在 `data_custom/config.toml` 把该键写成错类型，该定制版每个用户每次 load 都降级 |
 
 ★ **这是同一形状的第三条**（P0 只找到前两条）。判据要固化成规矩而不是逐条打地鼠：
 **凡是「拿 `Config::load()` 的结果当种子、再整表写回用户层或导出给用户」的路径，
 降级时都会把用户数据抹掉**。新增此类路径必须过闸，并有守门测试。
 
 第四条是 `config.setItems`（wind-rpc `dispatch.rs`）：设置端对 Map 与数组型键发送
-「base ⊕ 本次编辑」的整份值，base 取自 `config.get`，降级时就是出厂值。闸门判据收在
+「base ⊕ 本次编辑」的整份值，base 取自 `config.get`，降级时就是默认值。闸门判据收在
 `FieldType::is_whole_value_leaf`（Map 与 `ui.toolbar.items` 等数组型键都算），加新类型时
 在那里回答一次；标量键不拦（落盘值是显式单值，与 base 无关，拦了会让降级期间整页无法保存）。
 
@@ -156,7 +156,7 @@ P3 的 `config check --custom` 要把它列为「定制层里不建议声明」�
 
 `Config` 只有 7 个顶层段，键数极不均衡：ui 99、schema 88、input 67、keys 25、
 stats/mobile/debug 各 3。只按顶层段降级的话，`ui.font.scripts` 一个坏值就让候选窗
-尺寸、字体、主题、工具栏、注释模板…99 项全回出厂——离「一切归零」并不远，
+尺寸、字体、主题、工具栏、注释模板…99 项全回默认——离「一切归零」并不远，
 与本功能「缩小爆炸半径」的目的相悖。
 
 故对**判定为坏的顶层段**再用同样的探针探它的直接子表，**只递归这一层**
@@ -197,7 +197,7 @@ stats/mobile/debug 各 3。只按顶层段降级的话，`ui.font.scripts` 一�
 #### P1b config.toml 四层合并（★ 本计划最危险的一步）
 
 `Config::load` 在 L2 与 L3 之间插入 L2.5。同时——**这一条不能漏**——
-`system_preset_value` 的「出厂默认」定义必须同步扩成 **L1⊕L2⊕L2.5**。
+`system_preset_value` 的「默认」定义必须同步扩成 **L1⊕L2⊕L2.5**。
 
 理由：`preset_for_pruning`（config.rs:4692）与 `materialize_key_actions`
 拿这个值去**删用户层的键**。定制层不进入这个计算的话：
@@ -291,13 +291,13 @@ stats/mobile/debug 各 3。只按顶层段降级的话，`ui.font.scripts` 一�
 |---|---|
 | `manager.rs` `load_sentence_freq_dict` | 直接 `schemas_dir.join("pinyin/rime_frost.dict.yaml")`。定制版换了拼音词库，码表整句的**词频来源**仍读 data 层，现象只是「排序有点不对」，无日志 |
 | `handle_mode.rs` `list_themes_full` 的「程序目录」扫描 | 只扫 data 层 ⇒ 定制版主题进得了搜索链却**不进设置页/右键列表**，现象是「主题在包里，界面上没有」 |
-| `wind-webdata` `system_schemas_dir()` → **`system_schemas_dirs()`** | 它喂给 `wind_transfer::scheme::{export_package, delete_package}` 当「系统目录」。只传 data 层时，只存在于 `data_custom` 的方案被 `locate` 判成 `Missing` ⇒ 导出成功但包是空的/全进 missing，**用户拿它装不回去**。改为传「非 user 的每一层」：定制层与出厂层同类——导出一并打包（自包含），删除永不触碰（判成 `User` 就等于允许程序删 `data_custom`，破不变量 3）。`scheme.rs` 的 `system_dir: Option<&Path>` 随之改为 `system_dirs: &[PathBuf]` |
+| `wind-webdata` `system_schemas_dir()` → **`system_schemas_dirs()`** | 它喂给 `wind_transfer::scheme::{export_package, delete_package}` 当「系统目录」。只传 data 层时，只存在于 `data_custom` 的方案被 `locate` 判成 `Missing` ⇒ 导出成功但包是空的/全进 missing，**用户拿它装不回去**。改为传「非 user 的每一层」：定制层与默认层同类——导出一并打包（自包含），删除永不触碰（判成 `User` 就等于允许程序删 `data_custom`，破不变量 3）。`scheme.rs` 的 `system_dir: Option<&Path>` 随之改为 `system_dirs: &[PathBuf]` |
 | `apps/service/src/dict_cli.rs` `cmd_weight_check` | 单目录 `read_dir` + `schemas_dir.join(词库)` ⇒ `dict weight-check` 看不见定制层自带的方案，而它恰恰是给定制者查权重用的工具。**带 `--data` 时仍只看指定目录**（那个标志的语义是「体检这个目录」，混进 `%APPDATA%`/`data_custom` 会让结果对不上用户所指的那份数据） |
 
 **★ 软键盘：rebase 之后补上的第五处（`coordinator.rs`，`system.softkeyboard.toml`）**
 
 软键盘是本分支 rebase 到 main 时带进来的新功能，它自成一套加载路径：**刻意不走**
-`resolve_data_file`（那个函数是「靠前的层存在就整份取代出厂」，而软键盘要的是**按面
+`resolve_data_file`（那个函数是「靠前的层存在就整份取代默认」，而软键盘要的是**按面
 合并**——用户只想改一个键时不该失去其余 12 个面），于是也**不会**随 `resolve_overridable`
 自动继承定制层，原实现只认 `data_dir` 与 `user_config_dir` 两层。定制者放
 `data_custom/system.softkeyboard.toml` 会被静默忽略，无任何日志。
@@ -308,7 +308,7 @@ stats/mobile/debug 各 3。只按顶层段降级的话，`ui.font.scripts` 一�
 
 ⚠️ **层序方向**：该函数返回的是**优先级从高到低**的 `[user, custom, data]`，而按面合并
 必须**从低到高**依次叠加，故要 `.rev()`。反了的现象是「用户改了一个键，定制版把它盖
-回去」。出厂画布仍**只认 data 层**（缺失即回落内置兜底表，行为不变）：把定制层接成画布
+回去」。默认画布仍**只认 data 层**（缺失即回落内置兜底表，行为不变）：把定制层接成画布
 等于整份取代，正是这段一开始就拒绝掉的那件事。
 
 ⇒ 判据推广（比这一处更要紧）：**凡「刻意不走 `resolve_*`」的加载路径都不会自动继承新层，
@@ -331,13 +331,13 @@ stats/mobile/debug 各 3。只按顶层段降级的话，`ui.font.scripts` 一�
 `resolve_data_file(data_dir, "opencc/<名>.octrie")` 逐层解析。
 
 > ⚠️ 这里曾一度实现成「逐层探测、首个能建出链的目录整份胜出」，理由写的是「半份定制
-> 半份出厂会拼出一条没人验证过的链」。**那个理由不成立，且已实测出静默失效**：定制者
+> 半份默认会拼出一条没人验证过的链」。**那个理由不成立，且已实测出静默失效**：定制者
 > 只想改几个词组的繁体写法，往 `data_custom/opencc/` 放一本 `STPhrases.octrie`，输入
 > 「简体字转换测试」**一个字都不转**。机理是 `load_variant` 的组内判据只要求「至少一本
 > 加载成功」（`if !group.is_empty()`），于是残链被当成胜利，日志只有一行「命中定制层」，
 > 看不出链是残的；`STVariants.octrie`（以词定字的繁体变体）也随之整份消失。而且那一版
 > **把风险新引入了用户层**——改动前 opencc 只看 data 层，整份胜出之后 `%APPDATA%\WindInput\opencc\`
-> 里一个残留目录就能顶掉出厂链。
+> 里一个残留目录就能顶掉默认链。
 >
 > 每本 `.octrie` 由 `gen_opencc` 各自独立生成，`Converter` 的组合方式（组内最长匹配、
 > 组间串行）就是 OpenCC 自己的组合模型，跨层按名取文件正是它设计上支持的事。
@@ -603,7 +603,7 @@ OnceLock + 安装根）。理由不只是可测试性——**体检的对象是�
 | 11 | 配置段被写成标量 | error | 前缀底下有已登记的键、值却不是表 ⇒ 同样整段降级 |
 | 12 | Map 的键名越出值域 | warn | 仅对 `FieldType::Map(非空)`（如 `ui.font.scripts`），越界键被静默丢弃 |
 | 13 | 定制层声明了 `key_actions` / `trigger_keys` | warn | 静默陷阱之一，见下 |
-| 14 | 与出厂值相同的冗余键 | warn | 「只写差异键」（契约 6）落成可执行判据，见下 |
+| 14 | 与默认值相同的冗余键 | warn | 「只写差异键」（契约 6）落成可执行判据，见下 |
 | 15 | hide 的目标在盘上不存在 | warn | 拼错的 id 完全无害地什么都不做，最难发现 |
 | 16 | hide 的方案/主题仍被引用 | error | 见下「引用面」 |
 | 17 | `opencc/` 里名字对不上的 `.octrie` | warn | 分**完全对不上**与**只差大小写**两种后果，见下 |
@@ -620,10 +620,10 @@ OnceLock + 安装根）。理由不只是可测试性——**体检的对象是�
 拼错了；少数旧键还被兼容迁移读着，那是过渡措施，不保证长期有效」——报一个**方向**，
 不替用户断言结果。
 
-**冗余键检查的闸门 = `data/config.toml` 在场。** 拿不到出厂对照就**不做**这项检查，
+**冗余键检查的闸门 = `data/config.toml` 在场。** 拿不到默认对照就**不做**这项检查，
 而不是退而用 L1 默认凑合——L1 与 L2 差异很大，用 L1 当对照会把 data 层调过的键统统报成
-「与出厂不同」，那是纯噪音。判据与 `preset_for_pruning`（取不到 preset 就退化为不清理）
-同构。这条检查的价值在于把契约 6 从一句文档建议变成可执行判据：与出厂相同的键**现在**
+「与默认不同」，那是纯噪音。判据与 `preset_for_pruning`（取不到 preset 就退化为不清理）
+同构。这条检查的价值在于把契约 6 从一句文档建议变成可执行判据：与默认相同的键**现在**
 不起任何作用，但主程序将来调整那个默认值时，它会把新默认顶住，现象是「新版本的改进在
 定制版上没生效」，极难归因。
 
@@ -649,7 +649,7 @@ OnceLock + 安装根）。理由不只是可测试性——**体检的对象是�
 
 **引用面（第 16 类）跑在 L1⊕L2⊕L2.5 上，刻意不含用户层。** 只看定制层自己的
 `config.toml` 会漏掉绝大多数真实情况——`schema.available` 里那个被 hide 的方案通常来自
-出厂 `data/config.toml`。当前覆盖的引用点：
+默认 `data/config.toml`。当前覆盖的引用点：
 
 - `schema.active` / `schema.available[i]` / `schema.primary_pinyin` / `schema.primary_codetable`
 - `schema.mix_modes[i].members`（**`$primary_pinyin` 占位符要先解析**，否则漏掉一整类）
@@ -657,23 +657,23 @@ OnceLock + 安装根）。理由不只是可测试性——**体检的对象是�
   `special:` / `toggle_schema:` / `switch_schema:`（经 `BoundAction::parse`，不自己抄一份前缀解析）
 - `ui.theme.name`（主题）
 
-每条结论都算出**引用点住在哪一层**（定制层 / 出厂 / 内置默认），据此给不同的改法：来自
-出厂的那些，改法是「在 `data_custom/config.toml` 里写这个键把出厂值盖掉——**别去改
-`data/`**」，而不是让定制者去动出厂文件。**已知不覆盖**：方案级 `[key_actions]`
+每条结论都算出**引用点住在哪一层**（定制层 / 默认 / 内置默认），据此给不同的改法：来自
+默认的那些，改法是「在 `data_custom/config.toml` 里写这个键把默认值盖掉——**别去改
+`data/`**」，而不是让定制者去动内置文件。**已知不覆盖**：方案级 `[key_actions]`
 （`.schema.toml` 里那份）。
 
 **opencc：半套目录不报错，名字对不上才报——而「对不上」有两种，后果不同。**
 
 P1d 改成按名逐文件覆盖之后，只放一两本 `.octrie` 正是被支持的用法，报它就是报错了对的做法。
-判据是「出厂 `data/opencc/` 里有没有同名文件」，不引入 `wind-transform` 依赖去问 `chain_for`。
+判据是「默认 `data/opencc/` 里有没有同名文件」，不引入 `wind-transform` 依赖去问 `chain_for`。
 
 ⚠️ **原文把后果写反了一半，已订正。** 检测本身两种都抓得到（`list_file_names` 走 `read_dir`
 拿磁盘真实文件名，`BTreeSet<String>` 精确比较），差别在措辞：
 
 - **完全对不上**（`STPhrase` / `MyDict`）：链认的是固定的几个名字，链里不认识它 ⇒ 在**任何**
-  平台上都永远取不到，程序照常用出厂那几本工作，现象是「换了词表却一个字都没变」。
+  平台上都永远取不到，程序照常用默认那几本工作，现象是「换了词表却一个字都没变」。
 - **只差大小写**（`stphrases` vs `STPhrases`）：加载侧 `resolve_overridable` 用 `p.is_file()`
-  判定，`p` 是按出厂拼法 `opencc/STPhrases.octrie` 拼出来的——**在大小写不敏感的卷上它会被
+  判定，`p` 是按默认拼法 `opencc/STPhrases.octrie` 拼出来的——**在大小写不敏感的卷上它会被
   命中并加载**。本项目两个发行平台（Windows NTFS、macOS APFS 默认）都不敏感，所以
   「永远不会被加载」这句话对这一种是**假的**，只在 Linux 成立。措辞改成「现在能被取到，
   但那是在赌文件系统的行为；换到区分大小写的地方就取不到了」，并直接给出正确拼法。
@@ -693,14 +693,14 @@ P1d 改成按名逐文件覆盖之后，只放一两本 `.octrie` 正是被支�
 
 第一行就是最现实的失败场景：定制者写自定义标点，用最自然的写法 `"," = "，"`（值其实必须是
 数组）。`config check` 打印「✓ 没有发现问题」，包发出去，之后**每个用户、每次启动**的
-`input.punct` 整段回落出厂默认。
+`input.punct` 整段回落默认。
 
 修法是 `check_deserialization`：把 `L1⊕L2⊕L2.5` 真的 `try_into::<Config>()` 一次。判据与运行时
 完全一致，因为它**就是**运行时那条路径。三条必要的免责：
 
-1. **先拿 `L1⊕L2` 单独试一次作对照。** 出厂 `data/config.toml` 自己就反序列化不了时，合并
+1. **先拿 `L1⊕L2` 单独试一次作对照。** 默认 `data/config.toml` 自己就反序列化不了时，合并
    结果当然也不行——那不是定制者的错，把它栽给定制层是最坏的一种误报。对照失败就跳过本项
-   并声明。没有出厂对照（`--data` 拿不到）时同样不做，理由与冗余键那条同构。
+   并声明。没有默认对照（`--data` 拿不到）时同样不做，理由与冗余键那条同构。
 2. **前一道判据已经点名过的键不重复报。** 「已点过名」直接从 `rep` 里取（本文件、error 级、
    带键名的那些），**不手动维护一个集合**——手动维护的那种一定会在下一处新增检查时漏掉，
    实测就漏过 `collect_leaves` 报的「段被写成标量」，于是同一个键报了两遍。
@@ -729,11 +729,11 @@ ANSI/GBK ⇒ 不是合法 UTF-8 ⇒ 定制层的配置差异**一条都不生效
 
 **★ `--custom` 给了而 `--data` 省略时，绝不回落到本机安装的 data 目录。**
 
-那会拿这台机器的出厂数据去对照别人的包：冗余键、hide 目标是否存在、opencc 文件名比对
-三项检查全都会得出**与那个包不符**的结论，而抬头里印的出厂目录与 `--custom` 八竿子打不着，
+那会拿这台机器的内置数据去对照别人的包：冗余键、hide 目标是否存在、opencc 文件名比对
+三项检查全都会得出**与那个包不符**的结论，而抬头里印的默认目录与 `--custom` 八竿子打不着，
 人一眼看不出结论是错的。现改为在 `--custom` 的**同级**找 `data/`（`data/` 与 `data_custom/`
 必须同级是本功能的硬契约，`variant::install_root` 刻意不拆成两个注入点正是这个理由），
-找不到就是 `None` ⇒ 需要出厂对照的检查跳过并在抬头声明。`--custom` 省略时（体检本机装的
+找不到就是 `None` ⇒ 需要默认对照的检查跳过并在抬头声明。`--custom` 省略时（体检本机装的
 那份）才回落 `Config::data_dir()`。
 
 ##### 两张清单守门测试的登记（不登记 = 全仓测试红）
@@ -756,7 +756,7 @@ ANSI/GBK ⇒ 不是合法 UTF-8 ⇒ 定制层的配置差异**一条都不生效
 **反事实已逐类验证**（摘掉某类检查 ⇒ 对应用例精确变红，其余仍绿）：类型不符、值域非法、
 已移除键、Map 不下钻、hide 引用、hide 目标不存在、`key_actions` 陷阱、冗余键、清单未知段、
 `base_version`、opencc 名字（含大小写那一支）、段写成标量、Map 键名值域、清单缺失、
-清单语法错误、清单字段类型、目录不存在、**反序列化探针整条**、**探针的免责 1（出厂对照）**、
+清单语法错误、清单字段类型、目录不存在、**反序列化探针整条**、**探针的免责 1（默认对照）**、
 **探针的免责 2（不重复报）**、**错误路径抽取认换行**、**config.toml 读失败分支**、
 **判据①的收窄**——全部变红且指向正确的用例。
 
@@ -832,8 +832,8 @@ hide = ["key:input.temp_english.*", "key:input.english_case_cycle_key", "feature
 > `content/docs/guides/custom-edition.mdx`（站内路径 `/docs/guides/custom-edition`）。
 > 下面这几条是**判据性**的原文，指南是它的面向用户改写——改动其一时对照另一处。
 
-1. **层序是 `data < data_custom < %APPDATA%`。** 定制层能盖掉出厂值，但永远盖不过终端
-   用户自己的设置——这是有意的：定制版是「换一套出厂配置」，不是「替用户做决定」。
+1. **层序是 `data < data_custom < %APPDATA%`。** 定制层能盖掉默认值，但永远盖不过终端
+   用户自己的设置——这是有意的：定制版是「换一套默认配置」，不是「替用户做决定」。
 
 2. **不要改 `data/`，只写 `data_custom/`。** 目录结构与 `data/` 同构，加法与整表替换
    **不需要在清单里声明**，把文件放进对应位置即可。这样主程序升级时 `data/` 整个被覆盖，
@@ -863,7 +863,7 @@ hide = ["key:input.temp_english.*", "key:input.english_case_cycle_key", "feature
 4. **`hide` 是绝对的**：被 hide 的 id 在**任何层**都不存在，包括用户自己在
    `%APPDATA%\WindInput\schemas\` 里放的同名文件。所以只 hide 你确实想删掉的**内置** id。
 
-5. **只写差异键，不要整份复制 `config.toml`。** 差异越小，跨版本存活率越高。与出厂值
+5. **只写差异键，不要整份复制 `config.toml`。** 差异越小，跨版本存活率越高。与默认值
    相同的键现在不起作用，但主程序将来调整那个默认值时，你这份旧值会把新默认顶住。
 
 6. **⚠️ 静默陷阱一：定制层里不要声明 `[keys] key_actions`**（`input.temp_pinyin.trigger_keys`
@@ -871,8 +871,8 @@ hide = ["key:input.temp_english.*", "key:input.english_case_cycle_key", "feature
    物化**进终端用户的个人配置并打上完成标记；此后你在定制包里再改这些绑定，对**已经装过
    旧版包的用户永远不生效**，且没有任何日志——只有全新安装的用户才拿得到新绑定。
 
-7. **⚠️ 静默陷阱二：`data_custom/opencc/` 里的文件名必须与出厂目录逐字相同**（含大小写）。
-   简繁转换链按**文件名**跨层取：只放一两本是正常用法（没放的那几本自动用出厂的），但
+7. **⚠️ 静默陷阱二：`data_custom/opencc/` 里的文件名必须与默认目录逐字相同**（含大小写）。
+   简繁转换链按**文件名**跨层取：只放一两本是正常用法（没放的那几本自动用默认的），但
    名字对不上的那本会出问题，而且两种「对不上」后果不同——**完全对不上**（`MyDict`）在任何
    平台上都永远取不到；**只差大小写**（`stphrases`）在 Windows / macOS 上现在能取到，但那是
    在赌文件系统的大小写不敏感，换到区分大小写的地方（Linux、开了大小写敏感的 NTFS 目录、
@@ -881,7 +881,7 @@ hide = ["key:input.temp_english.*", "key:input.english_case_cycle_key", "feature
 
 8. **⚠️ 映射表的值是数组，不是单个值。** `[input.punct.custom_mappings]` 里要写
    `"," = ["，"]` 而不是 `"," = "，"`；`[ui.font.scripts]` 同理（`latin = ["Consolas"]`）。
-   写错的后果是那一整段配置在加载时被丢掉换成出厂默认，**每个用户、每次启动**都会踩到。
+   写错的后果是那一整段配置在加载时被丢掉换成默认，**每个用户、每次启动**都会踩到。
 
 9. **打包前跑一次 `wind_input config check --custom <目录> --data <目录>`。** 上面这几条
    连同配置键的类型/值域、以及「把你的定制层真的加载一遍」的结果，它都会当场报出来，
@@ -900,7 +900,7 @@ hide = ["key:input.temp_english.*", "key:input.english_case_cycle_key", "feature
 | 5 | `hide` 与 `[schema].hidden` 保持正交 | 被隐藏方案仍被 mix/active 引用到 |
 | 6 | 段级降级必须 WARN（P0）且在 UI 可见（P3） | 掩盖真实的迁移缺失，故障静默化 |
 | 7 | 降级后所有「整表覆盖 / 导出」下游必须闸掉 | 降级本身变成磁盘上的永久数据丢失 |
-| 8 | 折算型数据的降级判据须覆盖**全部来源路径** | 把出厂默认当成用户的真实绑定展示 |
+| 8 | 折算型数据的降级判据须覆盖**全部来源路径** | 把默认当成用户的真实绑定展示 |
 | 9 | `[settings] hide` 只改显示，不改值、不关功能 | 定制者以为藏了就关了，用户却在用一个找不到开关的功能 |
 
 ### 两条实施期确立、只记在这里的判断
@@ -918,7 +918,7 @@ hide = ["key:input.temp_english.*", "key:input.english_case_cycle_key", "feature
 整段记 `keys`」——**恰好反了**：`narrow_bad_section` 对坏段的每个直接子键都做探针，不区分
 子表与标量。实测 `[keys] page_keys = 5` ⇒ `sections=["keys.page_keys"]`，同名子表判据
 够不着。⇒ 用户写 `[keys] page_keys = "brackets"`（组名列表长得像单值，这是最自然的手误）
-就会看到一张**折算自出厂组名**的按键表，且标记为 `null`。
+就会看到一张**折算自默认组名**的按键表，且标记为 `null`。
 该判据的前提（「降级粒度对段内标量/列表键同样成立」）住在另一个 crate，已单独钉成测试。
 
 **已核实为安全、不必额外处理的**：

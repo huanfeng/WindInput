@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- 出厂 `wildcard = false`；关闭时一切行为与现状逐键相同（对照组：`az`、首位 `z`、`zzbd` 短语）。
-- 出厂 `wildcard_key = "z"`。
+- 默认 `wildcard = false`；关闭时一切行为与现状逐键相同（对照组：`az`、首位 `z`、`zzbd` 短语）。
+- 默认 `wildcard_key = "z"`。
 - 通配键 = 单个字面 ASCII 可打印字符（与 `input_chars` 同一词表）；非法（空、多字符、非 ASCII 可打印）⇒ 告警并视为关闭。空格与数字亦非法（spec §4）。
 - 一个通配键 = **恰好一个码元**，可出现多个（`azzd`）；不做 `*` 任意长度，不做末尾通配匹配更短码。
 - 结果 = 等长匹配为主；未开 `single_code_input` 时追加更长编码的前缀补全，**等长优先**，同档按现有基础排序。
@@ -34,7 +34,7 @@
 
 ## Review Focus
 
-- **首位让位后的字面 `z` 与作通配的 `z` 在缓冲里长得一样**：五笔 86 出厂 `zz*` 短语使首位 `z` 让位成字面码元，若第二个 `z` 按「非首位 ⇒ 通配」处理，`zzbd` 变成 `z?bd`，短语整批消失。规则：缓冲首字符是让位进来的通配键 ⇒ 整轮组码都不作通配。测试：Task 11 `zz_phrases_survive_when_wildcard_on`。
+- **首位让位后的字面 `z` 与作通配的 `z` 在缓冲里长得一样**：五笔 86 默认 `zz*` 短语使首位 `z` 让位成字面码元，若第二个 `z` 按「非首位 ⇒ 通配」处理，`zzbd` 变成 `z?bd`，短语整批消失。规则：缓冲首字符是让位进来的通配键 ⇒ 整轮组码都不作通配。测试：Task 11 `zz_phrases_survive_when_wildcard_on`。
 - **`has_code_prefix` / `try_z_fallback` 拿 `engine_mgr.convert` 当活码探针**：若 `convert` 按内容把 `z` 解释成通配，`zh` 会被当成 `?h` 判为活码，`z_key_action = temp_pinyin` 的 z 夺取在开通配后静默失效。规则：`convert` 永远字面，通配只走 `convert_wildcard`。测试：Task 11 `z_fallback_still_hijacks_when_wildcard_on`。
 - **记账码**：`freq_code_with` 对码表候选恒用输入缓冲记账，通配选词会把 `azzd` 这种码写进词频表（读端永远查不中的孤儿键）。规则：通配组码下码表候选以 `c.code` 记账。测试：Task 11 `freq_code_under_wildcard_is_candidate_full_code`（crate 内单测）。
 - **符号通配键同时在 `input.buffer_symbol_chars` 里**：`buffer_has_literal_symbol` 会把它认成「字面符号」，`update_candidates` 直接清空候选。规则：`char_is_literal_symbol` 排除通配键。测试：Task 11 `symbol_wildcard_listed_in_buffer_symbol_chars_still_queries`。
@@ -1633,7 +1633,7 @@ git show --stat HEAD
     #[test]
     fn codetable_wildcard_folds_from_schema_and_validates_key() {
         let g = CodetableGlobal::default();
-        assert!(!g.wildcard, "出厂关闭");
+        assert!(!g.wildcard, "默认关闭");
         assert_eq!(g.wildcard_key, "z");
         assert_eq!(g.wildcard_char("t"), None, "关闭时恒 None，不看键");
 
@@ -1985,7 +1985,7 @@ fn press_vk(coord: &Coordinator, vk: u32, shift: bool) -> KeyAction {
 }
 
 const VK_SLASH: u32 = 0xBF; // `/`，Shift 即 `?`
-const VK_SEMICOLON: u32 = 0xBA; // `;`（出厂次选键）
+const VK_SEMICOLON: u32 = 0xBA; // `;`（默认次选键）
 const VK_SPACE: u32 = 0x20;
 
 fn committed(a: &KeyAction) -> Option<&str> {
@@ -2005,7 +2005,7 @@ fn wubi(wildcard: bool, key: &str) -> Config {
     cfg
 }
 
-/// 真机出厂 `zz*` 标点短语的最小替身（同 input_flow.rs 的 `zz_system_phrases`）。
+/// 真机默认 `zz*` 标点短语的最小替身（同 input_flow.rs 的 `zz_system_phrases`）。
 fn zz_phrases() -> Vec<wind_phrase::PhraseSeed> {
     let seed = |code: &str, text: &str| wind_phrase::PhraseSeed {
         code: code.into(),
@@ -2062,7 +2062,7 @@ fn symbol_wildcard_enters_buffer_instead_of_punct() {
 }
 
 /// 非首位通配键与次选键冲突 ⇒ 让位（`;` 照常选第 2 个候选）且体检报冲突。
-/// 对照：通配键 `z` 在出厂键位下无冲突。
+/// 对照：通配键 `z` 在默认键位下无冲突。
 #[test]
 fn mid_composition_conflict_yields_and_is_reported() {
     if !dict_ready() {
@@ -2085,7 +2085,7 @@ fn mid_composition_conflict_yields_and_is_reported() {
     assert_eq!(committed(&act), Some(second.as_str()), "让位给次选键");
 
     let coord = Coordinator::new_headless(wubi(true, "z"), Some(&data_dir()));
-    assert!(coord.wildcard_conflicts().is_empty(), "对照：z 在出厂键位下无冲突");
+    assert!(coord.wildcard_conflicts().is_empty(), "对照：z 在默认键位下无冲突");
 }
 
 /// 通配键是**显式配置**的方案码元时，体检报「方案码元」。
@@ -2203,7 +2203,7 @@ impl Coordinator {
             self.wildcard_lead_yields(key)
         } else {
             // 首字符是让位进来的字面通配键 ⇒ 整轮都是字面（否则 `zzbd` 变 `z?bd`，
-            // 出厂 `zz*` 短语整批消失）。
+            // 默认 `zz*` 短语整批消失）。
             self.wildcard_lead_literal(buffer, key) || !self.wildcard_mid_owners(key).is_empty()
         };
         if yield_ {
@@ -2296,7 +2296,7 @@ impl Coordinator {
     /// 与「通配键是显式配置的方案码元」（该码元将被通配吞掉）。
     ///
     /// 码元一项只在 `input_chars` **显式配置**时报：五笔 86 未配 `input_chars`，默认 `a-z`
-    /// 含 `z`，但词库里 `z` 开头 / 含 `z` 的码为 0——按默认集报会让出厂主用例每次启动都告警。
+    /// 含 `z`，但词库里 `z` 开头 / 含 `z` 的码为 0——按默认集报会让默认主用例每次启动都告警。
     pub fn wildcard_conflicts(&self) -> Vec<&'static str> {
         let Some(key) = self.engine_mgr.active_wildcard_key() else {
             return Vec::new();
@@ -2375,7 +2375,7 @@ Run: `cd /home/dufeng/develop/windinput/wt-wildcard/WindInput/wind_input && time
 Expected: 5 passed；输出里**没有**「跳过：五笔词库不存在」，测试段耗时 ≥ 1s。若出现「跳过」，先按 AGENTS.md 备好 `build_dev/data` 再判定（worktree 下 `build_dev/data` 要么全拷要么别放）。
 
 Run: `cd /home/dufeng/develop/windinput/wt-wildcard/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcard TMPDIR=/tmp/wct-wcard cargo test -p wind-coordinator --test input_flow --test codetable_input_chars`
-Expected: 全绿、零断言修改（出厂 `wildcard = false` 零回归锁）。
+Expected: 全绿、零断言修改（默认 `wildcard = false` 零回归锁）。
 
 - [ ] **Step 5: 提交**
 
@@ -2768,7 +2768,7 @@ git show --stat HEAD
 
 ### Task 12: wind-setting 两项设置 + 检入产物
 
-> **控制者裁决（预检 #11）**：manifest 注释不得写「不与出厂键位冲突」（反引号是出厂临拼引导键），改为如实说明各选项与出厂键位的关系；方案对话框遇选项外值回显的问题与 `z_key_action` 现状相同，本计划不修。
+> **控制者裁决（预检 #11）**：manifest 注释不得写「不与默认键位冲突」（反引号是默认临拼引导键），改为如实说明各选项与默认键位的关系；方案对话框遇选项外值回显的问题与 `z_key_action` 现状相同，本计划不修。
 
 **Files:**
 - Modify: `../wind-setting/src/assets/settings_manifest.toml`（`schema.codetable.z_key_action` 条目 ~167-180 之后）
@@ -2798,7 +2798,7 @@ type = "toggle"
 label = "通配输入"
 hint = "组码时按通配键代替一个拿不准的码元，候选旁显示完整编码；通配结果不自动上屏、不顶字。首键若已有功能（z 键引导、z 键重复、活码）则让位；组码中若是选词、翻页、分隔键也让位"
 
-# 下拉只列不与出厂键位冲突的三个；配了其它字符的用户由下拉的「保留当前配置」项兜住。
+# 下拉只列不与默认键位冲突的三个；配了其它字符的用户由下拉的「保留当前配置」项兜住。
 [[items]]
 key = "schema.codetable.wildcard_key"
 group = "schema"
@@ -2920,14 +2920,14 @@ git show --stat HEAD
 ```mdx
 ### 通配输入 <Since v="0.124" /> [#wildcard]
 
-拆字拿不准某一码时，用通配键（出厂 `z`）顶替它：打 `azzd` 会列出第 1 码是 `a`、第 4 码是 `d` 的全部 4 码字词，候选旁显示**完整编码**，顺手就把正确的码学会了。
+拆字拿不准某一码时，用通配键（默认 `z`）顶替它：打 `azzd` 会列出第 1 码是 `a`、第 4 码是 `d` 的全部 4 码字词，候选旁显示**完整编码**，顺手就把正确的码学会了。
 
 - 一个通配键恰好代替一个码元，可以用多个；码长不够时会顺带列出以它开头的更长编码，完整匹配的排在前面。
 - 通配结果**不会**自动上屏、不会顶字，也不会因为没有匹配而被清空——用空格或选词键自己挑。
 - 短语、整句、拼音混输不参与通配。
 
 <Callout type="warn" title="通配键遇到别的功能时会让位">
-- **打第一个码时**：通配键若已经有别的用途（z 键引导功能、z 键重复输入、本方案里 `z` 开头的编码或短语，如出厂的 `zz` 标点短语），按它原来的用途处理。此时这一整串都不作通配。
+- **打第一个码时**：通配键若已经有别的用途（z 键引导功能、z 键重复输入、本方案里 `z` 开头的编码或短语，如默认的 `zz` 标点短语），按它原来的用途处理。此时这一整串都不作通配。
 - **组码中间**：通配键若同时是选词、翻页、音节分隔或辅助码键，按原功能处理，通配在该方案下不可用（启动日志会提示换键）。
 </Callout>
 

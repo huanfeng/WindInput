@@ -5,7 +5,7 @@
 **Goal:** 候选注释改为「命名模板 + 默认/详细两态 + 四层总表分配」，Alt 单击切详细，内置中英释义。
 
 **Architecture:**
-- **配置面**：新段 `[ui.comment]` 放用户模板与用户分配。出厂模板、出厂分配、内置注释词库放
+- **配置面**：新段 `[ui.comment]` 放用户模板与用户分配。内置模板、内置分配、内置注释词库放
   新数据文件 `data/system.comments.toml`。
 - **解析**：wind-config 新增纯逻辑模块 `comment_lib`，接收「作用范围 + 态 + 排布」，返回模板串。
   协调器只负责组出作用范围、维护两态，`comment.rs` 的求值不变。
@@ -28,7 +28,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
   `registry_types_match_default_values`、`data_config_toml_values_pass_validation`、`tests/write_back_gates.rs`。
 - 值域原文：
   - 态：`default` / `detail`；
-  - Alt：`off` / `session`（出厂）/ `persist` / `hold`；
+  - Alt：`off` / `session`（默认）/ `persist` / `hold`；
   - 格值：模板 id / `none` / `inherit`；
   - 方案类型：`codetable` / `pinyin` / `shuangpin` / `mixed` / `english`；
   - 模式键：`temp_pinyin` / `temp_english` / `url` / `email` / `unicode` / `mix:<id>` / `special:<方案id>`；
@@ -53,7 +53,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
 
 ## 阶段一：配置与解析（core，纯 Rust）
 
-### Task 1: `[ui.comment]` 配置类型与出厂数据文件
+### Task 1: `[ui.comment]` 配置类型与内置数据文件
 
 **Files:**
 - Create: `wind_input/crates/wind-config/src/comment_lib.rs`（本任务只放类型与解析，解析逻辑在 Task 2）
@@ -65,8 +65,8 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
 **Interfaces:**
 - Produces（全部 `pub`，serde 取小写 / snake_case）：
   ```rust
-  pub enum CommentState { Default, Detail }          // 出厂 Default
-  pub enum AltSwitch { Off, Session, Persist, Hold } // 出厂 Session
+  pub enum CommentState { Default, Detail }          // 默认 Default
+  pub enum AltSwitch { Off, Session, Persist, Hold } // 默认 Session
   pub struct CommentTemplateDef { pub id: String, pub name: String, pub text: String }
   pub struct CommentCells {                          // 四格，None = 不写
       pub default_vertical: Option<String>, pub default_horizontal: Option<String>,
@@ -92,10 +92,10 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
   - `Config.ui.comment: UiCommentConfig`。
   - `UiCandidateConfig` 里的 `comment_enabled`、`comment_template_*` **本任务先不删**（Task 4 删）。
 
-**我方决定：出厂分配放 `system.comments.toml`，不放 `config.toml`。** `config.toml` 的表是逐键深合并的，
-出厂写进去的行，用户在设置里删掉后，下次加载又会被合并回来（`[keys] softkeyboard` 注释里记过这个坑）。
-所以解析时每个作用范围是两层：用户格优先，其次出厂格。用户想让出厂行失效，写 `inherit`。
-`config.toml` 只出厂 `enabled` / `state` / `alt_switch` 三项。
+**我方决定：内置分配放 `system.comments.toml`，不放 `config.toml`。** `config.toml` 的表是逐键深合并的，
+默认写进去的行，用户在设置里删掉后，下次加载又会被合并回来（`[keys] softkeyboard` 注释里记过这个坑）。
+所以解析时每个作用范围是两层：用户格优先，其次默认格。用户想让默认行失效，写 `inherit`。
+`config.toml` 只默认 `enabled` / `state` / `alt_switch` 三项。
 
 - [ ] **Step 1：写失败测试**
   - `system_comments_parses_shipped_file`：`SystemComments::parse(include_str!("../../../../data/system.comments.toml"))` 成功。
@@ -112,7 +112,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
 - [ ] **Step 3：实现类型，写 `data/system.comments.toml`**
   - 模板串照设计稿 §7。`code_hint` 的模板串必须与现行 `default_comment_template()` 逐字一致。
   - 新增 `pinyin_english = "${pinyin}{ · ${dict:zh_en}}"`。
-  - 出厂分配：
+  - 内置分配：
 
     | 作用范围 | 默认 | 详细 |
     |---|---|---|
@@ -131,7 +131,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
 - [ ] **Step 4：跑测试与门禁，确认通过**
   `cargo test -p wind-config --no-fail-fast`，预期全绿。
 - [ ] **Step 5：提交**
-  `feat(config): 新增 [ui.comment] 与出厂 system.comments.toml`
+  `feat(config): 新增 [ui.comment] 与默认 system.comments.toml`
 
 ### Task 2: 解析链 `CommentLibrary`
 
@@ -228,7 +228,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
   ```
 
 - [ ] **Step 1：改写 / 新增测试**
-  - `temp_english_uses_mode_cell`：出厂数据下进入临时英文。Default 得 `""`（none）；Detail 得 en_meaning 的模板串。
+  - `temp_english_uses_mode_cell`：内置数据下进入临时英文。Default 得 `""`（none）；Detail 得 en_meaning 的模板串。
   - `wubi_detail_falls_to_codetable_type`：码表方案 Detail 得 chaizi_pinyin 的模板串。
   - `shuangpin_is_own_type`：双拼方案 Detail 得 pinyin_english 的模板串；user 给 `type.shuangpin` 单独设值后，只影响双拼。
   - `mix_mode_key_uses_instance_id`：`Mix(i)` 读的是 `mode."mix:quick_mix"`。
@@ -275,7 +275,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
 - 旧模板串的去重：按模板串去重，依次生成 `migrated_1`、`migrated_2` ……；`name` 写「迁移自 <来源键>」。
   多个来源共用同一个模板串时只生成一个模板，`name` 取第一个来源。
 - 全局 `ui.candidate.comment_template_{vertical,horizontal}`：
-  - 等于旧出厂值 `${code_hint|code_rev|shuangpin}` 的直接丢弃；
+  - 等于旧默认值 `${code_hint|code_rev|shuangpin}` 的直接丢弃；
   - 否则写进 `ui.comment.assign.global.default_{vertical,horizontal}`。
 - 模式级 `input.<m>.comment_template_*`（m 是 temp_english / temp_pinyin / url / email / unicode）
   迁到 `ui.comment.assign.mode.<m>.default_*`。`""` 迁成 `none`。
@@ -290,7 +290,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
     - 迁移后 `ui.comment.templates` 是 `[{id:"migrated_1", text:"${pinyin}"}]`；
     - `assign.global.default_vertical == "migrated_1"`；
     - 旧键已删除。
-  - `drops_factory_valued_global`：旧值等于旧出厂值，迁移后不生成模板，旧键已删除。
+  - `drops_factory_valued_global`：旧值等于旧默认值，迁移后不生成模板，旧键已删除。
   - `empty_mode_template_becomes_none`：`input.temp_english.comment_template_vertical = ""` 迁成
     `assign.mode.temp_english.default_vertical == "none"`。
   - `dedupes_identical_texts`：两个模式用同一个模板串，只生成一个模板。
@@ -585,8 +585,8 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
 1. **分配**：`Element::table_custom`，列为作用范围 / 默认·竖 / 默认·横 / 详细·竖 / 详细·横。
    - 每格是一个 `dropdown_items`，选项依次是：模板列表、「不显示」、「跟随」；横排格另有「同竖排」。
    - 「跟随」格用灰色斜体，后缀实际生效的模板名，如「跟随 · 编码提示」。
-   - 常驻行：全局与五个类型。其余行：出厂分配里的行，加上用户已经写过的方案行、模式行。
-   - 底部「＋ 添加方案覆盖…」「＋ 添加模式覆盖…」。删除行时：用户行直接删除；出厂行只能把各格设成「跟随」，即写 `inherit`。
+   - 常驻行：全局与五个类型。其余行：内置分配里的行，加上用户已经写过的方案行、模式行。
+   - 底部「＋ 添加方案覆盖…」「＋ 添加模式覆盖…」。删除行时：用户行直接删除；默认行只能把各格设成「跟随」，即写 `inherit`。
    - 下方是选中格的实时预览。
 2. **模板库**：左边列表分组（内置 / 自定义），右边用 `comment_template_block` 编辑；
    内置模板只读，提供「复制为自定义」；`UserOverridesBuiltin` 的模板标「已修改」，并提供「恢复内置」（删除用户同 id 项）。
@@ -599,7 +599,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
 - [ ] **Step 2：实现 RPC，运行测试确认通过，提交 core**
   `feat(webdata): comment.library 供设置端注释总表`
 - [ ] **Step 3：写设置端测试，确认失败**
-  - 写回形态：选择「同竖排」时删除横排键；选择「跟随」时，用户行删键，出厂行写 `inherit`；选择「不显示」时写 `none`。
+  - 写回形态：选择「同竖排」时删除横排键；选择「跟随」时，用户行删键，默认行写 `inherit`；选择「不显示」时写 `none`。
   - 动词标签：`session_verb_label("comment_state:session")` 非空。
 - [ ] **Step 4：实现对话框，运行设置端测试确认通过**
   `cargo test`（wind-setting 本机原生）
@@ -619,7 +619,7 @@ Fcitx5 C++、wind-setting（windui）、WindInputDocs（mdx）、Python 数据�
   `schemas.mdx`、`command-bar.mdx:562`（加 `ime.toggle/set("comment")`）。
 - Modify: 快捷键参考 `content/docs/reference/hotkeys.mdx`：加入 Alt 单击切换与 `comment_state` 动词。
 
-- [ ] **Step 1：改文档；拿 Task 1 的出厂数据核对示例里的 id 与值逐字一致**
+- [ ] **Step 1：改文档；拿 Task 1 的内置数据核对示例里的 id 与值逐字一致**
 - [ ] **Step 2：本地构建文档站，确认无断链**
 - [ ] **Step 3：提交（文档仓），不 push**
   文档仓等发版时再推。

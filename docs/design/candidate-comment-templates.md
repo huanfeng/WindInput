@@ -59,9 +59,9 @@
   - 但同一键内**上屏了文字**就算候选窗关闭、临时状态复位：切模式顺带顶屏（如五笔 `gg` 后按反引号
     顶屏再进临拼）、顶码留下余码另起一段、联想被新组字替换，都属此类。
   - 显式设持久态（按键动词、命令栏）同时清掉临时状态，看到的就是刚设的态。
-- **Alt 行为**（已由 §13.1 取代：改为 `switch_key` + `switch_mode`，出厂 Ctrl；下文保留作历史）`ui.comment.alt_switch`，四档：
+- **Alt 行为**（已由 §13.1 取代：改为 `switch_key` + `switch_mode`，默认 Ctrl；下文保留作历史）`ui.comment.alt_switch`，四档：
   - `off`：不拦 Alt。
-  - `session`：单击 Alt 切临时状态。**出厂档**（维护者已定）。
+  - `session`：单击 Alt 切临时状态。**默认档**（维护者已定）。
   - `persist`：单击 Alt 改持久状态。
   - `hold`：按住 Alt 期间临时为另一态，松开恢复。
 - **Alt 的拦截边界**（我方判断，实施须逐条钉测试）：
@@ -97,11 +97,11 @@
 模式 → 方案 → 方案类型 → 全局
 ```
 
-每层的格先看用户配置 `[ui.comment.assign.*]`，再看出厂分配（`data/system.comments.toml`）：
-同一作用范围同一格**用户格胜出**；用户格写 `inherit` 即跳过本层出厂格、直接看下一层。
+每层的格先看用户配置 `[ui.comment.assign.*]`，再看内置分配（`data/system.comments.toml`）：
+同一作用范围同一格**用户格胜出**；用户格写 `inherit` 即跳过本层默认格、直接看下一层。
 方案文件不参与（见 §6.1）。
 
-出厂分配放 `system.comments.toml` 而不放 `config.toml`：后者与用户配置深合并，出厂行用户删不掉。
+内置分配放 `system.comments.toml` 而不放 `config.toml`：后者与用户配置深合并，默认行用户删不掉。
 
 - **方案类型**取引擎类型，五类：`codetable` / `pinyin` / `shuangpin` / `mixed` / `english`。
   `shuangpin` 是拼音引擎配了双拼布局，按此单独成类；其余直接取 `EngineType`。
@@ -121,15 +121,15 @@
 
 ## 6 配置形态
 
-新段 `[ui.comment]`，取代 `ui.candidate` 里的 `comment_enabled` 与两份模板串。出厂 `config.toml`
-只带 `enabled` / `state` / `switch_key` / `switch_mode` 四键；下例的模板与分配是**用户**写的（出厂分配见 §7）：
+新段 `[ui.comment]`，取代 `ui.candidate` 里的 `comment_enabled` 与两份模板串。默认 `config.toml`
+只带 `enabled` / `state` / `switch_key` / `switch_mode` 四键；下例的模板与分配是**用户**写的（内置分配见 §7）：
 
 ```toml
 [ui.comment]
 enabled = true                 # 原 ui.candidate.comment_enabled
 state = "default"              # 持久状态：default / detail，按键动词、命令栏、Alt persist 档写回
-switch_key = "ctrl"            # ctrl（出厂）/ lctrl / rctrl / alt / lalt / ralt（§13.1）
-switch_mode = "session"        # session（出厂）/ persist / hold
+switch_key = "ctrl"            # ctrl（默认）/ lctrl / rctrl / alt / lalt / ralt（§13.1）
+switch_mode = "session"        # session（默认）/ persist / hold
 
 # 用户模板（内置模板在 data/system.comments.toml，同 id 时用户版覆盖内置版）
 [[ui.comment.templates]]
@@ -138,7 +138,7 @@ name = "五笔学习"
 text = "${chaizi} ${code_rev}{ · ${pinyin}}"
 
 # 作用范围 → 四格。键名固定为 default_vertical / default_horizontal /
-# detail_vertical / detail_horizontal；值 = 模板 id / "none" / "inherit"（跳过本层出厂格）。
+# detail_vertical / detail_horizontal；值 = 模板 id / "none" / "inherit"（跳过本层默认格）。
 [ui.comment.assign.schema.wubi86]
 detail_horizontal = "wubi_learn"   # 竖排没写 → 同本行横排（§13.2）
 
@@ -146,7 +146,7 @@ detail_horizontal = "wubi_learn"   # 竖排没写 → 同本行横排（§13.2�
 default_horizontal = "pinyin"
 
 [ui.comment.assign.mode.temp_english]
-detail_vertical = "inherit"    # 不用出厂的 en_meaning，跟随方案 / 类型 / 全局
+detail_vertical = "inherit"    # 不用默认的 en_meaning，跟随方案 / 类型 / 全局
 detail_horizontal = "inherit"
 ```
 
@@ -169,14 +169,14 @@ detail_horizontal = "inherit"
 - 用户覆盖层 `schema_overrides/<id>.toml` 里的旧键是用户写的内容，能否顺带迁到
   `assign.schema.<id>` / `assign.mode."special:<id>"`，并入 §10 的迁移评估。
 
-## 7 内置模板与出厂分配
+## 7 内置模板与内置分配
 
-内置模板与出厂分配放 `data/system.comments.toml`（另含内置注释词库清单 `[[dicts]]`），与
+内置模板与内置分配放 `data/system.comments.toml`（另含内置注释词库清单 `[[dicts]]`），与
 `system.phrases.toml` / `system.quick.toml` 并列。清单：
 
 | id | 显示名 | 模板串（示意） |
 |---|---|---|
-| `code_hint` | 编码提示 | `${code_hint\|code_rev\|shuangpin}`（即现行出厂值） |
+| `code_hint` | 编码提示 | `${code_hint\|code_rev\|shuangpin}`（即现行默认值） |
 | `pinyin` | 拼音 | `${pinyin}` |
 | `chaizi` | 拆字 | `${chaizi}` |
 | `chaizi_code` | 拆字+编码 | `${chaizi} ${chaizi_code}` |
@@ -186,7 +186,7 @@ detail_horizontal = "inherit"
 | `pinyin_english` | 拼音+英文 | `${pinyin}{ · ${dict:zh_en}}` |
 | `detail_full` | 详细（全部） | `${chaizi}{ · ${pinyin}}{ · ${dict:zh_en}}` |
 
-出厂分配（都写在横排格，竖排不写即同横排）：
+内置分配（都写在横排格，竖排不写即同横排）：
 
 | 作用范围 | 默认 | 详细 |
 |---|---|---|
@@ -203,7 +203,7 @@ detail_horizontal = "inherit"
   `[[ui.comment_dicts]]` 的加载与 `.wcmt` mmap 缓存，不另造机制。内置条目默认 `enabled = true`，
   用户可在注释词库页关掉。
 - 内置库只能按 id 取（`${dict:en_zh}` / `${dict:zh_en}`），裸 `${dict}` / `${dict_all}` 不查：
-  老用户模板里的 `${dict}` 不因升级冒出英文释义，出厂默认态也就不带释义。
+  老用户模板里的 `${dict}` 不因升级冒出英文释义，默认态也就不带释义。
 - **内容**：每个词一行，「词性 + 最基础义项」，不要例句、不要多义项堆叠。
   例：`apple → n. 苹果`；`苹果 → n. apple`。
 - **来源**：
@@ -234,7 +234,7 @@ detail_horizontal = "inherit"
 - **可复现的边界**：AI 生成的释义作为**源数据入库**（`data/` 下单独文件，带来源标注），`scripts/`
   里的脚本只做裁剪、格式化、合并、去重，这一步可复现；调模型生成本身是一次性的离线工序，不进构建。
 - **加载时机**（我方判断）：沿用现行「模板引用到哪个变量 / 词库就加载哪个」（`data_needs.rs`）。
-  出厂的详细模板引用了拆字与 `zh_en`，所以启动即加载。释义库是 `.wcmt` mmap，冷页只占页缓存、
+  默认的详细模板引用了拆字与 `zh_en`，所以启动即加载。释义库是 `.wcmt` mmap，冷页只占页缓存、
   不计进程 Private 内存（见 `memory-footprint.md` 的口径），代价可接受；换来的是第一次按 Alt 不卡、
   不空。体积报给维护者时一并报 mmap 映射量。
 
@@ -260,7 +260,7 @@ detail_horizontal = "inherit"
 ## 10 迁移
 
 **不迁移（维护者 2026-10-29 定，取代原自动迁移方案）**：会配注释模板、编码来源这些选项的都是深度用户，
-迁移规则（全局挡出厂格、横竖拆分、去重命名……）比功能本身还难懂，迁了反而更乱。升级后旧键一律不读，
+迁移规则（全局挡默认格、横竖拆分、去重命名……）比功能本身还难懂，迁了反而更乱。升级后旧键一律不读，
 由用户在设置里重设；作为**破坏性变更**写进发版说明与文档站升级一节。
 
 - 退役键登记 `RETIRED_KEYS`，写回清理时从用户 `config.toml` 删掉：`ui.candidate.comment_enabled`、
@@ -268,7 +268,7 @@ detail_horizontal = "inherit"
   / `show_code_hint`、`input.temp_pinyin.code_hint_source`、`schema.mix.pinyin_code_hint`。
   `schema.mix_modes[]` 条目里的同名键是数组元素，按路径列不出，留在原处无人读取。
 - 方案文件与 `schema_overrides/<id>.toml`、特殊模式 `[overlay]` 里的旧键只启动 `warn`（见 §6.1）。
-- 没改过这些选项的用户不受影响：新出厂分配复刻了退役前的出厂效果。
+- 没改过这些选项的用户不受影响：新内置分配复刻了退役前的默认效果。
 
 ## 11 待维护者定
 
@@ -294,16 +294,16 @@ detail_horizontal = "inherit"
   Alt 松开照常激活宿主菜单栏。Ctrl / Shift 的单击走普通按键通路，`lctrl` 作中英切换键、
   `lrctrl` 选词、`session_actions` 里绑 `lctrl` 都早已可用。
 - 配置拆成两键（未发布，直接改名，不兼容 `alt_switch`）：
-  - `ui.comment.switch_key`：`f1`（**出厂**，见下）/ `ctrl`（左右任一）/ `lctrl` / `rctrl` / `alt` / `lalt` / `ralt`；
+  - `ui.comment.switch_key`：`f1`（**默认**，见下）/ `ctrl`（左右任一）/ `lctrl` / `rctrl` / `alt` / `lalt` / `ralt`；
     取值另有 `none`（不用切换键）与 `f2`…`f12`；`switch_mode` 不再有 `off`，不用切换键就设 `switch_key = "none"`
     （维护者 2026-10-29 定：切换方式里留一个「不使用」，与按键总览的绑定容易打架）。
-    出厂原为 `ctrl`，真机后改 `f1`（维护者 2026-10-29 定）：单击 Ctrl 与中英切换、选词、组合键的干扰太大。
+    默认原为 `ctrl`，真机后改 `f1`（维护者 2026-10-29 定）：单击 Ctrl 与中英切换、选词、组合键的干扰太大。
     功能键不走修饰键单击判定，生效时由 `Config::effective_session_actions` 补一条会话绑定（`session` / `hold`
     → `comment_state:session`，`persist` → `comment_state`），转发与分派复用会话按键通路；用户自己绑了同一个键的优先。
     `hold` 档由协调器 `handle_comment_fn_hold` 先接走有候选时的按下（含连发）与松开；松开靠平台送：TSF 与 Linux
     记下服务端吃掉过按下的功能键、松开时上报并吃掉，mac 加收 keyUp 做同样的事。mac 键码表只补 F1，其余 F 键仍透传
     （组字中未绑定的 F 键服务端回 Consumed，映射了就会被吞）；
-  - `ui.comment.switch_mode`：`off` / `session`（出厂）/ `persist` / `hold`，语义同 §4 原四档。
+  - `ui.comment.switch_mode`：`off` / `session`（默认）/ `persist` / `hold`，语义同 §4 原四档。
 - 按住（`hold`）Alt / Ctrl 都可用：按下切换键立即翻转、松开恢复（按得多久、期间按没按别的键都恢复）；
   按住期间按组合键（Ctrl+C、Ctrl+数字）注释会闪一下，接受。按住期间候选窗关了，翻转随之清掉，不残留。
 - Ctrl 的上报（三端一致）：**按下那一刻**有输入会话（组字中或候选窗开着），平台就把这次 Ctrl（左右分开，
@@ -324,9 +324,9 @@ detail_horizontal = "inherit"
 
 ### 13.2 横排为主
 
-- 出厂排布是横排，总表四列顺序改为 默认·横 / 默认·竖 / 详细·横 / 详细·竖。
+- 默认排布是横排，总表四列顺序改为 默认·横 / 默认·竖 / 详细·横 / 详细·竖。
 - 同一行里**竖排没写就同本行横排**（原为横排同竖排）；`inherit` 仍是跳过本层、看下一层同排布格。
-- 出厂分配、迁移、解析链与设置端跟着改：出厂分配写横排格。
+- 内置分配、迁移、解析链与设置端跟着改：内置分配写横排格。
 
 ### 13.3 迁移命名
 
@@ -351,7 +351,7 @@ detail_horizontal = "inherit"
 - 每行作用范围名右侧一个预览图标，点开浮层显示这一行四格在样例候选上的实际效果（不再只预览全局）。
 - 格子显示：显式跟随 →「跟随 · 实际模板名」；竖排没写 →「同横排 · 实际模板名」；都灰色斜体。
 - 添加覆盖：按钮弹对话框，列出**尚未有覆盖**的方案 / 模式，选中后确认才加行；同一范围不能加两次。
-- 用户加的行可以删除；出厂行只能「恢复出厂」（清掉用户格）。
+- 用户加的行可以删除；默认行只能「恢复默认」（清掉用户格）。
 
 模板库对话框：
 
@@ -365,17 +365,17 @@ detail_horizontal = "inherit"
 
 - 顶部固定「全局」：「默认」「详细」两态各一行，横排选模板 / 不显示，竖排第一项固定「同横排」。
 - 下方只列有覆盖的方案类型 / 方案 / 模式，每项一张可折叠的卡片。折叠时写明两态，例如
-  「默认 跟随上级」「详细 拼音+英文」；不标「出厂」。
+  「默认 跟随上级」「详细 拼音+英文」；不标「默认」。
 - 每一态只有「跟随上级 | 自定义」两种状态：
-  - 跟随 = 两格都不写，出厂有值的格写 `inherit`；
+  - 跟随 = 两格都不写，默认有值的格写 `inherit`；
   - 自定义 = 横排写模板或 `none`，竖排不写即同横排，写了就是单独指定。
 - 跟随文字固定，不随值变：方案类型与方案写「与全局相同：编码提示」（取 `comment.library` 的
   生效结果与来源层）；模式层的上级随当前方案变，写「当前方案怎么显示，这里就怎么显示」。
   不显示「生效结果」。
 - 「只改竖排、横排跟随」在界面里写不出；core 仍认，遇到时照实显示「横排：跟随上级」。
-- 每一项都可删除，删除后这一项按上级显示。用户加的项删掉整段；出厂项写四格 `inherit`，
-  视为已删除，不再列出。列表下方提示「已删除 N 项出厂设置」，重新添加或「恢复默认」可找回。
-- 出厂项改过的，展开后末行给「恢复此项出厂设置」。
+- 每一项都可删除，删除后这一项按上级显示。用户加的项删掉整段；默认项写四格 `inherit`，
+  视为已删除，不再列出。列表下方提示「已删除 N 项默认设置」，重新添加或「恢复默认」可找回。
+- 默认项改过的，展开后末行给「恢复此项默认设置」。
 - 底栏：「添加覆盖」、「恢复默认」（气泡二次确认，只清 `[ui.comment.assign]`）、(i) 优先级说明、
   「关闭」。添加覆盖：作用范围（方案 / 方案类型 / 模式）+ 对象，已有设置的不列。
 
@@ -403,7 +403,7 @@ detail_horizontal = "inherit"
 
 **退役的键**（不再读、不迁移，写回清理时从用户配置移除）：
 
-| 键 | 出厂 | 原含义 |
+| 键 | 默认 | 原含义 |
 |---|---|---|
 | `schema.pinyin.code_hint_source` | `off` | 拼音 / 双拼方案（及码表方案）下拼音候选的编码来源 |
 | `input.temp_pinyin.code_hint_source` | `auto` | 临时拼音 / 快捷输入期间的编码来源 |
@@ -438,7 +438,7 @@ detail_horizontal = "inherit"
 与「中文对应英文」正好说反；「详细（全部）」看不出含什么。「编码」加「（自动）」、「补全编码」改「剩余编码」，
 是为了让名字说出显示什么；内置模板都带 `desc`（一句说明），分配框下拉里逐项显示、模板框里可编辑，编码模板借它说清各自对拼音候选给什么。
 
-**出厂分配**（横排格；复刻退役前的出厂效果）：
+**内置分配**（横排格；复刻退役前的默认效果）：
 
 | 作用范围 | 默认 | 详细 |
 |---|---|---|
@@ -451,22 +451,22 @@ detail_horizontal = "inherit"
 | 临时拼音 | `code` | `chaizi_code` |
 | 快捷输入（默认）（`mix`） | `none` | `none` |
 
-拆字只给码表用户（维护者 2026-10-29 定）：码表、混输、临时拼音的详细态带拆字，全局不带——拼音方案的详细态跟随全局，拼音用户任何状态都看不到拆字。`full` 仍是内置模板，只是出厂不分配。
+拆字只给码表用户（维护者 2026-10-29 定）：码表、混输、临时拼音的详细态带拆字，全局不带——拼音方案的详细态跟随全局，拼音用户任何状态都看不到拆字。`full` 仍是内置模板，只是默认不分配。
 码表默认态不覆盖：主路上没有拼音来源候选，`code` 与 `code_hint` 效果相同，让用户改全局时码表方案跟着变。
 临时拼音的默认态显式写 `code`：它的上级是当前方案，拼音方案下会落到 `none`。
 快捷输入（通配的 `mix`，用户自建的也覆盖到）两态都 `none`：日期、计算这类候选带注释只是干扰（维护者 2026-10-29 定）。
 
-**迁移**：不做，见 §10。旧版改过这三个开关的用户升级后回到出厂分配，在注释分配里重设。
+**迁移**：不做，见 §10。旧版改过这三个开关的用户升级后回到内置分配，在注释分配里重设。
 
 **按需预载**：反查表是否预载改为按「可达上下文实际落到的模板」判断：每个可用方案的主路（码表、英文方案的主路不出拼音来源候选，跳过），
 以及进得去的临时拼音、各快捷输入，两态两排布逐一解析，任一模板引用编码反查变量即预载。
-纯拼音方案主路默认态是 `none`，但临时拼音、快捷输入出厂分到「编码」，所以出厂仍预载，与退役前一致；
+纯拼音方案主路默认态是 `none`，但临时拼音、快捷输入默认分到「编码」，所以默认仍预载，与退役前一致；
 两者都改成不显示编码才不预载。
 
 **设置端**：三处原位置（拼音「编码提示来源」、临时拼音「临时拼音编码提示」、混输「拼音候选显示码表
 编码」）不再给下拉，只显示一行「当前：<模板名>」（多个范围不一致显示「分别设置」）和跳转按钮「去设置」，
 改在分配框里做——原位下拉与分配框是同一件事的两个入口，概念要讲两遍。首次设置向导的「拼音反查」改为写
-`type.pinyin` / `type.shuangpin` 的默认态（任一格不是 `none` 即算开；开 = 把还是 `none` 的格写 `code_rev`，已另选的模板不动；关 = 两格写 `none`，与出厂相同）。
+`type.pinyin` / `type.shuangpin` 的默认态（任一格不是 `none` 即算开；开 = 把还是 `none` 的格写 `code_rev`，已另选的模板不动；关 = 两格写 `none`，与默认相同）。
 Android 端的同名设置项不在本仓，另行跟进。
 
 ## 附录：模板语法的取舍（自 `comment.rs` 模块文档迁入）
@@ -476,7 +476,7 @@ Android 端的同名设置项不在本仓，另行跟进。
   顺带消掉了分隔符配置、按长度量级硬编码的横排过滤与「编码类来源互斥」。新增注释来源只是多一个变量名。
 - **横竖各持一份**：竖排每行独占、横排全部候选共享一行宽度，共用一份必然「为竖排配的拼音把横排撑爆」或
   「为横排收着配的注释让竖排一片空白」。由此删掉了「溢出转悬停提示」：它按同名标签追加，而
-  `ui.tooltip.pinyin_enabled` 出厂即开，气泡里会出现两份拼音。悬停提示由 `ui.tooltip.*` 独家负责。
+  `ui.tooltip.pinyin_enabled` 默认即开，气泡里会出现两份拼音。悬停提示由 `ui.tooltip.*` 独家负责。
 - **可选段按层数配对**（为悬停提示合并段的 `{${chaizi}{ [${chaizi_code}]}\t}`）：此前段内第一个 `}` 即结束，
   段里落单的字面 `{` 原样输出；现在它会去配下一个 `}`。模板里要写字面花括号须成对。
 - **`code` / `code_all` 是永久兼容别名**：模板是自由文本，没有 `RETIRED_KEYS` 式的静默迁移，而渲染层对未知

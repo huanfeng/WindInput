@@ -59,11 +59,11 @@ DLL 日志全程显示成功（`InsertTextAtSelection` 返回 S_OK、事后读�
 
 ## 五、开关与分层
 
-- 全局 `input.auto_pair.commit_via_composition`（出厂**关**，键名沿用最初的组合语义设计，语义已是
+- 全局 `input.auto_pair.commit_via_composition`（默认**关**，键名沿用最初的组合语义设计，语义已是
   「按键注入」），compat `pair_via_comp` 三态按应用覆盖。靶机 `compat.toml` 里只有 `acad.exe` 开。
 - 服务端经 `CONFIG_KEY_PAIR_VIA_COMP` 按客户端现算推送（`push_pair_via_comp_config`），
   不走焦点槽——后台进程会收到错误值。
-- 出厂不全局翻转：TSF 直写在多数宿主已工作多年。
+- 默认不全局翻转：TSF 直写在多数宿主已工作多年。
 
 ## 六、验证状态
 

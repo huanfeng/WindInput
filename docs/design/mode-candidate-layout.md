@@ -286,7 +286,7 @@ add_word_active  >  state.active 对应模式  >  Follow（回落全局基线）
 1. 加载期（**反序列化前**，字段已从结构体删除、之后就读不到了）按 `id == QUICK_MIX_ID` 定位实例，写入其 `candidate_layout`：
    - `force_vertical == true` → `"vertical"`
    - `force_vertical == false` → **`"follow"`**，不是 `"horizontal"`
-   - **键缺失 → 不动**，让 `default_mix_modes()` 的出厂值（`Vertical`）生效
+   - **键缺失 → 不动**，让 `default_mix_modes()` 的默认值（`Vertical`）生效
 2. 迁移后从 `QuickInputConfig` 删除 `force_vertical` 字段。
 3. manifest 删除该行；新增 4 个单例模式的 `candidate_layout`（`Enum(LAYOUT_INTENT_VALUES)`）。
 
@@ -294,9 +294,9 @@ add_word_active  >  state.active 对应模式  >  Follow（回落全局基线）
 
 - **false → follow 而非 horizontal**：旧布尔的 false 语义是「不强制」（跟随全局）。迁成
   horizontal 会把从没开过这个开关、又把全局设成竖排的用户强行钉在横排上。
-- **缺失 → 不动**：老版预置文件写的是 `force_vertical = true`，与新出厂值同义；新版预置
-  已删该行，全新安装读不到旧键。两种情况都应落到出厂竖排，故「不动」是对的。若在这里
-  写 follow，全新用户的快捷输入会变成跟随全局——出厂行为被悄悄改掉。
+- **缺失 → 不动**：老版预置文件写的是 `force_vertical = true`，与新默认值同义；新版预置
+  已删该行，全新安装读不到旧键。两种情况都应落到默认竖排，故「不动」是对的。若在这里
+  写 follow，全新用户的快捷输入会变成跟随全局——默认行为被悄悄改掉。
 
 两条分支各有一个测试守着（`force_vertical_migrates_into_quick_mix_candidate_layout` /
 `absent_force_vertical_keeps_factory_vertical`）。
@@ -355,7 +355,7 @@ add_word_active  >  state.active 对应模式  >  Follow（回落全局基线）
 - **网址** —— 该模式目前**不产出任何候选**，候选窗根本不出现，这一项没有可观察的效果。
   用 `hidden = true` 而非删清单项：key 仍在清单里，capability 覆盖照旧满足（**不需要**
   登记 `UNCOVERED_BY_DESIGN`），将来网址若开始出候选，删掉 `hidden` 一行即可恢复。
-- **加词** —— 没有独立设置分区，且逐字确认的两行提示本就该竖排，出厂 `vertical` 即最优解，
+- **加词** —— 没有独立设置分区，且逐字确认的两行提示本就该竖排，默认 `vertical` 即最优解，
   横排没有使用场景。属于「设计上就不打算暴露」，故走 `UNCOVERED_BY_DESIGN`。
 
 判据：**「暂时没意义」用 `hidden`，「设计上不暴露」用 `UNCOVERED_BY_DESIGN`**。前者预期会
@@ -376,7 +376,7 @@ add_word_active  >  state.active 对应模式  >  Follow（回落全局基线）
   整体读写的 structlist，三个清单项（触发键、候选来源、布局）都靠硬编码 `quick_mix` id
   打补丁。用户自建的 mix 实例同样只能改配置文件。
 - **`quick_mix` 的默认值进不了 `data/config.toml`**。预置文件写 `mix_modes` 会把整份定义
-  冻结成快照（见该文件头部说明），所以出厂 `vertical` 只能落在代码侧 `default_mix_modes()`，
+  冻结成快照（见该文件头部说明），所以默认 `vertical` 只能落在代码侧 `default_mix_modes()`，
   config.toml 里只留注释指路。其余四个单例键的默认值都已写进 config.toml。
 
 ---
@@ -400,7 +400,7 @@ add_word_active  >  state.active 对应模式  >  Follow（回落全局基线）
 | `add_word_outranks_active_mode` | 优先级链 |
 | `out_of_range_instance_falls_back_to_follow` | 实例下标越界回落 Follow，不 panic |
 | `each_mode_reads_its_own_key` | 映射表没把字段抄串（改临英不影响其余四个） |
-| `builtin_quick_mix_defaults_to_vertical` | 出厂值只能落在 `default_mix_modes()`，被改回 Follow 会让全局横排的用户突然变横排 |
+| `builtin_quick_mix_defaults_to_vertical` | 默认值只能落在 `default_mix_modes()`，被改回 Follow 会让全局横排的用户突然变横排 |
 | `add_word_defaults_to_vertical` | 加词从硬编码迁成配置项后行为不变 |
 
 `wind-coordinator/tests/mode_layout.rs`（接线端到端）：

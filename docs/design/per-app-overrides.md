@@ -157,7 +157,7 @@ password_force_english = false
 ### 兜底位置
 
 `ui.status.fallback_position`（按应用 `status_fallback_position`），只在 `follow_caret` 且坐标
-不可信时生效：`last`（**出厂默认 = 现状**：最近一次有效坐标）/ `hide` / 上表 7 个锚点。
+不可信时生效：`last`（**默认 = 现状**：最近一次有效坐标）/ `hide` / 上表 7 个锚点。
 
 触发点两处：
 
@@ -195,7 +195,7 @@ password_force_english = false
   `Caret{offset_x, offset_y}` / `Fixed{x, y}` / `Anchor(StatusTipAnchor)`。没有把光标塞进
   `Caret`：固定坐标未摆过（`(0,0)` 哨兵）要拿光标选屏，锚点在取不到前台窗口时也拿光标选屏，
   三个变体都要它。
-- **值域同源**：全局两个键仍是自由字符串（写错回落出厂默认，经 `StatusIndicatorConfig::position()`
+- **值域同源**：全局两个键仍是自由字符串（写错回落默认，经 `StatusIndicatorConfig::position()`
   / `fallback()` 解析）；注册表的值域直接引用 `app_compat::STATUS_POSITION_MODES` /
   `STATUS_FALLBACK_POSITIONS`，与解析函数同一份。
 - **兜底判据是原始坐标**：`hide` / 锚点兜底看的是本次原始坐标 `caret_is_valid`，不是

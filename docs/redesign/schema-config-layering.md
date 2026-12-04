@@ -113,20 +113,20 @@ schema_overrides/{id}.toml ── 方案覆盖（仅码表；带开关；设置�
   小鹤形码），`enabled` / `max_phrase_len` 是 tri-state，折叠全局 `[schema.pinyin.aux_code]`
   （`AuxCodeGlobal::resolved`，与 `CodetableGlobal::resolved` 同构）。
   > **为什么拼音破了「无方案 override」这条**：全拼与双拼在辅助码上不是偏好不同，
-  > 而是**键位预算不同**——全拼的反引号出厂已被音节分隔符占用
+  > 而是**键位预算不同**——全拼的反引号默认已被音节分隔符占用
   > （`separator = "auto"` + `'` 作选词键），且分隔符臂在按键分派里位于 `[key_actions]`
   > 裁决之前，绑了也进不去；双拼则 `pinyin_separator_key` 恒早退、反引号是自由键。
   > 「双拼开、全拼关」由此成为常态需求，全局唯一的开关表达不了。
   > 这与 `shuangpin.layout` 破例的性质相同：**方案的编码规则决定了它，不是用户的偏好**。
 - `[engine.pinyin].separator`（手动音节分隔符，2026-08-30 补）：tri-state，`None`/空串
   回落全局 `[schema.pinyin].separator`（`EngineManager::pinyin_separator_mode_of`）。
-  出厂方案一律不声明，由 `builtin_pinyin_schemas_do_not_declare_separator` 守门。
+  内置方案一律不声明，由 `builtin_pinyin_schemas_do_not_declare_separator` 守门。
   > **它与上一条是同一条论证的另一半**。上面写着「全拼的反引号已被分隔符占用，故辅助码
   > 要能按方案开关」——那时 `separator` 还是全局唯一的，于是只能单向让步：辅助码躲开
   > 分隔符。真正的争用双方是「哪个功能拿到反引号」，而**双方都只能按方案回答**
   > （双拼把韵母塞进字母键、符号键空闲；全拼的音节边界只能靠符号键表达）。
   > 只让一方可配，另一方就永远是那个被夺走键位的：用户把全局 `separator` 设成
-  > `backtick`，双拼出厂的 `backtick = "aux_code"` 当场失效，且只剩一条 warn 日志。
+  > `backtick`，双拼默认的 `backtick = "aux_code"` 当场失效，且只剩一条 warn 日志。
 
 ### 3.3 混输（mix）
 
@@ -175,7 +175,7 @@ schema_overrides/{id}.toml ── 方案覆盖（仅码表；带开关；设置�
 ### 3.6 词库启停
 
 `[[dictionaries]] enabled` → 方案 override 始终生效（深合并 `Schema.dictionaries`，不受码表行为开关管）。
-`default_enabled` 作为出厂默认留 `.schema.toml`。
+`default_enabled` 作为默认留 `.schema.toml`。
 
 ## 4. 取值解析链
 
@@ -277,7 +277,7 @@ struct CodetableOverride {
    - `temp_pinyin_target()`（约 manager.rs:834）改读全局 `input.temp_pinyin`，不再读 `schema.engine.codetable.temp_pinyin`。
    - pinyin 引擎 `Config` 删 `candidate_order` / `filter_mode`。
 4. **`config.rs`**：删 `CodeCommitConfig`（字段并入 `CodetableGlobal`）；`PinyinGlobalConfig` 改造；新增 `CodetableGlobal` / `MixGlobal`。
-5. **`data/config.toml`**：写入 `[schema.codetable]` / `[schema.mix]` / 各 frequency/auto_* 段出厂默认
+5. **`data/config.toml`**：写入 `[schema.codetable]` / `[schema.mix]` / 各 frequency/auto_* 段默认
    （含 wubi86 偏好，如 top_code_commit=true——wubi86 是主力码表方案，其偏好即全局默认）。
 6. **`data/schemas/*.schema.toml`**：删除所有迁出字段（行为 / learning / engine.filter_mode / freq_strategy 等）。
 7. **`wind-store`**：`temp_max_entries` 降为常量。

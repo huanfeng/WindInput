@@ -279,7 +279,7 @@ DictManager（每方案一个）→ CompositeDict
 >
 > `load_dictionary`（连同 `combined.wdat`）**现存唯一消费方是拼音引擎**——`PinyinEngine`
 > 只持有单个 `CachedDict`、无 composite 分层，故多库拼音方案必须拿到合并视图。
-> 出厂 pinyin/shuangpin 各只声明 1 个词库、走单库快路径，**出厂配置下 combined 根本不会
+> 默认 pinyin/shuangpin 各只声明 1 个词库、走单库快路径，**默认配置下 combined 根本不会
 > 产生**；只有用户经 `schema_overrides` 给拼音方案加第二个词库才会触发。
 > 非拼音方案遗留的 combined 文件由 `purge_legacy_combined` 在首次建索引时顺手清掉。
 
@@ -325,8 +325,8 @@ DictManager（每方案一个）→ CompositeDict
 
 | 方案 | 词数 | 索引 | 重开耗时（常驻 / mmap） |
 |---|---|---|---|
-| wubi86（出厂） | 89081 | 2.3 MB | 1.06 ms / 9.37 ms |
-| pinyin（出厂） | 640842 | 23.0 MB | 7.65 ms / 9.08 ms |
+| wubi86（默认） | 89081 | 2.3 MB | 1.06 ms / 9.37 ms |
+| pinyin（默认） | 640842 | 23.0 MB | 7.65 ms / 9.08 ms |
 | feihuzj2（用户） | 2519693 | 88.2 MB | 29.3 ms / 9.73 ms |
 
 mmap 建映射开销近乎恒定 ~9 ms，小索引常驻更快；大索引常驻要多付私有内存，点查速度却相同
@@ -456,7 +456,7 @@ derived_fingerprint(digests, tag) =
 
 ## 6. 已知缺口与风险台账
 
-> 严重度按**对本项目实际加载路径**的影响评定。标注 ⓛ 者为**潜伏**：当前出厂词库与用户
+> 严重度按**对本项目实际加载路径**的影响评定。标注 ⓛ 者为**潜伏**：当前内置词库与用户
 > 方案词库均零命中，仅在导入特定第三方词库时触发。
 
 ### R1 ✅已修 声明了 `columns:` 但无 `code` 列
@@ -482,7 +482,7 @@ derived_fingerprint(digests, tag) =
 
 连锁风险：`vote_layout`（`:82`）同样先 trim 后 split，这类行会投出**反方向的票**。
 
-出厂词库与用户方案词库经正文区逐行扫描**零命中**；命中样本仅存在于上游
+内置词库与用户方案词库经正文区逐行扫描**零命中**；命中样本仅存在于上游
 rime-wubi86-jidian 原始文件（每库 1–3 条）。
 
 **已修**：改为 `trim_line_end`（只剥行尾，对齐 librime 的 `trim_right`），前导一律保留。

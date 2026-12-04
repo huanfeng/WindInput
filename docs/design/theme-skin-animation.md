@@ -396,7 +396,7 @@ wind-theme (求值)  →  wind-scene (新, 平台无关)  →  RGBA 缓冲
 - `wind-theme`：皮肤 schema 解析、横竖 / 嵌入回退、base 整表替换。
 - `wind-ui`（P3 后 `wind-scene`）：切片轴映射纯函数（固定段、多带比例分配、round 取整、最小尺寸）、
   装饰外包围盒与 margin、对齐点换算；皮肤 golden（程序生成的夹具图，入 `testdata`）。
-- 出厂主题 golden 必须不变（皮肤是新增路径）。
+- 内置主题 golden 必须不变（皮肤是新增路径）。
 
 ## 12. P1 原型落点
 
@@ -409,7 +409,7 @@ wind-theme (求值)  →  wind-scene (新, 平台无关)  →  RGBA 缓冲
 | 本机出图 | `cargo run -p wind-ui --features linux-host --example skin_preview -- <主题目录> <主题名> <out.png> [缩放] [vertical]` |
 
 验收：本地用第三方位图皮肤（不入库）按 §1 的格式换算参数，横竖排 1x / 1.5x / 2x 目视还原；夹具测试钉住
-最小尺寸、外扩、像素落点、装饰不拖动、竖排不回退横排。出厂主题 golden 不变。
+最小尺寸、外扩、像素落点、装饰不拖动、竖排不回退横排。内置主题 golden 不变。
 
 常见格式换算：每轴「模式, 前固定, 后固定」→ `stretch_* = [[前, 图长 − 后]]`；编码区的上边 + 候选区的下边 +
 两区的左右即 `content` 四边。
@@ -594,7 +594,7 @@ Fcitx5 addon）只贴图、落位、转发鼠标。盘点基准 `9f165489`：
     动画倍率不值得；有门户的 KDE 会话门户给的已是合并后的值，缺的只是「没有门户 + 只在系统层设了」这种情形。
   - 挑选（`pickReduceMotion`）：`reduced-motion` 有值以它为准；否则 `XDG_CURRENT_DESKTOP` 含 `KDE` 时先 KDE
     （门户优先于文件）后 GNOME，别的桌面先 GNOME 后 KDE——GNOME 会话里留着 KDE 应用写的 kdeglobals、
-    KDE 会话里 GNOME 的键是 gsettings 出厂值，都不能代表本桌面的设置。都读不到不报。
+    KDE 会话里 GNOME 的键是 gsettings 默认值，都不能代表本桌面的设置。都读不到不报。
   - 不做：直接读 dconf 数据库（GVariant 数据库格式，要自己解析）、调 `gsettings`（起进程，且 Flatpak /
     非 GNOME 环境常常没有）。没有门户的 GNOME 会话（极少）因此按允许。
   - 门户在 addon 首读时可能还没起来（D-Bus 按需拉起，或桌面晚于 Fcitx5）：信号照收；读的超时 5 秒，没回音
@@ -634,7 +634,7 @@ maskN ×   { x, y, w, h  4×i32 }                            输入区矩形
   `index`），服务端经 `UiCommand::SkinDecorClick` 交给候选窗触发该装饰的 `click`（`skin_decor_click`，窗口收起时
   丢弃）。判定与 Windows `CandidateMouse` 一致：先判候选 / 翻页按钮命中，命中了就不算装饰；否则取点下的
   最上层 `drag` / `block` 装饰（表按 z 升序倒着找，`pass` 不算，窗体内的 `UNDER` 装饰被窗体盖住也不算）；
-  松开时仍在同一块上、各轴位移不超过拖动阈值才报（Linux 取 4 px，同 Windows 出厂的 `SM_CXDRAG`；macOS
+  松开时仍在同一块上、各轴位移不超过拖动阈值才报（Linux 取 4 px，同 Windows 默认的 `SM_CXDRAG`；macOS
   沿用本端起拖的 3 pt）。两处已知的细小差异，不改：装饰矩形的命中 Linux / macOS 按半开区间（右 / 下边那一行
   像素不算），Windows `Rect::contains` 是闭区间，边上差 1 像素；阈值 Linux、Windows 是「不超过」（≤ 4），
   macOS 是「严格小于」3 pt。服务端收到后按当前帧核对：`index` 不是这一帧里可点的装饰（越界、`pass`、宿主

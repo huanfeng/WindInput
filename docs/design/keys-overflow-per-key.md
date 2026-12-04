@@ -14,10 +14,10 @@
 
 `[keys.overflow]` 四项（`number_key` / `select_key` / `select_char_key` / `page_key`）都是**按键类别级**的全局档位。以翻页键为例：
 
-- `page_key = "ignore"(出厂)`：翻不动一律吞键；
+- `page_key = "ignore"(默认)`：翻不动一律吞键；
 - `page_key = "commit_and_input"`：翻不动时顶高亮候选并出该键符号（走标点通路，中文标点/全角/自动配对照常）。
 
-闸门在 `coordinator.rs::page_key_overflow_to_punct`：主路 + 本批候选从未翻过页（`!state.paged`）+ 全局档为 `commit_and_input` + 该键能出符号。出厂 `page_keys = ["pageupdown", "minus_equal"]`，用户把 `comma_period` 加进翻页键后，「希望逗号翻不动时上屏、但别的一切照旧」目前做不到——开了全局档，`-` `=` 也跟着变（虽然 `-` 另被 `buffer_symbol_chars="-"` 先接走进缓冲，行为差异被部分掩盖，但 `=` 会真的变）。
+闸门在 `coordinator.rs::page_key_overflow_to_punct`：主路 + 本批候选从未翻过页（`!state.paged`）+ 全局档为 `commit_and_input` + 该键能出符号。默认 `page_keys = ["pageupdown", "minus_equal"]`，用户把 `comma_period` 加进翻页键后，「希望逗号翻不动时上屏、但别的一切照旧」目前做不到——开了全局档，`-` `=` 也跟着变（虽然 `-` 另被 `buffer_symbol_chars="-"` 先接走进缓冲，行为差异被部分掩盖，但 `=` 会真的变）。
 
 ## 方案
 
@@ -38,7 +38,7 @@ page_key_overrides = { comma = "commit_and_input" }
 ## 边界与不变量
 
 1. **翻过页仍吞键**：`!state.paged` 闸门对覆盖表同样生效——翻页中途永远不出符号，这条红线不因覆盖松动。
-2. **`buffer_symbol_chars` 优先级不变**：`-` 出厂先进缓冲；想首页 `-` 顶屏出字，仍需清空 `buffer_symbol_chars`（现有文档已写，配方里复述）。
+2. **`buffer_symbol_chars` 优先级不变**：`-` 默认先进缓冲；想首页 `-` 顶屏出字，仍需清空 `buffer_symbol_chars`（现有文档已写，配方里复述）。
 3. **overlay 不受影响**：本闸门只在主路（`state.active.is_none()`）；临拼 / 快捷输入等各有自己的翻页语义。
 4. **展开态（网格）不经过这里**：`grid_page_key` 有自己的行滚动语义。
 
@@ -56,4 +56,4 @@ page_key_overrides = { comma = "commit_and_input" }
 
 ## 回退
 
-清空 `page_key_overrides`（或整行删除）即回到全局档；全局档出厂 `ignore`，行为与 0.127.0 逐位一致。
+清空 `page_key_overrides`（或整行删除）即回到全局档；全局档默认 `ignore`，行为与 0.127.0 逐位一致。

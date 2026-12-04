@@ -440,7 +440,7 @@ fn factory_badges_have_no_auto_and_no_alpha() {
   执行：`cargo test -p wind-config migrate_badge factory_badges langbar && cargo test -p wind-coordinator badge_color_of && cargo test -p wind-config data_config_toml`。
   预期全部通过，含 L1 与 L2 同源的守门测试。
 
-- [ ] **Step 5: 更新 `data/config.toml`。** 三条出厂规则保持现有色值；注释从 `auto` / 8 位的说明改为 `""` / `alpha_light` / `alpha_dark` 的说明。
+- [ ] **Step 5: 更新 `data/config.toml`。** 三条内置规则保持现有色值；注释从 `auto` / 8 位的说明改为 `""` / `alpha_light` / `alpha_dark` 的说明。
 
 - [ ] **Step 6: 更新文档站两个 mdx。**
   - `ui.mdx` 表格：`color_light/dark` 的可选值改为 `""`（与主字同色）和 `#RRGGBB`；新增 `alpha_light/dark` 两行，写明「未设置 = 跟随 `badge_alpha`，1.0 = 挖空档」。
@@ -747,7 +747,7 @@ fn badge_text_truncates_after_three() {
 - [ ] **Step 1: 扫描。**
   `cd ../wind-setting && grep -n '默认（主题\|label = "默认"\|"默认"' src/assets/settings_manifest.toml src/state.rs src/dialogs/*.rs`
   逐条判断语义，对照调研清单：
-  - 以下几处**不要改**：`默认（水平）`（出厂行为）；`（默认：全拼）` / `（自动）`（有测试钉住）；hint 里「默认 72 小时」一类（指内置值）。
+  - 以下几处**不要改**：`默认（水平）`（默认行为）；`（默认：全拼）` / `（自动）`（有测试钉住）；hint 里「默认 72 小时」一类（指内置值）。
   - 字重下拉里的 `{value="0",label="默认"}` 在 Task 8 之后应已不再显示（跟随改由勾选行表达）。如果仍然作为选项存在，就删掉这一项。
 
 - [ ] **Step 2: 全量测试。**

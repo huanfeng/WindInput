@@ -158,7 +158,7 @@ Expected: 分支 `feat/wildcard-paging`，工作区除本计划文件外干净�
 ```rust
 // ─────────────────────── 常用字过滤与翻页扩充（spec §11） ───────────────────────
 
-/// 显式钉住检索范围档与词豁免档（`Config::default()` 的出厂档将来变了，语义会静默换掉）。
+/// 显式钉住检索范围档与词豁免档（`Config::default()` 的默认档将来变了，语义会静默换掉）。
 fn with_filter(mut cfg: Config, mode: &str) -> Config {
     cfg.input.filter_mode = mode.into();
     cfg.input.rare_phrase = "keep".into();
@@ -448,7 +448,7 @@ mod expand_stop_tests {
     use wind_ipc::protocol::EVENT_KEY_DOWN;
 
     const VK_A: u32 = 0x41;
-    const VK_NEXT: u32 = 0x22; // PageDown，出厂翻页键组 "pageupdown"
+    const VK_NEXT: u32 = 0x22; // PageDown，默认翻页键组 "pageupdown"
 
     /// 清掉夹具目录与码表方案在共享缓存根下的产物（同 `handle_aux_code` 的 `Cleanup`）。
     struct Cleanup {
@@ -465,7 +465,7 @@ mod expand_stop_tests {
         }
     }
 
-    /// 常用 / 生僻各取 `n` 个真实汉字：常用取出厂 `common_han.yaml` 名单里 CJK 基本区的头部，
+    /// 常用 / 生僻各取 `n` 个真实汉字：常用取默认 `common_han.yaml` 名单里 CJK 基本区的头部，
     /// 生僻取 U+4E00 起**不在名单里**的字（该类 `outside: rare`：汉字域内名单外即生僻）。
     fn common_and_rare(dir: &Path, n: usize) -> (Vec<char>, Vec<char>) {
         let yaml = std::fs::read_to_string(dir.join("charsets/common_han.yaml")).unwrap();
@@ -599,7 +599,7 @@ mod expand_stop_tests {
 `codetable_wildcard.rs` 的 §11 一节追加：
 
 ```rust
-const VK_NEXT: u32 = 0x22; // PageDown，出厂翻页键组 "pageupdown"
+const VK_NEXT: u32 = 0x22; // PageDown，默认翻页键组 "pageupdown"
 
 /// 关掉末页放宽：翻页类用例只看扩容，末页多按一下的放宽会把被滤的字追加回来、把条数弄乱。
 fn no_relax(mut cfg: Config) -> Config {

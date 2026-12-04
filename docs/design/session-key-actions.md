@@ -29,7 +29,7 @@
 ### 已有能力：Tab 翻页其实不用改内核
 
 `NavKeys::from_config`（`wind-keys/src/keymap.rs:112`）的 page 组已有 `shift_tab`：
-Tab → 下一页、Shift+Tab → 上一页。出厂默认把 Tab 给了高亮组
+Tab → 下一页、Shift+Tab → 上一页。默认把 Tab 给了高亮组
 （`data/config.toml:473`：`highlight_keys = ["arrows", "tab"]`）。
 
 把 `page_keys` 加 `"shift_tab"`、`highlight_keys` 去掉 `"tab"` 即达成诉求一。C++ 侧也通：
@@ -191,7 +191,7 @@ capslock = "page_prev"
 `aux_code_key_role` 开头就被单独排除了；符号键在辅助码态不产出任何东西。
 
 ⚠️ 这是**既有缺陷**，不是共键引入的：把 `backtick = "aux_code"` 只写进 `session_actions`
-即可复现，此前一直被双拼出厂那份 `[key_actions] backtick = "aux_code"` 兜住
+即可复现，此前一直被双拼默认那份 `[key_actions] backtick = "aux_code"` 兜住
 （`key_actions` 没有 `printable` 维度）。★ 又一次印证「两张表维度不同 ⇒ 两张表都问不能对称写」。
 
 📌 **同源缺口仍在**：符号键上的 `cancel` 等**其它**会话动词在辅助码态同样不可达。要一并解决，
@@ -266,7 +266,7 @@ capslock = "page_prev"
 这一条是踩了之后才立的。最初的实现把折算放在 `Config::normalize()` 里，折完还 `clear()`
 掉四个原字段——**存储层被视图吃掉了**。用户报「感觉有些乱」时查实的后果：
 
-- 设置页读 `config.get` → `Config::load` → `normalize`，四项恒为空 ⇒ 出厂默认
+- 设置页读 `config.get` → `Config::load` → `normalize`，四项恒为空 ⇒ 默认
   （`page_keys` / `highlight_keys` / `select_key_groups` 三项非空）在界面上**全显示为未勾选**。
   这不是边缘情况，**每个用户都会遇到**。
 - 用户勾选后保存，重开设置页又变空，像是没保存。
@@ -281,7 +281,7 @@ capslock = "page_prev"
 > 的写入口被收编到了折算的**下游**。它没有照搬本节的解法（那等于撤销五c 收编），改走
 > 「把存储层搬到下游、折算一次性落盘后停止」——见
 > [key-actions-materialization.md](key-actions-materialization.md)，其 §3 给出了比本节更好用的
-> 通用判据：**用户在 UI 上做的删除落到哪个键？那个键能否压制出厂值所在的那个键？**
+> 通用判据：**用户在 UI 上做的删除落到哪个键？那个键能否压制默认值所在的那个键？**
 
 现落点为 `KeysConfig::effective_session_actions()`（纯函数视图），两个消费点各自调用：
 `ConfigBundle::build`（运行时绑定表）与 `hotkey::Compiler`（TSF 转发白名单）。

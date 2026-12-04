@@ -51,16 +51,16 @@
    拼音类场景，临拼/快捷输入那头还硬编码「至少放行反查」（`CodeHintSource::forcing_reverse`
    并集式强制，对齐 Go AddCodeHintsForced）。两类用户习惯相反：纯拼音/双拼用户多半不认识
    码表编码、也不需要；临拼则正是码表用户借拼音反查编码的典型场景。一份开关只能顾一头，
-   出厂 `auto` 让拼音用户看到一串看不懂的字母，而临拼那头又关不掉。
+   默认 `auto` 让拼音用户看到一串看不懂的字母，而临拼那头又关不掉。
 
-   决策：临拼/快捷输入拆出独立字段 `input.temp_pinyin.code_hint_source`，出厂 `auto`；
-   `schema.pinyin.code_hint_source` 只管拼音方案（含双拼），出厂改 `off`。`forcing_reverse`
+   决策：临拼/快捷输入拆出独立字段 `input.temp_pinyin.code_hint_source`，默认 `auto`；
+   `schema.pinyin.code_hint_source` 只管拼音方案（含双拼），默认改 `off`。`forcing_reverse`
    退役，临拼的开关原样生效——现在可以被真正关掉。两份各有各的默认值函数，临拼那份
    **不能**复用拼音方案的，否则会被一并拖成 `off`。
 
-   补遗（2026-10-09）：混输方案当时落在「其余」那档、跟着拼音方案读，出厂改 `off` 后混输也
+   补遗（2026-10-09）：混输方案当时落在「其余」那档、跟着拼音方案读，默认改 `off` 后混输也
    没了编码提示——而混输用户恰是码表用户。拆出第三份 `schema.mix.pinyin_code_hint`（布尔，
-   出厂开；开只放行码表反查，混输里的拼音是全拼，双拼编码没意义）。裁决顺序：模式层（临拼 /
+   默认开；开只放行码表反查，混输里的拼音是全拼，双拼编码没意义）。裁决顺序：模式层（临拼 /
    快捷输入）> 混输方案 > 拼音方案，收在 `Coordinator::comment_hint_source` 一处。
    `DataNeeds` 只在可用方案里有混输方案时才把它算作反查索引的消费者。
    已知取舍：升级前为混输手写过 `schema.pinyin.code_hint_source = "off"` 的用户，升级后
@@ -223,7 +223,7 @@ comment_template_horizontal = ""            # 本方案横排不显示注释
 - 三者共用 `ReverseLookup::applicable_comments` 这一个白名单判据（含大小写回退那遍），不写第二份。
 - 不变量：`comment_of` 的结果 ∈ `comments_of` 的结果（测试 `comment_of_is_always_among_comments_of`）。
 - 角色归一 `dict_all` → `dict`（`role_of`），主题按 `dict` 配的色对它同样生效，`TEXT_ROLES` 不增项。
-- 出厂悬停气泡新增「释义」段 `${dict_all:\n}`（分隔符是真换行，每库一行），L1
+- 默认悬停气泡新增「释义」段 `${dict_all:\n}`（分隔符是真换行，每库一行），L1
   `default_tooltip_sections()` 与 L2 `data/config.toml` 同源；没挂注释库时整段为空、不显示。
 
 ## 6 测试判据
@@ -240,7 +240,7 @@ comment_template_horizontal = ""            # 本方案横排不显示注释
 | 注释库：改 `schemas` 后不重启即生效 | 钉住「复用旧条目时更新 schemas」那一步 |
 | max_chars 迁移：旧键非 0 → 两个新键都拿到该值 | R4，防升级后静默不截断 |
 
-⚠️ **内置方案从 `5fd995b` 起一项都不声明** ⇒ 方案级路径**出厂状态下走不到**，
+⚠️ **内置方案从 `5fd995b` 起一项都不声明** ⇒ 方案级路径**默认状态下走不到**，
 本机试不出。夹具必须自造方案（`zz_ct` 那种），不能拿 wubi86 当现成的。
 
 ## 7 后续（不在 P0）
@@ -334,7 +334,7 @@ comment_template_horizontal = ""            # 本方案横排不显示注释
 | WindInput | `EngineManager::schema_keys_of` + 单槽缓存 + 布局解析收口 | ✅ |
 | WindInput | `${shuangpin}` 新变量；`${code}`→`${code_rev}` 改名 + 永久别名 | ✅ |
 | WindInput | `show_code_hint`(bool) → `code_hint_source`(四档) + 值迁移 | ✅ |
-| WindInput | 出厂模板 `${code_hint|code_rev|shuangpin}`（`data/config.toml` 与 `default_comment_template()` 两处） | ✅ |
+| WindInput | 内置模板 `${code_hint|code_rev|shuangpin}`（`data/config.toml` 与 `default_comment_template()` 两处） | ✅ |
 | wind-setting | manifest 改 select、`mockdata/config.json` | ✅ |
 | wind-setting | `capabilities.snapshot.json` + `mockdata/config.json` 由生成器重出 | ✅ 编译机独立槽位，全量 1038 passed |
 | WindInput | `docs/config-key-migration.md` 键名映射表 | ✅ |

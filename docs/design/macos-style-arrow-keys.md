@@ -9,7 +9,7 @@
 |---|---|
 | 主路光标 | **基建完整**：`state.input_cursor_pos`（`input_buffer` 内字节偏移），读写走 `preedit_cursor::BufEdit`；光标默认不参与引擎查询；`input.caret_scoped_candidates = true` 时，普通拼音（含双拼）按中间光标前缀查询、选中保留余码；两端仍查整串。`caret_utf16` / 显示串映射 / 大小写影子串都在 `preedit_cursor.rs` |
 | 退格 | 主路与 mix 已按光标删（`BufEdit`），不是只会吞末尾 |
-| ←→ 出厂语义 | `highlight_keys = ["arrows", "tab"]` → 移动高亮；展开态（网格）下 ←→ / Esc 被 `grid_key_action` 先行截走 |
+| ←→ 默认语义 | `highlight_keys = ["arrows", "tab"]` → 移动高亮；展开态（网格）下 ←→ / Esc 被 `grid_key_action` 先行截走 |
 | ↑↓ 展开 | `page_next` 首按展开网格（`try_expand_grid`），展开后 ↑↓ 变行移动（网格键接管） |
 | 可绑定动词 | `session_actions` 现有：page_prev / page_next / highlight_up / highlight_down / cancel(clear) / select_candidate:N / single_char / aux_code / commit_highlighted / commit_code / command |
 | 缺口 | **没有「光标移动」动词**——`← 编辑编码` 表达不出来，这是唯一需要写代码的点 |
@@ -29,9 +29,9 @@
 2. **overlay 让位**：临拼 / 快捷输入等 overlay 各有自己的缓冲光标（`preedit_cursor::BufEdit` 的既有调用方）。`caret_left` / `caret_right` 只在主路生效——`state.active` 非 `None` 时该动词返回 `None` 让位，overlay 的 ←→ 不被绑走。展开态（网格）同样让位：`grid_key_action` 在 `apply_session_action` 最前面，天然先截。
 3. **无会话 / 无候选**：光标移动只需「有会话」（对齐 `Cancel` 档的 `requires_candidates` 取值）——打了码还没出候选时也应能移动光标改码。
 
-## 可选策略（写进文档的配方，出厂全部不变）
+## 可选策略（写进文档的配方，默认全部不变）
 
-出厂维持现状（←→ = 移高亮）。想换的用户按下面配方改 `keys.session_actions`（先把 `highlight_keys` 里的 `arrows` 组摘掉，否则两处撞车——撞键裁决是「以词定字 > 翻页/高亮 > 二三候选」，绑定表写了的键优先，摘组是为了别留死配置）：
+默认维持现状（←→ = 移高亮）。想换的用户按下面配方改 `keys.session_actions`（先把 `highlight_keys` 里的 `arrows` 组摘掉，否则两处撞车——撞键裁决是「以词定字 > 翻页/高亮 > 二三候选」，绑定表写了的键优先，摘组是为了别留死配置）：
 
 **B 全 macOS 档**（楼主描述的完整形态）：
 
@@ -53,12 +53,12 @@ left = "caret_left"             # 仅 ← 换；→↑↓ 不写 = 回落 highli
 
 ⚠️ C 档下 `→` 仍是移高亮（不是选词）——`highlight_keys` 没摘。两档差异要在文档里写明白，避免「为什么 → 不选词」的追问。
 
-**回退**：删掉对应绑定（或整段 session_actions 里这几行）即回出厂；动词没被引用时零开销。
+**回退**：删掉对应绑定（或整段 session_actions 里这几行）即回默认；动词没被引用时零开销。
 
 ## 分期
 
 - **P1（本轮）**：两个动词 + 主路消费分支 + overlay 让位 + 测试 + 文档配方。
-- **P2（另案）**：设置端「方向键布局」预设（一键写入上面配方到用户配置——落点是用户能清空的载体，符合出厂预置红线）；`key_conflict` 收录新动词的冲突提示。
+- **P2（另案）**：设置端「方向键布局」预设（一键写入上面配方到用户配置——落点是用户能清空的载体，符合默认预置红线）；`key_conflict` 收录新动词的冲突提示。
 
 ## 测试计划
 
@@ -69,7 +69,7 @@ left = "caret_left"             # 仅 ← 换；→↑↓ 不写 = 回落 highli
 
 ## 末尾动作可选：`caret_right[:commit|next|tip]`
 
-macOS 的 → 在末尾是「切到下一个候选词」，本仓出厂语义是「上屏高亮候选」。末尾那一下现在可选：
+macOS 的 → 在末尾是「切到下一个候选词」，本仓默认语义是「上屏高亮候选」。末尾那一下现在可选：
 
 | 写法 | 光标已在末尾时 → 的动作 |
 |---|---|

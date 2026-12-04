@@ -121,7 +121,7 @@ if seen.insert(e.to_string()) { picked.push(e.to_string()); }
 
 | 落段 | 数量 | 例 | 用哪套字体 |
 |---|---|---|---|
-| `U+2600..27BF` / `U+2B00..2BFF` / `U+1F000+` | 38 | ✅ ❌ ➕ ⬆️ 🚩 | **emoji 字体**（出厂 Segoe UI Emoji） |
+| `U+2600..27BF` / `U+2B00..2BFF` / `U+1F000+` | 38 | ✅ ❌ ➕ ⬆️ 🚩 | **emoji 字体**（默认 Segoe UI Emoji） |
 | `U+20F1..25FF` / `U+27C0..2AFF` | 25 | ℃ ™ Ⅰ ① ∑ ≈ ∞ | 默认链 |
 | 希腊块 | 9 | α β π Ω | 默认链 |
 | 标点段 | 9 | © ® ± × ÷ …… | 默认链（声明 punct 才切走） |
@@ -266,7 +266,7 @@ schemas = []                        # 留空 = 全部方案
 true（「配了没反应」比「多加载一份」难查得多）；`schemas` 限定作用域省无谓开销；
 `config_schema` 里登记为 `StructList` 不透明叶子。
 
-出厂形态（三条内置 + 用户表槽位）：
+默认形态（三条内置 + 用户表槽位）：
 
 ```toml
 [[input.emoji.tables]]
@@ -279,7 +279,7 @@ id = "category"; path = "emoji/emoji_category.txt"; enabled = false
 
 ⚠️ **迁移**：现有 `input.emoji.categories`（bool）要变成 `tables` 里 category 那条的
 `enabled`。`project_config_field_type_change_migration` 记着：配置字段改类型**必须加 Value
-层迁移**，否则老用户的配置静默回落出厂值。
+层迁移**，否则老用户的配置静默回落默认值。
 
 ### 4.4 ⛔ 接点不能挪到 `finalize_candidates`
 
@@ -480,7 +480,7 @@ P2 之前不要开 P3——编辑的对象是「用户表」，而用户表的�
 - ⚠️ **`max_hosts` 调大会放大所有表的噪音**，不只符号表 ⇒ 必须按表设，别改全局默认。
 - ⚠️ **守门测试依赖词库**，缺 `build_dev/data` 时会静默跳过、计数照绿
   （`project_build_dev_data_missing`）⇒ 缺数据必须显式失败。
-- ⚠️ **`categories` 改类型须加 Value 层迁移**，否则老用户静默回落出厂值。
+- ⚠️ **`categories` 改类型须加 Value 层迁移**，否则老用户静默回落默认值。
 - ⚠️ **`reader_pool` 的 `Close` 是配额语义、非幂等**：多表动态挂卸时重复调用会吃掉别人的
   引用计数（这条在单表时已记，多表下触发面变大）。
 - ⚠️ **加 redb 表要同改备份还原四处**：`wind-transfer/src/backup.rs` 的 `create_backup` 写入、

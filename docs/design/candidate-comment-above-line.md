@@ -127,7 +127,7 @@ margin / padding 不继承的原因：基础主题里 `comment.margin.left = 6` 
   `capabilities.snapshot.json`、`mockdata/config.json`；模板输入框旁补「`\n` 拆上方条」的说明。
 - 文档站（`WindInputDocs`）：`settings/appearance/candidate-comment.mdx` 补开关、写法约束、
   主题字段。
-- 出厂 `data/config.toml` 补键与注释；`docs/config-key-migration.md` 无需迁移（新增键）。
+- 默认 `data/config.toml` 补键与注释；`docs/config-key-migration.md` 无需迁移（新增键）。
 
 ## 5 测试
 

@@ -34,7 +34,7 @@
 | 低频小表 | 原子整文件改写，不进引擎 |
 | redb | 分阶段退役，最终移除依赖 |
 | 数据位置（P5 修订） | 用户目录装下全部数据：学到的数据也以 `data/<schema>/` 下的表格文本为真源，引擎快照降为可重建的加速结构；补全、统计进 `data/`（§2.1、§7.4） |
-| 文件格式（P5） | TOML / 表格文本 / 出厂层同格式的 YAML，不用 JSON，不发明二进制源格式；格式异常统一策略（§2.4、§2.5） |
+| 文件格式（P5） | TOML / 表格文本 / 默认层同格式的 YAML，不用 JSON，不发明二进制源格式；格式异常统一策略（§2.4、§2.5） |
 
 ### 0.4 审查修订摘要
 
@@ -79,9 +79,9 @@
   data/
     phrases.dict.yaml                    全局短语
     phrases.sys_hash                     系统短语指纹（短语叠加模型用）
-    quick_format.toml                    快捷格式调整（对齐出厂 system.quick.toml）
-    common_chars.yaml                    常用字增删（出厂层是 YAML）
-    charsets/<key>.yaml                  字符集用户层（出厂层是 YAML）
+    quick_format.toml                    快捷格式调整（对齐默认 system.quick.toml）
+    common_chars.yaml                    常用字增删（默认层是 YAML）
+    charsets/<key>.yaml                  字符集用户层（默认层是 YAML）
     completion.table.yaml                邮箱后缀 / 网址 / 快捷输入历史
     stats/<YYYY-MM>.toml  stats/meta.toml  每日统计 / 累计元数据
     <schema>/
@@ -104,7 +104,7 @@
   logs/
 ```
 
-`<schema>` 指**数据方案 id**（拼音族折叠为 `pinyin`，临时英文与英文方案共用），与现有 `data_schema_id` 一致，全拼与双拼继续共享。用户目录里的 `data/` 与安装根下的出厂 `data/` 只是同名，互不相干。
+`<schema>` 指**数据方案 id**（拼音族折叠为 `pinyin`，临时英文与英文方案共用），与现有 `data_schema_id` 一致，全拼与双拼继续共享。用户目录里的 `data/` 与安装根下的默认 `data/` 只是同名，互不相干。
 
 日志按设备、二进制、不给人看，放 `state/`：被同步盘或漫游配置复制到别的机器只会制造冲突。快照段是加速结构：`state/` 整个删掉后，下次启动由 `data/` 的文本重建。
 
@@ -163,7 +163,7 @@ wind: {kind: shadow}
 | 设置与小型结构化数据 | TOML | `meta.toml`、`quick_format.toml`、`stats/*.toml` |
 | 词条清单（码 → 词） | 表格文本 `.dict.yaml` | `user` / `shadow` / `temp` / `draft` / 短语 |
 | 其他列表（计数、历史） | 表格文本 `.table.yaml` | `freq` / `assoc` / `completion` |
-| 出厂层本是 YAML 的覆盖层 | YAML | `common_chars.yaml`、`charsets/*.yaml` |
+| 默认层本是 YAML 的覆盖层 | YAML | `common_chars.yaml`、`charsets/*.yaml` |
 
 - 表格文本 = Rime 风格 YAML 头 + `...` 后的 TSV 正文，头里 `columns:` 声明列序，`wind: {kind: …, escape: true}` 区分种类。`.dict.yaml` 与 `.table.yaml` 同一套解析与按行补丁，只是扩展名告诉人「这是词条」还是「这是别的清单」。
 - 不用 JSON（与现有配置风格不统一）；不发明二进制源格式（实测 19 万行表格文本解析 ~100 ms、指纹 0.5 ms、整写 + fsync 5 ms，二进制省下的这点时间不抵手改、排障、合并的损失；加速交给 `state/` 里的快照段）。

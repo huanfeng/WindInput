@@ -82,7 +82,7 @@ registry 绑定。
 - 修复后：Konsole / Kate / KRunner / 启动器候选窗跟随光标、无延迟；屏幕底部翻到上方；鼠标点选、
   滚轮、悬停正常；反复 Ctrl+Space 触发 classicui 提示后候选窗照常出现；退役 15 个 surface 全部
   销毁，待销毁峰值 1。
-- 新应用默认不是清风：Fcitx5 默认 `ShareInputState=No` / `ActiveByDefault=False`（Deepin 出厂
+- 新应用默认不是清风：Fcitx5 默认 `ShareInputState=No` / `ActiveByDefault=False`（Deepin 默认
   `ShareInputState=All` 所以看不出）。定为 Fcitx5 行为，只写文档。
 
 ## 5. 追加：候选窗右键菜单开在屏幕坐标系

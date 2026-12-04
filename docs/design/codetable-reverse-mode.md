@@ -15,7 +15,7 @@
 
 用户已拍板的决定：
 - B 的语义是「输入**本方案编码**（含通配）→ 出候选」，不是拼音反查（拼音反查沿用现有临时拼音）。
-- B 的进入方式：新增 `BoundAction` 动词，用户自绑键，出厂**不绑任何键、默认关**。
+- B 的进入方式：新增 `BoundAction` 动词，用户自绑键，默认**不绑任何键、默认关**。
 - A 的形态：方案级独立开关，与 `wildcard` 主开关正交，不改 `wildcard` 的布尔契约。
 - C 的范围：方案级**一个**开关，覆盖通配 + 反查模式 + 注释反查；普通打字候选不受影响。（已被 §9 取代）
 
@@ -34,7 +34,7 @@
 ### 3.1 入口
 
 - 新增 `BoundAction::Reverse`（键名 `reverse`）与 `ModeKind::Reverse`，按 `prefix-hijack-modes.md` §3 清单接线。
-- 触发键通过 `keys.key_actions` / 方案 `[key_actions]` 绑定（如 `semicolon = "reverse"`）；**出厂无绑定**，
+- 触发键通过 `keys.key_actions` / 方案 `[key_actions]` 绑定（如 `semicolon = "reverse"`）；**默认无绑定**，
   模式开关 `input.reverse.enabled`（默认 `false`）。（**已被 §9 取代**：没有总开关，绑键即可用。）
 - 只在码表方案与混输方案（取主方案）生效；其他方案 `bound_action_yield_reason` 让位。
 - 把新动词补进 `is_any_mode_trigger` 与 `code_char_conflicts` 的 owners 链（既有规约：新增引导键类动词必须同步）。
@@ -137,8 +137,8 @@
 6. **反查模式的实现形态**：沿用生僻字先例，`ModeKind::Reverse` 是 special 的参数变体，复用 `special_buffer` 与 `handle_special_key`；候选另写 `build_reverse_candidates`
    （`convert_reverse` + 常用字判定 + `apply_filter`），并给翻页扩充、末页放宽、放宽失效各补 Reverse 分支。
 7. **引擎入口**：`convert_wildcard` 首行受主开关约束，故新增 `Engine::convert_reverse` / `reverse_wildcard_key`，与 `convert_wildcard` 共用内核 `wildcard_query`；混输只代理主码表，不调拼音。
-8. **不加 `trigger_keys` 与占位组合区配置**：进入键走既有 `key_actions`（动词 `reverse`）与方案页「z 键引导功能」；直达热键的占位组合区固定按开（同生僻字出厂值）。
-   `z_key_action = "reverse"` 需在 `try_z_fallback` 补一臂，否则五笔出厂 `zz*` 短语让首键 z 恒让位、永远进不去。
+8. **不加 `trigger_keys` 与占位组合区配置**：进入键走既有 `key_actions`（动词 `reverse`）与方案页「z 键引导功能」；直达热键的占位组合区固定按开（同生僻字默认值）。
+   `z_key_action = "reverse"` 需在 `try_z_fallback` 补一臂，否则五笔默认 `zz*` 短语让首键 z 恒让位、永远进不去。
 9. **词频与候选调整**：模式内上屏的记账码取候选全码；不做词频重排、不吃候选调整（通配串不是任何码位）。
 10. **退出残留**：special 族原本不写 `has_more` / `candidate_limit` / `scope_relaxed`，Reverse 会写；`exit_special_mode` 一并复位（对 Special / RareChar 是空操作）。
 11. **§4.1 措辞**：「`default=false` 即扩展库」以 `DictSpec::is_enabled()` 为准（看 `enabled` / `default` / `default_enabled`）。

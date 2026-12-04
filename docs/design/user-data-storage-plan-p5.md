@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 只复制用户目录就带走全部数据：学到的数据、补全历史、统计都进 `<userdata>/data/`，格式统一为 TOML / 表格文本 / 出厂同格式 YAML，`format_version` 6 是唯一迁移判据。
+**Goal:** 只复制用户目录就带走全部数据：学到的数据、补全历史、统计都进 `<userdata>/data/`，格式统一为 TOML / 表格文本 / 默认同格式 YAML，`format_version` 6 是唯一迁移判据。
 
 **Architecture:** 引擎的「文本目标」从只认 `user.dict.yaml` 推广为按列规格读写的表格文本（`TextFormat::Table`），temp / draft / freq / assoc 四个目标由规则自动绑定到 `data/<schema>/` 下的文件，快照段降为可重建的加速结构；补全、统计这两个机写小文件改为表格文本 / TOML 并统一「`.bak` 自愈 → 改名留存后重建」；手改文件解析失败一律隔离不覆盖。迁移按「目标在不在」逐步幂等，全部完成才把 `format_version` 写成 6、删掉 `migrated-*` 标记、把 `userdata.redb` 改名 `.legacy`。
 

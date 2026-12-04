@@ -43,10 +43,10 @@
    混输只代理主码表，不调拼音。
 10. **B 的配置不加 `trigger_keys`**：spec 只列 `input.reverse.{enabled,candidate_layout}`。设置端按键绑定走
     现成的「全局自定义按键」编辑器（wind-setting 动词表补 `reverse`）与方案页「z 键引导功能」下拉；
-    `z_key_action = "reverse"` 需要 `try_z_fallback` 补一臂（GH#146 同构：五笔出厂 `zz*` 短语让首键 z
+    `z_key_action = "reverse"` 需要 `try_z_fallback` 补一臂（GH#146 同构：五笔默认 `zz*` 短语让首键 z
     恒让位，不补就永远进不去）。
 11. **B 直达热键的占位组合区**不新增 `input.caret.reverse_via_composition`，固定按开（与
-    `rare_char_via_composition` 出厂值一致）。
+    `rare_char_via_composition` 默认值一致）。
 12. **B 的词频与候选调整**：模式内上屏的记账码取候选**全码**（同 `main_freq_code` 口径，spec
     codetable-wildcard §3.2）；模式内不做词频重排、不吃候选调整（通配串不是任何码位，读侧本就查不中）。
 13. **B 退出残留**：special 族从不写 `has_more` / `candidate_limit` / `scope_relaxed`，Reverse 会写。
@@ -93,7 +93,7 @@
 - **分期**：P1（Task 1–5）→ P2（Task 6–14）→ P3（Task 15–22）。每期最后一个 Task 全量测试全绿后该期可单独合并；
   后一期开工前前一期已提交完。P3 依赖 P1/P2 的 `wildcard_query`（裁决 9）。
 - **行为契约**（逐条照做）：
-  1. 三个新开关出厂全关（`wildcard_single_only = false`、`lookup_disabled_dicts = false`、`input.reverse.enabled = false`），
+  1. 三个新开关默认全关（`wildcard_single_only = false`、`lookup_disabled_dicts = false`、`input.reverse.enabled = false`），
      全关时一切与现状逐键相同。
   2. 单字判据只用 `wind_candidate::single_markable_char`（UAX #29 字素簇）；**禁止** `chars().count() == 1`（issue #83）。
   3. 普通 `convert`（打字候选、`has_code_prefix` 活码探针、顶码、自动上屏复评）**永不**读 `DisabledDictLayers`。
@@ -227,7 +227,7 @@ Expected: 三仓分支均为 `feat/codetable-reverse`，WindInput 工作区除�
     #[test]
     fn codetable_wildcard_single_only_folds_from_schema() {
         let g = CodetableGlobal::default();
-        assert!(!g.wildcard_single_only, "出厂关闭");
+        assert!(!g.wildcard_single_only, "默认关闭");
         let on = crate::schema::CodeTableSpec {
             wildcard_single_only: Some(true),
             ..Default::default()
@@ -297,7 +297,7 @@ git -C . branch --show-current && git diff --cached --name-status
 git commit -F - --only -- wind_input/crates/wind-config/src/schema.rs wind_input/crates/wind-config/src/config.rs wind_input/crates/wind-config/src/config_schema.rs data/config.toml <<'EOF'
 feat(config): 码表通配仅单字开关 wildcard_single_only
 
-方案级三态折叠，与 wildcard 主开关正交，出厂关（reverse-mode spec §2）。
+方案级三态折叠，与 wildcard 主开关正交，默认关（reverse-mode spec §2）。
 wind_setting_assets 跨仓守门待 wind-setting 同步后转绿。
 EOF
 git show --stat HEAD
@@ -825,11 +825,11 @@ git show --stat HEAD
 - [ ] **Step 1: 写失败测试**（config.rs `mod tests`）
 
 ```rust
-    /// reverse-mode spec §4.2：一个方案级开关，三态折叠，出厂关。
+    /// reverse-mode spec §4.2：一个方案级开关，三态折叠，默认关。
     #[test]
     fn codetable_lookup_disabled_dicts_folds_from_schema() {
         let g = CodetableGlobal::default();
-        assert!(!g.lookup_disabled_dicts, "出厂关闭");
+        assert!(!g.lookup_disabled_dicts, "默认关闭");
         let on = crate::schema::CodeTableSpec {
             lookup_disabled_dicts: Some(true),
             ..Default::default()
@@ -865,7 +865,7 @@ git show --stat HEAD
 git commit -F - --only -- wind_input/crates/wind-config/src/schema.rs wind_input/crates/wind-config/src/config.rs wind_input/crates/wind-config/src/config_schema.rs data/config.toml <<'EOF'
 feat(config): 通配与反查含未启用扩展词库开关 lookup_disabled_dicts
 
-方案级三态折叠，出厂关（reverse-mode spec §4.2）。
+方案级三态折叠，默认关（reverse-mode spec §4.2）。
 EOF
 ```
 
@@ -1770,7 +1770,7 @@ Task 10：单测 2 + 集成 4；Task 11：1；Task 13：3）。不符时列出�
     #[test]
     fn reverse_config_defaults_off_and_parses() {
         let c = Config::default();
-        assert!(!c.input.reverse.enabled, "出厂关（reverse-mode spec §3.1）");
+        assert!(!c.input.reverse.enabled, "默认关（reverse-mode spec §3.1）");
         assert_eq!(c.input.reverse.candidate_layout, LayoutIntent::Follow);
         let t: ReverseConfig =
             toml::from_str("enabled = true\ncandidate_layout = \"vertical\"\n").unwrap();
@@ -1780,7 +1780,7 @@ Task 10：单测 2 + 集成 4；Task 11：1；Task 13：3）。不符时列出�
         assert_eq!(bad.candidate_layout, LayoutIntent::Follow, "非法值容错回落（tolerant_de）");
     }
 
-    /// spec §3.2：模式内通配键取方案键；键非法（含通配关时的出厂 "z"）一律回落 z。
+    /// spec §3.2：模式内通配键取方案键；键非法（含通配关时的默认 "z"）一律回落 z。
     #[test]
     fn reverse_wildcard_char_falls_back_to_z() {
         let g = CodetableGlobal::default();
@@ -1809,12 +1809,12 @@ Task 10：单测 2 + 集成 4；Task 11：1；Task 13：3）。不符时列出�
   - `BoundAction::Reverse` 文档：「进反查模式：输入**本方案编码**（含通配，任何位置都可通配），只查主码表（reverse-mode spec §3）。无载荷，单例。」
     值域文档加 `- "reverse"：进反查模式（当前方案的编码，通配可在首位）`。`parse` 的 `match lower` 加 `"reverse" => Self::Reverse,`；
     `only_in_chinese_mode` 把 `Self::Reverse` 并入 overlay 一族；`hotkey_policy_for` 的 `needs_global` 真值臂加 `| BA::Reverse`。
-  - `ReverseConfig` 文档写明「进入方式只由 `keys.key_actions` / 方案 `[key_actions]` / `z_key_action` 承载（动词 `reverse`），出厂不绑任何键；
+  - `ReverseConfig` 文档写明「进入方式只由 `keys.key_actions` / 方案 `[key_actions]` / `z_key_action` 承载（动词 `reverse`），默认不绑任何键；
     `enabled` 是 spec §3.1 要求的总开关，关着时绑了键也不进（门卫在协调器 `reverse_mode_available`）」。
   - `data/config.toml` 在 `[input.rare_char]` 段末尾之后加：
     ```toml
     # 反查模式：按绑定的键进入，用本方案编码查字（通配键在任何位置都代替一个码元，首位也行），
-    # 候选显示完整编码，选中上屏该字；不查拼音。出厂关，且不绑任何键——在 [keys.key_actions] 里绑，
+    # 候选显示完整编码，选中上屏该字；不查拼音。默认关，且不绑任何键——在 [keys.key_actions] 里绑，
     # 如 backslash = "reverse"（符号键：编码为空时按下进入）或 "ctrl+shift+f" = "reverse"（组合键：随时进入）。
     [input.reverse]
     enabled = false
@@ -1834,7 +1834,7 @@ rustfmt --edition 2024 --check wind_input/crates/wind-config/src/{config,hotkey,
 git commit -F - --only -- wind_input/crates/wind-config/src/config.rs wind_input/crates/wind-config/src/hotkey.rs wind_input/crates/wind-config/src/config_schema.rs data/config.toml wind_input/crates/wind-coordinator/src/handle_lifecycle.rs wind_input/crates/wind-coordinator/src/handle_mode.rs <<'EOF'
 feat(config): 反查模式动词 reverse 与 [input.reverse]（enabled / candidate_layout）
 
-出厂关、不绑任何键（reverse-mode spec §3.1）；模式内通配键取方案 wildcard_key，
+默认关、不绑任何键（reverse-mode spec §3.1）；模式内通配键取方案 wildcard_key，
 非法回落 z。协调器穷举 match 暂补不进入的臂，接线在后续任务。
 EOF
 ```
@@ -2367,7 +2367,7 @@ fn reverse_yields_in_pinyin_schema() {
     assert_eq!(c.debug_active_mode(), None);
 }
 
-/// GH#146 同构：`z_key_action = "reverse"` 在出厂 `zz*` 短语下经 z 夺取进入。
+/// GH#146 同构：`z_key_action = "reverse"` 在默认 `zz*` 短语下经 z 夺取进入。
 #[test]
 fn z_key_action_reverse_enters_via_z_fallback() {
     if !dict_ready() {
@@ -2389,7 +2389,7 @@ fn z_key_action_reverse_enters_via_z_fallback() {
 
 核对点：`input_chars = "a-y\\"`（TOML 里即 `a-y\`）若被 `CodeCharSet::new`（`wind-config/src/code_charset.rs:88`）判非法而回落默认 `a-z`，
 `code_char_conflicts` 会因 `is_default_alpha()` 直接返回空——换成 `input_chars = "a-y;"` 并把反查键改绑 `semicolon`（同时 `cfg.schema.mix_modes.clear()`
-让出厂 quick_mix 不占 `;`），断言字符改 `';'`，并在报告注明。
+让默认 quick_mix 不占 `;`），断言字符改 `';'`，并在报告注明。
 
 - [ ] **Step 2: 跑，确认红**：`reverse_letter_trigger_yields_to_live_code_prefix` 红在冲突体检；`reverse_yields_in_pinyin_schema` 视 Task 17 门卫可能已绿（锁）；`z_key_action_reverse_enters_via_z_fallback` 红。
 - [ ] **Step 3: 实现**：按 Interfaces。
@@ -2447,7 +2447,7 @@ options = [
 ]
 ```
 
-`z_key_action` 的 `options` 末尾加 `{ value = "reverse", label = "反查模式" },`（上方注释补一句「`reverse` 同 `rare_char`：出厂 `zz*` 短语下靠 core 的 z 夺取进入」）。
+`z_key_action` 的 `options` 末尾加 `{ value = "reverse", label = "反查模式" },`（上方注释补一句「`reverse` 同 `rare_char`：默认 `zz*` 短语下靠 core 的 z 夺取进入」）。
 `schema_manager.rs` 在 `rare_char` 那个 `Verb` 之后加 `Verb { value: "reverse".into(), label: "反查模式".into() },`（注释：「core 的 `BoundAction::Reverse`，全局与方案级共用 parse」）；
 `key_binding.rs` 分类臂改 `"temp_pinyin" | "temp_english" | "aux_code" | "rare_char" | "reverse" => &mut modes,`，测试数组加 `"reverse",`；
 `state.rs` `key_action_label` 加 `"reverse" => "反查模式".to_string(),`，测试加 `assert_eq!(key_action_label("reverse"), "反查模式");`。
@@ -2607,7 +2607,7 @@ EOF
   `docs/design/prefix-hijack-modes.md`（§3 清单名称更正 + 当前实例补反查）、`docs/architecture/engine-candidate-pipeline.md`（§3.4）
 
 - [ ] **Step 1: 文档站**
-  - `guides/reverse-mode.mdx`（仿 `rare-char-mode.mdx` 结构）：frontmatter `title: 反查模式`、`description: 按一个键进入，用本方案编码查字：通配键在任何位置都能代替一个码元（首位也行），候选显示完整编码。出厂关闭`；
+  - `guides/reverse-mode.mdx`（仿 `rare-char-mode.mdx` 结构）：frontmatter `title: 反查模式`、`description: 按一个键进入，用本方案编码查字：通配键在任何位置都能代替一个码元（首位也行），候选显示完整编码。默认关闭`；
     `import { Since } from "@/components/since";` 后单独一行 `<Since v="0.125" />`；小节：
     `## 开启 [#enable]`（设置 → 输入 → 反查模式 → 启用；再到「按键 → 全局自定义按键」给一个键选「反查模式」，或 `config.toml`：`[input.reverse] enabled = true` + `[keys] key_actions = { backslash = "reverse" }`；
     字母键到方案页「z 键引导功能」选「反查模式」；表格同生僻字页：符号键只在编码为空时进入、组合键随时进入并先上屏当前高亮）、
@@ -2621,7 +2621,7 @@ EOF
   - `guides/config/input.mdx` 新节：代码块同 Task 15 的 `[input.reverse]`，参考表两行
     `| \`enabled\` | 布尔 | — | \`false\` | 反查模式总开关；关着时绑了键也不进 |`、
     `| \`candidate_layout\` | 枚举 | \`follow\` / \`vertical\` / \`horizontal\` | \`"follow"\` | 反查模式期间的候选窗排列方向，见[模式级候选布局](#模式级候选布局) |`，
-    正文一句「进入键在 [`key_actions`](/docs/guides/config/keys#key-actions) 里绑动词 `reverse`，出厂不绑。详见[反查模式](/docs/guides/reverse-mode)」。
+    正文一句「进入键在 [`key_actions`](/docs/guides/config/keys#key-actions) 里绑动词 `reverse`，默认不绑。详见[反查模式](/docs/guides/reverse-mode)」。
 
 ```bash
 cd /home/dufeng/develop/windinput/wt-rev/WindInputDocs && pnpm lint && pnpm build && pnpm lint:links && node scripts/check-config-coverage.mjs 2>&1 | tail -1
@@ -2670,7 +2670,7 @@ Expected: `clean`、`lock ok`、`stub ok`。回归核对（已在全量内，逐
 
 - **spec 覆盖**：
   §2 A（配置、字素簇判据、截断前过滤、上限按过滤后计、混输只作用于通配侧、先落地）→ Task 1–5（裁决 1、2）。
-  §3.1 B 入口（`BoundAction::Reverse` / `ModeKind::Reverse` / §3 清单接线 / 自绑键出厂无绑定 / `input.reverse.enabled` / 仅码表与混输 / `is_any_mode_trigger` 与 `code_char_conflicts`）→ Task 15、17、19。
+  §3.1 B 入口（`BoundAction::Reverse` / `ModeKind::Reverse` / §3 清单接线 / 自绑键默认无绑定 / `input.reverse.enabled` / 仅码表与混输 / `is_any_mode_trigger` 与 `code_char_conflicts`）→ Task 15、17、19。
   §3.2 模式内行为（本方案编码、任意位置含首位、不受主开关、键取 `wildcard_key` 否则 z、`convert_wildcard` 语义、A 与 §11 过滤翻页、全码注释、不含拼音、Esc / 提交 / 清空退出、
   `candidate_layout`、选中上屏候选）→ Task 16、17、18、21。
   §3.3 首键冲突 → Task 19。

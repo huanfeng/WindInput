@@ -55,7 +55,7 @@ QQNT、Excel、WPS 表格、EverEdit、记事本上暴露出**八种互不相同
 那里**。此后即便校正判据判出 277px 偏移并触发 reshow，下发位置仍取那个锁死的组合起点——
 表现为「候选窗恒慢一步」，而且日志里能看到 reshow 发生了却纹丝不动。
 
-**出厂已配 `first_show_mode = "wait"`**（`data/compat.toml`）。`wait` 档整条忽略 probe
+**默认已配 `first_show_mode = "wait"`**（`data/compat.toml`）。`wait` 档整条忽略 probe
 （日志「当前档位=wait 非 fast」），并由 `caret_pending` 握手把兜底延到 600ms，足以等过这次
 切换，两个宿主实测均一次到位。
 
@@ -127,7 +127,7 @@ QQ 的 reported compStart 正常且稳定，但同一按键后会先后出现：
 2. `TSF_SELECTION`：selection 恢复，caret 回到组合末端，compStart 仍是原起点。
 
 长拼音令组合末端与起点的距离超过 `3 × line_height` 后，若重锁判据看 caret 偏移，两帧会把锚点
-反复改成 `start → selection → start`。`QQ.exe` 的出厂规则启用 `composition_start_pair_guard`；仅当
+反复改成 `start → selection → start`。`QQ.exe` 的内置规则启用 `composition_start_pair_guard`；仅当
 前帧确为 `TSF_COMPOSITION`、其 caret 等于本帧 reported compStart、且该点仍等于已锁起点时，
 后续 `TSF_SELECTION` 才被判成正常组合跨度而禁止重锁。UI 的右边界钳制只放大了观感，不是根因。
 
@@ -483,9 +483,9 @@ composition 的才准，所以不能一律关掉。
   （`SetCandidateSessionActive` 置位）。已否定：复用 `_hasCandidates`。加词窗一弹出宿主文档就丢焦点，
   `CleanupInputStateForDocChange` → `ResetComposingState()` 会当场把它清零，那几个键又透传给宿主。
 - 开关为 `true` 时占位由协调器在进入模式时自己发出，不能指望出口的 `with_composition_placeholder`
-  补：那条只在非 `app_inline` 时走，而出厂 `preedit_display = "app_inline"`。零长度 range 回退化矩形
+  补：那条只在非 `app_inline` 时走，而默认 `preedit_display = "app_inline"`。零长度 range 回退化矩形
   （height=0）的宿主（如 WPS）上会因此失去坐标来源。
-- 出厂只关加词：报障场景就是 Ctrl+= 造词吃掉选中文字；加词弹的是预览窗，对坐标精度不敏感，靶机实测
+- 默认只关加词：报障场景就是 Ctrl+= 造词吃掉选中文字；加词弹的是预览窗，对坐标精度不敏感，靶机实测
   关掉后选中内容保住、记事本下预览窗位置仍正确。另几项弹候选列表，错位代价更大且缺实测数据，保持开，
   这也是做成逐模式开关的原因。
 
@@ -627,14 +627,14 @@ caret_probe → 拒绝: 该宿主 composition rect 恒陈旧，改用组合前�
 | `wind-coordinator/src/coordinator/message_handler.rs` | `handle_caret_update` / `handle_caret_probe` |
 | `wind-coordinator/src/coordinator.rs` | `notify_ui_update` 里的位置计算与逃生口 |
 | `wind-config/src/app_compat.rs` | per-app 规则（`first_show_mode`、`caret_use_top`、`stale_probe_guard`、`composition_start_pair_guard`） |
-| `data/compat.toml` | 出厂 per-app 规则 |
+| `data/compat.toml` | 默认 per-app 规则 |
 | `wind_tsf/src/CaretEditSession.cpp` | 两级降级（组合起点 / 组合整体矩形）、`GetScreenExt` 越界校验、IMM32 候选位置探测 |
 | `wind_tsf/src/TextService.cpp` | `OnAsyncCaretRectReady`、probe 发送与 caret source 标记 |
 | `wind-ui/src/candidate_window.rs` | `place_window`：上下翻转决策与垂直可用区（见 §二·五） |
 | `wind-keys/src/foreground.rs` | `foreground_covers_monitor`：铺满显示器判据 + cloaked / shell 两道守卫（**唯一实现**，勿重写） |
 
 > ⚠ 用户层 `%APPDATA%\WindInputDev\compat.toml` 的合并语义通常是「同名进程**整条**覆盖系统层」。
-> 排查「出厂规则不生效」时先看用户层有没有该进程的条目——菜单改回「跟随全局」曾会留下只剩
-> `process` 的空壳条目，把出厂规则整条屏蔽掉（已修：写盘时剔除空壳）。
-> `composition_start_pair_guard` 是协议级安全例外：用户层未写时继承出厂值，显式
+> 排查「内置规则不生效」时先看用户层有没有该进程的条目——菜单改回「跟随全局」曾会留下只剩
+> `process` 的空壳条目，把内置规则整条屏蔽掉（已修：写盘时剔除空壳）。
+> `composition_start_pair_guard` 是协议级安全例外：用户层未写时继承默认值，显式
 > `false` 才关闭，因而已有的 QQ 稀疏自定义规则不会让本修复在升级后失效。

@@ -66,7 +66,7 @@
 路径相对 `wind_input/crates/`。
 
 - **配置**：`wind-config/src/config.rs` `PinyinFuzzy`（`enabled` + 13 组对偶），挂在
-  `PinyinGlobal.fuzzy`，字段注册 `config_schema.rs:322-335`，出厂 `data/config.toml:343`。
+  `PinyinGlobal.fuzzy`，字段注册 `config_schema.rs:322-335`，默认 `data/config.toml:343`。
   引擎侧 `wind-engine/src/manager.rs` 转 `FuzzyConfig`。
 - **规则与展开**：`wind-engine/src/pinyin/fuzzy.rs`（`INITIAL_GROUPS`/`FINAL_GROUPS`、
   `fuzzy_variants_scored`、`expand_syllables(_masked)`）；模糊拼写进第二棵 trie
@@ -182,7 +182,7 @@ FuzzyHint { char_index: u16,  // 候选文字里第几个字（按 char 计）�
 - 默认主题的提示取色。
 - 设置项在模糊音区里的具体位置。
 - D2 的「当前已开的规则」用 `FuzzyConfig::without_shared_key()` 判：双拼同键对端音节（罚分 0）
-  不算打错。出厂布局无同键对（守卫 `builtin_layouts_shared_key_pairs_are_all_excluded`），
+  不算打错。默认布局无同键对（守卫 `builtin_layouts_shared_key_pairs_are_all_excluded`），
   只影响自定义布局。
 - D2 的「完整音节」= 非简拼、非前缀补全、非末尾半截，**不要求是合法音节**：全拼 `din`、
   自然码 `dn` 走错音串垫底时同样提示（否则 §8 双拼对偶路径验不过）。
@@ -227,7 +227,7 @@ GH#230 楼主的两条诉求首版未覆盖，维护者定补：
 - 引擎计算条件改为 `enabled && (hint || 任一生效注释模板引用了 fuzzy_pinyin)`：只想在注释里看、不想正文内嵌的人可以关
   `hint`、只写模板。条件值放在 `EngineManager` 持有的共享开关里，注入各拼音引擎与双拼转换器、`convert` 时读取；
   模板引用变化只翻开关、不重建引擎（提示是收尾后处理，不影响候选集合与排序）。
-- 角色 `fuzzy_pinyin`（同其他模板变量各有同名角色），登记 `TEXT_ROLES`；出厂 `_base` 的 `[comment.roles]` 给它与
+- 角色 `fuzzy_pinyin`（同其他模板变量各有同名角色），登记 `TEXT_ROLES`；默认 `_base` 的 `[comment.roles]` 给它与
   `text.roles.fuzzy_hint` 同色，主题未配时随注释色。
 - 设置端注释模板的变量清单 / 预览值、文档站模板变量表同步。
 

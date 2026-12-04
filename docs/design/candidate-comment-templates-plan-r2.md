@@ -11,7 +11,7 @@
   服务端在 keyup 分支里按切换键判定即可。
 - Alt 单击 / 按住：mac、Linux 平台层现有转发不动，服务端按 `switch_key` 过滤左右。Windows 改由服务进程的
   全局低级键盘钩子判定并压菜单栏，TSF 里本分支加的 Alt 转发全部删除。
-- 横排为主：`comment_lib` 的同行回退方向反过来，出厂分配写横排格。
+- 横排为主：`comment_lib` 的同行回退方向反过来，内置分配写横排格。
 
 ## Global Constraints
 
@@ -28,8 +28,8 @@
   `data_config_toml_has_no_orphan_keys`、`registry_types_match_default_values`、`data_config_toml_values_pass_validation`、
   `tests/write_back_gates.rs`；core 改了配置键后跑 `cargo test -p wind-rpc --test wind_setting_assets` 并按其提示更新 setting 产物。
 - 未发布功能不做兼容：`alt_switch` 直接改名，不迁移。
-- 值域原文：`switch_key`：`ctrl`（出厂）/ `lctrl` / `rctrl` / `alt` / `lalt` / `ralt`；
-  `switch_mode`：`off` / `session`（出厂）/ `persist` / `hold`。
+- 值域原文：`switch_key`：`ctrl`（默认）/ `lctrl` / `rctrl` / `alt` / `lalt` / `ralt`；
+  `switch_mode`：`off` / `session`（默认）/ `persist` / `hold`。
 - **按住（hold）只配 Alt**（裁定：Ctrl 的按下三个平台都不送）；`hold` + Ctrl 系按 `session` 处理并启动 `warn` 一次，设置端选 Ctrl 时「按住」置灰并说明。（**已由 Task 12 取代**：Ctrl 系也支持按住）
 - 提交信息与注释简短，一句结论，不写日期 / GH 号 / 实测过程。
 - 设置端 UI 改动必须用离屏截图自验：`WIND_RPC_MOCK=1 target/debug/wind_setting --page ui --size W H --screenshot out.png`，
@@ -42,7 +42,7 @@
    Alt 状态不会卡住（钩子吃掉松开后必须补发松开）。由 Task 3 的纯函数用例钉住。
 2. Ctrl 撞键：`lctrl` 同时是中英切换键 / `commit_code` 绑定 / `lrctrl` 选词键组时，那些功能照旧，切换键让位。由 Task 2 钉住。
 3. 竖排没写的格：同本行横排；`inherit` 跳到下一层同排布。旧的「横排同竖排」用例全部翻过来。由 Task 4 钉住。
-4. 分配表添加覆盖：同一范围不能加两次；用户加的行可删；出厂行只能恢复出厂。由 Task 7 钉住。
+4. 分配表添加覆盖：同一范围不能加两次；用户加的行可删；默认行只能恢复默认。由 Task 7 钉住。
 5. 模板库左栏点击切换右栏，编辑后预览即时更新；切到别的模板时未保存的编辑不串到新模板。由 Task 8 钉住。
 
 ---
@@ -103,7 +103,7 @@
 `wind-config/src/config.rs`（迁移的横竖规则）、`wind-webdata` 里 `comment.library` 若有列语义、文档 `docs/design` §5 措辞。
 
 - [ ] 同一层：竖排格不写 → 用本层横排格（横排格有值时）；横排格不写 → 跟随下一层横排。`inherit` 规则不变。
-- [ ] 出厂分配全部改写横排格（`default_horizontal` / `detail_horizontal`），效果与现在一致。
+- [ ] 内置分配全部改写横排格（`default_horizontal` / `detail_horizontal`），效果与现在一致。
 - [ ] 迁移：横竖相同只写横排；只有竖排有值时竖排写值、横排写 `inherit`；只有横排有值时横排写值、竖排写 `inherit`。
 - [ ] 现有「横排同竖排」类用例翻转为「竖排同横排」，新增 Review Focus 3 的用例。提交。
 
@@ -141,8 +141,8 @@
 - [ ] 列顺序：作用范围 / 默认·横 / 默认·竖 / 详细·横 / 详细·竖；格子显示「跟随 · 模板名」「同横排 · 模板名」（灰色斜体）。
 - [ ] 每行范围名右侧一个预览图标按钮，点开 `.popup` 浮层：这一行四格在样例候选上的渲染效果（复用 `appearance.previewTemplate`）。
 - [ ] 添加覆盖：按钮弹选择对话框，列出尚无覆盖的方案（`schema.list`）/ 模式（`BASE_MODES` + mix + special），单选后点确认才加行；已存在的不列出。
-- [ ] 用户加的行有删除按钮；出厂行只有「恢复出厂」（清掉用户格）。
-- [ ] 纯逻辑用例（可选项过滤、删除 / 恢复出厂、列顺序、格子显示文案）+ 截图自验（表格、(i) 悬停、预览浮层、添加对话框）。提交。
+- [ ] 用户加的行有删除按钮；默认行只有「恢复默认」（清掉用户格）。
+- [ ] 纯逻辑用例（可选项过滤、删除 / 恢复默认、列顺序、格子显示文案）+ 截图自验（表格、(i) 悬停、预览浮层、添加对话框）。提交。
 
 ### Task 8: 模板库对话框
 
@@ -189,7 +189,7 @@
 
 **动机**：「按住只配 Alt」是平台层只报「已判定的 Ctrl 单击」造成的，不是系统限制。另有一个既有漏洞：Ctrl+数字（置顶）/
 Ctrl+Shift+数字（删除）走 `RegisterHotKey → WM_HOTKEY → DispatchHotkey`，不经 TSF 按键回调，TSF 的待判单击作废不了，
-500ms 内松开会被当成 Ctrl 单击（lctrl 作中英切换键时会顺带切英文；出厂 Ctrl 切换键时会顺带切注释）。
+500ms 内松开会被当成 Ctrl 单击（lctrl 作中英切换键时会顺带切英文；默认 Ctrl 切换键时会顺带切注释）。
 
 **规则（维护者已定）**：
 - 只要**候选窗显示着**，三端平台层就把 Ctrl（左右分开，0xA2 / 0xA3）的按下与松开如实上报服务端，与切换键、切换方式无关；

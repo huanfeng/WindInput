@@ -92,7 +92,7 @@ let accent_bar = v.accent_bar_enabled.then(|| (
 
 ### 边界
 
-- `height_ratio` 缺省 `0.6`（`RvViews` 默认是 `f32::default()=0.0`，须显式判零回退，否则**未配主题的强调条会消失**——这是 `project_z_key_action_mixed_engine_gap` 记的「结构体零值 ≠ 出厂默认」同型陷阱）。
+- `height_ratio` 缺省 `0.6`（`RvViews` 默认是 `f32::default()=0.0`，须显式判零回退，否则**未配主题的强调条会消失**——这是 `project_z_key_action_mixed_engine_gap` 记的「结构体零值 ≠ 默认」同型陷阱）。
 - 建议 resolve 期就做钳制：`ratio ∈ (0.0, 1.0]`，越界告警回退 0.6。
 - `offset` 是 `Dim`，走 `dim()` 求值随 DPI 缩放。
 - 强调条以 `r.x` 为基准（item 矩形左缘），`offset` 正值右推。

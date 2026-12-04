@@ -185,7 +185,7 @@ Linux 走 `dirs` crate 的 XDG 解析（`wind-config::Config`）：
 | 缓存（`.wdat` 等可重建产物）、日志、`state.toml` | `$XDG_DATA_HOME/WindInput`（默认 `~/.local/share/WindInput`） |
 | 运行时 socket | `$XDG_RUNTIME_DIR/WindInput`（`WIND_INPUT_RUNTIME_DIR` 可覆盖；无 `XDG_RUNTIME_DIR` 时退 `/tmp/wind_input-<uid>`） |
 
-这与安装位置（store）无关：Nix 包只提供只读的 `data/` 出厂数据；用户目录里的同名文件仍按
+这与安装位置（store）无关：Nix 包只提供只读的 `data/` 内置数据；用户目录里的同名文件仍按
 `Config::resolve_data_file` / `resolve_schema_resource` 的覆盖规则整体替代安装目录那份。
 **不要**把用户数据写进 store，也不要把 `data/` 指到 `~/.config`。
 

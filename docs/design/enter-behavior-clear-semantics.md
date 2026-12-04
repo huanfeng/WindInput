@@ -71,8 +71,8 @@
 | 2 | 智能符号 `CommitAndHoldComposition` | 同臂 `hold_info` 分支，**独立 return** | 「只在开了智能符号（`hold_composition`）的宿主上开关不生效」 |
 | 3 | 以词定字 `select_char_keys` | `message_handler.rs` 分发段，在标点臂**之前** return | 「开了以词定字后，只有没配成以词定字的那几个标点还生效」 |
 
-通路 3 尤其隐蔽：出厂 `select_char_keys` 为空 ⇒ 默认不暴露，正因如此更不容易被发现。
-空码时 `handle_select_char` 拿不到字源，退到 `keys.overflow.select_char_key`（出厂
+通路 3 尤其隐蔽：默认 `select_char_keys` 为空 ⇒ 默认不暴露，正因如此更不容易被发现。
+空码时 `handle_select_char` 拿不到字源，退到 `keys.overflow.select_char_key`（默认
 `ignore` ＝吞键并**保留**编码），`punct_on_empty_behavior` 根本够不着。修法是**放行**回
 标点臂，而不是在 overflow 那边复制一份判据——放行后这几个键与其余标点走同一段代码，
 日后标点臂再改也不会漏掉它们。

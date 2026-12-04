@@ -12,7 +12,7 @@
 ## 2 实施前现状
 
 - 用户词只认 `data/<数据方案>/user.dict.yaml` 一个文件：路径、`dict.reload` 白名单、引擎的 (target, schema) 绑定、日志记录都只有这一维（`wind-store/src/store.rs:431`、`user_words.rs:603`、`wind-userdata/src/record.rs:12`）。
-- 扩展词库已经是「用户自放、可开关」的词库：`[[dictionary_dirs]]` 或默认 `<主词库目录>/ext` 下的 `*.dict.yaml` 在读方案时自动登记（`wind-engine` 的 `inject_dir_dicts`），id 为 `dir:<相对路径>`，出厂关，开关按方案存在 `schema_overrides/<方案>.toml`（`schema.setDictEnabled`）。它是系统层：码表按 `base_order` 排在主库后，拼音并进系统词库的分层缓存按权重比。
+- 扩展词库已经是「用户自放、可开关」的词库：`[[dictionary_dirs]]` 或默认 `<主词库目录>/ext` 下的 `*.dict.yaml` 在读方案时自动登记（`wind-engine` 的 `inject_dir_dicts`），id 为 `dir:<相对路径>`，默认关，开关按方案存在 `schema_overrides/<方案>.toml`（`schema.setDictEnabled`）。它是系统层：码表按 `base_order` 排在主库后，拼音并进系统词库的分层缓存按权重比。
 - 扩展词库在设置里只出现在「方案管理 → 扩展词库」，只能开关；新增要点「打开目录」放文件、重开窗口；改文件内容后 `dict.reload` 不管，要等方案重建。
 - 外部改 `user.dict.yaml` 已有基础：启动 / 切方案 / 配置重载时按内容指纹同步，`dict.reload` 可手动触发；写回前复核指纹，不一致就放弃本轮、退避重试。剩余风险是**编辑器开着旧内容时程序写回、用户随后保存**，程序写进去的行被盖掉，之后以文件为准，这些词就丢了。
 - 设置端已有 `open_with_default_app`（`wind-setting/src/open_external.rs`）。
@@ -32,7 +32,7 @@ data/<数据方案>/
 
 `data/<数据方案>/dicts/` 下每个 `*.dict.yaml` 是一个用户分库，不递归子目录。格式与 `user.dict.yaml` 相同（Rime 词库，列 `text, code, weight`，可省权重）。分库名取文件主名；显示名优先取词库头的 `name:`。
 
-开关放在上一层的 `dicts.toml`，按方案记**关掉的**分库（出厂全开，新放进来的分库自动开）：
+开关放在上一层的 `dicts.toml`，按方案记**关掉的**分库（默认全开，新放进来的分库自动开）：
 
 ```toml
 # 清风输入法 · 用户分库的开关（按方案）。可在设置里切换，也可手动修改。
@@ -57,7 +57,7 @@ P2c 曾裁定「用户分库并入扩展词库目录，不另建机制」，理�
 | 面向 | 方案作者、随包细胞词库 | 用户自己的词表 |
 | id | `dir:<相对路径>` | `user:<文件主名>` |
 | 档位 | 系统层，排在主库后 | 排在系统库之前，与用户词同档 |
-| 出厂 | 关 | 开（用户自己放进来的，默认就要用） |
+| 默认 | 关 | 开（用户自己放进来的，默认就要用） |
 | 备份 / 外部编辑 | 随 `schemas/` 整树 | 随 `data/`，与用户词一起 |
 
 发现、编译缓存（按内容指纹，没变不重编）、启停生效路径沿用；开关存储不同：`schema.setDictEnabled` 对 `user:` 前缀的 id 写 `dicts.toml`，登记时从它取 `enabled`。与 P2c 的差别只在「用户的东西放在用户数据目录里」：备份、外部编辑、文档里讲「你的数据都在 `data/`」都更顺。
@@ -96,7 +96,7 @@ P2c 曾裁定「用户分库并入扩展词库目录，不另建机制」，理�
 `data.beginEdit` / `data.endEdit` 的目标：`{path}`，或按类别 `{kind: words|shadow|temp|freq|user_dicts, schemaId}`、`{kind: user_dict, schemaId, name}`、`{kind: phrases|quick_format|common_chars}`、`{kind: charsets, key}`（方案按数据方案换算，拼音族折叠到 `pinyin`）。
 
 - **临时词 / 词频**（`temp`、`freq`）：与用户词同一套——开始时先折回、没有文件按空表新建、暂停写回；编辑期间照常学习（进日志与 delta），结束时同步、新学到的按键合并进用户改过的文件，删掉的行不复活。编辑期间界面的删除 / 清空 / 转正 / 导入拒绝；引擎层对暂停中的目标拒绝整体替换与带策略的整写。
-- **字符分类**（`charsets`）：按 key 开始；出厂与用户层都没有的 key 拒绝；用户层还没有这个类的文件就先写一份只带 key 的（说明行 + 头部）。结束时随字符分类重建按出厂校验：解析不了或 key 与文件名不一致 ⇒ 整份不生效；出厂类改 `ranges`、写 `replace: true` ⇒ 去掉这两项、其余照用。两种都登记为 `{kind: "invalid", file, message}`，`data.endEdit` 在重建之后取问题带回，修好后消失。
+- **字符分类**（`charsets`）：按 key 开始；默认与用户层都没有的 key 拒绝；用户层还没有这个类的文件就先写一份只带 key 的（说明行 + 头部）。结束时随字符分类重建按默认校验：解析不了或 key 与文件名不一致 ⇒ 整份不生效；默认类改 `ranges`、写 `replace: true` ⇒ 去掉这两项、其余照用。两种都登记为 `{kind: "invalid", file, message}`，`data.endEdit` 在重建之后取问题带回，修好后消失。
 
 不开放：`draft` / `assoc` / 补全 / 统计。这些由程序高频写入，人工编辑价值低、冲突风险高，入口上不提供（文件本身不加锁，用户硬改照现有同步规则处理）。
 
@@ -175,7 +175,7 @@ columns: [text, code, weight]
 |---|---|---|
 | E0 | 数据文件一行说明（§5）：文案表、各写出路径接入、解析忽略、已有文件下次整写时补上 | 已完成，随 beta.1 |
 | E1 | 外部编辑：`data.beginEdit` / `data.endEdit`、写回暂停与租约、小表编辑互斥；设置端「编辑文件」「打开数据目录」「重新加载」与编辑对话框 | 已完成，随 beta.1 |
-| E2 | 用户分库 core：`data/<数据方案>/dicts/` 作为扩展词库来源（id、档位、出厂开）、`dicts.toml` 开关、`dict.reload` 认分库文件、分库列表 / 条目 / 增删改名 RPC、备份带分库文件 | 已完成，随 beta.1 |
+| E2 | 用户分库 core：`data/<数据方案>/dicts/` 作为扩展词库来源（id、档位、默认开）、`dicts.toml` 开关、`dict.reload` 认分库文件、分库列表 / 条目 / 增删改名 RPC、备份带分库文件 | 已完成，随 beta.1 |
 | E3 | 用户分库设置端：三栏词库窗（§3.3）、导入为分库 | 已完成，随 beta.1 |
 | E4 | 文档站：用户分库、外部编辑；用户数据存储设计 §4 / §10 P2c 改写 | 未做 |
 

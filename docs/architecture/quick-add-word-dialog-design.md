@@ -262,7 +262,7 @@ Ctrl+Shift+= → open_add_word_from_history（不进加词模式，取最近输�
 ### 上限为什么是 10 字
 
 `ADD_WORD_MAX_LEN` 原为 20（对齐 Go），2026-09-03 真机实测改为 **10**：码表方案的词组码
-由方案 `[[encoder.rules]]` 组装，出厂 wubi86 的最后一条规则是 `length_in_range = [4, 10]`
+由方案 `[[encoder.rules]]` 组装，默认 wubi86 的最后一条规则是 `length_in_range = [4, 10]`
 ⇒ 超过 10 字没有任何规则匹配，`calc_word_code` 直接出不了码。原值有一半是空转——11–20 字
 选得出来、却注定加不进去，用户要按着 ↓ 一路减到 10 才看见编码出现。
 

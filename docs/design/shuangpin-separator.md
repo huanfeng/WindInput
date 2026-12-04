@@ -97,16 +97,16 @@ r.syllables.last().is_some_and(|s| s.raw_end >= raw_input.len())
 
 协调器原先在 `manual_separator_key_of` 里对双拼早退，已撤销。但直接放行会出事：
 `auto` 的旧语义只避让选词键，双拼下 `'` 是选词键 ⇒ 它转而选反引号 ⇒ 而反引号正是
-双拼出厂的辅助码触发键（`shuangpin.schema.toml` 的 `backtick = "aux_code"`），
+双拼默认的辅助码触发键（`shuangpin.schema.toml` 的 `backtick = "aux_code"`），
 夺走后那条绑定**只剩一条 warn 日志**，用户看到的是「配了没反应」。
 
 ⇒ `auto` 避让两类占用：选词键 + **本方案 `[key_actions]` 已绑的键**。两个都不空闲时
 桌面 `auto` 退化成「不启用」——**`auto` 不得动用户的选词键**（三选键是肌肉记忆）。
 双拼正是这种情况，要断词显式写 `separator = "quote"`（`'` 让出三选）或 `"backtick"`。
 
-★ **判据的维度是「这个键空不空闲」，不是「这是什么引擎」。** 曾试过在出厂
+★ **判据的维度是「这个键空不空闲」，不是「这是什么引擎」。** 曾试过在默认
 `shuangpin.schema.toml` 里写 `separator = "none"`，被
-`builtin_pinyin_schemas_do_not_declare_separator` 拦下——出厂方案自带该项会让
+`builtin_pinyin_schemas_do_not_declare_separator` 拦下——内置方案自带该项会让
 **全局设置页那一项对该方案静默失效**。按引擎类型硬判则会把用户显式配的 `quote` 也否掉。
 
 ### 5.1 移动端：两个键都不空闲时夺取 `'`

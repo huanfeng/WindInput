@@ -118,7 +118,7 @@ let [c] = &state.candidates[..] else { return None; };
 （`wind-engine/src/codetable/engine.rs`），而 emoji 的 `code` 为空（见 3.2）。所以只需补
 短语这一处，并写测试钉住。
 
-**可选的反向口径** `block_auto_commit`（出厂关）：开了附加模块的用户要的往往正是追加候选
+**可选的反向口径** `block_auto_commit`（默认关）：开了附加模块的用户要的往往正是追加候选
 （五笔 `rrup` 提手旁 → 扌），自动上屏会让它来不及出现。开启后，候选里只要有追加候选，码表
 「全码唯一」与短语自动上屏两侧都不放行；顶码与满码空码清空不受影响。临拼 / mix 本无全码
 自动上屏，特殊模式候选不追加 emoji，故只此两处。
@@ -187,7 +187,7 @@ staging 时只放 exe/dll/`data/`/uninstall.exe，`build_dev/data/` 顶层与 `d
 | `emoji_category.txt` | 166 | **9.0** | **90**（动物） |
 
 ⇒ **word 表基本是一对一，干扰远小于预期**，`max_per_word` 对它几乎不触发；那个闸门实际
-是为 category 表设的。这也印证了「分类表单独开关、出厂关」的决定：干扰全部集中在那 166 条上。
+是为 category 表设的。这也印证了「分类表单独开关、默认关」的决定：干扰全部集中在那 166 条上。
 
 ---
 
@@ -275,13 +275,13 @@ staging 时只放 exe/dll/`data/`/uninstall.exe，`build_dev/data/` 顶层与 `d
 
 ```toml
 [input.emoji]                 # 全局基线；方案文件可用同名 [emoji] 段逐字段覆盖
-enabled = false               # 出厂关（同 aux_code / short_code_yield）
+enabled = false               # 默认关（同 aux_code / short_code_yield）
 scope = "exact"               # off | exact（只扩精确整词命中）| all
 show_as = "after"             # after | tail | comment
 max_per_word = 3              # 一个词最多产出几个 emoji（挡住「動物 → 90 个」）
 max_hosts = 1                 # 只对前 N 个候选扩展（show_as = focus 时忽略）
 min_word_chars = 2            # 单字不触发（「一 → 1️⃣」噪音最大）
-categories = false            # emoji_category.txt 单独开关，出厂关
+categories = false            # emoji_category.txt 单独开关，默认关
 block_auto_commit = false     # 有追加候选时不做全码唯一自动上屏（§3.3）
 ```
 
@@ -444,11 +444,11 @@ wind_dict::emojidict::load_or_build(
 |---|---|---|---|
 | 含 emoji 的候选行比汉字行高，候选窗随之抖动 | 行高取 DirectWrite 自然度量＝行内所有回退字体里最大的 line metrics；雅黑 +5%、宋体 +17% | 每个 layout 钉 UNIFORM 行距，行高与基线都取基准字族自身的自然值（探针「中a」的 line metrics，按 (字号, 字重, 字族) 缓存；基线不可写成行高的固定比例，各字族 0.78～0.81 不等） | `wind-ui/text/dwrite.rs` `line_height_for`；macOS `coretext.rs` 同步改为只看基准字体度量 |
 | 1️⃣ 显示成「1」+ 空框 | 键帽序列三个码位被切进不同字体段，基准字体自带「1」，回退永不触发，连字不成 | `font_runs` 对 U+20E3 / U+FE0F 回溯改写，把基字连同选择符整体归入 emoji 段 | `wind-ui/text/script.rs`，仅 emoji 已声明时生效 |
-| 🫜（Emoji 16.0）显示成缺字 | DirectWrite 内置回退区间表落后于 Segoe UI Emoji 字体文件 | Windows 出厂给 emoji 类注入 `Segoe UI Emoji` 指派 | `candidate_window::build_font_plan`；`emoji = []` 可关 |
+| 🫜（Emoji 16.0）显示成缺字 | DirectWrite 内置回退区间表落后于 Segoe UI Emoji 字体文件 | Windows 默认给 emoji 类注入 `Segoe UI Emoji` 指派 | `candidate_window::build_font_plan`；`emoji = []` 可关 |
 | 混输下关扩展词库要重启才生效 | `set_dict_enabled_live` 只翻 `engines[方案id]` 那一个实例，混输的成员子引擎内联构造、不入表 | 扇出到把它当成员的已加载混输方案，转发不到的失效待重建；`MixedEngine` 补 english 转发 | `wind-engine/manager.rs`、`mixed/engine.rs` |
 
-★ **出厂 emoji 指派为什么写在代码里而不是 `data/config.toml`**：配置层写回不剔除「等于
-默认」的键，老用户的 config.toml 里已经躺着 `scripts = {}`，改出厂值对他们永远不生效。
+★ **默认 emoji 指派为什么写在代码里而不是 `data/config.toml`**：配置层写回不剔除「等于
+默认」的键，老用户的 config.toml 里已经躺着 `scripts = {}`，改默认值对他们永远不生效。
 
 ★ **指派的已知副作用**（本机探针实测）：`U+2600..27BF` 里雅黑与 Segoe UI Emoji 都有的
 字形会换成后者的——✓ 从 20px 宽变 15px；★ ☆ ① 后者没有、仍回到雅黑，不变；✂ ☑ ☎ ✅ ⭐

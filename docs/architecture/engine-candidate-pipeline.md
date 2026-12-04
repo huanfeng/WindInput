@@ -182,7 +182,7 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
 | `single_code_input` | 精确模式：禁前缀匹配 |
 | `single_code_complete` | 精确模式下的空码补全 |
 | `show_code_hint` | 前缀候选标注剩余编码 |
-| `split_input` / `split_front_candidates` / `split_trigger` / `split_alt_display` | **逆切分**：满码长（或无后继的未满码）且空码时，切出一个二简作前段、余下归后段，各查一次词典（段候选吃候选调整），拼成组合候选（`hfkn` → `hf`(很可) + `kn`(能) → 「很可能」）。候选 `code` 为整串 ⇒ 后段唯一时被既有 `decide_auto_commit` 认作「恰一个精确匹配」而自动上屏，后段重码时出候选窗；`handle_top_code` 走 `convert(prefix,1)` ⇒ 继续打字母顶的就是切分首选。**方案级引擎固定参数，出厂关**。见 [codetable-split-input.md](../design/codetable-split-input.md) |
+| `split_input` / `split_front_candidates` / `split_trigger` / `split_alt_display` | **逆切分**：满码长（或无后继的未满码）且空码时，切出一个二简作前段、余下归后段，各查一次词典（段候选吃候选调整），拼成组合候选（`hfkn` → `hf`(很可) + `kn`(能) → 「很可能」）。候选 `code` 为整串 ⇒ 后段唯一时被既有 `decide_auto_commit` 认作「恰一个精确匹配」而自动上屏，后段重码时出候选窗；`handle_top_code` 走 `convert(prefix,1)` ⇒ 继续打字母顶的就是切分首选。**方案级引擎固定参数，默认关**。见 [codetable-split-input.md](../design/codetable-split-input.md) |
 
 配置来源：全局 `schema.codetable.*` + 方案 `[engine.codetable]` 行为字段逐字段折叠（`Some` 覆盖 /
 `None` 回落全局）。行为与引擎固定参数**同段同结构**收在 `CodeTableSpec`（`wind-config/src/schema.rs`）：
@@ -307,7 +307,7 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
 | ②c **残码整句** | 尾部残码作为**待定音节**入图（`add_partial_final_nodes`），Viterbi 选最优单字：`buzhidaok`→「不知道**看**」。在**含残码的整串**上重建图——step ② 的 `nodes` 只到 `completed.len()+1`，残码末端没有槽位。对齐 librime `enable_completion` / fcitx5 不完整拼音。门槛：≥2 完整音节、非双拼、非分隔符、**非混输**（`enable_partial_final`） | `is_sentence` + `is_sentence_unanchored` |
 | ③ DAG 子短语 | 前 6 音节的各前缀子段查词（分段上屏候选） | `is_partial` |
 | ④ 前缀补全 | `search_prefix(query, 30)` | `is_prefix` |
-| — | **用户词入词图（S2）**：②/②b/②c 三条建图通路在 `build` 之后各追加一次 `add_store_nodes`，由 `schema.pinyin.sentence_uses_user_words` 把关（**出厂 true**，2026-09-28 起；只在 `use_smart_compose` 开着时有效）。全拼降级支路刻意不接 | 见下方说明 |
+| — | **用户词入词图（S2）**：②/②b/②c 三条建图通路在 `build` 之后各追加一次 `add_store_nodes`，由 `schema.pinyin.sentence_uses_user_words` 把关（**默认 true**，2026-09-28 起；只在 `use_smart_compose` 开着时有效）。全拼降级支路刻意不接 | 见下方说明 |
 | ⑤ 简拼 | `AbbrevMatcher` 判定（每字母为音节首字母且非完整音节序列）→ `search_abbrev(query, ABBREV_INDEX_LIMIT)` | natural_order=999999 沉底 |
 | ⑤b 混合简拼 | `mixed_abbrev::mixed_patterns` 枚举「声母段 + 音节段」的解释（`nhao` = n\|hao、`zhge` = zh\|ge），投影成声母键点查同一张 `AbbrevSection`，再逐段校验 | `is_abbrev` |
 | ⑥ 用户/临时造词层 | store_layers 整串精确 + 子码 + 前缀，整串与子码另查模糊变体码（同 ①③，前缀不做），按 text 与系统词典去重（精确先到先占位） | — |
@@ -332,7 +332,7 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
 >   大量杂词，「用过即转正」（草稿 → 临时）才是它的质量闸。临时词曾被一并挡掉：系统库
 >   没有的「拜城县」手打一次只进临时库，`bcxrmzf` 的整句要等它用够晋升次数才认。
 >   ⚠️ 临时层也收 `learn_phrase_on_commit` 直接写入的分步上屏拼接与选中的合成整句（不经
->   草稿），分错段的一次上屏会以整节点进图、带 `USER_NODE_BONUS` 自我强化（已知局限；`sentence_uses_user_words` 现出厂开）。
+>   草稿），分错段的一次上屏会以整节点进图、带 `USER_NODE_BONUS` 自我强化（已知局限；`sentence_uses_user_words` 现默认开）。
 > - **用户层简拼取数只查本组、上限 64，过判据后按权重取前 8**（`USER_ABBREV_SCAN_LIMIT`）：
 >   曾带上限 8 连同无边界组一起查，存储层按键序数够即返回，名额会被必然拒收的无边界词占满。
 > - **简拼段另查用户层简拼索引**（`add_store_abbrev_nodes`，只在 ②b）：全拼点查在 `bcx`
@@ -357,7 +357,7 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
 >   `None`（取所打码那段与 `syl_mask`，零分配）。同词同起点替换时 `canon` 随胜者换。
 >   Viterbi（K-best 与 beam）回溯时仅在路径上有 `canon` 节点时收集片段，整句通路（step 2 / 2b /
 >   2c / 双拼全拼降级，含 N-best 池）按片段拼 `learn_code`；全精确时为 `None`，行为逐位不变。
->   ②b 因此**只要有简拼段就带 learn_code**（出厂配置即生效）：`bzdgailun` 的混合整句落库为
+>   ②b 因此**只要有简拼段就带 learn_code**（默认配置即生效）：`bzdgailun` 的混合整句落库为
 >   `buzhidaogailun` + 规范边界，全拼可点查、简拼索引按规范边界建；与用户库同文时
 >   `learn_phrase_on_commit` 按（码, 词）查到已有记录，不再往临时层写一条击键混合码的重复项。
 >   此前不带它时，`chaijiuduolian` 的整句按所打码落库，下次同样打法零罚精确命中这条非规范记录。
@@ -376,11 +376,11 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
 > - **同词同起点取 `log_prob` 较大者**（不是「已存在就跳过」）——GH#93 要的正是
 >   「我调过的权重整句也得认」。
 > - 标定两头都管：下有 `USER_NODE_BONUS`(+2.0 对数域)、上有 `USER_NODE_WEIGHT_CAP`(1e6)。
->   加成的由来：出厂加词 `ADD_WORD_WEIGHT=1200` 翻不过同码的中频词（实测「概论」1217，
+>   加成的由来：默认加词 `ADD_WORD_WEIGHT=1200` 翻不过同码的中频词（实测「概论」1217，
 >   差 17 分），用户按设计流程走完整句仍然不认。**不抬 `ADD_WORD_WEIGHT`**——那会动候选层
 >   的标定，而候选层本来就是对的。
-> - ⚠️ 出厂只出**一条**整句 ⇒ 用户词进图是赢者通吃，赢了整句就变、输了什么都看不见。
->   这曾是它出厂关的根本原因，现为已知局限（`sentence_uses_user_words` 出厂开）。要看它输给了谁，调大 `sentence_count` / `sentence_max_count`
+> - ⚠️ 默认只出**一条**整句 ⇒ 用户词进图是赢者通吃，赢了整句就变、输了什么都看不见。
+>   这曾是它默认关的根本原因，现为已知局限（`sentence_uses_user_words` 默认开）。要看它输给了谁，调大 `sentence_count` / `sentence_max_count`
 >   （下文「整句 N-best」），再在候选调试信息里看来源标记（最优解 `整句(合成)`，备选 `整句#2(合成)`…）。
 > - 关闭态零回归已证：`pinyin_eval` 四类 × 四项指标与改动前**逐位相同**。
 
@@ -397,9 +397,9 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
 >   （首版取 `dp[end]`，「不知道哈」这类部分解就抢了首选；`partial_reach_paths_report_neg_infinity` 钉住）。
 > - **协调器排布**：露 >1 时 `place_sentence_block` 把 rank>0 的条目按名次强制移到最前（块内按
 >   名次，块整体置顶——`freq_rerank` 已不锚定整句，不强制就会被挤散）；露 1 时不动，零回归。
-> - **切换键** `sentence_cycle_key`（键即开关，出厂空）：`cycle_sentence_window` 把窗口在池中后移
+> - **切换键** `sentence_cycle_key`（键即开关，默认空）：`cycle_sentence_window` 把窗口在池中后移
 >   一格并回卷，换入条目按窗口内位置重编名次、删掉同文普通候选，高亮落在名次 1 上。不重新转换；
->   `update_candidates` 每次清空池子与窗口。守卫不成立一律原样放行（Tab 出厂在高亮组里）。
+>   `update_candidates` 每次清空池子与窗口。守卫不成立一律原样放行（Tab 默认在高亮组里）。
 > - 混输的拼音辅助引擎在 manager 里钉成 1/1：整句块置顶会越过码表精确候选。
 > - 调试信息的来源标记对备选带名次（`sentence_debug_tag`：`整句#2(合成)`，名次 1 不标号），
 >   用来看用户词进图后到底输给了哪条。
@@ -521,10 +521,10 @@ code 是 query 前缀 → 只消费前缀长度，剩余拼音继续转换；否
 `'` 切开各段、每段只打前缀：`bue'air` → `Buenos Aires`，`ip'max` → `iPhone 15 Pro Max`。
 允许**跳词**（`ip'pro` 命中 `iPhone 15 Pro`），段序须与词序一致，首段锚定第一个词。
 
-- **查询读候选的 `text` 而非 `code`**：出厂词库词组有两种编码并存（拼接式
+- **查询读候选的 `text` 而非 `code`**：内置词库词组有两种编码并存（拼接式
   `BuenosAires` / 共同前缀式 `iPhone`），后者 code 里没有后段词，任何「从 code 拆出各段」
   的方案对它们直接失效。词边界只在 text 的空格里。
-- **索引**：`LazyPhraseIndex` 懒建 + 后台预热，只收 `text` 含空白的词条（出厂 787 条，
+- **索引**：`LazyPhraseIndex` 懒建 + 后台预热，只收 `text` 含空白的词条（默认 787 条，
   靶机实测 4758 条 / 42ms）。`RwLock<Option<Arc<..>>>` 而非 `OnceLock`——词库热摘
   （`set_dict_enabled`）不重建引擎，索引必须能单独作废。
 - **索引存储**（`.wphr`）：用户自备词库可达 18 万条词组，查询又在按键链路上。故索引按首词排序、
@@ -546,7 +546,7 @@ code 是 query 前缀 → 只消费前缀长度，剩余拼音继续转换；否
   通用去重会接住），但 `truncate(max_candidates)` 在引擎内——每条重复白占一个名额，挤掉的
   词组协调器再去重也变不回来。故该条的护栏在引擎单测，e2e 层按整表断言实测恒绿。
 - **同权重时分段候选压过剥离候选**（`natural_order` 续号序）：按下分词符就是在表达
-  「按段找词组」。出厂词组大量 `weight = 0`，这个次序在实际候选窗里说了算。
+  「按段找词组」。内置词组大量 `weight = 0`，这个次序在实际候选窗里说了算。
 - **排序 `weight 降序 → 跨度升序 → 文本序`**：主键必须是 weight（本文档 §跨组件硬约定：
   协调器会按 weight 统一重排，引擎内不改 weight 的排序会被冲掉）。跨度是次级键。
 - **三个作用域，两份开关**：`schema.english.phrase_seg`（英文方案）与
@@ -572,7 +572,7 @@ code 是 query 前缀 → 只消费前缀长度，剩余拼音继续转换；否
 ### 6.1 英文候选混入非混输方案（`schema.codetable.english_merge` / `schema.pinyin.english_merge`）
 
 文件：`wind-engine/src/english_merge.rs`。让**纯拼音 / 纯码表**方案也能在候选里捎带英文词
-（全拼下打 `hello` 直接选到 hello），出厂关。
+（全拼下打 `hello` 直接选到 hello），默认关。
 
 **配置按引擎分两份，取值互不共享**：`schema.codetable.english_merge`（`enable` /
 `min_length` / `block_commit` / `block_commit_on_word` / `complete_min_length` / `exact_position` /
@@ -622,9 +622,9 @@ hen / hence / henceforth / Henderson / Hendrix，混输 `github` 曾混进 8 条
 通常有简拼候选。
 
 **按长度补全**是这条收窄的唯一例外（码表 / 拼音 `complete_min_length`、混输
-`english_complete_min_length`，出厂 0 = 不补）：中文侧有候选时，输入达到该码数就补前缀词
+`english_complete_min_length`，默认 0 = 不补）：中文侧有候选时，输入达到该码数就补前缀词
 （五笔设 4 则 `gith` 出 github），完整单词优先，合计不超 `max_count` / `english_max_count`
-（出厂 2）。拼音另叠一条判据：整串任何切法都切不成完整全拼音节才补
+（默认 2）。拼音另叠一条判据：整串任何切法都切不成完整全拼音节才补
 （`english_merge::prefix_complete_applies`，标准音节表 DP）；双拼下不生效（`english_merge_cfg_for`
 把码长折成 0）。
 
@@ -665,12 +665,12 @@ hen / hence / henceforth / Henderson / Hendrix，混输 `github` 曾混进 8 条
 词频记录）就免让，见 `Coordinator::english_used_before`。采用后置定位而非新增比较键，理由见该函数文档（比较键会扰动非英文候选之间的
 既有次序，而只对英文表态的比较器不是全序）。
 
-码表 / 混输 / 拼音另有两项**位次下限**（1 起，0 回退出厂值）：完整单词 `exact_position` /
-`english_exact_position`（出厂 1；拼音出厂 0 = 按方案自动，全拼 1、双拼 2——双拼两键一音节，
+码表 / 混输 / 拼音另有两项**位次下限**（1 起，0 回退默认值）：完整单词 `exact_position` /
+`english_exact_position`（默认 1；拼音默认 0 = 按方案自动，全拼 1、双拼 2——双拼两键一音节，
 `the` / `good` 这类词几乎都解得出中文）与前缀补全 `complete_position` / `english_complete_position`
-（出厂 2）。完整单词落在 max(下限, 让过开头完整匹配中文后的位置)；补全再取 max(自己的下限,
+（默认 2）。完整单词落在 max(下限, 让过开头完整匹配中文后的位置)；补全再取 max(自己的下限,
 让过拼音真词后的位置, 完整单词之后)——同一列表里完整单词恒在补全之前，位次按最终列表计。
-只会更靠后，候选不够时落在末尾。五笔打 `git` / `vim`（无中文全码）出厂下英文排第 1。
+只会更靠后，候选不够时落在末尾。五笔打 `git` / `vim`（无中文全码）默认下英文排第 1。
 协调器经 `EngineManager::active_english_positions` 按活跃方案类型取值（英文方案恒
 `(1, 1)` = 不限；混输分段续转走 `convert_with`，那里不混英文）。
 
@@ -815,10 +815,10 @@ should_clear = ct_should_clear && !(auto_commit_block_on_pinyin && (has_pinyin |
 `has_pinyin=false` 时整条本就不成立；顶码侧的英文场景另由 ③ `auto_commit_block_on_english` 管。
 
 ★ **这个归属结论由 ⓪ 与 ① 共用**（`handle_top_code` 里求值一次，两处同读）。曾有一版只豁免 ⓪，
-于是 `cety`+第 5 键在**出厂配置**下候选侧回捞了「通往」、顶码侧却被 ① 拦死 —— 而 ⓪ 对应的设置项
+于是 `cety`+第 5 键在**默认配置**下候选侧回捞了「通往」、顶码侧却被 ① 拦死 —— 而 ⓪ 对应的设置项
 「超码长时仅查拼音」是 `hidden`，用户在设置页里一个开关都关不掉。修正后 ① 同享豁免，② 不享。
 
-⚠️ **简拼是这条例外口的已知边界**：`enable_pinyin_abbrev`（出厂关）打开时，简拼整句候选的
+⚠️ **简拼是这条例外口的已知边界**：`enable_pinyin_abbrev`（默认关）打开时，简拼整句候选的
 `consumed_length` 覆盖整串 ⇒ 判据 2 `pinyin_claims_overflow` 成立 ⇒ 例外口不成立 ⇒ ⓪ 独立拦下
 顶码。这是**有意保留**的取舍：简拼几乎能主张任何字母串，若让它不算「主张」，长简拼词
 （`zgrmghg` 之类）会被前 4 码的五笔全码顶码截胡。取舍为「习惯混输顶码的用户多半关简拼，
@@ -877,7 +877,7 @@ step 2c（尾部残码参与整句解码）此前在混输下**整体关闭**（
 
 | | 码长内 | 超码长 |
 |---|---|---|
-| `require_full_match` | 随 `pinyin_partial_candidates`（出厂丢弃） | 随 `..._overflow`（出厂保留） |
+| `require_full_match` | 随 `pinyin_partial_candidates`（默认丢弃） | 随 `..._overflow`（默认保留） |
 | `allow_partial_final` | 强制 `false` | 强制 `true` |
 
 落点 `MixedEngine::{in_code_len_opts, overflow_opts}`——两侧各写一个方法而不是传 bool，
@@ -935,7 +935,7 @@ step 2c（尾部残码参与整句解码）此前在混输下**整体关闭**（
      平(w=58 part=true)＞平摊(w=4 part=false)，前者插到词组前）
 ④ 按 text 去重（保留首个）+ **把被弃条目所占码位并入幸存者**（merged_codes，见 §8.1.2）
 ⑤ apply_filter：填充 is_common（常用字表；短语豁免，判定作用域见 §8.1.1）→ wind_candidate::filter_candidates
-     含生僻字的**词**吃不吃这一刀由 `input.rare_phrase` 定（keep 出厂＝整词放行；「多字」按
+     含生僻字的**词**吃不吃这一刀由 `input.rare_phrase` 定（keep 默认＝整词放行；「多字」按
      字素簇算，单个 emoji 不算词）。与 filter_mode **正交**——那个定「什么算该滤」，这个定
      「词吃不吃」，两者要能任意组合，故不是给档位加第四个值。判据见 `RarePhrasePolicy`。
      ⚠️ 豁免**不进** `build_has_common`：放行的词若算作「该组有常用词」，会遮蔽同码位的生僻
@@ -947,7 +947,7 @@ step 2c（尾部残码参与整句解码）此前在混输下**整体关闭**（
 ⑥a place_english_after_common_exact：英文候选定位（§6.1.2），须在词频重排之后
 ⑥b place_sentence_block：整句 N-best 块（仅 sentence_count > 1）
 ⑥c protect_top_from_corrected：纠错候选不占首选
-⑥d apply_direct_aux：直接辅助码（仅双拼，出厂关，§9.1）——末 1～2 位当辅码，命中项并入。
+⑥d apply_direct_aux：直接辅助码（仅双拼，默认关，§9.1）——末 1～2 位当辅码，命中项并入。
      钉在全部重排之后、shadow 之前；翻页扩容会经 build_candidates 整链重建，挪到 update_candidates 会在翻页时丢失命中项
 ⑦ apply_shadow：shadow 规则删除过滤 + 置顶/移动重排；用户调整的最终话语权由返回值 user_pinned
      兑现（之后的出简让全据此让路），不靠「排在最后」
@@ -971,7 +971,7 @@ step 2c（尾部残码参与整句解码）此前在混输下**整体关闭**（
 放行。非通配候选的键仍是 `(source, code)`；通配候选也不往按码分组里写（含 `merged_codes`）。
 
 ⚠️ 这两档讲的都是**单字层**的裁剪口径。含生僻字的**多字候选**另有一根正交的轴
-`input.rare_phrase`（判据 `RarePhrasePolicy`，出厂 `keep` ＝ 整词放行），故签名是
+`input.rare_phrase`（判据 `RarePhrasePolicy`，默认 `keep` ＝ 整词放行），故签名是
 `filter_candidates(candidates, mode, phrase)`——`mode` 定「什么算该滤」，`phrase` 定
 「词要不要吃这一刀」。
 
@@ -1143,9 +1143,9 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 + 纯筛选，不碰文件系统，路径由调用方解析）。
 
 - **配置（方案设置，见 `docs/design/scheme-settings-flatten.md`）**：
-  内置默认是出厂 `data/config.toml` 的 `[schema.pinyin.aux_code]`（`enabled` **出厂 false** /
-  `max_phrase_len` / `direct`（§9.1，出厂 false）），用户层不再读这一段；
-  方案段 `[engine.aux_code]` 放 `files`（方案属性：全拼配笔画——出厂引用「笔画」码表方案
+  内置默认取自 `data/config.toml` 的 `[schema.pinyin.aux_code]`（`enabled` **默认 false** /
+  `max_phrase_len` / `direct`（§9.1，默认 false）），用户层不再读这一段；
+  方案段 `[engine.aux_code]` 放 `files`（方案属性：全拼配笔画——默认引用「笔画」码表方案
   `schema:stroke`，双拼配小鹤形码文件 `aux_code/flypy_full.txt`），以及同名 `enabled` /
   `max_phrase_len` / `direct`；`schema_overrides/{id}.toml` 用**相同段名**经 `read_schema` 的
   `merge_toml` 深合并（设置页写入点，旧键 `schema.pinyin.aux_code.*` 按别名写到这里）。叠加在
@@ -1153,16 +1153,16 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
   ★ **`files` 非空 ≠ 功能开启**：方案配码表只是「这个方案推荐哪张表」。
 - **★ 为什么 `enabled` 必须能按方案覆盖**：全拼与双拼在这个功能上不是偏好不同，是**键位
   预算不同**。双拼把韵母塞进字母键、符号键全空闲（`pinyin_separator_key` 对双拼恒早退）；
-  全拼的音节边界必须靠符号表达，出厂 `separator = "auto"` + `'` 作选词键 ⇒ **反引号即音节
+  全拼的音节边界必须靠符号表达，默认 `separator = "auto"` + `'` 作选词键 ⇒ **反引号即音节
   分隔符**。且按键 match 里分隔符臂（`message_handler.rs` 的 `VK_QUOTE|VK_BACKTICK`）位于
   `[key_actions]` 裁决（兜底臂里的 D0）**之前**，所以全拼下哪怕绑了 `backtick = "aux_code"`
   也永远走不到辅助码。于是「双拼开、全拼关」是常态需求，一个全局开关表达不了。
-- **触发**：绑 `"aux_code"`——`[key_actions]`（双拼出厂 `backtick`）与 `[session_actions]`
+- **触发**：绑 `"aux_code"`——`[key_actions]`（双拼默认 `backtick`）与 `[session_actions]`
   两张表都认，差别只在**哪些键名解析得出来**：后者认得 `tab` / `pagedown` / 方向键那一批，
   于是「Tab 进辅助码」只表达得在它里面。`[session_actions]` 另有共键写法
   `"aux_code:page_next"`：**能进就进辅助码、进不去就翻下一页**（顺序即优先级），
   见 `docs/design/session-key-actions.md` §5。
-  绑定本身不激活功能：`enabled = false` 时门卫拒绝、该键照常落普通标点；全拼出厂不绑
+  绑定本身不激活功能：`enabled = false` 时门卫拒绝、该键照常落普通标点；全拼默认不绑
   （理由见上）。
   门卫五道：已在别的 overlay 模式（只能从主输入路进）/ 未启用 / 触发键被音节分隔符占用
   （`warn_aux_code_key_taken` 每方案告警一次，不再静默失效）/ 方案未配 `files` 或文件全缺 /
@@ -1300,7 +1300,7 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 | `schema.pinyin.use_smart_compose` | — | Viterbi 整句开关 |
 | `schema.pinyin.sentence_uses_user_words` | **true**（2026-09-28 起，此前 false） | 用户词与临时词进整句词图（S2，简拼段也认），不接草稿层。只在 `use_smart_compose` 开着时有效，UI 的 `enabled_when` 挂在它上面 |
 | `schema.pinyin.sentence_count` / `sentence_max_count` | 1 / 1 | 整句 N-best：露几条 / 算几条（上限 8，算的不少于露的）。露 >1 时协调器把整句块强制摆到最前（`place_sentence_block`）；混输辅助引擎钉成 1/1 |
-| `schema.pinyin.sentence_cycle_key` | ""（关） | 整句切换键，**键即开关**。只在整句池 ≥ 2 条时夺取，窗口在池中滚动一格并回卷；其余时候按键照旧（Tab 出厂是高亮/翻页键）。撞车启动告警 |
+| `schema.pinyin.sentence_cycle_key` | ""（关） | 整句切换键，**键即开关**。只在整句池 ≥ 2 条时夺取，窗口在池中滚动一格并回卷；其余时候按键照旧（Tab 默认是高亮/翻页键）。撞车启动告警 |
 | `input.fuzzy.*` | — | 模糊音开关，拼音族全局共用（旧键 `schema.pinyin.fuzzy.*` 仍可用） |
 | `schema.pinyin.frequency.*`（half_life / base_scale / recency_peak） | — | 拼音词频衰减参数 |
 | `schema.pinyin.auto_learn.*` | — | 自动造词 |

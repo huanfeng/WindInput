@@ -495,7 +495,7 @@ inspectImage(bytes) / decodeFrames(bytes, { max_edge, from, to })
     嵌入未配时 `variant` 报回退后的变体。
   - `inspectImage` 对 `anim_fixtures` 生成的 APNG / GIF（含一帧 0 ms）给出的帧数与时长，与 `anim_layout` 一致。
   - 窗体图倍率超限的主题，回执 `warnings` 带引擎原文；非 `skin:` 前缀的告警不进来。
-  - 出厂主题 golden 不变，产物体积仍 < 3 MB。
+  - 内置主题 golden 不变，产物体积仍 < 3 MB。
 - 测试：`wind-scene-wasm` 原生单测（mock 文字）；编辑器 `scenePreview.test.ts` 用检入产物核对回执有 `skin` 段。
 
 ### W3.4：包通道（编辑器 + wind-setting + 市场后端 + 部署）

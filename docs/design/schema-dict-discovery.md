@@ -7,7 +7,7 @@
 ## 1 目标与非目标
 
 **目标**：用户把格式正确的词库文件放进方案的**指定目录**（用户目录覆盖层即可），设置端
-「方案设置 → 扩展词库」里就自动出现这一项；**开启仍由用户在那里勾选**，出厂一律关。
+「方案设置 → 扩展词库」里就自动出现这一项；**开启仍由用户在那里勾选**，默认一律关。
 全程不需要改方案文件或 `schema_overrides`。
 
 **非目标**
@@ -43,7 +43,7 @@
 在方案文件里新增一段，声明哪个目录里的文件按什么类型自动识别：
 
 ```toml
-# 拼音方案（S2 时出厂全拼 / 双拼这样声明；S8 起改走兜底，见下）
+# 拼音方案（S2 时默认全拼 / 双拼这样声明；S8 起改走兜底，见下）
 [[dictionary_dirs]]
 path = "pinyin/cn_dicts_cell"   # 相对 schemas/，各层合并扫描
 type = "rime_pinyin"
@@ -58,11 +58,11 @@ type = "rime_codetable"
 
 - 由**方案声明**而非全局约定：方案作者决定「本方案的扩展词库放哪、按什么解析」，码表/拼音通用。
 - 用户想给某个方案开发现目录，可以在 `schema_overrides` 里补这一段（需让 `merge_toml` 接受
-  `dictionary_dirs`；只追加、不删除出厂声明）。——未实现，由下面的码表兜底覆盖了主要场景。
+  `dictionary_dirs`；只追加、不删除默认声明）。——未实现，由下面的码表兜底覆盖了主要场景。
 
 **兜底目录（2026-10-10，S7 码表、S8 拼音）**：`[engine] type` 为 `codetable` / `pinyin` 的方案没写
 `dictionary_dirs` 键时，自动补一个 `<主词库所在目录>/ext`，类型同主词库（主词库取 `default = true`
-那张，没有就取第一张）。出厂全拼、双拼、五笔、笔画和第三方方案不改文件就能用，目录名全部统一。
+那张，没有就取第一张）。默认全拼、双拼、五笔、笔画和第三方方案不改文件就能用，目录名全部统一。
 英文方案（2026-10-12，论坛 t306）同样兜底，目录为 `english/ext`，类型 english；混输不兜底（它没有自己的词库）。
 
 - 补进方案本身（不只在扫描时用），`schema.getConfig` 随之带上，设置端「打开扩展词库目录」不用另算。
@@ -85,7 +85,7 @@ type = "rime_codetable"
 | `description` | 「自动识别：<相对路径>（用户目录/安装目录）」 |
 | `path` | 相对 `schemas/` 的路径 |
 | `type` | 继承 `dictionary_dirs.type` |
-| `default` / `default_enabled` | `false` / `false`（出厂关） |
+| `default` / `default_enabled` | `false` / `false`（默认关） |
 | `base_order` | 码表：排在全部手写扩展库之后（取已声明最大值 + 1 起递增）；拼音不读此字段 |
 
 **跳过**：
@@ -208,11 +208,11 @@ history / name2 / exthot 各类基本不动（idiom C −0.1），food A/C 各 �
 - 主表里的 `cn_dicts_cell/*` 一律裁掉（标 `# [扩展词库]`），随包附带的也裁：留在主表里就成了主库的
   一部分、关不掉。三套构建脚本（`dev.sh` / `dev.ps1` / `mac/dev.sh`）同一规则；mac 原先没有裁剪步骤，一并补上。
 
-**附带哪几张（2026-10-10 定）**：上游 23 张按体量与评测代价分三档，只附带 A 档 16 张，出厂关。
+**附带哪几张（2026-10-10 定）**：上游 23 张按体量与评测代价分三档，只附带 A 档 16 张，默认关。
 
 | 档 | 词库 | 词条 | 原始大小 | xz 后 | 处理 |
 |---|---|---:|---:|---:|---|
-| A | exthot、idiom、place、history、name、name2、sport、geography、animal、computer、music、media、industry_product、inputmethod、chess、chess2 | 约 13 万 | 3.6 MB | 1.2 MB | 随包，出厂关 |
+| A | exthot、idiom、place、history、name、name2、sport、geography、animal、computer、music、media、industry_product、inputmethod、chess、chess2 | 约 13 万 | 3.6 MB | 1.2 MB | 随包，默认关 |
 | B | literature、shulihua、luna | 约 17 万 | 4.7 MB | 1.5 MB | 不随包 |
 | C | composite（62 万）、medication、game、food | 约 105 万 | 34.9 MB | 8.6 MB | 不随包 |
 
@@ -221,7 +221,7 @@ C 档的 composite 和 food（§7.1），composite 首次编译也最重（§6.3
 
 附带的 16 张在全拼 / 双拼方案里逐张用 `[[dictionaries]]`（id `cell_<文件名>`）登记，只为给出中文
 名称——发现目录不会重复登记已声明的路径。清单写在四处（三套脚本的 `FROST_CELLS` / `$FrostCells`
-与两个方案文件），由 `wind-config/tests/bundled_cell_dicts.rs` 钉住一致与「出厂不勾选」。
+与两个方案文件），由 `wind-config/tests/bundled_cell_dicts.rs` 钉住一致与「默认不勾选」。
 
 ## 9 设置端（wind-setting）
 
@@ -251,6 +251,6 @@ C 档的 composite 和 food（§7.1），composite 首次编译也最重（§6.3
 
 1. 目录名默认统一为 `<主词库目录>/ext`（拼音、码表方案兜底，S7 / S8）；方案可在 `[[dictionary_dirs]]` 里另行声明。
 2. 细胞独有词的权重上限：**不设**（S4 评测见 §7.1）。
-3. 随包附带 A 档 16 张细胞词库，出厂关；B、C 档不随包（§8，2026-10-10）。
+3. 随包附带 A 档 16 张细胞词库，默认关；B、C 档不随包（§8，2026-10-10）。
 4. 拼音细胞词库走分层（各库独立缓存、查询时合并），不并进主库合并缓存。
 5. 码表、拼音方案没声明发现目录时兜底 `<主词库目录>/ext`（§4，2026-10-10）。

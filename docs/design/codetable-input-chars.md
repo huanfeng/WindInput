@@ -406,7 +406,7 @@ P1 是纯地基、可独立合入且**可证明零行为变化**：`input_flow` 
 - `wind_input/crates/wind-coordinator/src/coordinator.rs`：`can_enter_buffer` / `reject_non_code_char` / `accumulate_code_char` / `try_code_char_gate` / `code_char_conflicts`
 - `wind_input/crates/wind-coordinator/tests/codetable_input_chars.rs`：15 条端到端用例
 - `wind_input/crates/wind-coordinator/src/handle_temp.rs`：`matched_letter_temp_trigger`（顺序铁律）
-- `data/config.toml`：出厂默认与说明
+- `data/config.toml`：默认与说明
 - `wind_tsf/src/HotkeyManager.cpp:106-161`：`ClassifyInputKey`（吃键真相表来源）
 - `wind_tsf/include/BinaryProtocol.h:627`：`CONFIG_KEY_CUSTOM_EN_PUNCT`（升档到数字时的模板）
 - `docs/redesign/config-schema.md:53-70`：原始设计稿 §3b

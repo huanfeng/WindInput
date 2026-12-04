@@ -68,7 +68,7 @@
 3. **只是某态下某键多一个含义？** → P1。写成 `try_*(&self, data) -> Option<KeyAction>`，
    按「它必须先于谁」选槽位（§4.1）。若这个键值只对某个动词有意义，按
    [key-resolver-unification.md](../design/key-resolver-unification.md) §5 做成该动词的参数，
-   不新增绑定、不做通用降级链。键位可配置时，出厂值落在用户清得掉的字段上（AGENTS.md）。
+   不新增绑定、不做通用降级链。键位可配置时，默认值落在用户清得掉的字段上（AGENTS.md）。
 4. **它产生新的候选来源吗？** → P3。只跟某方案相关的放进引擎；跨引擎通用的在协调器注入
    （参照短语注入），并正确设置 `source` / `is_prefix` / `is_partial`——否则 P4 的分层排序与
    调频会把它排到错位。

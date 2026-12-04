@@ -59,7 +59,7 @@
 10. **`DisabledDictLayers` 一族不动**：`disabled_dicts.rs`、`warm_disabled_dicts_async` 三个触发点（`ensure_loaded` 活跃方案、`on_active_changed`、
     `set_dict_enabled_live` 禁用方向）、`loaded_disabled_dict_engine` / `prewarm_disabled_dicts` / `disabled_dicts_load_count`、`split_codetable_dicts`、
     `disabled_extra_sources` / `disabled_dict_layers`、`mark_disabled` 全保留；变的只有挂层条件的来源（裁决 4）与读层的入口（裁决 5）。
-11. **「开关关时逐位不变」的口径**：`input.reverse.lookup_disabled_dicts = false`（出厂）时引擎不挂影子层 ⇒ 反查模式、行内通配、普通打字与
+11. **「开关关时逐位不变」的口径**：`input.reverse.lookup_disabled_dicts = false`（默认）时引擎不挂影子层 ⇒ 反查模式、行内通配、普通打字与
     改前「全关」逐条相同。对改前**开过方案级开关**的开发期配置，行内通配不再出未启用库——这是设计变更本身，不是回归。
 12. **文档版本号**：`WindInputDocs/data/releases.json` 最新 `0.124.0`，仍用 `<Since v="0.125" />`。开工时若已出现 `0.125.x`，顺延下一小版本并在报告注明。
 
@@ -205,16 +205,16 @@ Expected：三仓分支 `feat/reverse-rework`、工作区除本计划文件外�
 - Modify: `data/config.toml`（`[input.reverse]` ~1003-1006）
 
 **Interfaces:**
-- Produces: `ReverseConfig::lookup_disabled_dicts: bool`（`#[serde(default)]`，出厂 false）；注册键 `input.reverse.lookup_disabled_dicts`（`Bool`）。
+- Produces: `ReverseConfig::lookup_disabled_dicts: bool`（`#[serde(default)]`，默认 false）；注册键 `input.reverse.lookup_disabled_dicts`（`Bool`）。
 - 本 Task **不删**任何旧字段（裁决 8）。
 
 - [ ] **Step 1: 写失败测试**（config.rs `mod tests`，紧跟 `reverse_config_defaults_off_and_parses`）
 
 ```rust
-    /// reverse-rework：含未启用扩展词库是反查模式专属的全局开关，出厂关。
+    /// reverse-rework：含未启用扩展词库是反查模式专属的全局开关，默认关。
     #[test]
     fn reverse_lookup_disabled_dicts_defaults_off_and_parses() {
-        assert!(!Config::default().input.reverse.lookup_disabled_dicts, "出厂关");
+        assert!(!Config::default().input.reverse.lookup_disabled_dicts, "默认关");
         let t: ReverseConfig = toml::from_str("lookup_disabled_dicts = true\n").unwrap();
         assert!(t.lookup_disabled_dicts);
         assert_eq!(t.candidate_layout, LayoutIntent::Follow, "缺省的布局不受影响");
@@ -228,7 +228,7 @@ Expected：三仓分支 `feat/reverse-rework`、工作区除本计划文件外�
     ```rust
     /// 反查模式里也查**未启用**的扩展词库（`DictSpec::is_enabled() == false`，如五笔「行政区域」），
     /// 结果排在已启用词库之后。只管反查模式本身：行内通配、普通打字候选与候选注释里的编码反查都不受影响。
-    /// 出厂关。见 docs/design/codetable-reverse-mode.md §9。
+    /// 默认关。见 docs/design/codetable-reverse-mode.md §9。
     #[serde(default)]
     pub lookup_disabled_dicts: bool,
     ```
@@ -251,7 +251,7 @@ rustfmt --edition 2024 --check wind_input/crates/wind-config/src/config.rs wind_
 git commit -F - --only -- wind_input/crates/wind-config/src/config.rs wind_input/crates/wind-config/src/config_schema.rs data/config.toml <<'EOF'
 feat(config): 反查模式专属开关 input.reverse.lookup_disabled_dicts
 
-「含未启用扩展词库」从方案级挪成反查模式的全局开关，出厂关。旧的方案级键在后续提交里退役。
+「含未启用扩展词库」从方案级挪成反查模式的全局开关，默认关。旧的方案级键在后续提交里退役。
 EOF
 git show --stat HEAD
 ```
@@ -723,7 +723,7 @@ handle_reverse.rs `mod tests`：`coord()` 删 `cfg.input.reverse.enabled = true;
 
 - [ ] **Step 3: 实现**
   - config.rs：`ReverseConfig` 删 `enabled`，类型文档改为「进入方式只由 `keys.key_actions` / 方案 `[key_actions]` / `z_key_action`（动词 `reverse`）承载，
-    出厂不绑任何键 ⇒ 默认不可用；**没有**总开关，与生僻字（`RareCharConfig`）同」；`CodetableGlobal` 删字段、默认值、`resolved` 折叠；删测试
+    默认不绑任何键 ⇒ 默认不可用；**没有**总开关，与生僻字（`RareCharConfig`）同」；`CodetableGlobal` 删字段、默认值、`resolved` 折叠；删测试
     `codetable_lookup_disabled_dicts_folds_from_schema`；`RETIRED_KEYS` 末尾（`comment_max_chars` 那段说明之前）加：
     ```rust
     // 反查模式改造（docs/design/codetable-reverse-mode.md §9）：总开关去掉、「含未启用扩展词库」挪成
@@ -956,7 +956,7 @@ EOF
 - Modify: `docs/design/codetable-reverse-mode.md`、`docs/architecture/engine-candidate-pipeline.md`
 
 - [ ] **Step 1: 文档站**
-  - `reverse-mode.mdx`：description 去「出厂关闭」改「出厂不绑键」；Callout 改为「没有总开关：绑了进入键就能用，出厂一个键都没绑」；「开启」节删第 1 步与
+  - `reverse-mode.mdx`：description 去「默认关闭」改「默认不绑键」；Callout 改为「没有总开关：绑了进入键就能用，默认一个键都没绑」；「开启」节删第 1 步与
     TOML 里的 `[input.reverse] enabled = true`；「怎么用」末三条中「通配与反查含扩展词库」改为新增一条：
     「**反查含扩展词库**（设置 → 输入设置 → 反查模式；`input.reverse.lookup_disabled_dicts`）打开后，模式里也查没启用的扩展词库（如五笔的「行政区域」），
     排在已启用词库之后，如 `zuia` 会列出「门头沟区 uuia」。只管反查模式：行内通配、普通打字、候选注释里的编码都不受影响。开着时这些词库在后台提前读入；

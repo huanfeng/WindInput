@@ -479,7 +479,7 @@ case_variants = false     # 新增，默认 false
 
 | 档 | 语义 |
 |---|---|
-| `always`（出厂） | 恒是首候选＝原 `true` |
+| `always`（默认） | 恒是首候选＝原 `true` |
 | `in_dict` | **仅当所打原文本身是词库里的词**时才作首候选（钉最前、不受调频影响）；否则一条都不产 |
 | `off` | 不产原文候选＝原 `false` |
 
@@ -591,7 +591,7 @@ IPC 排水路径的两个分支）全部换用它，漏一个就是「键盘补�
 
 serde 的 `#[serde(default = "default_true")]` **只在反序列化缺键时生效**，管不着
 `Config::default()` 那条路。本段有默认非零值的字段（`case_follow_input` 默认 `true`；`raw_candidate` 默认 `Always`），而
-`derive(Default)` 只会给 bool 零值 ⇒ 出厂配置文件里写着 `true`、代码里的默认值却是
+`derive(Default)` 只会给 bool 零值 ⇒ 默认配置文件里写着 `true`、代码里的默认值却是
 `false`。这种 L1/L2 分叉只有端到端测试看得见（`config-design-rules` §R4）。
 
 ⇒ 手写 `impl Default for EnglishGlobal`。**凡是给已有配置段新增「默认 true」的字段，
@@ -659,7 +659,7 @@ serde 的 `#[serde(default = "default_true")]` **只在反序列化缺键时生�
 
 #### 5.7.2 档位循环：键即开关，且必须能换键（macOS）
 
-`input.english_case_cycle_key`（出厂空＝关）指定**夺取哪个键**在英文输入态循环
+`input.english_case_cycle_key`（默认空＝关）指定**夺取哪个键**在英文输入态循环
 「跟随输入 → 全大写 → 全小写」，一次组合结束即复位。值域 `capslock` / `tab` / `enter` /
 `space` / `escape`。
 
@@ -886,9 +886,9 @@ pub fn active_candidate_layout(&self) -> LayoutIntent
 
 ### 7.4 已知假绿源
 
-1. **`schema.english.frequency.enabled` 出厂 `false`**，`Config::default()` 也是 `false`。
+1. **`schema.english.frequency.enabled` 默认 `false`**，`Config::default()` 也是 `false`。
    测英文原文候选与词频的交互时**必须显式打开**，否则测的是一个关着的功能。
-   同型：`top_code_commit`（默认 false、出厂 true）。
+   同型：`top_code_commit`（默认 false、默认 true）。
 2. 词典缺失时整族**静默跳过**（判据是耗时非 0.00s），worktree 需自备 `build_dev`。
    ⇒ 布局与代际那两组刻意选**不依赖 `build_dev/data`** 的路径（临英/纯函数）。
 3. 主方案取 **wubi86 而非 english**：active 若也是英文，「按 active 归属」这种错误实现

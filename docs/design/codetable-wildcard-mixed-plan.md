@@ -1105,7 +1105,7 @@ time CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix car
 
 Expected: 全绿、无「跳过」、耗时 ≥ 1s。核对点（真实数据相关，红了先查数据再查实现）：
 - `mixed_azi_wildcard_first_then_pinyin` 的「更长补全在拼音精确之后」依赖「阿紫」落在拼音精确档（`is_pinyin_exact_tier` 要求 `is_common`）。若只有这一条断言红，用 `debug_candidate_triples` 打出「阿紫」前后的码核对它是否被检索范围判为非常用——是数据问题就停下回报控制者，不改断言。
-- `mixed_segment_continuation_stays_literal` 的前置「我」来自超码长分支的部分候选（`pinyin_partial_candidates_overflow` 出厂 `true`）。前置红说明出厂值变了，回报控制者。
+- `mixed_segment_continuation_stays_literal` 的前置「我」来自超码长分支的部分候选（`pinyin_partial_candidates_overflow` 默认 `true`）。前置红说明默认值变了，回报控制者。
 
 - [ ] **Step 3: 格式与提交**
 
@@ -1309,5 +1309,5 @@ Expected: `clean`、`lock ok`；`--stat` 只含本计划文件结构表里 WindI
 
 - **spec 覆盖**：§10 调度表——首位字面 → Task 3 `wildcard_lead_yields` + `mixed_lead_is_always_literal`、Task 4 `mixed_lead_z_is_literal_with_and_without_zz_phrases`；码长内两路同查 → Task 2 `convert_wildcard` / `merge_wildcard` + Task 4 `gz` / `hanz` / `azi`；超码长字面 → Task 3 `wildcard_mixed_overflow` + Task 4 `hanzi` / `xianzai`；分段续转字面 → Task 3 `wildcard_pattern_of` / `build_candidates` 次序 + Task 4 `woaizi` / `woaizhongguo`。合并规则：排序 → Task 1（档 0）+ Task 2（存活次序）+ Task 4 `azi`；去重 → Task 2 `wildcard_merge_drops_pinyin_same_text_keeps_codetable_codes`；上屏短路 → Task 3 顶字改 `wildcard_pattern_of`、`build_candidates` 各短路沿用 `wildcard_pattern`（已改为 `wildcard_pattern_of` 求得）；通配码长 → Task 2 访问器 + `max_code_length` 维持 0 的断言；记账 → `main_freq_code` 不变（Task 3 文档说明续转态无码表候选）；preedit → Task 2 `preedit_display = input`。落点：引擎 `wildcard_key` 代理（Task 3）、`convert_wildcard` 合并（Task 2）；协调器 `wildcard_pattern` 按位裁决、通配分流排在续转之后（Task 3）。测试对照七项 → Task 4 全部覆盖，外加「开关开但无通配键」对照。
 - **签名一致性**：`wildcard_code_length(&self) -> usize` / `wildcard_mixes_pinyin(&self) -> bool` 在 trait（Task 2）、`MixedEngine`（Task 2）一致，`EngineManager::active_wildcard_code_length() -> usize` / `active_wildcard_mixes_pinyin() -> bool`（Task 2）在 Task 3 消费；`convert_wildcard(&self, input: &str, pattern: &str, max_candidates: usize) -> Option<ConvertResult>` 未改签名；`merge_wildcard(Vec<Candidate>, Vec<Candidate>, usize) -> Vec<Candidate>` 仅 Task 2 内部；`last_seg_is_pinyin(state: &State) -> bool` 在 Task 3 定义、`build_candidates` 与 `wildcard_enters` / `wildcard_pattern_of` 共用；`wildcard_pattern_of(&self, state: &State) -> Option<String>` 在 Task 3 定义，`build_candidates` 与 `accumulate_code_char` 消费；`Candidate::is_wildcard` 在 Task 1 定义、Task 1 码表置位、Task 2 测试断言。
-- **占位扫描**：全文无 TBD / TODO / 「类似任务 N」。无法完全确认的内部细节均写明核对点：Task 1 Step 4（穷举 `Candidate` 字面量补字段）、Task 2 Step 3（`max_code_len` 来源、`ConvertResult` 字段）、Task 3 Step 3（替换段前后的 `CandidateSource` 使用与 `via_mixed_pinyin` 求值次序）、Task 4 Step 2（「阿紫」常用字判定、超码长部分候选出厂值）、Task 5 Step 2（生成产物是否含 hint）。
+- **占位扫描**：全文无 TBD / TODO / 「类似任务 N」。无法完全确认的内部细节均写明核对点：Task 1 Step 4（穷举 `Candidate` 字面量补字段）、Task 2 Step 3（`max_code_len` 来源、`ConvertResult` 字段）、Task 3 Step 3（替换段前后的 `CandidateSource` 使用与 `via_mixed_pinyin` 求值次序）、Task 4 Step 2（「阿紫」常用字判定、超码长部分候选默认值）、Task 5 Step 2（生成产物是否含 hint）。
 - **已知取舍**：Task 1 的显示序用例与 Task 4 全部用例在实现前 / 首跑即绿，是锁与验收，已分别注明；Task 2 刻意不放开 `wildcard_key`，保证 Task 2 → Task 3 之间每次提交全绿。

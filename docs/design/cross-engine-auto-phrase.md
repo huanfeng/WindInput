@@ -72,7 +72,7 @@
 
 ### 6.1 长度规则两侧不一致，会出现「一边有、一边没」
 
-`[schema.pinyin.auto_learn]` 出厂 2–10 字，`[schema.codetable.auto_phrase]` 出厂 2–5 字。
+`[schema.pinyin.auto_learn]` 默认 2–10 字，`[schema.codetable.auto_phrase]` 默认 2–5 字。
 拼音侧造出的 8 字词补写码表侧时会被长度规则拒掉，用户看到的现象是「我造的词，拼音打得出、
 五笔打不出」，而这跟取码失败不是一回事。
 
