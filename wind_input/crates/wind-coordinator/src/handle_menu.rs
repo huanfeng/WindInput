@@ -42,9 +42,9 @@ pub(crate) fn menu_idle_expired(
     touched_at.is_some_and(|t| now.saturating_duration_since(t) >= timeout)
 }
 
-/// 解好的扩展信封 `menu.open`（Linux addon 请求打开自绘菜单），见
+/// 解好的扩展信封 `menu.open`（Linux addon / Windows host-render DLL 请求打开自绘菜单），见
 /// [`Coordinator::open_menu_from_host`]。
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MenuOpenRequest {
     /// ≥ 0：候选页内下标；负值见 `wind_ipc::protocol::menu_target`。
@@ -2137,10 +2137,13 @@ impl Coordinator {
         self.clear_tooltip_menu_flag();
     }
 
-    /// addon 请求打开菜单（`menu.open`：右键候选 / 候选窗空白处 / 状态气泡 / 悬停提示，或
+    /// 宿主请求打开菜单（`menu.open`：右键候选 / 候选窗空白处 / 状态气泡 / 悬停提示，或
     /// Fcitx5 状态区入口）。`target` ≥ 0 为候选右键菜单（页内下标），负值见
     /// [`wind_ipc::protocol::menu_target`]，未知负值按主菜单；`work` = (左, 上, 右, 下)。
-    #[cfg(ext_presenter)]
+    ///
+    /// Windows 的来源是 host-render DLL 的候选窗右键（菜单随后画进宿主 band，见 wind-ui `host_menu`）：
+    /// 只发候选 / 主菜单两档，`work` 恒为空（Windows 的 UI 线程自己按显示器取工作区）。
+    #[cfg(any(ext_presenter, windows))]
     pub(crate) fn open_menu_from_host(&self, req: MenuOpenRequest) {
         use wind_ipc::protocol::menu_target::*;
         let [left, top, right, bottom] = req.work;

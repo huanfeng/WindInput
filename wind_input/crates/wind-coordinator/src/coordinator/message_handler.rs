@@ -203,10 +203,10 @@ impl Coordinator {
 
 /// 宿主报来的屏幕坐标的钳制范围。±2^24 远超任何真实屏幕，又给菜单定位里的「坐标 + 宽高」
 /// 留足 i32 余量：任意 i32 原样进去，`popup_menu` 的定位加法在 dev 构建溢出 panic、release 回绕。
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 const HOST_COORD_LIMIT: i32 = 1 << 24;
 
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 fn clamp_host_coord(v: i32) -> i32 {
     v.clamp(-HOST_COORD_LIMIT, HOST_COORD_LIMIT)
 }
@@ -216,7 +216,7 @@ fn clamp_host_coord(v: i32) -> i32 {
 /// 工作区」（全 0）处理——菜单仍能弹，只是不做翻转，越界交给 addon 那边看得见的溢出。
 /// `lx`/`ly`（右键点在悬停提示位图内的坐标）只有悬停提示菜单带，缺了按 `None`。
 /// 坐标一律钳到 [`HOST_COORD_LIMIT`] 以内。
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 fn decode_menu_open(body: &[u8]) -> Option<crate::handle_menu::MenuOpenRequest> {
     use crate::handle_menu::MenuOpenRequest;
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -688,8 +688,9 @@ impl MessageHandler for Coordinator {
                 Some((false, line)) => tracing::info!("{line}"),
                 None => tracing::warn!("diag.host_render_placed 载荷无法解析，忽略"),
             },
-            // Linux addon：右键候选 / 候选窗空白处 / Fcitx5 状态区入口请求打开自绘菜单。
-            #[cfg(ext_presenter)]
+            // 宿主请求打开自绘菜单：Linux addon（右键候选 / 候选窗空白处 / Fcitx5 状态区入口）、
+            // Windows host-render DLL（候选窗右键）。
+            #[cfg(any(ext_presenter, windows))]
             ext_kind::MENU_OPEN => match decode_menu_open(body) {
                 Some(req) => self.open_menu_from_host(req),
                 None => tracing::warn!("menu.open 载荷无法解析，忽略"),

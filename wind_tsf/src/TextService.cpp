@@ -9,6 +9,7 @@
 #include "DisplayAttributeInfo.h"
 #include "HotkeyManager.h"
 #include "HostWindow.h"
+#include "HostMenuPolicy.h"
 #include "MultilineCommit.h"        // 多行文本粘贴上屏：CRLF 规范化 + 下发值判读
 #include "CompositionPlaceholder.h" // 组合占位识别 + 兜底取值（空格 / ZWSP / 盲文空白，由 core 按应用决定，GH#175）
 #include "WindowTitlePolicy.h" // 窗口标题采集判据（开关 / 截断；compat 的 title 条件）
@@ -3297,44 +3298,53 @@ void CTextService::_CreateHostWindows(const wind::hostband::Placement* prev)
         hrResponse.type == ResponseType::HostRenderSetup &&
         !hrResponse.hostRenderSetups.empty())
     {
-        // Create the candidate window first (pass 0) so its hwnd can serve as the z-order
-        // owner for the tooltip/status windows (pass 1) — owned windows always sit above
-        // their owner, so the tooltip never gets occluded by the candidate band window.
-        HWND candidateOwner = NULL;
-        for (int pass = 0; pass < 2; ++pass)
+        // 按 kind 升序建窗：候选窗最先（以前台窗口作 owner），其余窗口各自 owned 于
+        // OwnerKindOf(kind)（提示 / 状态 / 菜单第 0 级 → 候选，菜单第 k 级 → 第 k-1 级），
+        // owned 窗口恒在 owner 之上，提示不会被候选遮挡、子菜单不会被父菜单遮挡。
+        // owner 的 kind 总小于自己，升序保证建本窗时 owner 已就绪。
+        for (uint32_t kind = 0; kind < HOST_WINDOW_KIND_COUNT; ++kind)
         {
+            const HostRenderSetupInfo* found = nullptr;
             for (size_t i = 0; i < hrResponse.hostRenderSetups.size(); ++i)
             {
-                const HostRenderSetupInfo& info = hrResponse.hostRenderSetups[i];
-                bool isCandidate = (info.windowKind == HOST_WINDOW_CANDIDATE);
-                if ((pass == 0) != isCandidate)
-                    continue; // pass 0: candidate only; pass 1: the rest
-                if (info.windowKind >= HOST_WINDOW_KIND_COUNT)
-                    continue;
-                if (info.shmName.empty() || info.eventName.empty())
-                    continue;
-                if (_pHostWindow[info.windowKind] != nullptr)
-                    continue; // already created (defensive against duplicate entries)
-
-                CHostWindow* win = new CHostWindow();
-                HWND owner = isCandidate ? NULL : candidateOwner; // others owned by candidate
-                if (!win->Initialize(
-                        info.shmName.c_str(),
-                        info.eventName.c_str(),
-                        info.maxBufferSize,
-                        hrResponse.hostRenderInstanceId, // stamp frames' target against this
-                        _pIPCClient, // weak ref: candidate routes mouse events back to the service
-                        (HostWindowKind)info.windowKind,
-                        owner))
+                if (hrResponse.hostRenderSetups[i].windowKind == kind)
                 {
-                    WIND_LOG_WARN_FMT(L"Host window kind=%u init failed, skipping\n", info.windowKind);
-                    delete win;
-                    continue;
+                    found = &hrResponse.hostRenderSetups[i];
+                    break;
                 }
-                _pHostWindow[info.windowKind] = win;
-                if (isCandidate)
-                    candidateOwner = win->GetHwnd();
             }
+            if (found == nullptr)
+                continue; // 旧服务不下发菜单窗口等：缺哪个跳哪个
+            const HostRenderSetupInfo& info = *found;
+            bool isCandidate = (kind == HOST_WINDOW_CANDIDATE);
+            if (info.shmName.empty() || info.eventName.empty())
+                continue;
+            if (_pHostWindow[kind] != nullptr)
+                continue; // already created (defensive against duplicate entries)
+
+            HWND owner = NULL;
+            if (!isCandidate)
+            {
+                CHostWindow* ownerWin = _pHostWindow[wind::hostmenu::OwnerKindOf(kind)];
+                if (ownerWin != nullptr)
+                    owner = ownerWin->GetHwnd();
+            }
+
+            CHostWindow* win = new CHostWindow();
+            if (!win->Initialize(
+                    info.shmName.c_str(),
+                    info.eventName.c_str(),
+                    info.maxBufferSize,
+                    hrResponse.hostRenderInstanceId, // stamp frames' target against this
+                    _pIPCClient, // weak ref: candidate routes mouse events back to the service
+                    (HostWindowKind)kind,
+                    owner))
+            {
+                WIND_LOG_WARN_FMT(L"Host window kind=%u init failed, skipping\n", kind);
+                delete win;
+                continue;
+            }
+            _pHostWindow[kind] = win;
         }
 
         if (_pHostWindow[HOST_WINDOW_CANDIDATE] != nullptr)

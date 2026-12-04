@@ -161,3 +161,141 @@ fn place_child_prefer_left_falls_back_to_right_when_no_room_left() {
     assert!(!went_left, "左侧没有空间时应翻回右侧");
     assert_eq!(x, 50 + 150 - 3, "应贴父面板右缘展开");
 }
+
+// ── 带内形态（HostRender）：指针靠轮询 ──
+
+mod host_pointer {
+    use super::*;
+    use crate::manager::MenuPointerEvent as E;
+
+    #[test]
+    fn press_edge_picks_logical_button() {
+        // 左键按下沿
+        assert_eq!(
+            host_pointer_step(
+                false,
+                true,
+                (true, false, false),
+                false,
+                (5, 5),
+                Some((5, 5))
+            ),
+            Some(E::LeftPress)
+        );
+        // 右键按下沿
+        assert_eq!(
+            host_pointer_step(
+                false,
+                true,
+                (false, true, false),
+                false,
+                (5, 5),
+                Some((5, 5))
+            ),
+            Some(E::RightPress)
+        );
+        // 只按中键：菜单外才关，走 OtherPress
+        assert_eq!(
+            host_pointer_step(
+                false,
+                true,
+                (false, false, true),
+                false,
+                (5, 5),
+                Some((5, 5))
+            ),
+            Some(E::OtherPress)
+        );
+        // 左右手互换：物理左键是逻辑右键
+        assert_eq!(
+            host_pointer_step(
+                false,
+                true,
+                (true, false, false),
+                true,
+                (5, 5),
+                Some((5, 5))
+            ),
+            Some(E::RightPress)
+        );
+    }
+
+    /// 弹出时按键还按着（点击唤出）、或持续按住：都不是新按下，不能关菜单。
+    #[test]
+    fn held_button_is_not_a_press() {
+        assert_eq!(
+            host_pointer_step(
+                true,
+                true,
+                (true, false, false),
+                false,
+                (5, 5),
+                Some((5, 5))
+            ),
+            None
+        );
+    }
+
+    /// 按住拖动时光标在动，照常给 Move（高亮跟手）。
+    #[test]
+    fn held_drag_still_moves() {
+        assert_eq!(
+            host_pointer_step(
+                true,
+                true,
+                (true, false, false),
+                false,
+                (9, 5),
+                Some((5, 5))
+            ),
+            Some(E::Move)
+        );
+    }
+
+    #[test]
+    fn move_only_when_cursor_changed() {
+        assert_eq!(
+            host_pointer_step(
+                false,
+                false,
+                (false, false, false),
+                false,
+                (5, 5),
+                Some((5, 5))
+            ),
+            None
+        );
+        assert_eq!(
+            host_pointer_step(
+                false,
+                false,
+                (false, false, false),
+                false,
+                (6, 5),
+                Some((5, 5))
+            ),
+            Some(E::Move)
+        );
+        // 首轮没有基线：只建基线，不报 Move（否则会灭掉键盘刚点亮的高亮）
+        assert_eq!(
+            host_pointer_step(false, false, (false, false, false), false, (5, 5), None),
+            None
+        );
+    }
+
+    #[test]
+    fn host_menu_has_frames_without_a_system_window() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut m = PopupMenu::new_host(tx).expect("无头菜单");
+        m.show(
+            vec![MenuItemSpec::leaf("x", MenuKind::Copy, true, false)],
+            MenuAnchor::at_point(30, 40),
+        );
+        let frames = m.level_frames();
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].geom.0, frames[0].geom.1), (30, 40));
+        m.on_pointer(E::RightPress, 0, 0);
+        assert!(!m.is_visible(), "右键在哪都只关菜单");
+        assert!(format!("{:?}", rx.try_iter().collect::<Vec<_>>()).contains("MenuClose"));
+    }
+}

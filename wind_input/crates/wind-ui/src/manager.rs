@@ -172,6 +172,11 @@ impl UiManager {
             }
         };
 
+        // 带内菜单（Windows HostRender）：受限宿主里本进程的菜单窗口压不过宿主 band，菜单改画进
+        // 宿主窗口。首次需要时才建（见 `host_menu` 模块）。
+        #[cfg(windows)]
+        let mut host_menu: Option<crate::host_menu::HostMenu> = None;
+
         // 常驻工具栏（best-effort，失败不影响其它窗口）
         let mut toolbar = match crate::toolbar::Toolbar::new(event_tx.clone()) {
             Ok(t) => Some(t),
@@ -326,6 +331,11 @@ impl UiManager {
             if let Some(t) = &mut toolbar {
                 t.tick();
             }
+            // 推进带内菜单（轮询指针 / 脏重绘 / 关闭）
+            #[cfg(windows)]
+            if let (Some(hm), Some(hr)) = (&mut host_menu, &host_render) {
+                hm.tick(hr.as_ref());
+            }
             // 推进菜单（脏重绘 / 关闭）
             if let Some(m) = &mut popup_menu {
                 m.tick();
@@ -473,6 +483,8 @@ impl UiManager {
                         }
                         candidate_window.hide();
                         hide_popup_menu(&mut popup_menu, &mut candidate_window);
+                        #[cfg(windows)]
+                        hide_host_menu(&mut host_menu, host_render.as_ref(), &mut candidate_window);
                     }
                     UiCommand::ShowCandidateMenu { items, anchor } => {
                         debug!(
@@ -482,17 +494,47 @@ impl UiManager {
                             anchor.y,
                             anchor.placement
                         );
-                        if let Some(m) = &mut popup_menu {
+                        // 有带内目标时菜单画进宿主 band；没目标 / 写帧失败回退本地菜单窗口。
+                        #[cfg(windows)]
+                        let in_band = match &host_render {
+                            Some(hr) => {
+                                if host_menu.is_none() {
+                                    host_menu = crate::host_menu::HostMenu::new(event_tx.clone());
+                                    if let (Some(hm), Some(t)) = (&mut host_menu, &last_theme) {
+                                        hm.set_theme(hr.as_ref(), t);
+                                    }
+                                }
+                                host_menu
+                                    .as_mut()
+                                    .is_some_and(|hm| hm.show(hr.as_ref(), items.clone(), anchor))
+                            }
+                            None => false,
+                        };
+                        #[cfg(not(windows))]
+                        let in_band = false;
+                        if !in_band && let Some(m) = &mut popup_menu {
                             m.show(items, anchor);
                         }
                     }
                     UiCommand::MenuKey(key) => {
-                        if let Some(m) = &mut popup_menu {
+                        #[cfg(windows)]
+                        let in_band = match (&mut host_menu, &host_render) {
+                            (Some(hm), Some(hr)) if hm.is_visible() => {
+                                hm.key(hr.as_ref(), key);
+                                true
+                            }
+                            _ => false,
+                        };
+                        #[cfg(not(windows))]
+                        let in_band = false;
+                        if !in_band && let Some(m) = &mut popup_menu {
                             m.on_key(key);
                         }
                     }
                     UiCommand::HideMenu => {
                         hide_popup_menu(&mut popup_menu, &mut candidate_window);
+                        #[cfg(windows)]
+                        hide_host_menu(&mut host_menu, host_render.as_ref(), &mut candidate_window);
                     }
                     // 外部宿主（Linux addon）专用：本渲染端的菜单 / 气泡窗口自己收鼠标消息、按
                     // 显示器自查工作区，协调器也只在 Linux 形态下发这几条。
@@ -959,6 +1001,10 @@ impl UiManager {
                         if let Some(m) = &mut popup_menu {
                             m.set_theme(&t);
                         }
+                        #[cfg(windows)]
+                        if let (Some(hm), Some(hr)) = (&mut host_menu, &host_render) {
+                            hm.set_theme(hr.as_ref(), &t);
+                        }
                         if let Some(st) = &mut status_tip {
                             st.set_theme(&t);
                         }
@@ -1184,6 +1230,10 @@ impl UiManager {
                 // 新增任何「靠每轮被调用才能推进」的状态，都必须在下面登记它的到期时刻。
                 // 漏登记不是变慢，而是睡下去再也不被推进，表现为「偶尔不生效」。
                 let now = std::time::Instant::now();
+                #[cfg(windows)]
+                let host_menu_deadline = host_menu.as_ref().and_then(|m| m.next_deadline(now));
+                #[cfg(not(windows))]
+                let host_menu_deadline: Option<std::time::Instant> = None;
                 let next_deadline = [
                     // 状态气泡自动隐藏
                     tip_hide_at,
@@ -1199,6 +1249,8 @@ impl UiManager {
                     toolbar.as_ref().and_then(|t| t.next_deadline(now)),
                     // 菜单外点击轮询——唯一仍需定期唤醒者，且仅在菜单可见时
                     popup_menu.as_ref().and_then(|m| m.next_deadline(now)),
+                    // 带内菜单的指针轮询（同上，仅可见时）
+                    host_menu_deadline,
                     // 软键盘键帽的长按重复
                     soft_keyboard.as_ref().and_then(|k| k.next_deadline()),
                     // 绘制缓存（背景图 + 阴影蒙版）的闲置回收
@@ -1235,6 +1287,20 @@ fn hide_popup_menu(
         && m.is_visible()
     {
         m.hide();
+        candidate_window.tooltip_menu_dismissed();
+    }
+}
+
+/// 收带内菜单（语义同 [`hide_popup_menu`]：真收掉了一个可见菜单才通知气泡）。
+#[cfg(windows)]
+fn hide_host_menu(
+    host_menu: &mut Option<crate::host_menu::HostMenu>,
+    host_render: Option<&std::sync::Arc<wind_bridge::host_render_windows::HostRenderManager>>,
+    candidate_window: &mut crate::candidate_window::CandidateWindow,
+) {
+    if let (Some(hm), Some(hr)) = (host_menu, host_render)
+        && hm.hide(hr.as_ref())
+    {
         candidate_window.tooltip_menu_dismissed();
     }
 }
@@ -1578,6 +1644,7 @@ mod wakeup_registration_tests {
             "tip_debounce.deadline()",
             "candidate_window.next_deadline()",
             "paint_cache_next_deadline()",
+            "host_menu_deadline",
         ] {
             assert!(
                 list.contains(source),

@@ -106,6 +106,7 @@ private:
     void _OnMouseMove(int clientX, int clientY);
     void _OnMouseLeave();
     void _OnMouseWheel(int delta);
+    void _OnRightClick(int clientX, int clientY);
     // Send a hover notification (index + screen anchor) to the service; index<0 = left area.
     void _SendHover(int index);
     // Snapshot the embedded rect table for a freshly rendered frame (render thread).

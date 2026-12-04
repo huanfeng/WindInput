@@ -29,6 +29,8 @@ pub mod dpi;
 pub mod ext_panel;
 #[cfg(target_os = "macos")]
 pub mod global_hotkey_macos;
+/// HostRender（Windows）的带内自绘菜单：像素写进宿主 band 里的菜单窗口 SHM，指针由本进程轮询。
+mod host_menu;
 pub mod input_diag_hud;
 /// macOS 输入源切换（TISSelectInputSource）。对位 Windows 的 DirectSwitchHotkeys 注册表。
 #[cfg(target_os = "macos")]
