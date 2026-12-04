@@ -604,7 +604,12 @@ pub const CMD_HOST_RENDER_SETUP: u16 = 0x0501;
 pub const HOST_WINDOW_CANDIDATE: u32 = 0;
 pub const HOST_WINDOW_TOOLTIP: u32 = 1;
 pub const HOST_WINDOW_STATUS: u32 = 2;
-pub const HOST_WINDOW_KIND_COUNT: usize = 3;
+/// 自绘菜单第 0 级；第 k 级子菜单是 `HOST_WINDOW_MENU + k`，每级一个带内窗口（纯显示）。
+/// 鼠标由服务端轮询光标与按键状态命中（同 `PopupMenu` 的菜单外点击检测），窗口不转发鼠标。
+pub const HOST_WINDOW_MENU: u32 = 3;
+/// 带内菜单的级数上限，更深的子菜单不显示。
+pub const HOST_MENU_LEVELS: usize = 4;
+pub const HOST_WINDOW_KIND_COUNT: usize = 3 + HOST_MENU_LEVELS;
 
 /// CMD_HOST_RENDER_SETUP 响应的单条通道描述（Windows；对齐 C++ HostRenderSetupEntryHeader）
 #[derive(Clone, Debug)]

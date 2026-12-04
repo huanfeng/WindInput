@@ -286,3 +286,23 @@ Rust 无 Go 的 `last_key_time` 竞态窗口，改为 `host_render_active()` 时
   开关（默认值已够用），因此手改 compat.toml 里的 `host_render` 字段和改 `caret_use_top`
   一样需要重启生效，不是回归——是与既有字段同一口径。
 - `config.toml` 的 `[compat]` 顶级域随之整体移除（该字段是其唯一内容）。
+
+## 12. 带内菜单（菜单在受限宿主里可用）
+
+候选右键菜单 / 功能主菜单原本是服务进程自己的顶层窗口，压不过 SearchHost 这类宿主的 band，弹出来
+看不见。做法对齐 Linux / macOS 的自绘菜单（`wind-ui/src/menu_host.rs`）：**服务端光栅化、宿主只贴图**。
+
+- **窗口**：`HOST_WINDOW_MENU + 级`（kind 3..6，`HOST_MENU_LEVELS = 4`，更深的子菜单不显示）。每级一个带内窗口、
+  一段 SHM（`_MN0`…）、一个 Event，随 setup 一起下发；DLL 里 owner 链是 候选 → 第 0 级 → 第 1 级…
+  （`HostMenuPolicy.h::OwnerKindOf`），子菜单恒盖在父菜单之上。旧 DLL 遇到不认识的 kind 直接跳过。
+- **渲染**：`wind-ui/src/host_menu.rs` 复用 `PopupMenu` 整套（状态机 / 主题 / 定位 / 命中），窗口是无头的
+  （`PopupMenu::new_host`、`LayeredWindow::create_headless`）。`manager.rs` 在 `ShowCandidateMenu` 时有带内目标
+  就走它；**顶层写帧失败回退本地菜单窗口**，与候选窗同一条「写帧失败必须回退」约定。
+- **鼠标不经 DLL**：菜单窗口纯显示。服务端每 8ms 轮询光标位置与按键状态（`PopupMenu::poll_host_pointer`，
+  与本地菜单的「菜单外点击」轮询同源，`GetAsyncKeyState` 不受前台进程限制），按屏幕坐标命中。
+  首轮只建光标基线、不报 Move（否则键盘刚点亮的高亮被立刻灭掉）；弹出时仍按着的键不算按下沿。
+  键盘照旧走协调器 `forward_menu_key` → `MenuKey`。
+- **入口**：候选窗（DLL 唯一收鼠标的窗口）`WM_RBUTTONDOWN` 经 `CMD_EXT` 发 `menu.open`（与 Linux addon 同一个
+  kind；body `{"target":idx|-1,"x":..,"y":..}`，不带 `work`——Windows 自己按显示器取工作区）。命中候选 →
+  候选菜单，翻页按钮 / 空白 → 主菜单。协调器 `open_menu_from_host` 在 Windows 也编译。
+- **未做**：状态气泡 / 悬停提示窗上的右键（这两个窗口在 DLL 里仍纯显示，没有转发鼠标）。

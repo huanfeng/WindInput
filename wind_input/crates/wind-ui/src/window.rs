@@ -158,6 +158,9 @@ mod platform {
         /// `SetWindowPos` 的结果被丢弃、最终落点无日志、窗口归属哪个桌面也无从得知。
         /// 只记第一次——`show()` 在候选刷新时每帧调用，不能进热路径。
         geometry_logged: std::cell::Cell<bool>,
+        /// 无头：只持像素缓冲，没有系统窗口（`hwnd` 为空）。像素由别处呈现（HostRender 的带内窗口），
+        /// 显示 / 隐藏 / 提交都是空操作。
+        headless: bool,
     }
 
     /// 当前线程所属桌面名（如 `Default`、`Winlogon`）。取不到返回 `?`。
@@ -283,7 +286,21 @@ mod platform {
                     buffer,
                     class_name: class_name.to_string(),
                     geometry_logged: std::cell::Cell::new(false),
+                    headless: false,
                 })
+            }
+        }
+
+        /// 无头窗口：不建系统窗口，只有像素缓冲（见 `headless` 字段）。
+        pub fn create_headless(width: u32, height: u32) -> Self {
+            Self {
+                hwnd: HWND::default(),
+                width,
+                height,
+                buffer: vec![0u8; (width * height * 4) as usize],
+                class_name: String::new(),
+                geometry_logged: std::cell::Cell::new(true),
+                headless: true,
             }
         }
 
@@ -293,6 +310,9 @@ mod platform {
 
         /// 注册鼠标处理器（绑定到本窗口 hwnd）
         pub fn register_mouse(&self, handler: Rc<RefCell<dyn WindowMouse>>) {
+            if self.headless {
+                return;
+            }
             let key = self.hwnd.0 as isize;
             MOUSE_HANDLERS.with(|m| {
                 m.borrow_mut().insert(key, handler);
@@ -321,6 +341,9 @@ mod platform {
         /// SourceConstantAlpha 与每像素 alpha（AC_SRC_ALPHA）按 UpdateLayeredWindow 语义叠乘，
         /// 圆角/半透明背景不受影响；无需重绘像素。
         pub fn update_with_alpha(&self, alpha: u8) -> Result<(), String> {
+            if self.headless {
+                return Ok(());
+            }
             unsafe {
                 let hdc_screen = GetDC(HWND::default());
                 // 两者此前都未做空值检查就往下用。开机早期或 GDI 句柄耗尽时它们会返回空，
@@ -409,6 +432,9 @@ mod platform {
         /// 带 z 序意图的显示。语义见 [`super::ShowZOrder`]。
         pub fn show_z(&self, x: i32, y: i32, z: super::ShowZOrder) {
             use super::ShowZOrder;
+            if self.headless {
+                return;
+            }
             let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
             // Keep 档下 hWndInsertAfter 被 SWP_NOZORDER 忽略，传什么都不生效。
             let insert_after = match z {
@@ -462,6 +488,9 @@ mod platform {
         }
 
         pub fn hide(&self) {
+            if self.headless {
+                return;
+            }
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -546,6 +575,9 @@ mod platform {
 
     impl Drop for LayeredWindow {
         fn drop(&mut self) {
+            if self.headless {
+                return;
+            }
             let key = self.hwnd.0 as isize;
             MOUSE_HANDLERS.with(|m| {
                 m.borrow_mut().remove(&key);
@@ -592,6 +624,18 @@ mod platform {
                 #[cfg(all(target_os = "linux", ext_presenter))]
                 ext: crate::ext_panel::Binding::for_class(class_name),
             })
+        }
+
+        /// 无头窗口：与 mock 本就一致（只持缓冲、窗口操作空实现），不绑定外部宿主浮层。
+        pub fn create_headless(width: u32, height: u32) -> Self {
+            Self {
+                width,
+                height,
+                buffer: vec![0u8; (width * height * 4) as usize],
+                _mouse: RefCell::new(None),
+                #[cfg(all(target_os = "linux", ext_presenter))]
+                ext: None,
+            }
         }
 
         pub fn hwnd(&self) -> HWND {

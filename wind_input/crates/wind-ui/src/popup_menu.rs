@@ -129,6 +129,40 @@ fn press_edge(was_down: bool, now_down: bool) -> bool {
     now_down && !was_down
 }
 
+/// 带内形态一轮轮询的结论：该给菜单报哪种指针事件（`None` = 什么都没发生）。
+///
+/// 按下沿按逻辑键位分流：右键 → [`RightPress`]；只按中键 → [`OtherPress`]；其余（左键、
+/// 左右同按）→ [`LeftPress`]。没有按下沿时，光标挪了才是 [`Move`]（首轮只建基线）。`buttons` = 物理 (左, 右, 中)。
+///
+/// [`RightPress`]: crate::manager::MenuPointerEvent::RightPress
+/// [`OtherPress`]: crate::manager::MenuPointerEvent::OtherPress
+/// [`LeftPress`]: crate::manager::MenuPointerEvent::LeftPress
+/// [`Move`]: crate::manager::MenuPointerEvent::Move
+fn host_pointer_step(
+    was_down: bool,
+    now_down: bool,
+    (left, right, middle): (bool, bool, bool),
+    swapped: bool,
+    cursor: (i32, i32),
+    last_cursor: Option<(i32, i32)>,
+) -> Option<crate::manager::MenuPointerEvent> {
+    use crate::manager::MenuPointerEvent as E;
+    if press_edge(was_down, now_down) {
+        return Some(if is_right_press(left, right, swapped) {
+            E::RightPress
+        } else if middle && !left && !right {
+            E::OtherPress
+        } else {
+            E::LeftPress
+        });
+    }
+    // 首轮没有基线（`last_cursor` 为 `None`）只记位置、不报 Move：否则弹出后第一次轮询就把
+    // 光标下的「无命中」当成移动，键盘刚点亮的高亮会被立刻灭掉。同原生菜单：光标不动不抢高亮。
+    last_cursor
+        .is_some_and(|last| last != cursor)
+        .then_some(E::Move)
+}
+
 /// 左/中/右任一鼠标键当前是否按着。
 ///
 /// 只取 `0x8000`（当前按下）位。最低位 `0x0001`（自上次调用以来按过）是进程级共享状态，
@@ -455,10 +489,24 @@ pub struct PopupMenu {
     mouse_was_down: bool,
     /// 最近一次关掉菜单的菜单外按下，待 UI 循环经 [`Self::take_outside_press`] 取走。
     outside_press: Option<OutsidePress>,
+    /// 带内形态（HostRender）：菜单窗口在宿主进程里，本进程只出像素（[`Self::level_frames`]），
+    /// 没有系统窗口、不捕获鼠标；指针靠 [`Self::poll_host_pointer`] 轮询光标与按键状态。
+    host: bool,
+    /// 带内形态下上一轮轮询看到的光标位置，用来滤掉没动的 Move。
+    last_cursor: Option<(i32, i32)>,
 }
 
 impl PopupMenu {
     pub fn new(events: Sender<UiEvent>) -> Result<Self, String> {
+        Self::new_with(events, false)
+    }
+
+    /// 带内形态（HostRender）：不建系统窗口，见 [`PopupMenu::host`] 字段。
+    pub fn new_host(events: Sender<UiEvent>) -> Result<Self, String> {
+        Self::new_with(events, true)
+    }
+
+    fn new_with(events: Sender<UiEvent>, host: bool) -> Result<Self, String> {
         let scale = dpi_scale();
         let renderer = TextRenderer::new("Microsoft YaHei UI", FONT_PX * scale)?;
         let state = Rc::new(RefCell::new(MenuState {
@@ -493,6 +541,8 @@ impl PopupMenu {
             theme: None,
             mouse_was_down: false,
             outside_press: None,
+            host,
+            last_cursor: None,
         };
         // 预创建根窗口并绑定鼠标处理器（捕获后只有根窗口收消息）
         menu.ensure_windows(1)?;
@@ -502,8 +552,13 @@ impl PopupMenu {
     /// 确保窗口池至少有 n 个窗口（新窗口绑定共享 MenuState 处理器）。
     fn ensure_windows(&mut self, n: usize) -> Result<(), String> {
         while self.windows.len() < n {
-            let w = LayeredWindow::create(None, 160, 120, "WindInputPopupMenu")?;
-            w.register_mouse(self.state.clone());
+            let w = if self.host {
+                LayeredWindow::create_headless(160, 120)
+            } else {
+                let w = LayeredWindow::create(None, 160, 120, "WindInputPopupMenu")?;
+                w.register_mouse(self.state.clone());
+                w
+            };
             self.windows.push(w);
         }
         // 基线与窗口池同长（新窗口默认不可见 → None → 首次必然重绘并摆位）。
@@ -661,19 +716,22 @@ impl PopupMenu {
         self.reconcile();
         self.visible = true;
         set_menu_visible(true);
-        unsafe {
-            // 捕获前先把光标设成箭头：SetCapture 期间不再发 WM_SETCURSOR，光标会冻结在捕获瞬间
-            // 的形状（从语言栏图标唤出时可能是 explorer 的忙碌态）。
-            // 见 docs/architecture/ui-platform-notes.md 的「弹出菜单」。
-            if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
-                SetCursor(c);
+        if !self.host {
+            unsafe {
+                // 捕获前先把光标设成箭头：SetCapture 期间不再发 WM_SETCURSOR，光标会冻结在捕获瞬间
+                // 的形状（从语言栏图标唤出时可能是 explorer 的忙碌态）。
+                // 见 docs/architecture/ui-platform-notes.md 的「弹出菜单」。
+                if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
+                    SetCursor(c);
+                }
+                SetCapture(self.windows[0].hwnd());
             }
-            SetCapture(self.windows[0].hwnd());
         }
         // 边沿检测初态必须取当前真实按键状态、不能填 false：菜单几乎总是由尚未抬起的点击唤出，
         // 填 false 会把这次按下当成菜单外点击，菜单弹出即消失。
         self.mouse_was_down = any_mouse_button_down();
         self.outside_press = None;
+        self.last_cursor = None;
     }
 
     /// 下一次需要 [`Self::tick`] 的时刻；菜单不可见时 `None`。
@@ -692,7 +750,11 @@ impl PopupMenu {
             return;
         }
         // 先轮询再读 closed：本轮探到的菜单外点击立刻在同一轮生效，不必多等 8ms。
-        self.poll_outside_press();
+        if self.host {
+            self.poll_host_pointer();
+        } else {
+            self.poll_outside_press();
+        }
         let (dirty, closed) = {
             let st = self.state.borrow();
             (st.dirty, st.closed)
@@ -1045,12 +1107,14 @@ impl PopupMenu {
 
     pub fn hide(&mut self) {
         if self.visible {
-            unsafe {
-                let _ = ReleaseCapture();
-            }
-            for w in &self.windows {
+            if !self.host {
                 unsafe {
-                    let _ = ShowWindow(w.hwnd(), SW_HIDE);
+                    let _ = ReleaseCapture();
+                }
+                for w in &self.windows {
+                    unsafe {
+                        let _ = ShowWindow(w.hwnd(), SW_HIDE);
+                    }
                 }
             }
             self.visible = false;
@@ -1083,8 +1147,7 @@ impl PopupMenu {
     }
 }
 
-/// 一级菜单当前画好的一帧（外部宿主形态：像素交宿主贴图）。
-#[cfg(ext_presenter)]
+/// 一级菜单当前画好的一帧（外部宿主 / 带内形态：像素交宿主贴图）。
 pub(crate) struct LevelFrame<'a> {
     /// 窗口几何 `(左, 上, 宽, 高)`，屏幕坐标，含软投影扩边。
     pub geom: (i32, i32, u32, u32),
@@ -1095,40 +1158,75 @@ pub(crate) struct LevelFrame<'a> {
 }
 
 /// [`LevelFrame::key`]：同 [`plan_render`] 的增量判据——条目、高亮、几何三者都没变即像素没变。
-#[cfg(ext_presenter)]
 #[derive(Clone, PartialEq)]
 pub(crate) struct LevelKey(LevelRender);
 
-/// Linux 外部宿主（Fcitx5 addon）形态：菜单窗口不在本进程，[`LayeredWindow`] 是只持缓冲区的
-/// mock，像素由 `menu_host` 取走经 SHM 推给 addon。菜单的状态机、渲染、定位、命中测试
-/// 与 Windows 是同一份，只是鼠标事件改由宿主报来（[`Self::on_pointer`]）、工作区改由宿主
-/// 报来（[`set_host_work_area`]）。
-#[cfg(ext_presenter)]
+/// 外部宿主（Linux Fcitx5 addon / macOS `.app`）与带内（Windows HostRender）形态：菜单窗口不在
+/// 本进程，[`LayeredWindow`] 是只持缓冲区的 mock / 无头窗口，像素由 `menu_host` /
+/// `host_menu_windows` 取走推给宿主。菜单的状态机、渲染、定位、命中测试与 Windows 本地形态是
+/// 同一份，只是鼠标事件改由宿主报来（[`Self::on_pointer`]）或本进程轮询（[`Self::poll_host_pointer`]）。
 impl PopupMenu {
     /// 宿主报来的指针事件（屏幕坐标）。语义对齐 Windows：移动与左键同 wnd_proc；右键在哪都只关菜单；
     /// 中键只有落在菜单外才关。
+    #[cfg_attr(not(any(ext_presenter, test)), allow(dead_code))]
     pub(crate) fn on_pointer(&mut self, event: crate::manager::MenuPointerEvent, x: i32, y: i32) {
-        use crate::manager::MenuPointerEvent as E;
         if !self.visible {
             return;
         }
-        {
-            let mut st = self.state.borrow_mut();
-            match event {
-                E::Move => st.pointer_move(x, y),
-                E::LeftPress => st.pointer_left_press(x, y),
-                E::RightPress => st.close(),
-                E::OtherPress => {
-                    if st.find_hit(x, y).is_none() {
-                        st.close();
-                    }
-                }
-            }
-        }
+        self.apply_pointer(event, x, y);
         self.tick();
     }
 
+    /// 只改菜单状态、不 `tick`：[`Self::tick`] 里的轮询在同一轮自己收尾。
+    fn apply_pointer(&mut self, event: crate::manager::MenuPointerEvent, x: i32, y: i32) {
+        use crate::manager::MenuPointerEvent as E;
+        let mut st = self.state.borrow_mut();
+        match event {
+            E::Move => st.pointer_move(x, y),
+            E::LeftPress => st.pointer_left_press(x, y),
+            E::RightPress => st.close(),
+            E::OtherPress => {
+                if st.find_hit(x, y).is_none() {
+                    st.close();
+                }
+            }
+        }
+    }
+
+    /// 带内形态的指针来源：轮询光标位置与按键状态（同 [`Self::poll_outside_press`] 的理由——
+    /// 服务进程不是前台进程，拿不到菜单窗口的鼠标消息；菜单窗口在宿主进程里也不转发）。
+    ///
+    /// 按下沿按逻辑键位分流：右键 → 关菜单；中键 → 菜单外才关；其余（左键）→ 点选。
+    /// 没有按下沿时光标挪了才报 Move。命中判定全在服务端按屏幕坐标做，与带内窗口的摆位同一份几何。
+    fn poll_host_pointer(&mut self) {
+        let mut p = POINT::default();
+        // 取不到光标（桌面切换 / 锁屏）：这一轮什么都不做，也不动按键基线，免得恢复后误判按下沿。
+        if unsafe { GetCursorPos(&mut p) }.is_err() {
+            return;
+        }
+        let now_down = any_mouse_button_down();
+        let was_down = std::mem::replace(&mut self.mouse_was_down, now_down);
+        let buttons = (
+            key_down(VK_LBUTTON.0 as i32),
+            key_down(VK_RBUTTON.0 as i32),
+            key_down(VK_MBUTTON.0 as i32),
+        );
+        let cursor = (p.x, p.y);
+        if let Some(event) = host_pointer_step(
+            was_down,
+            now_down,
+            buttons,
+            mouse_buttons_swapped(),
+            cursor,
+            self.last_cursor,
+        ) {
+            self.apply_pointer(event, cursor.0, cursor.1);
+        }
+        self.last_cursor = Some(cursor);
+    }
+
     /// 可见时强制重排重绘一遍（主题变了：`set_theme` 只作废基线，不会自己重画）。
+    #[cfg_attr(not(any(ext_presenter, windows)), allow(dead_code))]
     pub(crate) fn repaint(&mut self) {
         if self.visible {
             self.reconcile();
