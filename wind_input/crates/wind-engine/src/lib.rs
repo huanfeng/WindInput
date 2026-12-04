@@ -16,6 +16,7 @@ pub mod mixed;
 pub mod pinyin;
 pub mod prof;
 pub mod text_codes;
+pub mod universal;
 pub mod user_assoc;
 
 pub use codetable::CodeTableEngine;
