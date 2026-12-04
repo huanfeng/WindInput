@@ -12,7 +12,7 @@
 
 > 🌏 **国内网络**建议从 **[官网下载页](https://windinput.com/download)** 经 CDN 获取同一版本，速度更稳。
 >
-> 📦 **包管理器**（仅正式版）：Windows 可用 `winget install WindInput.WindInput`，或 Scoop（`scoop bucket add huanfeng https://github.com/huanfeng/scoop-bucket` 后 `scoop install windinput-np`）。
+> 📦 **包管理器**（仅正式版）：Windows 可用 Scoop（`scoop bucket add huanfeng https://github.com/huanfeng/scoop-bucket` 后 `scoop install windinput-np`）。
 >
 > ⚠️ **Windows**：安装时若 Windows 安全中心（SmartScreen）拦截，点「更多信息」→「仍要运行」即可继续。SmartScreen 要看下载量积累起来的信誉，新版本发布初期仍可能被拦。**升级安装后请重启电脑**，否则已启动的程序里仍是旧版组件，可能出现不生效或候选窗异常。
 >

@@ -45,7 +45,7 @@
 
 - **Windows 10/11（x64 / ARM64）** — 安装版或便携版，安装后按 `Win + Space` 切换到清风输入法；
   ARM 设备（骁龙等）请下载文件名带 `-arm64` 的专用包，与 x64 包不通用。
-  也可用 `winget install WindInput.WindInput`，或 Scoop（`scoop bucket add huanfeng https://github.com/huanfeng/scoop-bucket`
+  也可用 Scoop（`scoop bucket add huanfeng https://github.com/huanfeng/scoop-bucket`
   后 `scoop install windinput-np`）
 - **macOS 12+** — `.pkg` 通用安装包（Apple Silicon / Intel），安装后在
   「系统设置 → 键盘 → 文本输入 → 编辑」中添加清风输入法，再从输入法菜单切换；
