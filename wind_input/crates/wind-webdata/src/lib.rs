@@ -8,6 +8,7 @@
 
 mod theme_render;
 pub use theme_render::set_preview_build_id;
+mod universal;
 mod user_dicts;
 
 use serde_json::{Value, json};
@@ -641,6 +642,14 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "userDicts.delete" => user_dicts::delete(h, params),
         "userDicts.importAs" => user_dicts::import_as(h, params),
         "userDicts.setEnabled" => user_dicts::set_enabled(h, params),
+        "universal.list" => universal::list(h, params),
+        "universal.import" => universal::import(h, params),
+        "universal.entries" => universal::entries(h, params),
+        "universal.saveEntries" => universal::save_entries(h, params),
+        "universal.setEnabled" => universal::set_enabled(h, params),
+        "universal.setScope" => universal::set_scope(h, params),
+        "universal.delete" => universal::delete(h, params),
+        "universal.status" => universal::status(h, params),
         // 删除一个方案的全部用户数据（数据方案目录、它的备份、方案覆盖）；共用数据的拒绝。
         "userdata.purgeSchema" => h.web_userdata_purge_schema(params),
 
