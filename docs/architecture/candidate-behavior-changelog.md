@@ -27,6 +27,14 @@
 
 ---
 
+## 2026-12-04 · 系统短语分组：整组开关、按方案关闭（0.136）
+- 合入：待填；范围：全部方案
+- 变化：系统短语拆成 `data/phrases/` 下的多个组（日期时间、日期时间 zz、特殊符号、命令、手机常用），条目不变，默认全部启用、不按方案关闭，候选与之前一致。组关闭或当前方案在组的 `off_schemas` 里时，该组短语不出候选、也不再占码位（不否决顶码 / 自动上屏）。市场安装的短语组（原短语集）条目分类不再默认取组名
+- 触发条件：设置里关组或勾掉方案（`data/phrases/index.toml`），或组文件头写 `enabled = false` / `off_schemas`
+- 回退旧行为：打开该组、清空其不生效方案（恢复默认）
+- 钉住的测试：`wind-coordinator/tests/phrase_groups_hooks.rs`、`wind-coordinator/tests/it/phrase_scope.rs::group_off_for_active_schema_hides_and_releases_code`、`::group_off_uses_mixed_schema_own_id`
+- 来源：内部（`docs/design/phrase-groups.md`）
+
 ## 2026-12-04 · 通用词库：启用后按方案派生编码并挂载（0.136）
 - 合入：待填；范围：码表（有造词规则）与拼音族方案
 - 变化：`data/universal/` 下启用的通用词库为每个生效方案派生编码，作为扩展库 `universal:<id>` 挂载（码表 `base_order = 5`，排在主库与随包扩展库之后）。未启用时零影响；派生在后台完成后才出现候选

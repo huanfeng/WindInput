@@ -82,8 +82,8 @@ Windows / macOS / Linux 三个平台（`windui` 的 `platform/mod.rs` 只对其�
 （`packages.wind-setting`，见 `wind_linux/nix/AGENTS.md`）。
 
 `e2e.sh` 的做法（改它之前先读脚本头注释）：`dbus-run-session` 起私有会话总线；服务二进制拷进
-临时目录、`data` 下逐项软链到 `build_dev/data`（`system.phrases.toml` 例外：取仓库 `data/` 那份再追加
-e2e 专用的按键合成短语——`build_dev/data` 是构建时的拷贝，可能落后于短语改动），配置/数据/缓存全用 `XDG_*_HOME` 隔离，socket 走
+临时目录、`data` 下逐项软链到 `build_dev/data`（`phrases/` 例外：链仓库 `data/phrases/` 的各组，再加一个
+e2e 专用组放按键合成短语——`build_dev/data` 是构建时的拷贝，可能落后于短语改动），配置/数据/缓存全用 `XDG_*_HOME` 隔离，socket 走
 `WIND_INPUT_RUNTIME_DIR`；fcitx5 以 `--disable=all --enable=keyboard,dbus,dbusfrontend,windinput`
 起，`FCITX_ADDON_DIRS` / `FCITX_DATA_DIRS` 指到构建目录；`e2e_client.py`（dbus-next）经
 `org.fcitx.Fcitx.InputContext1.ProcessKeyEvent` 送键，收 `CommitString` / `UpdateFormattedPreedit`
@@ -361,8 +361,8 @@ forwardKey 对某类应用确实无效时才值得做，目前没有这样的证
   用户的键；但 `$CC` 里多个 key.* 是多帧，帧与帧之间用户的键可能先到。按住只是「应用收到了
   按下」：X 服务器的真实修饰态没变，用户此时实打的键不带那个修饰位。
 - **落点**：`focusedIC()`，没有就丢弃（debug 日志），同 `CMD_KEY_TYPE`。
-- e2e：`keysynth_cases` / `keysynth_restart_cases`（测试短语由 `e2e.sh` 追加进隔离目录的
-  `system.phrases.toml`）。push 断线与 `SERVICE_READY` 两条都会补发，服务重启时先到的是断线那条；
+- e2e：`keysynth_cases` / `keysynth_restart_cases`（测试短语由 `e2e.sh` 写进隔离目录的
+  `phrases/e2e.phrases.toml`）。push 断线与 `SERVICE_READY` 两条都会补发，服务重启时先到的是断线那条；
   `SERVICE_READY` 那条与 addon 析构那条没有单独的 e2e（析构时应用那头已看不到信号）。
 - 已知风险：GTK 等宿主在光标被程序挪动时也可能 reset IC——`hold` 之后紧跟的 `tap` 若让应用
   挪了光标，其 reset 会提前抬起按住的键（未在真实 GTK 应用里验）。
@@ -380,7 +380,7 @@ forwardKey 对某类应用确实无效时才值得做，目前没有这样的证
 | tooltip / 状态气泡 / toast | 已接（X11），含鼠标交互 | 见上「光栅浮层」：悬停保持、气泡拖动与右键菜单、提示右键菜单（复制 / 上屏 / 截图）、Toast 点击关闭，e2e 逐项覆盖。缺：Wayland；多显示器（拖动夹回按整块根窗口）；「截图所有窗口到文件」（`TakeScreenshot` 的 `shot.panel`）仍只截候选窗（气泡 / 提示菜单里的「截图此窗口」已可用）；提示菜单开着时点在提示上只关菜单、不接着弹新菜单（Windows 会重新请求） |
 | 多显示器下的浮层锚点 | 未做 | 工作区取整个根窗口（同候选窗）：Toast / 锚点气泡落在整块虚拟屏的角上，而不是光标所在显示器 |
 | 命令直通车按键合成（`CMD_KEY_TAP/SEQ/HOLD/RELEASE`） | 已接（`forwardKey`） | 见上「命令直通车按键合成」。与 Windows（`SendInput`，系统级）/ macOS（CGEvent 发到会话）不同：**只打进当前输入上下文所在的应用**，窗口管理器级的全局快捷键（如 Super+E）不会触发；`hold` 不改变 X 服务器的真实修饰态；`capslock` 只是把键交给应用，不切换大写锁定。e2e（DBus 前端）逐条覆盖，XIM 手工探针验过；GTK / Qt 模块、Wayland 前端、真实应用里的行为未验 |
-| 出厂命令短语（`system.phrases.toml` 的 `$CC`） | 按平台取舍 | `cono` / `coca` 在 Linux 上是 `proc.any` 多候选（装了哪个编辑器 / 计算器就开哪个），`cohm` 走 `xdg-open`；`codl`（删行，`key.seq("Home", "Shift+End", "Backspace")`）经上一行的按键合成生效，e2e 断言了它的 ForwardKey 序列。审计清单与取舍见设计文档 §5e。e2e 仅在 `linux-host` 形态下验证（假程序放进 PATH）；各真实桌面上的程序名没有逐个验过 |
+| 出厂命令短语（`data/phrases/commands.phrases.toml` 的 `$CC`） | 按平台取舍 | `cono` / `coca` 在 Linux 上是 `proc.any` 多候选（装了哪个编辑器 / 计算器就开哪个），`cohm` 走 `xdg-open`；`codl`（删行，`key.seq("Home", "Shift+End", "Backspace")`）经上一行的按键合成生效，e2e 断言了它的 ForwardKey 序列。审计清单与取舍见设计文档 §5e。e2e 仅在 `linux-host` 形态下验证（假程序放进 PATH）；各真实桌面上的程序名没有逐个验过 |
 | 模式指示 | 托盘 / 面板图标（`subModeIcon`）按模式主字运行时渲染，同 Windows 语言栏：中文为方案标签、英文「英」、大写锁定「A」，自定义方案标签 / `[ui.labels]` 同样上图 | 见设计文档 §5d（含 Windows 状态对照表、宿主图标缓存）。e2e 经 kimpanel 验了图标名与标签随 Shift / CapsLock / 切方案 / 菜单切换、换焦点不回退，并验文件在用户图标目录、是合法 PNG；notificationitem（SNI）取的是同一个值但未单独验，真机托盘（GNOME AppIndicator、KDE、Deepin dde-dock）的实际显示与图标缓存时序未验。缺：角标（全角 / 标点）；密码框里不换「英」；首次安装时若用户图标目录此前不存在，托盘要重启 Fcitx5 后才看得见运行时图标（之前显示种子） |
 | 系统输入法配置里的「配置」按钮 | ExternalOption → 设置程序 | e2e 验了 `Controller1.GetConfig` 的描述与命令可启动；fcitx5-configtool 5.1.6+ 直接启动，22.04（5.0.x）显示一页一个按钮；真机点按钮与 Deepin 配置界面未验 |
 | 非嵌入模式的占位组合 | 不写进应用（addon 过滤） | 见设计文档 §5d |
