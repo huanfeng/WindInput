@@ -494,6 +494,8 @@ pub struct CandidateWindow {
     /// 展开态（多行网格）的版式；`None` = 普通单行 / 单列。每次 UpdateCandidates 同步。
     /// 设计见 `docs/design/candidate-grid-expand.md`。
     grid: Option<wind_ui_types::CandidateGrid>,
+    /// 展开态气泡是否附 Ctrl 固定提示行（`ui.tooltip.pin_hint`）。
+    pin_hint_on: bool,
     /// 展开态这一帧内容区的 `(左, 右, 顶)`（窗口内坐标，与命中矩形同一坐标系）。
     /// 悬停气泡据此停靠在整个窗口外侧的顶端，见 [`Self::tip_anchor`]。
     grid_box: Cell<(f32, f32, f32)>,
@@ -617,6 +619,7 @@ impl CandidateWindow {
             theme_shadow: true,
             fixed_pos: None,
             grid: None,
+            pin_hint_on: true,
             grid_box: Cell::new((0.0, 0.0, 0.0)),
         })
     }
@@ -1044,6 +1047,11 @@ impl CandidateWindow {
     /// 设置悬停提示激活延迟（毫秒）。来自 ui.tooltip.delay。
     pub fn set_tooltip_delay(&mut self, delay_ms: i32) {
         self.mouse.borrow_mut().engage_delay_ms = delay_ms.max(0) as u64;
+    }
+
+    /// 展开态气泡末尾的「按住 Ctrl 键固定此窗口」提示行开关。来自 ui.tooltip.pin_hint。
+    pub fn set_tooltip_pin_hint(&mut self, on: bool) {
+        self.pin_hint_on = on;
     }
 
     /// 设置拆字字根字体（TTF 路径 + DWrite 家族名）。两个渲染器都要收到。
@@ -1941,7 +1949,7 @@ impl CandidateWindow {
     /// 气泡末尾要不要附「按住 Ctrl 键固定此窗口」：只有展开态（鼠标得穿过别的候选才到得了气泡）
     /// 且平台有 Ctrl 固定（Windows）时才附。
     fn pin_hint(&self) -> bool {
-        cfg!(windows) && self.grid.is_some()
+        cfg!(windows) && self.pin_hint_on && self.grid.is_some()
     }
 
     /// 悬停时在该候选下方显示其编码（反查）；无悬停或无编码则隐藏。

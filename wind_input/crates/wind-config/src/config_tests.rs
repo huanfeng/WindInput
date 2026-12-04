@@ -3877,49 +3877,6 @@ fn fuzzy_rides_into_engine_config_and_survives_scheme_fold() {
     assert!(folded.fuzzy.enabled && folded.fuzzy.ch_c);
 }
 
-/// 候选项提示键：补进会话按键表（压过键组折算），显式 `session_actions` 让给用户；
-/// 总开关关着、`none` 与不认识的值都不补。悬停关着时延迟按 0 算。
-#[test]
-fn tooltip_key_joins_session_actions() {
-    let mut c = Config::default();
-    assert!(c.ui.tooltip.key_names().is_empty());
-    assert!(
-        !c.effective_session_actions()
-            .values()
-            .any(|v| v == "toggle_tip")
-    );
-
-    c.ui.tooltip.key = "tab".into();
-    assert_eq!(
-        c.effective_session_actions().get("tab").map(String::as_str),
-        Some("toggle_tip"),
-        "压过 highlight_keys 折算出的 Tab"
-    );
-
-    c.keys.session_actions.insert("tab".into(), "none".into());
-    assert_eq!(
-        c.effective_session_actions().get("tab").map(String::as_str),
-        Some("none"),
-        "显式绑定优先"
-    );
-
-    c.keys.session_actions.clear();
-    c.ui.tooltip.key = "ctrl".into();
-    let sa = c.effective_session_actions();
-    assert_eq!(sa.get("lctrl").map(String::as_str), Some("toggle_tip"));
-    assert_eq!(sa.get("rctrl").map(String::as_str), Some("toggle_tip"));
-
-    c.ui.tooltip.enabled = false;
-    assert!(
-        !c.effective_session_actions()
-            .values()
-            .any(|v| v == "toggle_tip")
-    );
-
-    c.ui.tooltip.key = "bogus".into();
-    assert!(c.ui.tooltip.key_names().is_empty());
-}
-
 #[test]
 fn tooltip_delay_is_zero_when_hover_is_off() {
     let mut t = Config::default().ui.tooltip;

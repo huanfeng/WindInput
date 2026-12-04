@@ -275,6 +275,9 @@ impl Coordinator {
         let _ = coordinator.ui_tx.send(UiCommand::SetTooltipDelay(
             rt0.config.ui.tooltip.effective_delay(),
         ));
+        let _ = coordinator
+            .ui_tx
+            .send(UiCommand::SetTooltipPinHint(rt0.config.ui.tooltip.pin_hint));
         // 快捷输入调整 / 拆字字根字体（PUA 字根渲染，路径 + DWrite 家族名取自主码表方案
         // [engine.chaizi]）/ 注释库 / emoji 的首次装载，见 `load_data_on_start`。
         coordinator.load_data_on_start();

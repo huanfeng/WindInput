@@ -5392,6 +5392,9 @@ impl Coordinator {
         let _ = self.ui_tx.send(UiCommand::SetTooltipDelay(
             bundle.config.ui.tooltip.effective_delay(),
         ));
+        let _ = self.ui_tx.send(UiCommand::SetTooltipPinHint(
+            bundle.config.ui.tooltip.pin_hint,
+        ));
         // 工具栏自动隐藏（ui.toolbar.auto_hide / auto_hide_delay 秒→毫秒；下限 1 秒防误设 0 即隐）。
         let tb = &bundle.config.ui.toolbar;
         let _ = self.ui_tx.send(UiCommand::SetToolbarAutoHide {

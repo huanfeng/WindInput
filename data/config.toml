@@ -1545,12 +1545,10 @@ custom_y = 0
 # 也不再计算提示内容，不为它预载反查编码、拆字等数据。
 enabled = true
 # 鼠标悬停时弹出提示。关闭后鼠标只高亮候选、不弹气泡，下面的 delay 也不再起作用，
-# 提示只能用 key 指定的按键（或 session_actions 里的 toggle_tip）按出来。
+# 提示只能用 session_actions 里绑的 toggle_tip 键按出来（如 session_actions = { lctrl = "toggle_tip" }）。
 hover = true
-# 按键开 / 关高亮候选的提示，再按一次收起，移动高亮、翻页后也会收起。
-# 取值：none | ctrl（左右都行）| lctrl | rctrl | tab | f1 | f2 | f3 | f4。Ctrl 只认单按一下。
-# 选 tab 会让 Tab 不再向下移动高亮；session_actions 里写了同一个键则以那里为准。
-key = "none"
+# 展开候选时，提示末尾附「按住 Ctrl 键固定此窗口」一行。用熟了可关。
+pin_hint = true
 # 鼠标悬停多久后显示，毫秒。展开候选时按住 Ctrl 可把提示固定在原处，方便把鼠标移上去。
 delay = 200
 # 单行最多显示多少字（emoji 组合序列算一个字），超出截断加 …，0 表示不限。只影响显示，不影响复制与上屏取到的原文。

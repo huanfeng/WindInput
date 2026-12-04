@@ -769,7 +769,9 @@ fn hover_tip_off_only_the_key_shows_it() {
     let mut cfg = wind_config::Config::default();
     cfg.input.default.chinese_mode = true;
     cfg.ui.tooltip.hover = false;
-    cfg.ui.tooltip.key = "f2".into();
+    cfg.keys
+        .session_actions
+        .insert("f2".into(), "toggle_tip".into());
     cfg.ui.tooltip.sections = vec![wind_config::config::TooltipSection {
         enabled: true,
         label: String::new(),

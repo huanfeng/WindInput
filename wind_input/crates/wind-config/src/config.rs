@@ -4454,14 +4454,6 @@ impl Config {
     pub fn effective_session_actions(&self) -> BTreeMap<String, String> {
         use crate::comment_lib::SwitchMode;
         let mut out = self.keys.effective_session_actions();
-        // 候选项提示键：压过键组折算（用户明确选了它），但让给 `session_actions` 里的显式绑定。
-        if self.ui.tooltip.enabled {
-            for name in self.ui.tooltip.key_names() {
-                if !self.keys.session_actions.contains_key(*name) {
-                    out.insert((*name).to_string(), "toggle_tip".to_string());
-                }
-            }
-        }
         let c = &self.ui.comment;
         if let Some(name) = c.switch_key.function_key_name().filter(|_| c.enabled) {
             let verb = match c.switch_mode {
@@ -6541,14 +6533,12 @@ pub struct TooltipConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// 鼠标悬停时是否弹出提示（默认开）。关掉后鼠标悬停只高亮、不弹气泡，`delay` 也不再起作用；
-    /// 提示只能由 `key`（或 `session_actions` 里的 `toggle_tip`）按出来。
+    /// 提示只能由 `session_actions` 里绑的 `toggle_tip` 键按出来。
     #[serde(default = "default_true")]
     pub hover: bool,
-    /// 按键开 / 关高亮候选的提示（默认 `none`）。值域见 [`TOOLTIP_KEY_VALUES`]；
-    /// 生效时补进会话按键表（见 [`Config::effective_session_actions`]），`session_actions`
-    /// 里绑过同一个键则让给用户。
-    #[serde(default = "default_tooltip_key")]
-    pub key: String,
+    /// 展开候选时，气泡末尾附「按住 Ctrl 键固定此窗口」提示行（默认开）；用熟了可关。
+    #[serde(default = "default_true")]
+    pub pin_hint: bool,
     /// 提示延迟显示时间（毫秒）。只管鼠标悬停的首次显示；`hover` 关闭时不起作用。
     #[serde(default = "default_tooltip_delay")]
     pub delay: i32,
@@ -6738,32 +6728,7 @@ fn default_tooltip_delay() -> i32 {
     200
 }
 
-/// `ui.tooltip.key` 的值域（`none` = 不绑）。取值即会话按键表里的键名；
-/// 修饰键（lctrl / rctrl）只认单按一下。
-pub const TOOLTIP_KEY_VALUES: &[&str] = &[
-    "none", "ctrl", "lctrl", "rctrl", "tab", "f1", "f2", "f3", "f4",
-];
-
-fn default_tooltip_key() -> String {
-    "none".to_string()
-}
-
 impl TooltipConfig {
-    /// 提示键在会话按键表里的键名（`ctrl` = 左右两个 Ctrl）；`none` 与不认识的值为空。
-    pub fn key_names(&self) -> &'static [&'static str] {
-        match self.key.trim().to_ascii_lowercase().as_str() {
-            "ctrl" => &["lctrl", "rctrl"],
-            "lctrl" => &["lctrl"],
-            "rctrl" => &["rctrl"],
-            "tab" => &["tab"],
-            "f1" => &["f1"],
-            "f2" => &["f2"],
-            "f3" => &["f3"],
-            "f4" => &["f4"],
-            _ => &[],
-        }
-    }
-
     /// 鼠标悬停实际使用的首次显示延迟：悬停提示关着时为 0（延迟不起作用，按键显示即时）。
     pub fn effective_delay(&self) -> i32 {
         if self.hover { self.delay } else { 0 }
@@ -6775,7 +6740,7 @@ impl Default for TooltipConfig {
         Self {
             enabled: true,
             hover: true,
-            key: default_tooltip_key(),
+            pin_hint: true,
             delay: default_tooltip_delay(),
             max_chars: default_tooltip_max_chars(),
             wrap_width: default_tooltip_wrap_width(),
