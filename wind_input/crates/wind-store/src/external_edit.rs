@@ -65,7 +65,9 @@ impl EditKind {
             TextPath::Learned(Target::Freq, _) => Some(EditKind::Freq),
             TextPath::Learned(Target::Assoc, _) => Some(EditKind::Assoc),
             TextPath::Completion => Some(EditKind::Completion),
-            TextPath::Learned(..) | TextPath::Stats | TextPath::Misread => None,
+            TextPath::Learned(..) | TextPath::Stats | TextPath::Misread | TextPath::Universal => {
+                None
+            }
         }
     }
 }
@@ -173,6 +175,9 @@ impl Store {
             TextPath::Misread => {
                 anyhow::bail!("{} 直接编辑即可，应用设置时生效", self.data_rel(&abs))
             }
+            TextPath::Universal => {
+                anyhow::bail!("{} 请在词库窗里编辑", self.data_rel(&abs))
+            }
         };
         Ok((path, tp))
     }
@@ -240,7 +245,7 @@ impl Store {
             }
             TextPath::Learned(t, s) => self.prepare_learned_edit(*t, s)?,
             TextPath::Completion => self.begin_completion_hold()?,
-            TextPath::Stats | TextPath::Misread => {}
+            TextPath::Stats | TextPath::Misread | TextPath::Universal => {}
         }
         sessions.insert(
             path.clone(),

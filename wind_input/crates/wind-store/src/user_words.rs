@@ -549,6 +549,8 @@ impl Store {
                 TextPath::Misread => None,
                 // 分库不归 store 管内容：交给调用方失效用到该数据方案的方案
                 TextPath::UserDicts(s) => Some(format!("{USER_DICTS_CHANGED}{s}")),
+                // 通用词库同理：交调用方失效派生缓存
+                TextPath::Universal => Some(UNIVERSAL_CHANGED.to_string()),
             };
             if let Some(n) = name
                 && !changed.contains(&n)
@@ -636,9 +638,14 @@ pub(crate) enum TextPath {
     Stats,
     /// 用户分库 `<schema>/dicts/<名>.dict.yaml` 与开关 `<schema>/dicts.toml`。
     UserDicts(String),
+    /// 通用词库 `universal/<id>.dict.yaml` 与登记 `universal/index.toml`。
+    Universal,
     /// 用户误读表 [`crate::MISREAD_FILE`]：引擎随配置重载读它，store 不管内容。
     Misread,
 }
+
+/// 重载 / 结束编辑的返回里，通用词库（源文件或登记）变了记作此项。
+pub const UNIVERSAL_CHANGED: &str = "universal";
 
 /// 重载 / 结束编辑的返回里，用户分库变了记作 `dicts:<数据方案>`。
 pub const USER_DICTS_CHANGED: &str = "dicts:";
@@ -687,6 +694,14 @@ pub(crate) fn classify_text_path(
             ))
         }
         [d, f] if is(d, "stats") && f.ends_with(&fold(".toml")) => Ok(TextPath::Stats),
+        [d, f]
+            if is(d, crate::universal::DIR)
+                && (is(f, crate::universal::INDEX)
+                    || f.strip_suffix(&fold(".dict.yaml"))
+                        .is_some_and(|n| crate::user_dicts::validate_name(n).is_ok())) =>
+        {
+            Ok(TextPath::Universal)
+        }
         [d, l, f]
             if is(l, crate::user_dicts::LIBS_DIR)
                 && f.strip_suffix(&fold(".dict.yaml"))

@@ -306,7 +306,7 @@ impl Store {
             .collect())
     }
 
-    fn ensure_writable(&self) -> anyhow::Result<()> {
+    pub(crate) fn ensure_writable(&self) -> anyhow::Result<()> {
         if self.runtime().data().readonly() {
             anyhow::bail!("只读模式：本次运行不保存修改");
         }

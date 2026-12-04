@@ -32,6 +32,7 @@ pub mod stats_report;
 pub mod store;
 pub mod store_layer;
 pub mod temp_words;
+pub mod universal;
 pub mod user_dicts;
 pub mod user_words;
 pub use wind_userdata::engine::check_schema_id;
