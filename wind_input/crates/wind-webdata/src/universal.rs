@@ -68,6 +68,7 @@ pub(super) fn list<H: WebDataRpc + ?Sized>(h: &H, _params: &Value) -> anyhow::Re
                     "marketId": o.market_id,
                     "version": o.version,
                     "sha256": o.sha256,
+                    "url": o.url,
                 });
             }
             v
@@ -116,6 +117,17 @@ pub(super) fn import<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::R
         Some("wordlist") => false,
         Some(f) => anyhow::bail!("未知格式：{f}"),
     };
+    let dict = parse_content(content, name, universal)?;
+    let enable = params
+        .get("enable")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let entries = st.import_universal(&id, &dict, origin_param(params), enable)?;
+    changed(h);
+    Ok(json!({ "id": id, "entries": entries, "badLines": dict.bad_lines }))
+}
+
+fn parse_content(content: &str, name: &str, universal: bool) -> anyhow::Result<UDict> {
     let dict = if universal {
         let mut d = wind_store::universal::parse(content);
         if d.name.is_empty() {
@@ -128,13 +140,33 @@ pub(super) fn import<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::R
     if dict.entries.is_empty() {
         anyhow::bail!("没有可导入的词条");
     }
-    let enable = params
-        .get("enable")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let entries = st.import_universal(&id, &dict, None, enable)?;
+    Ok(dict)
+}
+
+/// 请求里的 `origin: {kind, marketId, version, url}`；`sha256` 由 core 按落盘正文算，这里不收。
+fn origin_param(params: &Value) -> Option<wind_store::universal::Origin> {
+    let o = params.get("origin")?.as_object()?;
+    let s = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Some(wind_store::universal::Origin {
+        kind: s("kind"),
+        market_id: s("marketId"),
+        version: s("version"),
+        sha256: String::new(),
+        url: s("url"),
+    })
+}
+
+/// `universal.update {id, content, origin}` → `{entries, badLines}`：在线更新，覆盖正文、保留开关与范围、
+/// 换来源。内容须是通用词库格式。
+pub(super) fn update<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::Result<Value> {
+    let st = writable(h)?;
+    let id = str_param(params, "id")?;
+    let content = str_param(params, "content")?;
+    let dict = parse_content(content, id, true)?;
+    let origin = origin_param(params).ok_or_else(|| anyhow::anyhow!("缺少 origin"))?;
+    let entries = st.replace_universal(id, &dict, Some(origin))?;
     changed(h);
-    Ok(json!({ "id": id, "entries": entries, "badLines": dict.bad_lines }))
+    Ok(json!({ "entries": entries, "badLines": dict.bad_lines }))
 }
 
 /// `universal.entries {id, offset?, limit?, query?}` → `{items: [{text, pinyin, weight}], total}`。

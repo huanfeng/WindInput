@@ -179,6 +179,7 @@ fn import_then_list_and_duplicate_id_errors() {
         market_id: "m1".into(),
         version: "1".into(),
         sha256: String::new(),
+        url: String::new(),
     };
     let n = s
         .import_universal(
@@ -202,7 +203,12 @@ fn import_then_list_and_duplicate_id_errors() {
     let i = &list[0];
     assert_eq!((i.id.as_str(), i.label.as_str()), ("t", "术语"));
     assert!(!i.enabled && i.entries == 2 && i.file == "universal/t.dict.yaml");
-    assert_eq!(i.origin, Some(origin));
+    let got = i.origin.clone().unwrap();
+    assert_eq!(
+        (got.kind, got.market_id, got.version),
+        (origin.kind, origin.market_id, origin.version)
+    );
+    assert_eq!(got.sha256.len(), 64, "sha256 按落盘正文算");
     assert_eq!(s.universal_entries("t").unwrap().entries[0].weight, Some(9));
     assert!(
         s.import_universal("t", &dict("x", vec![]), None, true)
@@ -241,9 +247,16 @@ fn modified_compares_origin_sha256() {
     s.write_universal_entries("a", vec![ue("甲", None, None), ue("乙", None, None)])
         .unwrap();
     assert!(s.list_universal().unwrap()[0].modified);
-    // 没有 sha256 的来源不算改过
-    s.replace_universal("a", &d, Some(Origin::default()))
-        .unwrap();
+    // 调用方给的 sha256 不作数，按落盘正文重算
+    s.replace_universal(
+        "a",
+        &d,
+        Some(Origin {
+            sha256: "forged".into(),
+            ..Origin::default()
+        }),
+    )
+    .unwrap();
     assert!(!s.list_universal().unwrap()[0].modified);
     s.replace_universal("a", &d, Some(origin)).unwrap();
     assert!(!s.list_universal().unwrap()[0].modified);

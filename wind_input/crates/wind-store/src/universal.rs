@@ -62,9 +62,12 @@ pub struct Origin {
     pub market_id: String,
     #[serde(default)]
     pub version: String,
-    /// 安装时原件的 sha256（小写十六进制）。
+    /// 写入后文件的 sha256（小写十六进制），由写入方按落盘正文算，判定「本地改过」用。
     #[serde(default)]
     pub sha256: String,
+    /// 安装时的下载地址（检查更新据此找回市场域）。
+    #[serde(default)]
+    pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -450,6 +453,7 @@ fn origin_value(o: &Origin) -> toml::Value {
         ("market_id", &o.market_id),
         ("version", &o.version),
         ("sha256", &o.sha256),
+        ("url", &o.url),
     ] {
         t.insert(k.into(), toml::Value::String(v.clone()));
     }
@@ -473,6 +477,14 @@ fn entry_mut<'a>(list: &'a mut Vec<toml::Value>, id: &str) -> &'a mut toml::Tabl
             list.len() - 1
         });
     list[i].as_table_mut().expect("登记项总是表")
+}
+
+/// 来源的 sha256 一律按落盘正文重算：调用方给的值不作数（否则能伪造「未修改」）。
+fn stamped(origin: Option<Origin>, text: &str) -> Option<Origin> {
+    origin.map(|o| Origin {
+        sha256: sha256_hex(text.as_bytes()),
+        ..o
+    })
 }
 
 fn set_origin(t: &mut toml::Table, origin: Option<&Origin>) {
@@ -599,6 +611,7 @@ impl Store {
         let n = text.lines().filter(|l| l.contains('\t')).count();
         // 期望指纹 absent：落盘前有人抢先放了同名文件就放弃，不覆盖
         fold::commit_text(&p, text.as_bytes(), Some(&fold::fingerprint(None)))?;
+        let origin = stamped(origin, &text);
         self.modify_universal_index(|list| {
             let t = entry_mut(list, id);
             t.insert("enabled".into(), toml::Value::Boolean(enable));
@@ -627,6 +640,7 @@ impl Store {
             ..dict.clone()
         });
         fold::commit_text(&p, text.as_bytes(), Some(&fold::fingerprint(Some(&old))))?;
+        let origin = stamped(origin, &text);
         self.modify_universal_index(|list| {
             set_origin(entry_mut(list, id), origin.as_ref());
             true

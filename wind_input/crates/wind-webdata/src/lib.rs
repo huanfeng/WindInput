@@ -644,6 +644,7 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "userDicts.setEnabled" => user_dicts::set_enabled(h, params),
         "universal.list" => universal::list(h, params),
         "universal.import" => universal::import(h, params),
+        "universal.update" => universal::update(h, params),
         "universal.entries" => universal::entries(h, params),
         "universal.saveEntries" => universal::save_entries(h, params),
         "universal.setEnabled" => universal::set_enabled(h, params),

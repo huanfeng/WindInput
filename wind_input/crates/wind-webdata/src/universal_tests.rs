@@ -216,3 +216,59 @@ fn write_requests_request_derive_work() {
     .unwrap();
     assert!(mgr.wait_universal_work(std::time::Duration::ZERO));
 }
+
+#[test]
+fn market_import_records_origin_and_update_keeps_switches() {
+    let f = fx("market");
+    let origin = json!({"kind": "market", "marketId": "m1", "version": "1", "sha256": "forged",
+        "url": "https://theme.windinput.com/api/v1/packages/m1/download.wpkg"});
+    f.rpc(
+        "universal.import",
+        json!({"id": "m1", "name": "m1", "content": UNIVERSAL, "origin": origin, "enable": false}),
+    )
+    .unwrap();
+    f.rpc(
+        "universal.setScope",
+        json!({"id": "m1", "offSchemas": ["wubi86"]}),
+    )
+    .unwrap();
+    let l = f.rpc("universal.list", json!({})).unwrap();
+    let o = &l[0]["origin"];
+    assert_eq!(o["version"], "1");
+    assert_ne!(o["sha256"], "forged", "sha256 由 core 算");
+    assert!(o["url"].as_str().unwrap().starts_with("https://"));
+    assert_eq!(l[0]["modified"], false);
+
+    f.rpc(
+        "universal.saveEntries",
+        json!({"id": "m1", "entries": [{"text": "改过"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        f.rpc("universal.list", json!({})).unwrap()[0]["modified"],
+        true
+    );
+
+    let mut o2 = origin.clone();
+    o2["version"] = json!("2");
+    let r = f
+        .rpc(
+            "universal.update",
+            json!({"id": "m1", "content": UNIVERSAL, "origin": o2}),
+        )
+        .unwrap();
+    assert_eq!(r["entries"], 2);
+    let l = f.rpc("universal.list", json!({})).unwrap();
+    assert_eq!(l[0]["origin"]["version"], "2");
+    assert_eq!(l[0]["modified"], false);
+    assert_eq!(l[0]["enabled"], false, "更新不动开关");
+    assert_eq!(l[0]["offSchemas"], json!(["wubi86"]), "更新不动范围");
+    assert!(
+        f.rpc(
+            "universal.update",
+            json!({"id": "m1", "content": UNIVERSAL})
+        )
+        .is_err(),
+        "缺 origin"
+    );
+}
