@@ -2476,19 +2476,7 @@ impl Coordinator {
                     }
                     system_phrase_entries = entries;
                 }
-                let recs = store
-                    .enabled_phrases_for_input()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|p| wind_phrase::PhraseSeed {
-                        code: p.code,
-                        text: p.text,
-                        weight: p.weight,
-                        position: p.position,
-                        is_system: p.is_system,
-                        category: p.category,
-                    });
-                std::sync::RwLock::new(wind_phrase::PhraseLayer::from_records(recs))
+                std::sync::RwLock::new(wind_phrase::PhraseLayer::from_records(phrase_seeds(store)))
             } else {
                 std::sync::RwLock::new(wind_phrase::PhraseLayer::default())
             }
@@ -9785,43 +9773,7 @@ impl Coordinator {
     /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效）。启用的短语集条目追加在
     /// store 短语之后，按系统短语处理（不进用户短语编辑）。
     pub(crate) fn rebuild_phrases(&self) {
-        let mut recs: Vec<wind_phrase::PhraseSeed> = match self.store.as_ref() {
-            Some(store) => store
-                .enabled_phrases_for_input()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| wind_phrase::PhraseSeed {
-                    code: p.code,
-                    text: p.text,
-                    weight: p.weight,
-                    position: p.position,
-                    is_system: p.is_system,
-                    category: p.category,
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        if let Some(store) = self.store.as_ref() {
-            for set in store.enabled_phrase_sets() {
-                recs.extend(
-                    wind_phrase::PhraseLayer::parse_system_entries(&set.path)
-                        .into_iter()
-                        .filter(|e| e.enabled)
-                        .map(|e| wind_phrase::PhraseSeed {
-                            code: e.code,
-                            text: e.text,
-                            weight: e.weight,
-                            position: e.position,
-                            is_system: true,
-                            category: if e.category.is_empty() {
-                                set.label.clone()
-                            } else {
-                                e.category
-                            },
-                        }),
-                );
-            }
-        }
+        let recs = self.store.as_deref().map(phrase_seeds).unwrap_or_default();
         let mut g = self.phrases.write().unwrap_or_else(|e| {
             warn!("phrases 写锁中毒，恢复后重建");
             e.into_inner()
@@ -10654,4 +10606,54 @@ pub(crate) fn pick_index_label(
         return s;
     }
     wind_ui_types::theme_index_label(theme_labels, i)
+}
+
+/// 短语层的全部输入：store 里启用的短语，加上启用的短语集条目（平台过滤、条目自身关着的跳过）。
+///
+/// store 里已有同（编码，文字）的行时以 store 为准、跳过集内那条：对短语集候选「删除」会写一条
+/// 禁用行，靠它把集内条目屏蔽掉；用户再启用也不会出两条。
+pub(crate) fn phrase_seeds(store: &wind_store::Store) -> Vec<wind_phrase::PhraseSeed> {
+    let mut recs: Vec<wind_phrase::PhraseSeed> = store
+        .enabled_phrases_for_input()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| wind_phrase::PhraseSeed {
+            code: p.code,
+            text: p.text,
+            weight: p.weight,
+            position: p.position,
+            is_system: p.is_system,
+            category: p.category,
+        })
+        .collect();
+    let sets = store.enabled_phrase_sets();
+    if sets.is_empty() {
+        return recs;
+    }
+    let known: std::collections::HashSet<(String, String)> = store
+        .list_phrases()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| (p.code, p.text))
+        .collect();
+    for set in sets {
+        recs.extend(
+            wind_phrase::PhraseLayer::parse_system_entries(&set.path)
+                .into_iter()
+                .filter(|e| e.enabled && !known.contains(&(e.code.clone(), e.text.clone())))
+                .map(|e| wind_phrase::PhraseSeed {
+                    code: e.code,
+                    text: e.text,
+                    weight: e.weight,
+                    position: e.position,
+                    is_system: true,
+                    category: if e.category.is_empty() {
+                        set.label.clone()
+                    } else {
+                        e.category
+                    },
+                }),
+        );
+    }
+    recs
 }

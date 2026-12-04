@@ -62,6 +62,11 @@ fn template_uses_context() {
 fn effect_functions_detect_side_effects_only() {
     assert_eq!(effect_functions_in("$open(\"https://a.com\")"), ["open"]);
     assert_eq!(
+        effect_functions_in("$CC(\"x\", open (\"y\"))"),
+        ["open"],
+        "名字与括号间有空白"
+    );
+    assert_eq!(
         effect_functions_in("$proc.run(\"notepad.exe\") $open(\"x\") $proc.run(\"y\")"),
         ["proc.run", "open"],
         "去重保序、名字含点"

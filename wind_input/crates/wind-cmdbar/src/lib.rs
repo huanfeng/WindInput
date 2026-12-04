@@ -56,7 +56,12 @@ pub fn effect_functions_in(text: &str) -> Vec<String> {
         {
             i += 1;
         }
-        if b.get(i) == Some(&b'(') {
+        // 名字与括号之间容许空白（提示用途，宁多勿漏）
+        let mut j = i;
+        while b.get(j).is_some_and(|c| *c == b' ' || *c == b'\t') {
+            j += 1;
+        }
+        if b.get(j) == Some(&b'(') {
             let name = &text[start..i];
             if reg.lookup(name).is_some_and(|f| !f.pure) && !out.iter().any(|n| n == name) {
                 out.push(name.to_string());

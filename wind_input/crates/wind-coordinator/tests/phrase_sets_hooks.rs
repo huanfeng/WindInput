@@ -90,3 +90,36 @@ fn set_entry_uses_label_as_category_unless_own() {
     assert!(c.debug_phrase_texts_in("zzc2", "集名").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn enabled_set_is_loaded_at_startup() {
+    let dir = std::env::temp_dir().join(format!("wind_pshooks_start_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(wind_store::Store::open(dir.join("u.redb")).unwrap());
+    store.import_phrase_set("t", "", SET, None, true).unwrap();
+    let c = Coordinator::new_headless_with_store(Config::default(), None, store);
+    assert_eq!(
+        c.debug_phrase_texts("zzps"),
+        ["集内一"],
+        "启动即生效，不等重建"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn store_row_shadows_set_entry() {
+    let (dir, c) = fixture("shadow");
+    let store = c.user_store().unwrap().clone();
+    store.import_phrase_set("t", "", SET, None, true).unwrap();
+    c.apply_user_text_changes(&["phrase_sets".to_string()]);
+    // 候选「删除」写的是一条禁用行：要能屏蔽集内条目
+    store.set_phrase_enabled("zzps", "集内一", false).unwrap();
+    c.apply_user_text_changes(&["phrase_sets".to_string()]);
+    assert!(c.debug_phrase_texts("zzps").is_empty());
+    // 再启用只出一条
+    store.set_phrase_enabled("zzps", "集内一", true).unwrap();
+    c.apply_user_text_changes(&["phrase_sets".to_string()]);
+    assert_eq!(c.debug_phrase_texts("zzps"), ["集内一"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
