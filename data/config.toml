@@ -1383,6 +1383,8 @@ preedit_display = "app_inline"
 syllable_separator = "'"
 # 翻页栏并入编码所在行并右对齐（竖排可省一行），candidate_top 与 candidate_inline 下都生效。
 pager_in_preedit = false
+# 点翻页箭头后，候选窗尺寸变化使按钮挪位时，鼠标跟着移到按钮的新位置。仅 Windows 生效。
+pager_follow_cursor = true
 
 # 候选序号标签，留空使用内置序号。
 index_labels = []

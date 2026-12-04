@@ -488,8 +488,8 @@ impl MessageHandler for Coordinator {
     /// 点击翻页的 `mouse_page` 路径（翻页后经 notify_ui_update 重推帧）。
     fn handle_candidate_select(&self, page_local_index: i32) {
         match page_local_index {
-            -1 => self.mouse_page(-1),
-            -2 => self.mouse_page(1),
+            -1 => self.mouse_page(-1, true),
+            -2 => self.mouse_page(1, true),
             v if v >= 0 => self.mouse_select(v as usize),
             _ => {}
         }

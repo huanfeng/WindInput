@@ -9,6 +9,9 @@ pub enum UiEvent {
     CandidateSelect(usize),
     /// 滚轮翻页：>0 下一页，<0 上一页
     Page(i32),
+    /// 点击翻页箭头：语义同 [`Self::Page`]，另有两处不同——展开态首行再点「上一页」是收起；
+    /// 翻页后光标跟着按钮走、悬停高亮保留（见 `UiCommand::FollowPager`）。
+    PageClick(i32),
     /// 悬停到页内候选下标（-1 表示离开）
     Hover(i32),
     /// 工具栏单元格点击

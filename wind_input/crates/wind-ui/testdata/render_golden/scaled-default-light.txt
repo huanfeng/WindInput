@@ -23,7 +23,7 @@ Column padding=Edges { l: 7.5, t: 7.5, r: 7.5, b: 7.5 } bg=Some([255, 255, 255, 
       Row margin=Edges { l: 4.5, t: 0.0, r: 0.0, b: 0.0 } text=Some("你好") color=[74, 74, 74, 255] size=Some(27.0) m=(32.4,32.4) rect=Rect { x: 296.69998, y: 76.4, w: 32.4, h: 32.4 }
       Row margin=Edges { l: 9.0, t: 0.0, r: 0.0, b: 0.0 } text=Some("wqvb") color=[154, 160, 174, 255] size=Some(21.0) m=(50.4,25.2) rect=Rect { x: 338.09998, y: 80.0, w: 50.4, h: 25.2 }
     Row margin=Edges { l: 12.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(78.0,53.4) rect=Rect { x: 415.5, y: 65.9, w: 78.0, h: 53.4 }
-      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(53.4) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center m=(39.0,53.4) rect=Rect { x: 415.5, y: 65.9, w: 39.0, h: 53.4 }
+      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(53.4) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center tag=100000 m=(39.0,53.4) rect=Rect { x: 415.5, y: 65.9, w: 39.0, h: 53.4 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(21.0) m=(0.0,25.2) rect=Rect { x: 454.5, y: 80.0, w: 0.0, h: 25.2 }
       Row cross=Center fixed_w=Some(39.0) fixed_h=Some(53.4) radius=12.0 text=Some("›") color=[59, 130, 246, 255] size=Some(21.0) align=Center tag=100001 m=(39.0,53.4) rect=Rect { x: 454.5, y: 65.9, w: 39.0, h: 53.4 }
 -- 绘制 501x127 像素摘要 1b94a5679332afff
@@ -69,7 +69,7 @@ Column padding=Edges { l: 7.5, t: 7.5, r: 7.5, b: 7.5 } bg=Some([255, 255, 255, 
   Row cross=Center fill=true m=(139.2,48.0) rect=Rect { x: 7.5, y: 279.5, w: 139.2, h: 48.0 }
     Row grow=true m=(24.599998,0.0) rect=Rect { x: 7.5, y: 303.5, w: 24.599998, h: 0.0 }
     Row margin=Edges { l: 12.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(78.0,48.0) rect=Rect { x: 44.1, y: 279.5, w: 78.0, h: 48.0 }
-      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center m=(39.0,48.0) rect=Rect { x: 44.1, y: 279.5, w: 39.0, h: 48.0 }
+      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center tag=100000 m=(39.0,48.0) rect=Rect { x: 44.1, y: 279.5, w: 39.0, h: 48.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(21.0) m=(0.0,25.2) rect=Rect { x: 83.1, y: 290.9, w: 0.0, h: 25.2 }
       Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("›") color=[59, 130, 246, 255] size=Some(21.0) align=Center tag=100001 m=(39.0,48.0) rect=Rect { x: 83.1, y: 279.5, w: 39.0, h: 48.0 }
     Row grow=true m=(24.599998,0.0) rect=Rect { x: 122.1, y: 303.5, w: 24.599998, h: 0.0 }
@@ -117,7 +117,7 @@ Column padding=Edges { l: 7.5, t: 7.5, r: 7.5, b: 7.5 } bg=Some([255, 255, 255, 
   Row cross=Center fill=true m=(213.6,48.0) rect=Rect { x: 7.5, y: 204.5, w: 213.6, h: 48.0 }
     Row grow=true m=(61.800003,0.0) rect=Rect { x: 7.5, y: 228.5, w: 61.800003, h: 0.0 }
     Row margin=Edges { l: 12.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(78.0,48.0) rect=Rect { x: 81.3, y: 204.5, w: 78.0, h: 48.0 }
-      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center m=(39.0,48.0) rect=Rect { x: 81.3, y: 204.5, w: 39.0, h: 48.0 }
+      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center tag=100000 m=(39.0,48.0) rect=Rect { x: 81.3, y: 204.5, w: 39.0, h: 48.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(21.0) m=(0.0,25.2) rect=Rect { x: 120.3, y: 215.9, w: 0.0, h: 25.2 }
       Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("›") color=[59, 130, 246, 255] size=Some(21.0) align=Center tag=100001 m=(39.0,48.0) rect=Rect { x: 120.3, y: 204.5, w: 39.0, h: 48.0 }
     Row grow=true m=(61.800003,0.0) rect=Rect { x: 159.3, y: 228.5, w: 61.800003, h: 0.0 }
@@ -195,7 +195,7 @@ Column padding=Edges { l: 7.5, t: 7.5, r: 7.5, b: 7.5 } bg=Some([255, 255, 255, 
   Row cross=Center fill=true m=(148.8,48.0) rect=Rect { x: 7.5, y: 296.6, w: 148.8, h: 48.0 }
     Row grow=true m=(29.400002,0.0) rect=Rect { x: 7.5, y: 320.6, w: 29.400002, h: 0.0 }
     Row margin=Edges { l: 12.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(78.0,48.0) rect=Rect { x: 48.9, y: 296.6, w: 78.0, h: 48.0 }
-      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center m=(39.0,48.0) rect=Rect { x: 48.9, y: 296.6, w: 39.0, h: 48.0 }
+      Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(21.0) align=Center tag=100000 m=(39.0,48.0) rect=Rect { x: 48.9, y: 296.6, w: 39.0, h: 48.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(21.0) m=(0.0,25.2) rect=Rect { x: 87.9, y: 308.0, w: 0.0, h: 25.2 }
       Row cross=Center fixed_w=Some(39.0) fixed_h=Some(48.0) radius=12.0 text=Some("›") color=[59, 130, 246, 255] size=Some(21.0) align=Center tag=100001 m=(39.0,48.0) rect=Rect { x: 87.9, y: 296.6, w: 39.0, h: 48.0 }
     Row grow=true m=(29.400002,0.0) rect=Rect { x: 126.9, y: 320.6, w: 29.400002, h: 0.0 }
@@ -247,7 +247,7 @@ Column padding=Edges { l: 10.0, t: 10.0, r: 10.0, b: 10.0 } bg=Some([255, 255, 2
       Row margin=Edges { l: 6.0, t: 0.0, r: 0.0, b: 0.0 } text=Some("你好") color=[74, 74, 74, 255] size=Some(36.0) m=(43.2,43.2) rect=Rect { x: 395.6, y: 101.2, w: 43.2, h: 43.2 }
       Row margin=Edges { l: 12.0, t: 0.0, r: 0.0, b: 0.0 } text=Some("wqvb") color=[154, 160, 174, 255] size=Some(28.0) m=(67.200005,33.600002) rect=Rect { x: 450.80002, y: 105.99999, w: 67.200005, h: 33.600002 }
     Row margin=Edges { l: 16.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(104.0,71.2) rect=Rect { x: 554.0, y: 87.2, w: 104.0, h: 71.2 }
-      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(71.2) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center m=(52.0,71.2) rect=Rect { x: 554.0, y: 87.2, w: 52.0, h: 71.2 }
+      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(71.2) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center tag=100000 m=(52.0,71.2) rect=Rect { x: 554.0, y: 87.2, w: 52.0, h: 71.2 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(28.0) m=(0.0,33.600002) rect=Rect { x: 606.0, y: 105.99999, w: 0.0, h: 33.600002 }
       Row cross=Center fixed_w=Some(52.0) fixed_h=Some(71.2) radius=16.0 text=Some("›") color=[59, 130, 246, 255] size=Some(28.0) align=Center tag=100001 m=(52.0,71.2) rect=Rect { x: 606.0, y: 87.2, w: 52.0, h: 71.2 }
 -- 绘制 668x169 像素摘要 cec0bf7fb31226bf
@@ -293,7 +293,7 @@ Column padding=Edges { l: 10.0, t: 10.0, r: 10.0, b: 10.0 } bg=Some([255, 255, 2
   Row cross=Center fill=true m=(185.6,64.0) rect=Rect { x: 10.0, y: 372.0, w: 185.6, h: 64.0 }
     Row grow=true m=(32.800003,0.0) rect=Rect { x: 10.0, y: 404.0, w: 32.800003, h: 0.0 }
     Row margin=Edges { l: 16.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(104.0,64.0) rect=Rect { x: 58.800003, y: 372.0, w: 104.0, h: 64.0 }
-      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center m=(52.0,64.0) rect=Rect { x: 58.800003, y: 372.0, w: 52.0, h: 64.0 }
+      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center tag=100000 m=(52.0,64.0) rect=Rect { x: 58.800003, y: 372.0, w: 52.0, h: 64.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(28.0) m=(0.0,33.600002) rect=Rect { x: 110.8, y: 387.2, w: 0.0, h: 33.600002 }
       Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("›") color=[59, 130, 246, 255] size=Some(28.0) align=Center tag=100001 m=(52.0,64.0) rect=Rect { x: 110.8, y: 372.0, w: 52.0, h: 64.0 }
     Row grow=true m=(32.800003,0.0) rect=Rect { x: 162.8, y: 404.0, w: 32.800003, h: 0.0 }
@@ -341,7 +341,7 @@ Column padding=Edges { l: 10.0, t: 10.0, r: 10.0, b: 10.0 } bg=Some([255, 255, 2
   Row cross=Center fill=true m=(284.8,64.0) rect=Rect { x: 10.0, y: 272.0, w: 284.8, h: 64.0 }
     Row grow=true m=(82.399994,0.0) rect=Rect { x: 10.0, y: 304.0, w: 82.399994, h: 0.0 }
     Row margin=Edges { l: 16.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(104.0,64.0) rect=Rect { x: 108.399994, y: 272.0, w: 104.0, h: 64.0 }
-      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center m=(52.0,64.0) rect=Rect { x: 108.399994, y: 272.0, w: 52.0, h: 64.0 }
+      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center tag=100000 m=(52.0,64.0) rect=Rect { x: 108.399994, y: 272.0, w: 52.0, h: 64.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(28.0) m=(0.0,33.600002) rect=Rect { x: 160.4, y: 287.2, w: 0.0, h: 33.600002 }
       Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("›") color=[59, 130, 246, 255] size=Some(28.0) align=Center tag=100001 m=(52.0,64.0) rect=Rect { x: 160.4, y: 272.0, w: 52.0, h: 64.0 }
     Row grow=true m=(82.399994,0.0) rect=Rect { x: 212.4, y: 304.0, w: 82.399994, h: 0.0 }
@@ -419,7 +419,7 @@ Column padding=Edges { l: 10.0, t: 10.0, r: 10.0, b: 10.0 } bg=Some([255, 255, 2
   Row cross=Center fill=true m=(198.4,64.0) rect=Rect { x: 10.0, y: 394.8, w: 198.4, h: 64.0 }
     Row grow=true m=(39.199997,0.0) rect=Rect { x: 10.0, y: 426.8, w: 39.199997, h: 0.0 }
     Row margin=Edges { l: 16.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(104.0,64.0) rect=Rect { x: 65.2, y: 394.8, w: 104.0, h: 64.0 }
-      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center m=(52.0,64.0) rect=Rect { x: 65.2, y: 394.8, w: 52.0, h: 64.0 }
+      Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(28.0) align=Center tag=100000 m=(52.0,64.0) rect=Rect { x: 65.2, y: 394.8, w: 52.0, h: 64.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(28.0) m=(0.0,33.600002) rect=Rect { x: 117.2, y: 410.0, w: 0.0, h: 33.600002 }
       Row cross=Center fixed_w=Some(52.0) fixed_h=Some(64.0) radius=16.0 text=Some("›") color=[59, 130, 246, 255] size=Some(28.0) align=Center tag=100001 m=(52.0,64.0) rect=Rect { x: 117.2, y: 394.8, w: 52.0, h: 64.0 }
     Row grow=true m=(39.199997,0.0) rect=Rect { x: 169.2, y: 426.8, w: 39.199997, h: 0.0 }

@@ -1894,7 +1894,8 @@ impl CandidateScene {
             // 文字箭头启用色：优先 footer_bar.text_color，回退 accent。
             let arrow_on = col(v.footer_bar.text_color, accent);
             let footer_fs = node_fs(&v.footer_bar);
-            let prev_on = inp.page > 1;
+            // 展开态的「上一页」在首行也可点：那时它是「收起」（协调器 `mouse_page`）。
+            let prev_on = inp.page > 1 || grid.is_some();
             let next_on = inp.page < inp.total_pages;
             // 固定矩形触摸区（对齐 Go）：宽 = 字号 + 左右 padding，高 = 候选行高，内容居中。
             // 命中区 = 整个矩形（与图标实际像素范围解耦），悬停在该矩形内即触发圆角高亮。
@@ -1964,11 +1965,10 @@ impl CandidateScene {
                             .text_align(Align::Center),
                     };
                     node = node.radius(item_radius).cross(Align::Center);
-                    if enabled {
-                        node = node.tag(tag); // 仅启用项参与命中
-                        if hovered {
-                            node = node.bg(hover_bg); // 圆角悬停高亮覆盖整个按钮矩形
-                        }
+                    // 禁用项也参与命中（点它无作用），否则会落到空白处：起拖、双击截图、右键没反应。
+                    node = node.tag(tag);
+                    if enabled && hovered {
+                        node = node.bg(hover_bg); // 圆角悬停高亮覆盖整个按钮矩形
                     }
                     node
                 };

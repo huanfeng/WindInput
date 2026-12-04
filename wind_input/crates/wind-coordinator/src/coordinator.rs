@@ -7576,7 +7576,8 @@ impl Coordinator {
     pub(crate) fn handle_ui_event(&self, ev: UiEvent) {
         match ev {
             UiEvent::CandidateSelect(i) => self.mouse_select(i),
-            UiEvent::Page(dir) => self.mouse_page(dir),
+            UiEvent::Page(dir) => self.mouse_page(dir, false),
+            UiEvent::PageClick(dir) => self.mouse_page(dir, true),
             UiEvent::Hover(i) => self.mouse_hover(i),
             UiEvent::Toolbar(a) => self.mouse_toolbar(a),
             UiEvent::ToolbarMoved { right, bottom } => self.save_toolbar_anchor(right, bottom),
@@ -7990,25 +7991,51 @@ impl Coordinator {
         }
     }
 
-    /// 滚轮翻页：dir<0 上一页，dir>0 下一页；仅重绘候选窗，不上屏。
+    /// 鼠标翻页：dir<0 上一页，dir>0 下一页；仅重绘候选窗，不上屏。`click` 区分翻页箭头与滚轮。
     ///
-    /// 展开态下滚一行（翻页箭头同此）；收起态往下翻与翻页键同语义——先试展开。
-    fn mouse_page(&self, dir: i32) {
+    /// 展开态下滚一行；收起态往下翻与翻页键同语义——先试展开。往上到第一行：滚轮停住（滚过头是
+    /// 常事），箭头则收起——展开态的「上一页」不该是个点了没反应的禁用按钮。
+    ///
+    /// 点箭头后候选窗会重绘（页变了、甚至整体展开 / 收起），按钮可能换位置，也会清掉悬停：
+    /// 通知 UI 让光标跟着按钮、恢复它的高亮（见 `UiCommand::FollowPager`）。
+    fn mouse_page(&self, dir: i32, click: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.candidates.is_empty() {
             return;
         }
+        let hover_before = self.hover_target();
         let changed = if Self::grid_active(&state) {
-            // 鼠标往上滚到第一行就停住，不像 ↑ 那样收起：滚轮滚过头是常事。
-            self.grid_scroll(&mut state, dir > 0)
+            if dir > 0 {
+                self.grid_scroll(&mut state, true)
+            } else {
+                self.grid_scroll(&mut state, false) || (click && self.collapse_grid(&mut state))
+            }
         } else if dir < 0 {
             self.page_prev(&mut state)
         } else {
             self.expand_on_page_next(&mut state) || self.page_next(&mut state)
         };
-        if changed {
-            self.notify_ui_update(&state);
+        if !changed {
+            // `page_prev` / `page_next` 不论翻没翻成都清了悬停，没重绘就得还回去，
+            // 否则协调器与屏上的高亮对不上。
+            self.hover_index
+                .store(hover_before, std::sync::atomic::Ordering::Relaxed);
+            return;
         }
+        #[cfg(windows)]
+        if click {
+            let tag = if dir < 0 {
+                wind_ui_types::HOVER_PAGE_PREV
+            } else {
+                wind_ui_types::HOVER_PAGE_NEXT
+            };
+            // 先于重绘发出：UI 线程按序处理，渲染那一帧时据此落位。
+            let _ = self.ui_tx.send(UiCommand::FollowPager {
+                tag,
+                warp: self.rt().config.ui.candidate.pager_follow_cursor,
+            });
+        }
+        self.notify_ui_update(&state);
     }
 
     /// 悬停高亮：设置独立的悬停目标（候选或翻页器），不改键盘选中项，重绘。

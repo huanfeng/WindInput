@@ -311,6 +311,15 @@ impl UiManager {
 
             // 推进鼠标悬停防抖（稳定后才发出 Hover）
             candidate_window.tick();
+            // host-render 的气泡首次显示延时到了：补推一帧气泡（候选帧没变，只补气泡）。
+            #[cfg(windows)]
+            if candidate_window.take_host_tip_due()
+                && let Some(hr) = &host_render
+                && let Some(target) = hr.active_target()
+            {
+                let (x, y) = candidate_window.last_origin();
+                push_host_tooltip(hr, &target, &mut candidate_window, x, y);
+            }
             // 皮肤装饰换帧：按当前路径重绘一帧（host-render 有目标走 SHM，否则本地窗口）。
             if candidate_window.take_anim_due() {
                 candidate_window.repaint_anim_frame(|w| {
@@ -471,6 +480,10 @@ impl UiManager {
                         } else {
                             candidate_window.show();
                         }
+                    }
+                    #[cfg(windows)]
+                    UiCommand::FollowPager { tag, warp } => {
+                        candidate_window.follow_pager(tag, warp);
                     }
                     UiCommand::HideCandidates => {
                         debug!("UI: HideCandidates");
@@ -1359,6 +1372,41 @@ fn present_status_tip(
 /// host-render 候选分流：有活跃目标时渲染候选帧（含悬停 tooltip 帧联动）写 SHM，
 /// 本地窗口互斥隐藏（hide_local_window_only，保留跨帧防抖/粘滞状态）。
 /// 返回 true = 已由 host 路径处理（调用方跳过本地 show）；false = 无目标/写帧失败 → 走本地路径。
+/// 把当前悬停气泡写进宿主的气泡窗口；没有要显示的就隐藏（幂等）。`(x, y)` 是候选窗屏幕原点。
+#[cfg(windows)]
+fn push_host_tooltip(
+    hr: &wind_bridge::host_render_windows::HostRenderManager,
+    target: &wind_bridge::host_render_windows::HostRenderTarget,
+    candidate_window: &mut CandidateWindow,
+    x: i32,
+    y: i32,
+) {
+    use wind_bridge::shared_render_frame::FrameParams;
+    use wind_ipc::protocol::HOST_WINDOW_TOOLTIP;
+    match candidate_window.render_tooltip_frame(x, y) {
+        Some((tt_buf, tt_w, tt_h, tt_x, tt_y, tt_shadow)) => {
+            let tt_params = FrameParams {
+                sequence: 0,
+                x: tt_x,
+                y: tt_y,
+                width: tt_w,
+                height: tt_h,
+                bgra: &tt_buf,
+                rects: &[],
+                rendered_hover_index: -1,
+                target_instance_id: 0,
+                software_shadow: tt_shadow,
+                pass: None,
+            };
+            if let Err(e) = hr.write_frame_for_kind(HOST_WINDOW_TOOLTIP, target, &tt_params) {
+                tracing::warn!("host render 写 tooltip 帧失败: {e:#}");
+                hr.hide_kind(HOST_WINDOW_TOOLTIP);
+            }
+        }
+        None => hr.hide_kind(HOST_WINDOW_TOOLTIP),
+    }
+}
+
 #[cfg(windows)]
 fn try_host_render_candidates(
     hr: &std::sync::Arc<wind_bridge::host_render_windows::HostRenderManager>,
@@ -1440,30 +1488,13 @@ fn try_host_render_candidates(
                         return true;
                     }
                     // 悬停 tooltip 帧联动：有悬停写帧，无悬停隐藏（幂等）。
-                    match candidate_window.render_tooltip_frame(frame.screen_x, frame.screen_y) {
-                        Some((tt_buf, tt_w, tt_h, tt_x, tt_y, tt_shadow)) => {
-                            let tt_params = FrameParams {
-                                sequence: 0,
-                                x: tt_x,
-                                y: tt_y,
-                                width: tt_w,
-                                height: tt_h,
-                                bgra: &tt_buf,
-                                rects: &[],
-                                rendered_hover_index: -1,
-                                target_instance_id: 0,
-                                software_shadow: tt_shadow,
-                                pass: None,
-                            };
-                            if let Err(e) =
-                                hr.write_frame_for_kind(HOST_WINDOW_TOOLTIP, &target, &tt_params)
-                            {
-                                tracing::warn!("host render 写 tooltip 帧失败: {e:#}");
-                                hr.hide_kind(HOST_WINDOW_TOOLTIP);
-                            }
-                        }
-                        None => hr.hide_kind(HOST_WINDOW_TOOLTIP),
-                    }
+                    push_host_tooltip(
+                        hr,
+                        &target,
+                        candidate_window,
+                        frame.screen_x,
+                        frame.screen_y,
+                    );
                     true
                 }
                 Err(e) => {

@@ -26,7 +26,7 @@ Column padding=Edges { l: 5.0, t: 5.0, r: 5.0, b: 5.0 } bg=Some([255, 255, 255, 
   Row gap=12.0 cross=Center fill=true m=(166.40001,32.0) rect=Rect { x: 5.0, y: 114.799995, w: 166.40001, h: 32.0 }
     Row grow=true m=(41.200005,0.0) rect=Rect { x: 5.0, y: 130.79999, w: 41.200005, h: 0.0 }
     Row margin=Edges { l: 8.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(52.0,32.0) rect=Rect { x: 66.200005, y: 114.799995, w: 52.0, h: 32.0 }
-      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(32.0) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center m=(26.0,32.0) rect=Rect { x: 66.200005, y: 114.799995, w: 26.0, h: 32.0 }
+      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(32.0) radius=8.0 text=Some("‹") color=[59, 130, 246, 255] size=Some(14.0) align=Center tag=100000 m=(26.0,32.0) rect=Rect { x: 66.200005, y: 114.799995, w: 26.0, h: 32.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(14.0) m=(0.0,16.800001) rect=Rect { x: 92.200005, y: 122.399994, w: 0.0, h: 16.800001 }
       Row cross=Center fixed_w=Some(26.0) fixed_h=Some(32.0) radius=8.0 text=Some("›") color=[59, 130, 246, 255] size=Some(14.0) align=Center tag=100001 m=(26.0,32.0) rect=Rect { x: 92.200005, y: 114.799995, w: 26.0, h: 32.0 }
     Row grow=true m=(41.200005,0.0) rect=Rect { x: 130.20001, y: 130.79999, w: 41.200005, h: 0.0 }
@@ -44,7 +44,7 @@ draw text="浩" at=(26.2,86.2) size=18.0 weight=0 family=None color=[74, 74, 74,
 draw text="4" at=(89.0,89.799995) size=12.0 weight=0 family=None color=[0, 0, 0, 0]
 draw text="你好" at=(100.2,86.2) size=18.0 weight=0 family=None color=[74, 74, 74, 255]
 draw text="wqvb" at=(127.799995,88.6) size=14.0 weight=0 family=None color=[154, 160, 174, 255]
-draw text="‹" at=(75.0,122.399994) size=14.0 weight=0 family=None color=[154, 160, 174, 255]
+draw text="‹" at=(75.0,122.399994) size=14.0 weight=0 family=None color=[59, 130, 246, 255]
 draw text="" at=(92.200005,122.399994) size=14.0 weight=0 family=None color=[90, 96, 114, 255]
 draw text="›" at=(101.0,122.399994) size=14.0 weight=0 family=None color=[59, 130, 246, 255]
 == 管线 展开网格 ×1 ==
@@ -54,6 +54,7 @@ draw text="›" at=(101.0,122.399994) size=14.0 weight=0 family=None color=[59, 
 -- 命中 1 Rect { x: 108.0, y: 72.6, w: 92.4, h: 35.6 }
 -- 命中 2 Rect { x: 34.0, y: 108.2, w: 74.0, h: 35.6 }
 -- 命中 3 Rect { x: 108.0, y: 108.2, w: 92.40001, h: 35.6 }
+-- 命中 100000 Rect { x: 95.200005, y: 143.79999, w: 26.0, h: 32.0 }
 -- 命中 100001 Rect { x: 121.200005, y: 143.79999, w: 26.0, h: 32.0 }
 -- 鼠标 窗体=None 不拖动=[] 可点击=[]
 draw text="nihao" at=(42.0,40.0) size=18.0 weight=0 family=None color=[90, 96, 114, 255]
@@ -69,7 +70,7 @@ draw text="浩" at=(55.2,115.2) size=18.0 weight=0 family=None color=[74, 74, 74
 draw text="4" at=(118.0,118.799995) size=12.0 weight=0 family=None color=[0, 0, 0, 0]
 draw text="你好" at=(129.2,115.2) size=18.0 weight=0 family=None color=[74, 74, 74, 255]
 draw text="wqvb" at=(156.8,117.6) size=14.0 weight=0 family=None color=[154, 160, 174, 255]
-draw text="‹" at=(104.0,151.4) size=14.0 weight=0 family=None color=[154, 160, 174, 255]
+draw text="‹" at=(104.0,151.4) size=14.0 weight=0 family=None color=[59, 130, 246, 255]
 draw text="" at=(121.200005,151.4) size=14.0 weight=0 family=None color=[90, 96, 114, 255]
 draw text="›" at=(130.0,151.4) size=14.0 weight=0 family=None color=[59, 130, 246, 255]
 == 候选窗 尺寸下限 横排 ==
@@ -96,7 +97,7 @@ Column padding=Edges { l: 5.0, t: 5.0, r: 5.0, b: 5.0 } min_w=Some(420.0) min_h=
       Row margin=Edges { l: 3.0, t: 0.0, r: 0.0, b: 0.0 } text=Some("你好") color=[74, 74, 74, 255] size=Some(18.0) m=(21.6,21.6) rect=Rect { x: 197.8, y: 50.6, w: 21.6, h: 21.6 }
       Row margin=Edges { l: 6.0, t: 0.0, r: 0.0, b: 0.0 } text=Some("wqvb") color=[154, 160, 174, 255] size=Some(14.0) m=(33.600002,16.800001) rect=Rect { x: 225.40001, y: 52.999996, w: 33.600002, h: 16.800001 }
     Row margin=Edges { l: 8.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(52.0,35.6) rect=Rect { x: 277.0, y: 43.6, w: 52.0, h: 35.6 }
-      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(35.6) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center m=(26.0,35.6) rect=Rect { x: 277.0, y: 43.6, w: 26.0, h: 35.6 }
+      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(35.6) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center tag=100000 m=(26.0,35.6) rect=Rect { x: 277.0, y: 43.6, w: 26.0, h: 35.6 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(14.0) m=(0.0,16.800001) rect=Rect { x: 303.0, y: 52.999996, w: 0.0, h: 16.800001 }
       Row cross=Center fixed_w=Some(26.0) fixed_h=Some(35.6) radius=8.0 text=Some("›") color=[59, 130, 246, 255] size=Some(14.0) align=Center tag=100001 m=(26.0,35.6) rect=Rect { x: 303.0, y: 43.6, w: 26.0, h: 35.6 }
 -- 绘制 420x120 像素摘要 7c0c3678de8ec767
@@ -123,6 +124,7 @@ draw text="›" at=(311.8,52.999996) size=14.0 weight=0 family=None color=[59, 1
 -- 命中 1 Rect { x: 98.8, y: 72.6, w: 64.8, h: 35.6 }
 -- 命中 2 Rect { x: 163.6, y: 72.6, w: 42.0, h: 35.6 }
 -- 命中 3 Rect { x: 205.6, y: 72.6, w: 92.40001, h: 35.6 }
+-- 命中 100000 Rect { x: 306.0, y: 72.6, w: 26.0, h: 35.6 }
 -- 命中 100001 Rect { x: 332.0, y: 72.6, w: 26.0, h: 35.6 }
 -- 鼠标 窗体=None 不拖动=[] 可点击=[]
 draw text="nihao" at=(42.0,40.0) size=18.0 weight=0 family=None color=[90, 96, 114, 255]
@@ -173,7 +175,7 @@ Column padding=Edges { l: 5.0, t: 5.0, r: 5.0, b: 5.0 } min_w=Some(160.0) min_h=
   Row cross=Center fill=true m=(150.0,32.0) rect=Rect { x: 5.0, y: 257.2, w: 150.0, h: 32.0 }
     Row grow=true m=(45.0,0.0) rect=Rect { x: 5.0, y: 273.2, w: 45.0, h: 0.0 }
     Row margin=Edges { l: 8.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(52.0,32.0) rect=Rect { x: 58.0, y: 257.2, w: 52.0, h: 32.0 }
-      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(32.0) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center m=(26.0,32.0) rect=Rect { x: 58.0, y: 257.2, w: 26.0, h: 32.0 }
+      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(32.0) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center tag=100000 m=(26.0,32.0) rect=Rect { x: 58.0, y: 257.2, w: 26.0, h: 32.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(14.0) m=(0.0,16.800001) rect=Rect { x: 84.0, y: 264.80002, w: 0.0, h: 16.800001 }
       Row cross=Center fixed_w=Some(26.0) fixed_h=Some(32.0) radius=8.0 text=Some("›") color=[59, 130, 246, 255] size=Some(14.0) align=Center tag=100001 m=(26.0,32.0) rect=Rect { x: 84.0, y: 257.2, w: 26.0, h: 32.0 }
     Row grow=true m=(45.0,0.0) rect=Rect { x: 110.0, y: 273.2, w: 45.0, h: 0.0 }
@@ -205,6 +207,7 @@ draw text="›" at=(92.8,264.80002) size=14.0 weight=0 family=None color=[59, 13
 -- 命中 1 Rect { x: 34.0, y: 108.2, w: 150.0, h: 35.6 }
 -- 命中 2 Rect { x: 34.0, y: 143.79999, w: 150.0, h: 35.6 }
 -- 命中 3 Rect { x: 34.0, y: 179.4, w: 150.0, h: 35.6 }
+-- 命中 100000 Rect { x: 87.0, y: 286.2, w: 26.0, h: 32.0 }
 -- 命中 100001 Rect { x: 113.0, y: 286.2, w: 26.0, h: 32.0 }
 -- 鼠标 窗体=None 不拖动=[] 可点击=[]
 draw text="nihao" at=(42.0,40.0) size=18.0 weight=0 family=None color=[90, 96, 114, 255]
@@ -264,7 +267,7 @@ Column padding=Edges { l: 5.0, t: 5.0, r: 5.0, b: 5.0 } bg=Some([255, 255, 255, 
     Row grow=true m=(111.2,0.0) rect=Rect { x: 67.0, y: 21.8, w: 111.2, h: 0.0 }
     Row margin=Edges { l: 12.0, t: 0.0, r: 0.0, b: 0.0 } text=Some("拼") color=[154, 160, 174, 255] size=Some(18.0) m=(10.8,21.6) rect=Rect { x: 190.2, y: 10.999999, w: 10.8, h: 21.6 }
     Row margin=Edges { l: 8.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(52.0,18.0) rect=Rect { x: 209.0, y: 12.799999, w: 52.0, h: 18.0 }
-      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(18.0) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center m=(26.0,18.0) rect=Rect { x: 209.0, y: 12.799999, w: 26.0, h: 18.0 }
+      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(18.0) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center tag=100000 m=(26.0,18.0) rect=Rect { x: 209.0, y: 12.799999, w: 26.0, h: 18.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(14.0) m=(0.0,16.800001) rect=Rect { x: 235.0, y: 13.399999, w: 0.0, h: 16.800001 }
       Row cross=Center fixed_w=Some(26.0) fixed_h=Some(18.0) radius=8.0 text=Some("›") color=[59, 130, 246, 255] size=Some(14.0) align=Center tag=100001 m=(26.0,18.0) rect=Rect { x: 235.0, y: 12.799999, w: 26.0, h: 18.0 }
   Row margin=Edges { l: 0.0, t: 0.0, r: 0.0, b: 4.0 } fixed_h=Some(1.0) bg=Some([0, 0, 0, 18]) fill=true m=(264.0,1.0) rect=Rect { x: 5.0, y: 38.6, w: 264.0, h: 1.0 }
@@ -304,6 +307,7 @@ draw text="wqvb" at=(225.40001,52.999996) size=14.0 weight=0 family=None color=[
 == 管线 翻页并入编码行 横排 ×1 ==
 -- 窗口 332x147 像素摘要 80e217babf3337ef 内容锚点 Some((120, 302)) 上翻 false 可见 true
 -- 阴影外扩 Some((29, 29, 29, 33))
+-- 命中 100000 Rect { x: 238.0, y: 41.8, w: 26.0, h: 18.0 }
 -- 命中 100001 Rect { x: 264.0, y: 41.8, w: 26.0, h: 18.0 }
 -- 命中 0 Rect { x: 34.0, y: 72.6, w: 64.8, h: 35.6 }
 -- 命中 1 Rect { x: 98.8, y: 72.6, w: 64.8, h: 35.6 }
@@ -333,7 +337,7 @@ Column padding=Edges { l: 5.0, t: 5.0, r: 5.0, b: 5.0 } bg=Some([255, 255, 255, 
     Row grow=true m=(0.0,0.0) rect=Rect { x: 67.0, y: 21.8, w: 0.0, h: 0.0 }
     Row margin=Edges { l: 12.0, t: 0.0, r: 0.0, b: 0.0 } text=Some("拼") color=[154, 160, 174, 255] size=Some(18.0) m=(10.8,21.6) rect=Rect { x: 79.0, y: 10.999999, w: 10.8, h: 21.6 }
     Row margin=Edges { l: 8.0, t: 0.0, r: 0.0, b: 0.0 } cross=Center m=(52.0,18.0) rect=Rect { x: 97.8, y: 12.799999, w: 52.0, h: 18.0 }
-      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(18.0) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center m=(26.0,18.0) rect=Rect { x: 97.8, y: 12.799999, w: 26.0, h: 18.0 }
+      Row cross=Center fixed_w=Some(26.0) fixed_h=Some(18.0) radius=8.0 text=Some("‹") color=[154, 160, 174, 255] size=Some(14.0) align=Center tag=100000 m=(26.0,18.0) rect=Rect { x: 97.8, y: 12.799999, w: 26.0, h: 18.0 }
       Row text=Some("") color=[90, 96, 114, 255] size=Some(14.0) m=(0.0,16.800001) rect=Rect { x: 123.8, y: 13.399999, w: 0.0, h: 16.800001 }
       Row cross=Center fixed_w=Some(26.0) fixed_h=Some(18.0) radius=8.0 text=Some("›") color=[59, 130, 246, 255] size=Some(14.0) align=Center tag=100001 m=(26.0,18.0) rect=Rect { x: 123.8, y: 12.799999, w: 26.0, h: 18.0 }
   Row margin=Edges { l: 0.0, t: 0.0, r: 0.0, b: 4.0 } fixed_h=Some(1.0) bg=Some([0, 0, 0, 18]) fill=true m=(152.8,1.0) rect=Rect { x: 5.0, y: 38.6, w: 152.8, h: 1.0 }
@@ -373,6 +377,7 @@ draw text="wqvb" at=(53.800003,159.79999) size=14.0 weight=0 family=None color=[
 == 管线 翻页并入编码行 竖排 ×1 ==
 -- 窗口 221x253 像素摘要 26f62fa5a19a28db 内容锚点 Some((120, 302)) 上翻 false 可见 true
 -- 阴影外扩 Some((29, 29, 29, 33))
+-- 命中 100000 Rect { x: 126.8, y: 41.8, w: 26.0, h: 18.0 }
 -- 命中 100001 Rect { x: 152.8, y: 41.8, w: 26.0, h: 18.0 }
 -- 命中 0 Rect { x: 34.0, y: 72.6, w: 152.8, h: 35.6 }
 -- 命中 1 Rect { x: 34.0, y: 108.2, w: 152.8, h: 35.6 }
