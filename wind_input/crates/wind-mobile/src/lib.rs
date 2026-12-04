@@ -925,12 +925,17 @@ impl MobileCore {
         config_api::tooltip_sections(&self.data_dir)
     }
 
-    /// 全部已装方案（含没启用的）及其启用状态，顺序同已装列表（设置页「启用的方案」）。
+    /// 全部已装方案（含没启用的）及其启用状态：启用的在前、按用户排的顺序（同切换顺序），
+    /// 没启用的接在后面、按已装顺序（设置页「启用的方案」）。
     pub fn installed_schemas(&self) -> Vec<InstalledSchema> {
         use wind_coordinator::web_host::WebDataHost;
         let enabled = config_api::enabled_schemas();
-        config_api::installed_schemas()
+        let installed = config_api::installed_schemas();
+        let rest = installed.iter().filter(|id| !enabled.contains(id));
+        enabled
             .iter()
+            .filter(|id| installed.contains(id))
+            .chain(rest)
             .map(|id| InstalledSchema {
                 name: self.coord.engine_mgr().schema_name(id),
                 enabled: enabled.contains(id),
@@ -988,6 +993,11 @@ impl MobileCore {
     /// 只写盘，生效要另发 [`MobileCommand::ReloadConfig`]。
     pub fn set_schema_enabled(&self, id: &str, on: bool) -> Result<(), String> {
         config_api::set_schema_enabled(id, on)
+    }
+
+    /// 调整启用方案的顺序（切换键盘 / 方案选择的顺序）。只写盘，生效要另发 [`MobileCommand::ReloadConfig`]。
+    pub fn set_schema_order(&self, order: &[String]) -> Result<(), String> {
+        config_api::set_schema_order(order)
     }
 
     /// 打开 / 关闭一段候选提示（如「拆字」）。只写盘，生效要另发 [`MobileCommand::ReloadConfig`]。

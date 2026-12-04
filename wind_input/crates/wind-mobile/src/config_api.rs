@@ -264,7 +264,7 @@ pub fn apply_enabled_schemas(cfg: &mut Config) {
     cfg.schema.available = list;
 }
 
-/// 纯函数：装了的方案里，用户选了的（`None` = 除 [`default_off`] 外的全部），再补上英文；
+/// 纯函数：装了的方案里，用户选了的（顺序照用户排的；`None` = 除 [`default_off`] 外的全部，按已装顺序），再补上英文；
 /// 至少留一个中文方案，用户一个中文方案都没留（手改配置）时退回全部。
 pub fn enabled_from(
     installed: &[String],
@@ -272,11 +272,16 @@ pub fn enabled_from(
     default_off: &[String],
 ) -> Vec<String> {
     let mut list: Vec<String> = match chosen {
-        Some(c) => installed
-            .iter()
-            .filter(|s| c.contains(s))
-            .cloned()
-            .collect(),
+        // 用户选了的，**按用户排的顺序**（与电脑版 `schema.available` 同一份顺序，手机上也可拖动调整）
+        Some(c) => {
+            let mut seen: Vec<String> = Vec::new();
+            for id in c {
+                if installed.contains(id) && !seen.contains(id) {
+                    seen.push(id.clone());
+                }
+            }
+            seen
+        }
         None => installed
             .iter()
             .filter(|s| !default_off.contains(s))
@@ -318,14 +323,42 @@ pub fn set_schema_enabled(id: &str, on: bool) -> Result<(), String> {
             return Err("至少要留一个中文方案".to_string());
         }
     }
-    // 按已装顺序落盘，列表稳定、diff 好读
-    let ordered: Vec<toml::Value> = installed
-        .iter()
-        .filter(|s| list.contains(s))
-        .map(|s| toml::Value::String(s.clone()))
-        .collect();
+    // 落盘顺序就是用户排的顺序（新启用的排在最后）
+    let ordered: Vec<toml::Value> = list.into_iter().map(toml::Value::String).collect();
     Config::set_user_value(&["schema", "available"], toml::Value::Array(ordered))
         .map_err(|e| e.to_string())
+}
+
+/// 调整启用方案的顺序：`order` 里属于当前启用的按此顺序排前面，没提到的启用方案接在后面（保持原相对顺序）。
+/// 不改变启用了哪些——只写 `schema.available` 的顺序；生效要另发重载。
+pub fn set_schema_order(order: &[String]) -> Result<(), String> {
+    let installed = installed_schemas();
+    let _w = write_guard();
+    let current = enabled_from(
+        &installed,
+        user_chosen_schemas().as_deref(),
+        &default_off_schemas(),
+    );
+    let list = reorder_enabled(&current, order);
+    let ordered: Vec<toml::Value> = list.into_iter().map(toml::Value::String).collect();
+    Config::set_user_value(&["schema", "available"], toml::Value::Array(ordered))
+        .map_err(|e| e.to_string())
+}
+
+/// 纯函数：把 `current`（启用列表）按 `order` 重排；`order` 里不在 `current` 的丢掉，`current` 里没被提到的接在后面
+pub fn reorder_enabled(current: &[String], order: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in order {
+        if current.contains(id) && !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    for id in current {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out
 }
 
 /// 用户层写入的进程内互斥，本模块的写口一律经这把锁。

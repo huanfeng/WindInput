@@ -26,8 +26,8 @@ fn enabled_schemas_rules() {
     );
     assert_eq!(
         enabled_from(&installed, Some(&ids(&["wubi86", "pinyin", "gone"])), &[]),
-        ids(&["pinyin", "wubi86", "english"]),
-        "交集（没装的丢掉）、英文补上"
+        ids(&["wubi86", "pinyin", "english"]),
+        "交集（没装的丢掉）、按用户排的顺序、英文补上"
     );
     assert_eq!(
         enabled_from(&installed, Some(&ids(&["english"])), &[]),
@@ -185,4 +185,20 @@ fn overlay_replaces_legacy_type_sections_only() {
         Some(5)
     );
     assert_eq!(root["schema"]["active"].as_str(), Some("pinyin"));
+}
+
+/// 重排：提到的按给定顺序在前，没提到的接后面；不在启用列表里的丢掉
+#[test]
+fn reorder_enabled_rules() {
+    let cur = ids(&["pinyin", "wubi86", "shuangpin", "english"]);
+    assert_eq!(
+        reorder_enabled(&cur, &ids(&["shuangpin", "pinyin"])),
+        ids(&["shuangpin", "pinyin", "wubi86", "english"])
+    );
+    assert_eq!(
+        reorder_enabled(&cur, &ids(&["gone", "english", "english", "wubi86"])),
+        ids(&["english", "wubi86", "pinyin", "shuangpin"]),
+        "未知丢掉、重复只算一次"
+    );
+    assert_eq!(reorder_enabled(&cur, &[]), cur);
 }
