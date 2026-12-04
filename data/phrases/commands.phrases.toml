@@ -1,0 +1,203 @@
+# 清风输入法短语组：命令
+# 随程序打包发布，用户不应直接修改此文件；字段说明见 datetime.phrases.toml 文件头
+
+name = "命令"
+
+[[phrases]]
+code = 'cobd'
+text = '$CC("打开百度", open("https://baidu.com"))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'cozd'
+text = '$CC("汉典:{last(1)}", open("https://www.zdic.net/hans/{url(last(1))}"))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'cono'
+text = '$CC("打开记事本", proc.run("notepad.exe"))'
+weight = 2000
+platform = 'windows'
+
+[[phrases]]
+code = 'cono'
+text = '$CC("打开文本编辑", proc.run("open", "-a", "TextEdit"))'
+weight = 2000
+platform = 'macos'
+
+# Linux 各桌面自带的编辑器不同：按顺序试，第一个装了的即启动（GNOME / 旧 GNOME / KDE /
+# Xfce / Cinnamon / MATE / Deepin / LXQt / LXDE）。
+[[phrases]]
+code = 'cono'
+text = '$CC("打开文本编辑器", proc.any("gnome-text-editor", "gedit", "kate", "kwrite", "mousepad", "xed", "pluma", "deepin-editor", "featherpad", "leafpad"))'
+weight = 2000
+platform = 'linux'
+
+[[phrases]]
+code = 'coca'
+text = '$CC("打开计算器", proc.run("calc.exe"))'
+weight = 2000
+platform = 'windows'
+
+[[phrases]]
+code = 'coca'
+text = '$CC("打开计算器", proc.run("open", "-a", "Calculator"))'
+weight = 2000
+platform = 'macos'
+
+[[phrases]]
+code = 'coca'
+text = '$CC("打开计算器", proc.any("gnome-calculator", "kcalc", "deepin-calculator", "mate-calc", "galculator", "qalculate-gtk", "xcalc"))'
+weight = 2000
+platform = 'linux'
+
+[[phrases]]
+code = 'cohm'
+text = '$CC("打开用户主目录", open(env("USERPROFILE")))'
+weight = 2000
+platform = 'windows'
+
+[[phrases]]
+code = 'cohm'
+text = '$CC("打开用户主目录", open(env("HOME")))'
+weight = 2000
+platform = 'macos'
+
+[[phrases]]
+code = 'cohm'
+text = '$CC("打开用户主目录", open(env("HOME")))'
+weight = 2000
+platform = 'linux'
+
+[[phrases]]
+code = 'coll'
+text = '$CC(last(), type(last()))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'copa'
+text = '$CC("粘贴", clip.paste())'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'cojk'
+text = '$CC("「」", ime.pair("「", "」"))'
+weight = 2000
+
+[[phrases]]
+code = 'codl'
+text = '$CC("[删行]", key.seq("Home", "Shift+End", "Backspace"))'
+weight = 2000
+platform = 'windows'
+
+[[phrases]]
+code = 'codl'
+text = '$CC("[删行]", key.seq("Ctrl+A", "Ctrl+K"))'
+weight = 2000
+platform = 'macos'
+
+# Linux 上的按键合成（key.tap / key.seq / key.hold / key.release）由 Fcitx5 addon 接住
+#   CMD_KEY_* 下行帧、经 forwardKey 交给当前应用（wind_linux/AGENTS.md「命令直通车按键合成」）。
+[[phrases]]
+code = 'codl'
+text = '$CC("[删行]", key.seq("Home", "Shift+End", "Backspace"))'
+weight = 2000
+platform = 'linux'
+
+[[phrases]]
+code = 'cocp'
+text = '$CC("复制时间", clip.copy(now()))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'coad'
+text = '$CC("剪贴板加词:{clip()}", dict.add(clip()))'
+platform = 'desktop'
+weight = 2000
+
+# 剪贴板反查：复制不认识的字或词 → 切回输入法 → 打 cofc → 候选即「文本: 编码 拼音」，
+# 选中上屏这行文字。
+#
+# `dict.rev(clip())` 省略 n ⇒ **整串**反查：复制「好吧」查的是「好吧」这个词在码表里的码，
+# 复制单字自然落回单字。想一次列出多个字，见下面的 `$SS` 写法（那才需要显式给 n）。
+#
+# 用 `$CC` 而不是纯模板，是为了让**显示**与**上屏**分开：
+#   display = default(反查结果, 提示语)  → 查不到时显示提示，不让用户面对一片空白
+#   动作    = type(反查结果)             → 查不到时 type 到空串，选中什么也不上屏
+# 写成纯模板 `{dict.rev(clip())}` 的话，display 既是显示又是上屏文本，二者绑死：
+# 要么查不到时整条候选消失（用户分不清「没复制」还是「功能坏了」），
+# 要么把提示语本身当文本打进文档。
+#
+# 逐字列举：`$SS` 列若干元素、各查第 n 个字（元素个数即上限，查不到的那几条自动不出现）：
+#   text = '$SS("反查", "{dict.rev(clip(),1)}", "{dict.rev(clip(),2)}", "{dict.rev(clip(),3)}")'
+# 版式也可换，变量同候选注释段：
+#   `{dict.rev(clip(), 1, format="${char} ${chaizi}[${chaizi_code}]")}`
+#   `{dict.rev(clip(), format="双拼 ${shuangpin}")}`
+[[phrases]]
+code = 'cofc'
+text = '$CC(default(dict.rev(clip()), "剪贴板反查（需先复制一个字或词）"), type(dict.rev(clip())))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'coen'
+text = '$CC("切中英", ime.toggle("cn-en"))'
+weight = 2000
+
+[[phrases]]
+code = 'cofs'
+text = '$CC("切全半角", ime.toggle("fullshape"))'
+weight = 2000
+
+[[phrases]]
+code = 'coly'
+text = '$CC("切横纵候选", ime.toggle("layout"))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'cocw'
+text = '$CC("切候选窗", ime.toggle("candwin"))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'coss'
+text = '$CC("打开设置", setting.open(""))'
+platform = 'desktop'
+weight = 2000
+position = 1
+
+[[phrases]]
+code = 'cost'
+text = '$CC("切简繁", ime.toggle("s2t"))'
+weight = 2000
+
+[[phrases]]
+code = 'copm'
+text = '$CC("切编码模式", ime.toggle("preedit"))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'cotb'
+text = '$CC("切工具栏", ime.toggle("toolbar"))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'cozs'
+text = '$CC("切注释", ime.toggle("comment"))'
+platform = 'desktop'
+weight = 2000
+
+[[phrases]]
+code = 'cots'
+text = '$CC("切主题", ime.theme_cycle())'
+platform = 'desktop'
+weight = 2000

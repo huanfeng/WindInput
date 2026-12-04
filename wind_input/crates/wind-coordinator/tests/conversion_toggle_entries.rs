@@ -340,7 +340,7 @@ fn cozd_label_shows_committed_form() {
     c.debug_run_menu_cmd(MenuCmd::ToggleS2t);
     assert_eq!(commit_hanzi(&c), "漢字", "前提：繁体上屏");
     c.debug_run_menu_cmd(MenuCmd::ToggleS2t); // 切回简体
-    // 出厂 `cozd`（system.phrases.toml）：该环境不加载短语层，原样装一条进来。
+    // 出厂 `cozd`（data/phrases/commands.phrases.toml）：该环境不加载短语层，原样装一条进来。
     c.debug_install_phrases(vec![wind_phrase::PhraseSeed {
         code: "cozd".into(),
         text: r#"$CC("汉典:{last(1)}", open("https://www.zdic.net/hans/{url(last(1))}"))"#.into(),
@@ -348,6 +348,7 @@ fn cozd_label_shows_committed_form() {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }]);
     for ch in "cozd".chars() {
         c.handle_key_event(&key((ch.to_ascii_uppercase() as u32) & 0xFF, 0));
@@ -378,6 +379,7 @@ fn cozd_label_keeps_last_text_unconverted_but_converts_literal() {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }]);
     for ch in "cozd".chars() {
         c.handle_key_event(&key((ch.to_ascii_uppercase() as u32) & 0xFF, 0));
@@ -415,6 +417,7 @@ fn coll_types_exactly_what_its_label_shows() {
             position: 0,
             is_system: true,
             category: String::new(),
+            group: String::new(),
         }]);
         for ch in "coll".chars() {
             c.handle_key_event(&key((ch.to_ascii_uppercase() as u32) & 0xFF, 0));

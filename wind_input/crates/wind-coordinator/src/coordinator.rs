@@ -1304,9 +1304,10 @@ pub struct Coordinator {
     caps_press_claimed: std::sync::atomic::AtomicBool,
     /// 短语层（系统+用户，来自 store，仅 enabled）。变更后可 rebuild_phrases 重建。
     pub(crate) phrases: std::sync::RwLock<wind_phrase::PhraseLayer>,
-    /// 最近一次解析的系统短语条目（启动时填充；"恢复默认"重读文件成功后刷新）。
-    /// 作为重读失败（文件缺失/TOML 语法错误）时的回退，避免把库里系统短语清空。
-    pub(crate) system_phrase_entries: std::sync::RwLock<Vec<wind_phrase::SystemPhraseEntry>>,
+    /// 短语组规则（组开关、不生效的方案），最近一次加载短语组时定下，重建短语层沿用。
+    pub(crate) phrase_group_rules: std::sync::RwLock<Vec<wind_phrase::PhraseGroupRule>>,
+    /// 各组最近一次解析成功的条目：组文件改坏了（语法错误）时沿用，免得同步把它的修改行清掉。
+    pub(crate) phrase_group_cache: Mutex<PhraseGroupCache>,
     /// 智能联想「下一词」表的路径（`assoc/assoc_bigram.txt`，用户目录同名文件整体替代）；
     /// None = 数据缺失，Bigram 源不出、配额顺延。
     pub(crate) assoc_bigram_path: Option<std::path::PathBuf>,
@@ -1317,9 +1318,6 @@ pub struct Coordinator {
     >,
     /// 下一词表的后台加载已派出（只派一次）。
     pub(crate) assoc_bigram_loading: std::sync::atomic::AtomicBool,
-    /// system.phrases.toml 路径（None=无 data_dir，如 headless 测试）。
-    /// "恢复默认"据此重读文件，使手工编辑无需重启服务即可生效。
-    pub(crate) system_phrase_path: Option<std::path::PathBuf>,
     /// `system.comments.toml`（内置注释模板与出厂分配），启动时读一次。
     pub(crate) system_comments: wind_config::comment_lib::SystemComments,
     /// 合并后的注释模板库，配置生效时重建，见 [`Self::rebuild_comment_lib`]。
@@ -2415,71 +2413,36 @@ impl Coordinator {
         // 模板引用 `${correct_pinyin}` 时拼音引擎要算提示（只翻开关，不重建引擎）。
         engine_mgr.set_correct_pinyin_in_templates(needs.correct_pinyin);
 
-        // 短语层（方案 B）：TOML 变更时同步进 store，再从 store（仅 enabled）建层。
-        // 启动解析的条目缓存进结构体，作为"恢复默认"重读文件失败时的回退。
-        let mut system_phrase_entries: Vec<wind_phrase::SystemPhraseEntry> = Vec::new();
         // 用户目录同名文件整体替代安装目录那份（覆盖替换，非合并）。
         // 解析在此一次定死，后续重读走同一路径：运行时新放的覆盖文件要下次启动才生效。
         let assoc_bigram_path = Config::resolve_data_file(data_dir, "assoc/assoc_bigram.txt");
-        let system_phrase_path = Config::resolve_data_file(data_dir, "system.phrases.toml");
-        if system_phrase_path.is_none() && data_dir.is_some() {
-            warn!("system.phrases.toml 缺失（用户/安装目录均未找到），系统短语将为空");
-        }
-        let phrases = {
-            if let Some(store) = store.as_ref() {
-                {
-                    // 没有 system.phrases.toml（定制版可能删掉）⇒ 系统短语为空，但照样交给 store：
-                    // 短语迁移要在这里触发，否则旧表里的用户短语永远迁不过来、看不见。
-                    let entries = system_phrase_path
-                        .as_ref()
-                        .map(|p| wind_phrase::PhraseLayer::parse_system_entries(p))
-                        .unwrap_or_default();
-                    // 内容哈希：条目稳定序列化后哈希
-                    let hash = phrase_entries_hash(&entries);
-                    let sys: Vec<wind_store::phrases::SystemPhrase> = entries
-                        .iter()
-                        .map(|e| wind_store::phrases::SystemPhrase {
-                            code: e.code.clone(),
-                            text: e.text.clone(),
-                            weight: e.weight,
-                            position: e.position,
-                            category: e.category.clone(),
-                            enabled: e.enabled,
-                        })
-                        .collect();
-                    // 系统短语只在内存（P3 叠加模型），每次启动都交给 store；首次还会触发旧表迁移。
-                    // 没有 TOML 时不动 store 里的系统条目，只确保旧表迁移照样做。
-                    let r = if system_phrase_path.is_some() {
-                        store.set_system_phrases(&sys)
-                    } else {
-                        store.migrate_phrases_now()
-                    };
-                    if let Err(e) = r {
-                        warn!("系统短语设定 / 短语迁移失败: {e}");
-                    }
-                    // 短语迁移刚完成就升版本：等到下次启动才升，中间回退的旧版本会继续往旧表写
-                    if let Some(dir) = store.path().parent()
-                        && dir.join("meta.toml").is_file()
-                    {
-                        crate::construct::finish_format_upgrade(store, dir);
-                    }
-                    // TOML 改了（哈希不一致）才同步：修改行回到新 TOML 值、已删条目的修改行清掉。
-                    if system_phrase_path.is_some()
-                        && store.phrase_sys_hash().ok().flatten().as_deref() != Some(hash.as_str())
-                        && let Ok(st) = store.sync_system_phrases(&sys)
-                    {
-                        info!(
-                            "Synced system phrases: +{} ~{} -{}",
-                            st.added, st.updated, st.removed
-                        );
-                        let _ = store.set_phrase_sys_hash(&hash);
-                    }
-                    system_phrase_entries = entries;
+        // 短语层：各短语组交给 store（内容变了才同步），再从 store（仅 enabled）按组规则建层。
+        let mut phrase_group_cache = PhraseGroupCache::new();
+        let (phrases, phrase_group_rules) = match store.as_ref() {
+            Some(store) => {
+                let loaded = collect_phrase_groups(store, data_dir, &mut phrase_group_cache);
+                if loaded.groups == 0 && data_dir.is_some() {
+                    warn!(
+                        "没有找到系统短语组（phrases/ 与旧版 system.phrases.toml 均无），系统短语将为空"
+                    );
                 }
-                std::sync::RwLock::new(wind_phrase::PhraseLayer::from_records(phrase_seeds(store)))
-            } else {
-                std::sync::RwLock::new(wind_phrase::PhraseLayer::default())
+                apply_phrase_groups(store, &loaded, false);
+                // 短语迁移刚完成就升版本：等到下次启动才升，中间回退的旧版本会继续往旧表写
+                if let Some(dir) = store.path().parent()
+                    && dir.join("meta.toml").is_file()
+                {
+                    crate::construct::finish_format_upgrade(store, dir);
+                }
+                let layer = wind_phrase::PhraseLayer::from_records_grouped(
+                    phrase_seeds(store),
+                    loaded.rules.clone(),
+                );
+                (std::sync::RwLock::new(layer), loaded.rules)
             }
+            None => (
+                std::sync::RwLock::new(wind_phrase::PhraseLayer::default()),
+                Vec::new(),
+            ),
         };
 
         // 简繁转换器（解析规则见 `load_converter`）：只预载开着的方向。关着的方向在切换入口
@@ -2743,8 +2706,8 @@ impl Coordinator {
             last_self_commit: Mutex::new(None),
             auto_phrase_writes: std::sync::atomic::AtomicUsize::new(0),
             phrases,
-            system_phrase_entries: std::sync::RwLock::new(system_phrase_entries),
-            system_phrase_path,
+            phrase_group_rules: std::sync::RwLock::new(phrase_group_rules),
+            phrase_group_cache: Mutex::new(phrase_group_cache),
             assoc_bigram_path,
             assoc_bigram: std::sync::Arc::new(std::sync::OnceLock::new()),
             assoc_bigram_loading: std::sync::atomic::AtomicBool::new(false),
@@ -9748,7 +9711,9 @@ impl Coordinator {
     /// 注册表。用户词与 Shadow 由引擎 / 按键路径直接读表，不用重建。
     pub(crate) fn apply_user_text_changes(&self, changed: &[String]) {
         let has = |k: &str| changed.iter().any(|c| c == k);
-        if has("phrases") || has(wind_store::user_words::PHRASE_SETS_CHANGED) {
+        if has(wind_store::user_words::PHRASE_GROUPS_CHANGED) {
+            self.reload_phrase_groups(PhraseReload::IfChanged);
+        } else if has("phrases") {
             self.rebuild_phrases();
         }
         if has("quick_format") {
@@ -9770,142 +9735,228 @@ impl Coordinator {
         }
     }
 
-    /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效）。启用的短语集条目追加在
-    /// store 短语之后，按系统短语处理（不进用户短语编辑）。
+    /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效），组规则沿用最近一次加载的。
     pub(crate) fn rebuild_phrases(&self) {
         let recs = self.store.as_deref().map(phrase_seeds).unwrap_or_default();
+        let rules = self
+            .phrase_group_rules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let mut g = self.phrases.write().unwrap_or_else(|e| {
             warn!("phrases 写锁中毒，恢复后重建");
             e.into_inner()
         });
-        *g = wind_phrase::PhraseLayer::from_records(recs);
+        *g = wind_phrase::PhraseLayer::from_records_grouped(recs, rules);
     }
 
-    /// 当前有效的系统短语条目：重读 system.phrases.toml，为空则回退启动缓存。
-    ///
-    /// 重读使手工编辑 TOML 后无需重启服务。`parse_system_entries` 对「文件缺失」与「TOML 语法错误」
-    /// 同样返回空，故重读为空时回退到启动缓存，否则一个语法错误就会让 sync 把库里系统短语全部删除。
-    pub(crate) fn current_system_phrase_entries(
-        &self,
-        reason: &str,
-    ) -> Vec<wind_phrase::SystemPhraseEntry> {
-        let reread = self
-            .system_phrase_path
-            .as_ref()
-            .map(|p| wind_phrase::PhraseLayer::parse_system_entries(p))
-            .unwrap_or_default();
-
-        if reread.is_empty() {
-            if self.system_phrase_path.is_some() {
-                warn!(
-                    "{reason}：重读 system.phrases.toml 为空（文件缺失或语法错误），沿用启动缓存"
-                );
-            }
-            self.system_phrase_entries
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        } else {
-            // 重读成功：刷新缓存，后续回退以最新文件内容为准。
-            let mut g = self
-                .system_phrase_entries
-                .write()
+    /// 短语组加载的统一入口（启动另走同一组函数）：枚举全部组（含未启用的）→ 带组 id 交给 store
+    /// （内容哈希变了才同步；恢复默认则先认领、强制同步、开关回到出厂值）→ 定下组规则 → 重建短语层。
+    /// 重读组文件使手工编辑无需重启服务。返回系统条目数与「恢复默认」改动条数中较大者。
+    pub(crate) fn reload_phrase_groups(&self, mode: PhraseReload) -> usize {
+        let Some(store) = self.store.as_ref() else {
+            return 0;
+        };
+        let loaded = {
+            let mut cache = self
+                .phrase_group_cache
+                .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            *g = reread.clone();
-            reread
+            collect_phrase_groups(store, self.compat_dirs.0.as_deref(), &mut cache)
+        };
+        let mut n = 0;
+        match mode {
+            PhraseReload::IfChanged => apply_phrase_groups(store, &loaded, false),
+            PhraseReload::RestoreDefaults => {
+                // 先认领：`add_phrase`/wdict 导入撞键时会把系统行降级成用户行，此后 sync 永远跳过它，
+                // 「恢复默认」是显式动作，在此把归属改回去。必须排在 sync 之前，认领后的行才能被刷新
+                // weight/position。
+                match store.reclaim_system_phrases(&loaded.sys) {
+                    Ok(n) if n > 0 => info!("恢复默认：认领回 {n} 条被降级的系统短语"),
+                    Err(e) => warn!("恢复默认：系统短语认领失败: {e}"),
+                    _ => {}
+                }
+                apply_phrase_groups(store, &loaded, true);
+                n = store.reset_system_enabled().unwrap_or(0);
+            }
         }
+        *self
+            .phrase_group_rules
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = loaded.rules;
+        self.rebuild_phrases();
+        loaded.sys.len().max(n)
     }
 
-    /// 把缺失的系统短语条目补回库里（不动任何已存在的行）。
+    /// 把缺失的系统短语条目补回来（不动任何已存在的行）。
     ///
     /// 用户短语遮蔽同键系统条目时该行归属用户（`is_system=false`，见 `Store::add_phrase`），「清空
-    /// 用户短语」会把它连同遮蔽关系一起删掉，系统条目也随之不见，而 sync 平时只在 TOML 哈希变化或
-    /// 恢复默认时才跑。两个调用点漏一个就等于那条路上的系统短语静默丢失：设置页「清空用户短语」、
-    /// 备份还原的 replace 模式（`restore_backup` 内部会先 `reset_user_phrases`）。
-    ///
-    /// 走 `ensure_system_phrases` 而非 `sync_system_phrases`：后者会用 TOML 值覆盖已存在系统行的
-    /// weight/position，把用户改过的权重一并重置。
+    /// 用户短语」会把它连同遮蔽关系一起删掉；系统条目总在叠加视图里，重新加载一次即重新呈现。
+    /// 两个调用点：设置页「清空用户短语」、备份还原的 replace 模式（`restore_backup` 内部会先
+    /// `reset_user_phrases`）。不强制同步：那会用文件值覆盖用户改过的权重。
     pub(crate) fn restore_missing_system_phrases(&self, reason: &str) {
-        let Some(store) = self.store.as_ref() else {
-            return;
-        };
-        let entries = self.current_system_phrase_entries(reason);
-        if entries.is_empty() {
-            return;
-        }
-        let sys: Vec<wind_store::phrases::SystemPhrase> = entries
-            .iter()
-            .map(|e| wind_store::phrases::SystemPhrase {
-                code: e.code.clone(),
-                text: e.text.clone(),
-                weight: e.weight,
-                position: e.position,
-                category: e.category.clone(),
-                enabled: e.enabled,
-            })
-            .collect();
-        match store.ensure_system_phrases(&sys) {
-            Ok(n) if n > 0 => info!("{reason}：补回 {n} 条缺失的系统短语"),
-            Err(e) => warn!("{reason}：系统短语补齐失败: {e}"),
-            _ => {}
-        }
+        let n = self.reload_phrase_groups(PhraseReload::IfChanged);
+        debug!("{reason}：重新加载短语组（{n} 条系统短语）");
     }
 
-    /// 恢复默认系统短语：重读 system.phrases.toml → 强制同步入库 + 全部启用 + 重建输入层。
+    /// 恢复默认系统短语：重读各组 → 认领、强制同步、开关回到出厂值 → 重建输入层。
     pub(crate) fn restore_system_phrases(&self) -> usize {
-        let Some(store) = self.store.as_ref() else {
-            return 0;
-        };
-
-        let entries = self.current_system_phrase_entries("恢复默认");
-        if entries.is_empty() {
-            return 0;
-        }
-
-        let sys: Vec<wind_store::phrases::SystemPhrase> = entries
-            .iter()
-            .map(|e| wind_store::phrases::SystemPhrase {
-                code: e.code.clone(),
-                text: e.text.clone(),
-                weight: e.weight,
-                position: e.position,
-                category: e.category.clone(),
-                enabled: e.enabled,
-            })
-            .collect();
-        // 先认领：`add_phrase`/wdict 导入撞键时会把系统行降级成用户行，此后 sync 永远跳过它，「恢复
-        // 默认」是显式动作，在此把归属改回去。必须排在 sync 之前，认领后的行才能被刷新
-        // weight/position。
-        match store.reclaim_system_phrases(&sys) {
-            Ok(n) if n > 0 => info!("恢复默认：认领回 {n} 条被降级的系统短语"),
-            Err(e) => warn!("恢复默认：系统短语认领失败: {e}"),
-            _ => {}
-        }
-        if let Err(e) = store.sync_system_phrases(&sys) {
-            warn!("恢复默认：系统短语同步失败: {e}");
-            return 0;
-        }
-        // 哈希随之更新，否则下次启动会因哈希不符再同步一次（无害但多余）。
-        let _ = store.set_phrase_sys_hash(&phrase_entries_hash(&entries));
-
-        let n = store.reset_system_enabled().unwrap_or(0);
-        self.rebuild_phrases();
-        entries.len().max(n)
+        self.reload_phrase_groups(PhraseReload::RestoreDefaults)
     }
 }
 
-/// 对 SystemPhraseEntry 列表做稳定内容哈希（用于启动时判断 TOML 是否有变更）。
-/// 使用标准库 DefaultHasher，无新依赖。
-fn phrase_entries_hash(entries: &[wind_phrase::SystemPhraseEntry]) -> String {
+/// [`Coordinator::reload_phrase_groups`] 的方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhraseReload {
+    /// 内容变了才同步修改行。
+    IfChanged,
+    /// 「恢复默认」：认领被降级的系统行、强制同步、开关回到出厂值。
+    RestoreDefaults,
+}
+
+/// 各组最近一次解析成功的条目，按组 id。
+pub(crate) type PhraseGroupCache =
+    std::collections::HashMap<String, Vec<wind_phrase::SystemPhraseEntry>>;
+
+/// 一次短语组加载的结果。
+pub(crate) struct LoadedPhraseGroups {
+    /// 各组条目的并集，带组 id；同 (编码, 文字) 出现在多个组按枚举序先到先得。
+    sys: Vec<wind_store::phrases::SystemPhrase>,
+    rules: Vec<wind_phrase::PhraseGroupRule>,
+    /// 各组条目的内容哈希（判断哪些组要同步）。
+    hashes: std::collections::BTreeMap<String, String>,
+    /// 有组读不了或解析失败：不做同步，免得把那组的修改行当成「条目已删」清掉。
+    complete: bool,
+    groups: usize,
+}
+
+/// 枚举全部短语组（随包按资源层，旧版单文件优先；用户层归 store）并解析。未启用的组照样收：
+/// 它们的条目也要交给 store，关掉再打开，单条调整还在。
+fn collect_phrase_groups(
+    store: &wind_store::Store,
+    data_dir: Option<&Path>,
+    cache: &mut PhraseGroupCache,
+) -> LoadedPhraseGroups {
+    store.set_builtin_phrase_groups(
+        wind_phrase::groups::builtin_group_files(data_dir)
+            .into_iter()
+            .map(|(id, path)| wind_store::phrase_groups::BuiltinGroupFile { id, path })
+            .collect(),
+    );
+    let groups = store.load_phrase_groups();
+    let n = groups.len();
+    let mut seen = std::collections::HashSet::new();
+    let mut sys = Vec::new();
+    let mut rules = Vec::with_capacity(n);
+    let mut complete = true;
+    for g in groups {
+        let entries = if g.broken {
+            complete = false;
+            let kept = cache.get(&g.id).cloned().unwrap_or_default();
+            warn!("短语组 {} 解析失败，沿用上次的 {} 条", g.id, kept.len());
+            kept
+        } else {
+            cache.insert(g.id.clone(), g.entries.clone());
+            g.entries
+        };
+        for e in entries {
+            if seen.insert((e.code.clone(), e.text.clone())) {
+                sys.push(wind_store::phrases::SystemPhrase {
+                    code: e.code,
+                    text: e.text,
+                    weight: e.weight,
+                    position: e.position,
+                    category: e.category,
+                    enabled: e.enabled,
+                    group: g.id.clone(),
+                });
+            }
+        }
+        rules.push(wind_phrase::PhraseGroupRule {
+            id: g.id,
+            enabled: g.enabled,
+            off_schemas: g.off_schemas,
+        });
+    }
+    let hashes = rules
+        .iter()
+        .map(|r| (r.id.clone(), system_phrases_hash(&sys, &r.id)))
+        .collect();
+    LoadedPhraseGroups {
+        sys,
+        rules,
+        hashes,
+        complete,
+        groups: n,
+    }
+}
+
+/// 交给 store：设定系统条目（只在内存，首次还会触发旧表迁移）；各组都读成功时，内容哈希变了的组
+/// （`force` 则全部）同步——它们的修改行回到文件值；已删条目的修改行清掉。只看变了的组：装一个
+/// 市场短语组不该把用户对随包短语的改动重置掉。
+fn apply_phrase_groups(store: &wind_store::Store, loaded: &LoadedPhraseGroups, force: bool) {
+    // 一个组都没有（定制版可能全删）时不动 store 里的系统条目，只确保旧表迁移照样做：
+    // 迁移要在这里触发，否则旧表里的用户短语永远迁不过来、看不见。
+    let r = if loaded.groups == 0 {
+        store.migrate_phrases_now()
+    } else {
+        store.set_system_phrases(&loaded.sys)
+    };
+    if let Err(e) = r {
+        warn!("系统短语设定 / 短语迁移失败: {e}");
+    }
+    if loaded.groups == 0 || !loaded.complete {
+        return;
+    }
+    // 记的是「组 id → 哈希」的 JSON；旧版只记一个总哈希，解析不了就当全部变了
+    let prev: std::collections::BTreeMap<String, String> = store
+        .phrase_sys_hash()
+        .ok()
+        .flatten()
+        .and_then(|h| serde_json::from_str(&h).ok())
+        .unwrap_or_default();
+    if !force && prev == loaded.hashes {
+        return;
+    }
+    let changed: std::collections::HashSet<String> = loaded
+        .hashes
+        .iter()
+        .filter(|(id, h)| force || prev.get(*id) != Some(*h))
+        .map(|(id, _)| id.clone())
+        .collect();
+    match store.sync_system_phrases_in(&loaded.sys, Some(&changed)) {
+        Ok(st) => {
+            info!(
+                "Synced system phrases ({} groups): +{} ~{} -{}",
+                changed.len(),
+                st.added,
+                st.updated,
+                st.removed
+            );
+            if let Ok(h) = serde_json::to_string(&loaded.hashes) {
+                let _ = store.set_phrase_sys_hash(&h);
+            }
+        }
+        Err(e) => warn!("系统短语同步失败: {e}"),
+    }
+}
+
+/// 一个组的系统条目的内容哈希（判断要不要同步）。按 (编码, 文字) 排序后算：与条目在文件里的
+/// 次序、组的开关无关。
+fn system_phrases_hash(entries: &[wind_store::phrases::SystemPhrase], group: &str) -> String {
     use std::hash::{Hash, Hasher};
+    let mut v: Vec<&wind_store::phrases::SystemPhrase> =
+        entries.iter().filter(|e| e.group == group).collect();
+    v.sort_by(|a, b| (&a.code, &a.text).cmp(&(&b.code, &b.text)));
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    entries.len().hash(&mut h);
-    for e in entries {
+    v.len().hash(&mut h);
+    for e in v {
         e.code.hash(&mut h);
         e.text.hash(&mut h);
         e.weight.hash(&mut h);
         e.position.hash(&mut h);
         e.enabled.hash(&mut h);
+        e.category.hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
@@ -10608,12 +10659,9 @@ pub(crate) fn pick_index_label(
     wind_ui_types::theme_index_label(theme_labels, i)
 }
 
-/// 短语层的全部输入：store 里启用的短语，加上启用的短语集条目（平台过滤、条目自身关着的跳过）。
-///
-/// store 里已有同（编码，文字）的行时以 store 为准、跳过集内那条：对短语集候选「删除」会写一条
-/// 禁用行，靠它把集内条目屏蔽掉；用户再启用也不会出两条。
+/// 短语层的输入：store 里启用的短语（系统条目带组 id，组规则建层时再判）。
 pub(crate) fn phrase_seeds(store: &wind_store::Store) -> Vec<wind_phrase::PhraseSeed> {
-    let mut recs: Vec<wind_phrase::PhraseSeed> = store
+    store
         .enabled_phrases_for_input()
         .unwrap_or_default()
         .into_iter()
@@ -10624,36 +10672,7 @@ pub(crate) fn phrase_seeds(store: &wind_store::Store) -> Vec<wind_phrase::Phrase
             position: p.position,
             is_system: p.is_system,
             category: p.category,
+            group: p.group,
         })
-        .collect();
-    let sets = store.enabled_phrase_sets();
-    if sets.is_empty() {
-        return recs;
-    }
-    let known: std::collections::HashSet<(String, String)> = store
-        .list_phrases()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| (p.code, p.text))
-        .collect();
-    for set in sets {
-        recs.extend(
-            wind_phrase::PhraseLayer::parse_system_entries(&set.path)
-                .into_iter()
-                .filter(|e| e.enabled && !known.contains(&(e.code.clone(), e.text.clone())))
-                .map(|e| wind_phrase::PhraseSeed {
-                    code: e.code,
-                    text: e.text,
-                    weight: e.weight,
-                    position: e.position,
-                    is_system: true,
-                    category: if e.category.is_empty() {
-                        set.label.clone()
-                    } else {
-                        e.category
-                    },
-                }),
-        );
-    }
-    recs
+        .collect()
 }

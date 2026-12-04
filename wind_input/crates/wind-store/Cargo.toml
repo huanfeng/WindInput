@@ -19,6 +19,8 @@ chrono = "0.4"
 # 词条文本域的转义分流判据（`is_cmdbar_grammar`）：命令栏语法条目的反斜杠归 lexer 管，
 # 本层不得再转一次。判据只此一份，抄第二份就是下次漂移的起点。
 wind-cmdbar = { path = "../wind-cmdbar" }
+# 短语组文件的解析（文件头、平台过滤）
+wind-phrase = { path = "../wind-phrase" }
 wind-wdict = { path = "../wind-wdict" }
 wind-dict = { path = "../wind-dict" }
 wind-candidate = { path = "../wind-candidate" }

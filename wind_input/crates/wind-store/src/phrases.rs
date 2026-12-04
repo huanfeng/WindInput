@@ -3,16 +3,16 @@
 //! 与 Go 版本 `wind_input/internal/store/phrases.go` 对齐。短语是**全局**的（不分方案）：
 //! code（触发码）→ text（上屏内容，可为字面量或 cmdbar 模板如 `$date`）。
 //!
-//! P3 起真源是 `<userdata>/user/phrases.dict.yaml`（设计 §2.2）：系统短语来自
-//! `system.phrases.toml`（协调器经 [`Store::set_system_phrases`] 交进来，只在内存），文件里只记
+//! P3 起真源是 `<userdata>/user/phrases.dict.yaml`（设计 §2.2）：系统短语来自各短语组文件
+//! （[`crate::phrase_groups`]，协调器经 [`Store::set_system_phrases`] 交进来，只在内存），文件里只记
 //! 用户行与「对系统条目的修改」行（`overrides_system = 1`），读时叠加。旧 redb `PHRASES` 表
 //! （key=`"{code}\0{text}"`，value = PhraseValue 的 JSON）只供迁移读。
 
 use crate::store::{PHRASES, Store};
 use serde::{Deserialize, Serialize};
 
-/// 待同步的系统短语（来自 TOML，已做 platform 过滤）。
-#[derive(Debug, Clone)]
+/// 待同步的系统短语（来自短语组文件，已做 platform 过滤）。
+#[derive(Debug, Clone, Default)]
 pub struct SystemPhrase {
     pub code: String,
     pub text: String,
@@ -23,6 +23,8 @@ pub struct SystemPhrase {
     pub category: String,
     /// 出厂启用（TOML `enabled`，缺省开）。用户的开关写在修改行里，优先于它。
     pub enabled: bool,
+    /// 所属短语组 id。
+    pub group: String,
 }
 
 /// 系统短语同步统计。
@@ -59,6 +61,9 @@ pub struct PhraseRecord {
     /// ⚠️ 分类 UI 落地之前所有存量记录都是 `""`，此时任何非空白名单都会把短语全部滤掉。
     #[serde(default)]
     pub category: String,
+    /// 所属短语组 id（系统条目及其修改行）；用户行为空。
+    #[serde(default)]
+    pub group: String,
 }
 
 /// value 部分（text/code 存于 key）。
@@ -216,12 +221,17 @@ fn overlay(sys: &[SystemPhrase], rows: &[FileRow]) -> Vec<PhraseRecord> {
                     is_system: true,
                     overrides_system: false,
                     category: e.category.clone(),
+                    group: e.group.clone(),
                 },
             )
         })
         .collect();
     for r in rows {
-        let in_sys = m.get(&r.key()).is_some_and(|p| p.is_system);
+        let sys_group = m
+            .get(&r.key())
+            .filter(|p| p.is_system)
+            .map(|p| p.group.clone());
+        let in_sys = sys_group.is_some();
         if r.overrides_system && !in_sys {
             continue;
         }
@@ -236,6 +246,11 @@ fn overlay(sys: &[SystemPhrase], rows: &[FileRow]) -> Vec<PhraseRecord> {
                 is_system: r.overrides_system,
                 overrides_system: !r.overrides_system && in_sys,
                 category: r.category.clone(),
+                group: if r.overrides_system {
+                    sys_group.unwrap_or_default()
+                } else {
+                    String::new()
+                },
             },
         );
     }
@@ -294,7 +309,7 @@ impl Store {
             .find(|p| p.code == code && p.text == text)
     }
 
-    /// 设定系统短语（来自 `system.phrases.toml`，已做 platform 过滤）。协调器每次启动都调；短语迁移
+    /// 设定系统短语（各短语组的并集，含未启用的组，已做 platform 过滤）。协调器每次加载都调；短语迁移
     /// 标记缺失时先把旧表迁成文本（要 TOML 才分得清系统行被改过没有）。
     pub fn set_system_phrases(&self, entries: &[SystemPhrase]) -> anyhow::Result<()> {
         *self.phrase_sys.write().unwrap_or_else(|e| e.into_inner()) =
@@ -477,6 +492,16 @@ impl Store {
     /// 系统短语 TOML 变了：设定新的系统条目；修改行的 weight / position / category 回到 TOML 值、
     /// 保留 enabled；TOML 里已没有的键，其修改行删掉。用户行不动（遮蔽照旧）。
     pub fn sync_system_phrases(&self, entries: &[SystemPhrase]) -> anyhow::Result<SyncStats> {
+        self.sync_system_phrases_in(entries, None)
+    }
+
+    /// 同 [`Self::sync_system_phrases`]，但只把 `groups` 里那些组的修改行刷回文件值（`None` = 全部）：
+    /// 别的组文件没变，用户对它们的改动不该被一并重置。已没有的键照样删修改行。
+    pub fn sync_system_phrases_in(
+        &self,
+        entries: &[SystemPhrase],
+        groups: Option<&std::collections::HashSet<String>>,
+    ) -> anyhow::Result<SyncStats> {
         use std::collections::{HashMap, HashSet};
         let prev: HashSet<(String, String)> = self
             .system_phrases()
@@ -515,6 +540,7 @@ impl Store {
         let mut edits = Vec::new();
         for r in rows.iter().filter(|r| r.overrides_system) {
             match wanted.get(&r.key()) {
+                Some(e) if groups.is_some_and(|g| !g.contains(&e.group)) => {}
                 Some(e) => {
                     let nr = FileRow {
                         weight: e.weight,
@@ -840,6 +866,7 @@ impl Store {
                         is_system: val.is_system,
                         overrides_system: val.overrides_system,
                         category: val.category,
+                        group: String::new(),
                     });
                 }
             }

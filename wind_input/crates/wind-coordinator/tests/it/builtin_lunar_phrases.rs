@@ -6,7 +6,7 @@
 //! 两种都不会报错，靠人是发现不了的。
 //!
 //! ⚠️ 读的是 `build_dev/data/`（部署产物）而**不是**仓库里的 `data/`。改完
-//! `data/system.phrases.toml` 必须先同步过去，否则本测试拿旧文件跑、静默通过。
+//! `data/phrases/` 必须先同步过去，否则本测试拿旧文件跑、静默通过。
 //! 另外 `build_dev` 在 `remote-build.ps1` 的 `$ExcludeDirs` 里**从不同步到编译机**，
 //! 故本测试在远程跑等于验的是编译机上的旧数据——验出厂数据改动时须
 //! `$env:WIND_NO_REMOTE = "1"` 走本机。
@@ -22,9 +22,26 @@ fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data")
 }
 
+/// 日期两组（`date` 在 datetime，`zzrq` / `zznl` 在 datetime-zz）建成一层。
 fn layer() -> Option<wind_phrase::PhraseLayer> {
-    let p = data_dir().join("system.phrases.toml");
-    p.is_file().then(|| wind_phrase::PhraseLayer::load(&p))
+    let files =
+        ["datetime", "datetime-zz"].map(|id| data_dir().join(format!("phrases/{id}.phrases.toml")));
+    if !files.iter().all(|p| p.is_file()) {
+        return None;
+    }
+    let seeds = files
+        .iter()
+        .flat_map(|p| wind_phrase::PhraseLayer::parse_system_entries(p))
+        .filter(|e| e.enabled)
+        .map(|e| wind_phrase::PhraseSeed {
+            code: e.code,
+            text: e.text,
+            weight: e.weight,
+            position: e.position,
+            is_system: true,
+            ..Default::default()
+        });
+    Some(wind_phrase::PhraseLayer::from_records(seeds))
 }
 
 /// 2026-06-14：丙午年四月廿九，**非节日**。

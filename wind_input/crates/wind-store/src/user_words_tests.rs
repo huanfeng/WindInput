@@ -1036,33 +1036,38 @@ fn universal_paths_classify_and_reload() {
     );
 }
 
-/// 短语集的源文件与登记归 `TextPath::PhraseSets`，重载返回 `phrase_sets` 一项。
+/// 用户层短语组的源文件与登记归 `TextPath::PhraseGroups`，重载返回 `phrase_groups` 一项；
+/// 根下的 `phrases.dict.yaml`（用户短语）不受影响。
 #[test]
-fn phrase_set_paths_classify_and_reload() {
+fn phrase_group_paths_classify_and_reload() {
     let base = std::path::Path::new("/u/data");
     let p = |rel: &str| base.join(rel).to_string_lossy().into_owned();
-    for rel in ["phrase_sets/a.phrases.toml", "phrase_sets/index.toml"] {
+    for rel in ["phrases/a.phrases.toml", "phrases/index.toml"] {
         assert!(
             matches!(
                 classify_text_path(base, &p(rel), false).unwrap(),
-                TextPath::PhraseSets
+                TextPath::PhraseGroups
             ),
             "{rel}"
         );
     }
-    assert!(classify_text_path(base, &p("phrase_sets/a.txt"), false).is_err());
-    assert!(classify_text_path(base, &p("phrase_sets/sub/a.phrases.toml"), false).is_err());
+    assert!(classify_text_path(base, &p("phrases/a.txt"), false).is_err());
+    assert!(matches!(
+        classify_text_path(base, &p("phrases.dict.yaml"), false).unwrap(),
+        TextPath::Phrases
+    ));
+    assert!(classify_text_path(base, &p("phrases/sub/a.phrases.toml"), false).is_err());
 
-    let s = Store::open(tmp("wind_uw_reload_pset.redb")).unwrap();
-    let f = crate::phrase_sets::source_path(s.user_text_dir(), "a");
-    let idx = crate::phrase_sets::dir(s.user_text_dir()).join(crate::phrase_sets::INDEX);
+    let s = Store::open(tmp("wind_uw_reload_pgrp.redb")).unwrap();
+    let f = crate::phrase_groups::source_path(s.user_text_dir(), "a");
+    let idx = crate::phrase_groups::dir(s.user_text_dir()).join(crate::phrase_groups::INDEX);
     let paths = [
         f.to_string_lossy().into_owned(),
         idx.to_string_lossy().into_owned(),
     ];
     assert_eq!(
         s.reload_user_text_paths(&paths).unwrap(),
-        vec![PHRASE_SETS_CHANGED.to_string()]
+        vec![PHRASE_GROUPS_CHANGED.to_string()]
     );
     assert!(s.begin_edit(&paths[0]).is_err(), "不开放外部编辑");
 }

@@ -312,7 +312,7 @@ pub fn render(d: &UDict) -> String {
 }
 
 /// 登记文件里的内容；坏 ⇒ 按全未启用并登记问题，读不了 ⇒ 沿用进程内上次读到的。
-type LastIndex = HashMap<PathBuf, Vec<Registration>>;
+type LastIndex = HashMap<PathBuf, toml::Value>;
 static LAST_INDEX: std::sync::LazyLock<std::sync::Mutex<LastIndex>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -320,8 +320,12 @@ fn load_index(text_dir: &Path) -> Vec<Registration> {
     load_index_at(&index_path(text_dir), "dict", "通用词库")
 }
 
-/// 读登记文件 `p` 里 `key` 数组；`what` 只用于日志。通用词库与短语集共用。
-pub(crate) fn load_index_at(p: &Path, key: &str, what: &str) -> Vec<Registration> {
+/// 读登记文件 `p` 里 `key` 数组；`what` 只用于日志。通用词库与短语组共用。
+pub(crate) fn load_index_at<T: serde::de::DeserializeOwned>(
+    p: &Path,
+    key: &str,
+    what: &str,
+) -> Vec<T> {
     let isolated = || {
         issues::list_under(p)
             .iter()
@@ -331,29 +335,34 @@ pub(crate) fn load_index_at(p: &Path, key: &str, what: &str) -> Vec<Registration
     match fold::read_text(p) {
         Err(e) => {
             tracing::warn!("{} 读取失败，{what}沿用上次的登记：{e:#}", p.display());
-            last.get(p).cloned().unwrap_or_default()
+            last.get(p)
+                .and_then(|v| v.clone().try_into::<Vec<T>>().ok())
+                .unwrap_or_default()
         }
         Ok(None) => {
             if isolated() {
                 issues::clear(p);
             }
-            last.insert(p.to_path_buf(), Vec::new());
+            last.remove(p);
             Vec::new()
         }
         Ok(Some((b, _))) => {
             let parsed = std::str::from_utf8(&b)
                 .ok()
                 .and_then(|s| s.parse::<toml::Table>().ok())
-                .and_then(|mut t| match t.remove(key) {
-                    None => Some(Vec::new()),
-                    Some(v) => v.try_into::<Vec<Registration>>().ok(),
+                .and_then(|mut t| {
+                    let v = t
+                        .remove(key)
+                        .unwrap_or_else(|| toml::Value::Array(Vec::new()));
+                    let list = v.clone().try_into::<Vec<T>>().ok()?;
+                    Some((v, list))
                 });
             match parsed {
-                Some(list) => {
+                Some((raw, list)) => {
                     if isolated() {
                         issues::clear(p);
                     }
-                    last.insert(p.to_path_buf(), list.clone());
+                    last.insert(p.to_path_buf(), raw);
                     list
                 }
                 None => {

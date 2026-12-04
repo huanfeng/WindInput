@@ -545,7 +545,7 @@ fn arrow_key_wrap_also_counts_as_paging() {
 fn takes_over_when_there_are_no_candidates() {
     let Some(coord) = coord_with("-") else { return };
 
-    // ⚠️ 别用 `zzzz`：出厂 `system.phrases.toml` 有 37 条 `zz*` 标点短语，它反而候选满满。
+    // ⚠️ 别用 `zzzz`：出厂 `data/phrases/` 有 37 条 `zz*` 标点短语，它反而候选满满。
     press(&coord, "vvvv");
     assert!(
         coord.debug_page_texts().is_empty(),

@@ -948,7 +948,7 @@ fn test_z_key_action_rare_char_backspace_rewinds() {
     );
 }
 
-/// 出厂 `system.phrases.toml` 的 `zz*` 标点短语的最小替身（见上方两条测试）。
+/// 出厂 `data/phrases/` 的 `zz*` 标点短语的最小替身（见上方两条测试）。
 fn zz_system_phrases() -> Vec<wind_phrase::PhraseSeed> {
     let seed = |code: &str, text: &str| wind_phrase::PhraseSeed {
         code: code.into(),
@@ -957,6 +957,7 @@ fn zz_system_phrases() -> Vec<wind_phrase::PhraseSeed> {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     };
     vec![seed("zzbd", "、"), seed("zzsz", "…")]
 }

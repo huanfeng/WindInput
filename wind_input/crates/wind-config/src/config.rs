@@ -8963,7 +8963,7 @@ impl Config {
         out
     }
 
-    /// 解析数据根下的程序自带文件（`system.phrases.toml` / `pinyin_map.txt` 等）：
+    /// 解析数据根下的程序自带文件（`system.comments.toml` / `pinyin_map.txt` 等）：
     /// 按 `user > custom > data` 逐层找，整体替换语义（不做键级合并）。各层均无返回 None。
     ///
     /// 合并语义只有 `config.toml`（四层）与 `compat.toml`（字段级）两处，各有专用加载器，不走本函数。

@@ -27,7 +27,7 @@ agreement_url   = ""
 portable_marker = "portable_mode"
 process_names   = ["wind_setting", "wind_portable", "wind_input", "wind_input_ext", "wind_input_sync"]
 acl_dlls        = ["wind_tsf.dll", "wind_tsf_x86.dll"]
-legacy_files    = []
+legacy_files    = ["data/system.phrases.toml"]  # 系统短语已拆到 data/phrases/，旧文件留着会按旧版单文件接管
 legacy_dirs     = []
 
 [ui]

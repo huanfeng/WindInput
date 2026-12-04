@@ -174,6 +174,16 @@ impl Coordinator {
             wind_phrase::PhraseLayer::from_records(records);
     }
 
+    /// 同 [`Self::debug_install_phrases`]，带短语组规则（仅测试用）。
+    pub fn debug_install_grouped_phrases(
+        &self,
+        records: Vec<wind_phrase::PhraseSeed>,
+        rules: Vec<wind_phrase::PhraseGroupRule>,
+    ) {
+        *self.phrases.write().unwrap_or_else(|e| e.into_inner()) =
+            wind_phrase::PhraseLayer::from_records_grouped(records, rules);
+    }
+
     /// 直接进入指定特殊方案（仅测试用；模拟热键直达：`key_code = 0`，不经 `try_activate_mode`）。
     pub fn debug_enter_special(&self, id: &str, key_code: u32) -> bool {
         let Some(idx) = self.special_mode_idx(id) else {
@@ -349,6 +359,7 @@ impl Coordinator {
             enabled: true,
             categories: &cats,
             exclude: &[],
+            schema: "",
         };
         self.phrases
             .read()

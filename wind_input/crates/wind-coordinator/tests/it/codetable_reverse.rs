@@ -223,6 +223,7 @@ fn zz_phrases() -> Vec<wind_phrase::PhraseSeed> {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     };
     vec![seed("zzbd", "、"), seed("zzsz", "…")]
 }

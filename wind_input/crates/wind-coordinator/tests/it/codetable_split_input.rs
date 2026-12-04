@@ -256,6 +256,7 @@ fn seed(code: &str, text: &str) -> wind_phrase::PhraseSeed {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }
 }
 

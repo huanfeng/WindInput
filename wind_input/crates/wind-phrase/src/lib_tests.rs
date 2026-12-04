@@ -136,6 +136,7 @@ fn has_longer_code_detects_strict_prefix() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: String::new(),
         },
         PhraseSeed {
             code: "dates".into(),
@@ -144,6 +145,7 @@ fn has_longer_code_detects_strict_prefix() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: String::new(),
         },
     ]);
     assert!(
@@ -186,6 +188,7 @@ fn clipboard_reverse_renders_and_drops_when_nothing_found() {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }]);
     let clip = |_n: i64| "好吧".to_string();
     // 整串反查：只认「好吧」，借此模拟「这个词查不到」。
@@ -235,6 +238,7 @@ fn reverse_group_drops_tail_when_clipboard_is_shorter() {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }]);
     let clip = |_n: i64| "好人".to_string(); // 只有 2 个字，第 3 个元素必然落空
     let reverse = |text: &str, _f: &str, _m: usize| format!("{text}=x");
@@ -422,6 +426,7 @@ fn test_cmdbar_dual_path() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     map.insert(
@@ -432,6 +437,7 @@ fn test_cmdbar_dual_path() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     map.insert(
@@ -442,6 +448,7 @@ fn test_cmdbar_dual_path() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     // $CC 命令短语（有动作）：暂不显现（待动作执行通路），避免误上屏 display 标签。
@@ -453,9 +460,13 @@ fn test_cmdbar_dual_path() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let now = fixed();
     let rq = layer.lookup_at("rq", now, &[], &no_clip(), &PhraseScope::ALL);
     assert_eq!(rq.len(), 1);
@@ -577,6 +588,7 @@ fn prefix_hit_carries_remaining_code_comment() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     map.insert(
@@ -587,9 +599,13 @@ fn prefix_hit_carries_remaining_code_comment() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
 
     let hits = layer.lookup_prefix_at("zzsf", fixed(), &[], 2, &PhraseScope::ALL);
     let stat = hits
@@ -620,9 +636,13 @@ fn test_cmdbar_array_phrase_expands() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_at("fh", fixed(), &[], &no_clip(), &PhraseScope::ALL);
     let src = r#"$SS("符号", "（）", "【】")"#;
     assert_eq!(
@@ -652,9 +672,13 @@ fn test_cmdbar_array_embedded_command_members() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_at("zzgo", fixed(), &[], &no_clip(), &PhraseScope::ALL);
     assert_eq!(got.len(), 3, "字面 + 两个命令成员都应出现: {got:?}");
     assert_eq!(got[0].text, "纯文本");
@@ -714,9 +738,13 @@ fn test_cmdbar_aa_char_group_expands() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_at("zzsz", fixed(), &[], &no_clip(), &PhraseScope::ALL);
     let src = r#"$AA("数字", "①②③")"#;
     assert_eq!(
@@ -747,6 +775,7 @@ fn test_prefix_nav_lists_matching_groups() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     map.insert(
@@ -757,6 +786,7 @@ fn test_prefix_nav_lists_matching_groups() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     map.insert(
@@ -767,9 +797,13 @@ fn test_prefix_nav_lists_matching_groups() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_prefix_at("zz", fixed(), &[], 2, &PhraseScope::ALL);
     assert_eq!(got.len(), 2);
     // 同权重按完整码字母序 zzbd < zzsz。
@@ -792,9 +826,13 @@ fn test_prefix_nav_min_len_gate_and_exact_excluded() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     // 前缀长度 < min_len → 不触发。
     assert!(
         layer
@@ -827,6 +865,7 @@ fn test_prefix_nav_command_default_on_prefix_false_off() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     map.insert(
@@ -837,9 +876,13 @@ fn test_prefix_nav_command_default_on_prefix_false_off() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_prefix_at("co", fixed(), &[], 2, &PhraseScope::ALL);
     // $CC 默认列出（百度），显式 {prefix: false} 退出列举（退出）。
     assert_eq!(got.len(), 1);
@@ -863,9 +906,13 @@ fn test_prefix_nav_command_display_skips_clipboard_read() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_prefix_at("co", fixed(), &[], 2, &PhraseScope::ALL);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].text, "剪贴板加词:");
@@ -885,9 +932,13 @@ fn test_prefix_nav_includes_literal_template() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_prefix_at("r", fixed(), &[], 1, &PhraseScope::ALL);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].text, "2026-06-14");
@@ -911,9 +962,13 @@ fn test_prefix_and_exact_agree_on_broken_template() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     // 前缀路径：不得出候选，更不得把字面 `$NOPE` 端上来
     let pre = layer.lookup_prefix_at("r", fixed(), &[], 1, &PhraseScope::ALL);
     assert!(
@@ -938,9 +993,13 @@ fn test_lunar_festival_phrase_survives_ordinary_days() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     // fixed() = 2026-06-14，非节日
     let exact = layer.lookup_at("nl", fixed(), &[], &no_clip(), &PhraseScope::ALL);
     assert_eq!(exact.len(), 1, "非节日也该出候选");
@@ -963,9 +1022,13 @@ fn test_cmdbar_command_display_uses_last() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let recent = vec!["上次内容".to_string()];
     let got = layer.lookup_at("coll", fixed(), &recent, &no_clip(), &PhraseScope::ALL);
     assert_eq!(got.len(), 1);
@@ -983,6 +1046,7 @@ fn from_records_builds_lookup() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: String::new(),
         },
         PhraseSeed {
             code: "bj".into(),
@@ -991,6 +1055,7 @@ fn from_records_builds_lookup() {
             position: 1,
             is_system: true,
             category: String::new(),
+            group: String::new(),
         },
     ]);
     let hits = layer.lookup("bj", &[], &no_clip(), &PhraseScope::ALL);
@@ -1019,9 +1084,13 @@ fn lookup_expands_brace_template_vars() {
             position: 0,
             is_system: true,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
 
     // 精确匹配路径
     let got = layer.lookup_at("date", fixed(), &[], &no_clip(), &PhraseScope::ALL);
@@ -1068,10 +1137,14 @@ fn date_tokens_match_template_vars() {
                         position: 0,
                         is_system: true,
                         category: String::new(),
+                        group: None,
                     }],
                 );
             }
-            let layer = PhraseLayer { map };
+            let layer = PhraseLayer {
+                map,
+                groups: Vec::new(),
+            };
             let texts = |code: &str| -> Vec<String> {
                 layer
                     .lookup_at(code, now, &[], &no_clip(), &PhraseScope::ALL)
@@ -1097,9 +1170,13 @@ fn lookup_expands_uuid_variable() {
             position: 0,
             is_system: true,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
 
     // 精确匹配路径：必须出候选，且不是字面量。
     let got = layer.lookup_at("uuid", fixed(), &[], &no_clip(), &PhraseScope::ALL);
@@ -1130,9 +1207,13 @@ fn lookup_still_evaluates_cmdbar_interpolation() {
             position: 0,
             is_system: true,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_at("yy", fixed(), &[], &no_clip(), &PhraseScope::ALL);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].text, "年份2026");
@@ -1151,6 +1232,7 @@ fn lookup_prefix_lists_static_phrases() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
     // $CC 命令短语：码 yxbd，保证命令短语仍正常工作
@@ -1162,9 +1244,13 @@ fn lookup_prefix_lists_static_phrases() {
             position: 0,
             is_system: false,
             category: String::new(),
+            group: None,
         }],
     );
-    let layer = PhraseLayer { map };
+    let layer = PhraseLayer {
+        map,
+        groups: Vec::new(),
+    };
     let got = layer.lookup_prefix_at("y", fixed(), &[], 1, &PhraseScope::ALL);
     // 静态短语应出现
     let static_hit = got.iter().find(|h| h.text == "user@example.com");

@@ -227,6 +227,7 @@ fn phrase_layer_group_counts_codetable_duplicates() {
         position: 0,
         is_system: false,
         category: String::new(),
+        group: String::new(),
     };
     // 无重码：短语组展开。
     let f = fixture("ph_nodup", "阿\ta\n");
@@ -264,6 +265,7 @@ fn embedded_command_members_are_independent_commands() {
         position: 0,
         is_system: false,
         category: String::new(),
+        group: String::new(),
     }]);
     type_keys(&f.coord, "uu");
     check_command_members(&f);

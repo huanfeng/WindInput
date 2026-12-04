@@ -30,16 +30,20 @@ fn data_dir() -> PathBuf {
 #[test]
 fn builtin_phrases_outweigh_same_code_codetable_entries() {
     let d = data_dir();
-    let phrases_path = d.join("system.phrases.toml");
+    let phrases_dir = d.join("phrases");
     let schemas_dir = d.join("schemas");
-    if !phrases_path.is_file() || !schemas_dir.is_dir() {
+    if !phrases_dir.is_dir() || !schemas_dir.is_dir() {
         // 与 input_flow 同约定：无 build_dev/data 时跳过。判据是耗时 0.00s。
         return;
     }
 
     // 同码多条短语只留最高权重的那条：用户能否「打得出」取决于最强的一条能否排到前面。
     let mut phrase_max: HashMap<String, i32> = HashMap::new();
-    for e in wind_phrase::PhraseLayer::parse_system_entries(&phrases_path) {
+    let files = std::fs::read_dir(&phrases_dir)
+        .expect("读 phrases 目录")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.to_string_lossy().ends_with(".phrases.toml"));
+    for e in files.flat_map(|p| wind_phrase::PhraseLayer::parse_system_entries(&p)) {
         phrase_max
             .entry(e.code.clone())
             .and_modify(|w| *w = (*w).max(e.weight))
@@ -47,7 +51,7 @@ fn builtin_phrases_outweigh_same_code_codetable_entries() {
     }
     assert!(
         !phrase_max.is_empty(),
-        "system.phrases.toml 解析出 0 条系统短语——解析失败会让本测试静默变成空操作"
+        "phrases/ 解析出 0 条系统短语——解析失败会让本测试静默变成空操作"
     );
 
     let mut schemas: Vec<PathBuf> = std::fs::read_dir(&schemas_dir)
@@ -101,7 +105,7 @@ fn builtin_phrases_outweigh_same_code_codetable_entries() {
     assert!(
         problems.is_empty(),
         "内置系统短语被同码码表词条压住，用户打这些码时首选不是短语：\n{}\n\
-         修法是**调高该短语在 data/system.phrases.toml 里的权重**（值域 0~10000），\
+         修法是**调高该短语在 data/phrases/ 对应组文件里的权重**（值域 0~10000），\
          不是改排序规则——短语与码表精确候选按权重竞争是有意设计。",
         problems.join("\n")
     );

@@ -1,0 +1,151 @@
+# 清风输入法短语组：日期时间
+# 随程序打包发布，用户不应直接修改此文件；整组开关、按方案关闭在设置里做
+# 文本中的 $变量 会在运行时自动展开（$var / ${var}，$$ 转义为 $）
+#
+# weight: 0~10000 短语 tier 内排序权重，未设置默认 1000（中位）
+# position: 仅同 code 多条 tie-break（升序）
+# platform: ""/"all"=全平台；"windows"/"macos"/"linux"/"android"=仅该平台（"darwin" 是 "macos" 的旧写法）；
+#   "desktop"=三种电脑（windows/macos/linux），手机上没有——打开网页、模拟按键、读写剪贴板这类
+#   手机上执行不了的条目写它，不必复制三份。
+#   按运行平台取舍：同一个 code 要在各平台做不同的事（路径、程序名不同），就每个平台各写一条。
+# enabled: 出厂是否启用，缺省开。少数人用、编码又容易和码表撞的写 false（如时间戳 tmts），
+#   照样出现在短语管理里，用户自己打开即可；「恢复默认」回到这里的值。
+# 详见 docs/design/command-bar-design.md
+#
+# 文件头（顶层键，写在第一个 [[phrases]] 之前，都可省）：
+#   name: 显示名，缺省用文件主名
+#   enabled: 组默认是否启用，缺省开
+#   off_schemas: 默认不生效的方案 id 列表（混输方案写混输自己的 id）
+
+name = "日期时间"
+
+[[phrases]]
+code = 'date'
+text = '$Y年$M月$D日'
+weight = 1000
+position = 1
+
+[[phrases]]
+code = 'date'
+text = '$Y-$MM-$DD'
+weight = 800
+position = 2
+
+[[phrases]]
+code = 'date'
+text = '$Y.$MM.$DD'
+weight = 800
+position = 3
+
+[[phrases]]
+code = 'date'
+text = '$Y/$MM/$DD'
+weight = 800
+position = 4
+
+[[phrases]]
+code = 'date'
+text = '${YC}年${MC}月${DC}日'
+weight = 800
+position = 5
+
+# 农历补两条，weight 低于全部公历形态故恒排其后。$LF 在非节日展开为空，
+# 于是同一条模板平常日子给「农历四月廿九」、端午当天给「农历五月初五端午节」。
+# 农历大全见 zznl。
+[[phrases]]
+code = 'date'
+text = '农历$LMD$LF'
+weight = 600
+position = 6
+
+[[phrases]]
+code = 'date'
+text = '$LY$LZ年$LMD$LF'
+weight = 600
+position = 7
+
+[[phrases]]
+code = 'time'
+text = '$HH:$mm:$ss'
+weight = 1000
+position = 1
+
+[[phrases]]
+code = 'time'
+text = '$HH:$mm'
+weight = 800
+position = 2
+
+[[phrases]]
+code = 'time'
+text = '$HH时$mm分$ss秒'
+weight = 800
+position = 3
+
+# ⚠️ datm 组权重高于同组默认的 1000/800：五笔 `datm` 是「万花筒」(w=1080) 的全码。
+# 协调器删除 PHRASE_WEIGHT_BASE(40M) 后短语与码表精确候选真比权重，1000 会输给 1080，
+# 打 datm 首选变成「万花筒」。54 个系统短语码里只有 datm 和 tmts 与五笔碰撞，
+# tmts 对手「身条」w=536 无需调整。
+#
+# 变体取 1100 而非沿用 800：三条都要越过 1080，否则「万花筒」会插进本组中间。
+# 组内次序由 weight 降序 → position 升序保证，1200 > 1100 已足够分出主条。
+[[phrases]]
+code = 'datm'
+text = '$Y年$M月$D日 $HH:$mm:$ss'
+weight = 1200
+position = 1
+
+[[phrases]]
+code = 'datm'
+text = '$Y-$MM-$DD $HH:$mm:$ss'
+weight = 1100
+position = 2
+
+[[phrases]]
+code = 'datm'
+text = '${YC}年${MC}月${DC}日 $HH:$mm:$ss'
+weight = 1100
+position = 3
+
+[[phrases]]
+code = 'week'
+text = '星期$WC'
+weight = 1000
+position = 1
+
+[[phrases]]
+code = 'week'
+text = '周$WC'
+weight = 800
+position = 2
+
+[[phrases]]
+code = 'week'
+text = '$Y年$M月$D日 星期$WC'
+weight = 800
+position = 3
+
+[[phrases]]
+code = 'week'
+text = '$Y年$M月$D日 周$WC'
+weight = 800
+position = 4
+
+[[phrases]]
+code = 'uuid'
+text = '$uuid'
+weight = 1000
+
+[[phrases]]
+code = 'tmts'
+text = '$ts'
+enabled = false
+weight = 800
+position = 2
+
+[[phrases]]
+code = 'tmts'
+text = '$tsms'
+enabled = false
+weight = 800
+position = 3

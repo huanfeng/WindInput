@@ -99,6 +99,7 @@ fn phrases_table_migrates_with_toml_knowledge() {
         position: 0,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     };
     s.set_system_phrases(&[sys("rq", "{date}"), sys("sj", "{time}")])
         .unwrap();

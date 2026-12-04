@@ -1,10 +1,10 @@
 //! 出厂短语的按平台取舍与 Linux 上 `proc.any` 词条的端到端守门。
 //!
-//! `system.phrases.toml` 里打开记事本 / 计算器 / 主目录这几条按平台各写一份
+//! 出厂短语组（`data/phrases/`）里打开记事本 / 计算器 / 主目录这几条按平台各写一份
 //! （`platform = 'windows' / 'darwin' / 'linux'`），过滤须按当前平台收；只收 `windows` 时
 //! Linux 与 macOS 上出的全是 `notepad.exe` / `calc.exe`，选中必然失败。
 //!
-//! 短语读的是仓库 `data/system.phrases.toml`，不是 `build_dev/data/` 那份部署产物
+//! 短语读的是仓库 `data/phrases/`，不是 `build_dev/data/` 那份部署产物
 //! （理由同 `builtin_reverse_phrase.rs`）；端到端那条（仅 `linux-host` 形态编译）另需
 //! `build_dev/data` 的五笔方案，缺失时带着备齐办法失败，不静默跳过。
 
@@ -15,13 +15,26 @@ fn repo_root() -> PathBuf {
 }
 
 fn repo_phrases() -> PathBuf {
-    repo_root().join("data/system.phrases.toml")
+    repo_root().join("data/phrases")
+}
+
+/// 出厂各组文件，按文件名排序。
+fn repo_phrase_files() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(repo_phrases())
+        .unwrap_or_else(|e| panic!("找不到出厂短语目录 {}：{e}", repo_phrases().display()))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".phrases.toml"))
+        .collect();
+    v.sort();
+    v
 }
 
 fn entries() -> Vec<wind_phrase::SystemPhraseEntry> {
-    let p = repo_phrases();
-    assert!(p.is_file(), "找不到出厂短语文件：{}", p.display());
-    let v = wind_phrase::PhraseLayer::parse_system_entries(&p);
+    let v: Vec<_> = repo_phrase_files()
+        .iter()
+        .flat_map(|p| wind_phrase::PhraseLayer::parse_system_entries(p))
+        .collect();
     assert!(
         !v.is_empty(),
         "出厂短语解析出 0 条——解析失败会让下面的断言全部空过"
@@ -37,7 +50,10 @@ fn texts_of<'a>(v: &'a [wind_phrase::SystemPhraseEntry], code: &str) -> Vec<&'a 
 }
 
 fn entries_for(platform: &str) -> Vec<wind_phrase::SystemPhraseEntry> {
-    let v = wind_phrase::PhraseLayer::parse_system_entries_for(&repo_phrases(), platform);
+    let v: Vec<_> = repo_phrase_files()
+        .iter()
+        .flat_map(|p| wind_phrase::PhraseLayer::parse_system_entries_for(p, platform))
+        .collect();
     assert!(!v.is_empty(), "{platform}: 出厂短语解析出 0 条");
     v
 }
@@ -134,8 +150,13 @@ struct RawPhrase {
 }
 
 fn raw_entries() -> Vec<RawPhrase> {
-    let text = std::fs::read_to_string(repo_phrases()).unwrap();
-    toml::from_str::<RawFile>(&text).unwrap().phrases
+    repo_phrase_files()
+        .iter()
+        .flat_map(|p| {
+            let text = std::fs::read_to_string(p).unwrap();
+            toml::from_str::<RawFile>(&text).unwrap().phrases
+        })
+        .collect()
 }
 
 /// Windows 上的条目集与只收 `windows` 的旧过滤规则逐条一致（含顺序、权重、位置、分类）：
@@ -306,6 +327,7 @@ fn to_store(v: &[wind_phrase::SystemPhraseEntry]) -> Vec<wind_store::phrases::Sy
             position: e.position,
             category: e.category.clone(),
             enabled: e.enabled,
+            group: String::new(),
         })
         .collect()
 }
@@ -347,7 +369,10 @@ fn upgrade_resyncs_stale_windows_rows_off_windows() {
     let root = temp_root("migrate");
     let data = root.join("data");
     std::fs::create_dir_all(&data).unwrap();
-    std::fs::copy(repo_phrases(), data.join("system.phrases.toml")).unwrap();
+    std::fs::create_dir_all(data.join("phrases")).unwrap();
+    for p in repo_phrase_files() {
+        std::fs::copy(&p, data.join("phrases").join(p.file_name().unwrap())).unwrap();
+    }
     let store = std::sync::Arc::new(wind_store::Store::open(root.join("user.redb")).unwrap());
 
     // 旧版本留下的库：Windows 那一份 + 旧版本算的哈希（与新条目集的哈希必然不同）。
@@ -394,6 +419,7 @@ fn windows_upgrade_keeps_every_row() {
             category: r.category.unwrap_or_default(),
             // 出厂开关取文件里写的（时间戳出厂关闭是有意的改动，不算「条目集变了」）
             enabled: r.enabled.unwrap_or(true),
+            group: String::new(),
         })
         .collect();
     store.sync_system_phrases(&old).unwrap();
@@ -454,12 +480,12 @@ mod e2e {
         let d = root.join("data");
         std::fs::create_dir_all(&d).unwrap();
         for e in std::fs::read_dir(build_data()).unwrap().flatten() {
-            if e.file_name() == "system.phrases.toml" {
+            if e.file_name() == "phrases" || e.file_name() == "system.phrases.toml" {
                 continue;
             }
             std::os::unix::fs::symlink(e.path(), d.join(e.file_name())).unwrap();
         }
-        std::os::unix::fs::symlink(repo_phrases(), d.join("system.phrases.toml")).unwrap();
+        std::os::unix::fs::symlink(repo_phrases(), d.join("phrases")).unwrap();
         d
     }
 

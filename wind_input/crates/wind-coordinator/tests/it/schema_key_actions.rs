@@ -33,7 +33,7 @@ fn make_override(tag: &str, schema_id: &str, body: &str) -> PathBuf {
 
 /// 造一个自带 `zz` 开头编码的临时方案数据目录。
 ///
-/// 真机上 z 是活码前缀靠的是 `system.phrases.toml` 的 `zz*` 标点短语，而测试里 `store` 是
+/// 真机上 z 是活码前缀靠的是 `data/phrases/` 的 `zz*` 标点短语，而测试里 `store` 是
 /// None、短语层为空，z 会成死码、走不到夺取路径。这里用码表自带 `zz` 编码复现同构场景。
 fn make_data_dir_with_z_code(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("wind_ka_data_{tag}"));
@@ -199,7 +199,7 @@ fn z_repeat_still_wins_for_temp_pinyin() {
 
 /// z 夺取回路推广到 mix：首键让位（保住 `zz*` 系统短语），下一键破前缀时夺取进快捷输入。
 ///
-/// 出厂 `system.phrases.toml` 的 `zz*` 标点短语让 z 恒为活码、首键必然让位；
+/// 出厂 `data/phrases/` 的 `zz*` 标点短语让 z 恒为活码、首键必然让位；
 /// 不补这条夺取回路，`z = "mix:…"` 配了也永不生效。
 #[test]
 fn z_fallback_hijacks_into_mix() {
@@ -973,7 +973,7 @@ fn z_fallback_does_not_hijack_digits_for_temp_pinyin() {
     let _ = std::fs::remove_dir_all(&dd);
 }
 
-/// 出厂 `system.phrases.toml` 那批 `zz*` 标点短语的最小复刻（码长均 ≥2）。
+/// 出厂 `data/phrases/` 那批 `zz*` 标点短语的最小复刻（码长均 ≥2）。
 ///
 /// 真机上正是它们让 z 成活码；headless 的 `store` 是 `None`、短语层恒空，不显式装载就只测到
 /// 「z 是死码」那条分支。
@@ -985,6 +985,7 @@ fn seed(code: &str, text: &str) -> wind_phrase::PhraseSeed {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }
 }
 

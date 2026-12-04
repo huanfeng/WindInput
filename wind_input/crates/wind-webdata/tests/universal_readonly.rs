@@ -1,4 +1,4 @@
-//! 只读模式（meta.toml 版本高于本版本）下 `universal.*` / `phraseSets.*` 写方法一律拒绝，读方法不受影响。
+//! 只读模式（meta.toml 版本高于本版本）下 `universal.*` / `phraseGroups.*` 写方法一律拒绝，读方法不受影响。
 use serde_json::json;
 use wind_config::Config;
 use wind_coordinator::Coordinator;
@@ -36,15 +36,23 @@ fn universal_writes_are_rejected_in_readonly_mode() {
         ("universal.setScope", json!({"id": "a", "offSchemas": []})),
         ("universal.delete", json!({"id": "a"})),
         (
-            "phraseSets.import",
+            "phraseGroups.import",
             json!({"name": "a", "content": "[[phrases]]\ncode = \"a\"\ntext = \"b\"\n"}),
         ),
         (
-            "phraseSets.update",
+            "phraseGroups.update",
             json!({"id": "a", "content": "", "origin": {"kind": "market"}}),
         ),
-        ("phraseSets.setEnabled", json!({"id": "a", "enabled": true})),
-        ("phraseSets.delete", json!({"id": "a"})),
+        (
+            "phraseGroups.setEnabled",
+            json!({"id": "a", "enabled": true}),
+        ),
+        (
+            "phraseGroups.setScope",
+            json!({"id": "a", "offSchemas": []}),
+        ),
+        ("phraseGroups.reset", json!({"id": "a"})),
+        ("phraseGroups.delete", json!({"id": "a"})),
     ] {
         let e = c.web_data_rpc(m, &p).unwrap_err().to_string();
         assert!(e.contains("99"), "{m}: {e}");

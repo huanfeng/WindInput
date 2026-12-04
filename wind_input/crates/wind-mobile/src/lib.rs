@@ -206,6 +206,7 @@ fn phrase_preview(code: &str, text: &str, now: chrono::DateTime<chrono::Local>) 
         position: 0,
         is_system: false,
         category: String::new(),
+        group: String::new(),
     }]);
     let hits = layer
         .lookup_at(

@@ -1,7 +1,7 @@
 //! 短语系统：静态/动态短语模板展开 + 命令栏（cmdbar）双路径。
 //!
 //! 与 Go 版本 `wind_input/internal/dict/phrase.go` + `internal/cmdbar` 对齐。
-//! 加载 `system.phrases.toml`，输入码命中短语 code 时生成候选。
+//! 系统短语按组放在数据根 `phrases/<id>.phrases.toml`（见 [`groups`]），输入码命中短语 code 时生成候选。
 //!
 //! 双路径（对齐 Go design §7.2）：
 //! - 短语 text 使用命令栏语法（含 `$CC(`/`$SS(`/`$AA(` marker 或顶层 `{expr}` 插值）→ 经
@@ -16,6 +16,9 @@ use chrono::{DateTime, Datelike, Local, Timelike};
 use std::collections::HashMap;
 use std::path::Path;
 use tracing::{debug, warn};
+pub mod groups;
+
+pub use groups::{PhraseGroupDoc, PhraseGroupRule};
 use wind_cmdbar::{
     Phrase, PhraseEval, Services, default_registry, evaluate, evaluate_phrase, is_cmdbar_grammar,
     parse,
@@ -27,10 +30,12 @@ pub struct PhraseEntry {
     pub text: String,
     pub weight: i32,
     pub position: i32,
-    /// 是否系统短语（来自 system.phrases.toml / store `is_system=true`）；false=用户短语。
+    /// 是否系统短语（来自短语组文件 / store `is_system=true`）；false=用户短语。
     pub is_system: bool,
     /// 分类（`""` = 未分类）。方案级 `[phrases]` 按它做白/黑名单过滤，见 [`PhraseScope`]。
     pub category: String,
+    /// 所属短语组在层内规则表里的下标；`None` = 不受组规则约束（用户短语）。
+    pub group: Option<usize>,
 }
 
 /// 方案级短语作用域：一次查询里「哪些短语算数」。
@@ -47,6 +52,8 @@ pub struct PhraseScope<'a> {
     pub categories: &'a [String],
     /// 黑名单。空 = 不排除；在白名单之后再减。
     pub exclude: &'a [String],
+    /// 当前方案 id（混输就是混输自己的 id，不看成员）。短语组的 `off_schemas` 按它判。
+    pub schema: &'a str,
 }
 
 impl PhraseScope<'_> {
@@ -58,9 +65,10 @@ impl PhraseScope<'_> {
         enabled: true,
         categories: &[],
         exclude: &[],
+        schema: "",
     };
 
-    /// 这条短语算不算数。
+    /// 这条短语按分类算不算数（组规则另由 [`PhraseLayer`] 判）。
     pub fn admits(&self, e: &PhraseEntry) -> bool {
         if !self.enabled {
             return false;
@@ -171,7 +179,7 @@ impl PhraseHit {
 }
 
 /// TOML 系统短语原始条目（platform 过滤后），供上层同步入库。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemPhraseEntry {
     pub code: String,
     pub text: String,
@@ -185,7 +193,7 @@ pub struct SystemPhraseEntry {
 }
 
 /// [`PhraseLayer::from_records`] 的输入记录。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PhraseSeed {
     pub code: String,
     pub text: String,
@@ -194,12 +202,16 @@ pub struct PhraseSeed {
     pub is_system: bool,
     /// 分类（`""` = 未分类）。
     pub category: String,
+    /// 所属短语组 id（`""` = 不属于任何组，如用户短语）。
+    pub group: String,
 }
 
 /// 短语层：code → 多条短语
 #[derive(Debug, Default)]
 pub struct PhraseLayer {
     map: HashMap<String, Vec<PhraseEntry>>,
+    /// 短语组规则表，[`PhraseEntry::group`] 是它的下标。
+    groups: Vec<PhraseGroupRule>,
 }
 
 /// 本进程所在平台在短语 `platform` 字段里的名字。
@@ -226,7 +238,7 @@ fn canonical_platform(p: &str) -> String {
 }
 
 /// 条目的 `platform` 是否适用于 `current`：缺省 / 空 / `"all"` = 全平台；`"desktop"` =
-/// 三种电脑（windows / macos / linux）；否则按名字比对（取值见 system.phrases.toml 文件头）。
+/// 三种电脑（windows / macos / linux）；否则按名字比对（取值见 `data/phrases/datetime.phrases.toml` 文件头）。
 ///
 /// `desktop` 让电脑专用的条目（打开网页、按键序列等）不必为了对手机隐藏而复制三份。
 fn platform_matches(platform: Option<&str>, current: &str) -> bool {
@@ -246,6 +258,14 @@ fn platform_matches(platform: Option<&str>, current: &str) -> bool {
 struct PhrasesFile {
     #[serde(default)]
     phrases: Vec<RawPhrase>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    off_schemas: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -267,7 +287,7 @@ struct RawPhrase {
 }
 
 impl PhraseLayer {
-    /// 从 system.phrases.toml 加载（文件缺失/解析失败 → 空层）
+    /// 从一个短语文件直接建层（文件缺失/解析失败 → 空层；不经 store，出厂关着的条目不收）
     pub fn load(path: &Path) -> Self {
         let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
@@ -291,19 +311,23 @@ impl PhraseLayer {
                 text: r.text,
                 weight: r.weight.unwrap_or(1000),
                 position: r.position.unwrap_or(0),
-                // system.phrases.toml 内均为系统短语。
+                // 短语组文件内均为系统短语。
                 is_system: true,
                 category: r.category.unwrap_or_default(),
+                group: None,
             });
         }
         for v in map.values_mut() {
             v.sort_by(|a, b| b.weight.cmp(&a.weight).then(a.position.cmp(&b.position)));
         }
-        Self { map }
+        Self {
+            map,
+            groups: Vec::new(),
+        }
     }
 
-    /// 解析 system.phrases.toml 为原始条目（platform 过滤，默认 weight=1000/position=0）。
-    /// 供 coordinator 同步进 store；文件缺失/解析失败 → 空。
+    /// 解析一个短语文件为原始条目（platform 过滤，默认 weight=1000/position=0）。
+    /// 文件缺失/解析失败 → 空。
     pub fn parse_system_entries(path: &std::path::Path) -> Vec<SystemPhraseEntry> {
         Self::parse_system_entries_for(path, CURRENT_PLATFORM)
     }
@@ -319,49 +343,67 @@ impl PhraseLayer {
             Ok(c) => c,
             Err(_) => return Vec::new(),
         };
-        let parsed: PhrasesFile = match toml::from_str(&content) {
-            Ok(p) => p,
+        match groups::parse_group_doc_for(&content, platform) {
+            Ok(d) => d.entries,
             Err(e) => {
                 warn!("Parse phrases failed {}: {}", path.display(), e);
-                return Vec::new();
+                Vec::new()
             }
-        };
-        let mut out = Vec::new();
-        for r in parsed.phrases {
-            if !platform_matches(r.platform.as_deref(), platform) {
-                continue;
-            }
-            out.push(SystemPhraseEntry {
-                code: r.code,
-                text: r.text,
-                weight: r.weight.unwrap_or(1000),
-                position: r.position.unwrap_or(0),
-                category: r.category.unwrap_or_default(),
-                enabled: r.enabled.unwrap_or(true),
-            });
         }
-        out
     }
 
-    /// 从 [`PhraseSeed`] 记录构建短语层（调用方只传 enabled 项）。
+    /// 从 [`PhraseSeed`] 记录构建短语层（调用方只传 enabled 项），不带组规则。
     ///
     /// 用结构体而不是元组：字段已经六个，位置参数在调用点读不出谁是谁，
     /// 而 `(String, String, ...)` 里错位两个同类型字段编译器一声不吭。
     pub fn from_records(records: impl IntoIterator<Item = PhraseSeed>) -> Self {
+        Self::from_records_grouped(records, Vec::new())
+    }
+
+    /// 同 [`Self::from_records`]，带短语组规则表：关着的组的条目不进层，按方案关闭的在查询时滤。
+    /// 记录的组 id 不在表里 ⇒ 不受组规则约束。
+    pub fn from_records_grouped(
+        records: impl IntoIterator<Item = PhraseSeed>,
+        groups: Vec<PhraseGroupRule>,
+    ) -> Self {
         let mut map: HashMap<String, Vec<PhraseEntry>> = HashMap::new();
         for r in records {
+            let group = if r.group.is_empty() {
+                None
+            } else {
+                groups.iter().position(|g| g.id == r.group)
+            };
+            if group.is_some_and(|g| !groups[g].enabled) {
+                continue;
+            }
             map.entry(r.code).or_default().push(PhraseEntry {
                 text: r.text,
                 weight: r.weight,
                 position: r.position,
                 is_system: r.is_system,
                 category: r.category,
+                group,
             });
         }
         for v in map.values_mut() {
             v.sort_by(|a, b| b.weight.cmp(&a.weight).then(a.position.cmp(&b.position)));
         }
-        Self { map }
+        Self { map, groups }
+    }
+
+    /// 这条短语在 `scope` 下算不算数：分类过滤 + 所在组启用且当前方案不在它的 `off_schemas`。
+    fn admits(&self, scope: &PhraseScope<'_>, e: &PhraseEntry) -> bool {
+        scope.admits(e) && e.group.is_none_or(|g| self.groups[g].admits(scope.schema))
+    }
+
+    /// 全表扫描的快路径判据：作用域不过滤，且没有哪个组在当前方案下关着。
+    fn admits_everything(&self, scope: &PhraseScope<'_>) -> bool {
+        // 关着的组的条目建层时已丢掉，不必让它挡快路径
+        scope.admits_everything()
+            && self
+                .groups
+                .iter()
+                .all(|g| !g.enabled || g.admits(scope.schema))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -400,7 +442,7 @@ impl PhraseLayer {
         };
         let mut out = Vec::new();
         for e in entries {
-            if !scope.admits(e) {
+            if !self.admits(scope, e) {
                 continue;
             }
             let sys_start = out.len();
@@ -504,7 +546,7 @@ impl PhraseLayer {
         if code.is_empty() || scope.is_closed() {
             return false;
         }
-        if scope.admits_everything() {
+        if self.admits_everything(scope) {
             // 快路径：不过滤时只看键，省掉逐条 admits。
             return self
                 .map
@@ -512,7 +554,7 @@ impl PhraseLayer {
                 .any(|k| k.len() > code.len() && k.starts_with(code));
         }
         self.map.iter().any(|(k, v)| {
-            k.len() > code.len() && k.starts_with(code) && v.iter().any(|e| scope.admits(e))
+            k.len() > code.len() && k.starts_with(code) && v.iter().any(|e| self.admits(scope, e))
         })
     }
 
@@ -526,7 +568,7 @@ impl PhraseLayer {
         }
         self.map
             .get(code)
-            .is_some_and(|v| v.iter().any(|e| scope.admits(e)))
+            .is_some_and(|v| v.iter().any(|e| self.admits(scope, e)))
     }
 
     /// 前缀导航：敲 `code`（长度 ≥ `min_len`）时，列出所有码以 `code` 开头但更长的
@@ -575,7 +617,7 @@ impl PhraseLayer {
             }
             let suffix = full_code[code.len()..].to_string();
             for e in entries {
-                if !scope.admits(e) {
+                if !self.admits(scope, e) {
                     continue;
                 }
                 let sys_start = out.len();

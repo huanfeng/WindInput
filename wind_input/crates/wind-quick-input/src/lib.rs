@@ -32,7 +32,7 @@ mod format_table;
 /// 农历换算。公开供 `wind-phrase` 复用——短语的 `$L*` 绑当前时间、快捷输入的绑
 /// 用户打进去的日期，但「今天农历几号」必须是同一个答案。
 pub mod lunar;
-/// `$` 模板引擎。公开供 `wind-phrase` 的简单模板（`system.phrases.toml`）复用——
+/// `$` 模板引擎。公开供 `wind-phrase` 的简单模板（`data/phrases/`）复用——
 /// 两个配置文件的变量写法必须由同一份解析器决定。
 pub mod template;
 pub mod user_file;

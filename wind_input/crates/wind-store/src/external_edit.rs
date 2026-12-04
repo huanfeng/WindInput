@@ -69,7 +69,7 @@ impl EditKind {
             | TextPath::Stats
             | TextPath::Misread
             | TextPath::Universal
-            | TextPath::PhraseSets => None,
+            | TextPath::PhraseGroups => None,
         }
     }
 }
@@ -177,7 +177,7 @@ impl Store {
             TextPath::Misread => {
                 anyhow::bail!("{} 直接编辑即可，应用设置时生效", self.data_rel(&abs))
             }
-            TextPath::Universal | TextPath::PhraseSets => {
+            TextPath::Universal | TextPath::PhraseGroups => {
                 anyhow::bail!("{} 请在词库窗里编辑", self.data_rel(&abs))
             }
         };
@@ -247,7 +247,7 @@ impl Store {
             }
             TextPath::Learned(t, s) => self.prepare_learned_edit(*t, s)?,
             TextPath::Completion => self.begin_completion_hold()?,
-            TextPath::Stats | TextPath::Misread | TextPath::Universal | TextPath::PhraseSets => {}
+            TextPath::Stats | TextPath::Misread | TextPath::Universal | TextPath::PhraseGroups => {}
         }
         sessions.insert(
             path.clone(),

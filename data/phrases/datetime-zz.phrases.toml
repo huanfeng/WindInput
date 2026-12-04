@@ -1,0 +1,142 @@
+# 清风输入法短语组：日期时间（zz）
+# 随程序打包发布，用户不应直接修改此文件；字段说明见 datetime.phrases.toml 文件头
+
+name = "日期时间（zz）"
+
+[[phrases]]
+code = 'zzrq'
+text = '$Y年$M月$D日'
+weight = 1000
+position = 1
+
+[[phrases]]
+code = 'zzrq'
+text = '$Y-$MM-$DD'
+weight = 800
+position = 2
+
+[[phrases]]
+code = 'zzrq'
+text = '$Y.$MM.$DD'
+weight = 800
+position = 3
+
+[[phrases]]
+code = 'zzrq'
+text = '$Y/$MM/$DD'
+weight = 800
+position = 4
+
+[[phrases]]
+code = 'zzrq'
+text = '${YC}年${MC}月${DC}日'
+weight = 800
+position = 5
+
+# 与 date 同两条（zzrq 是 date 的 zz 系列入口，两者内容必须一致；date 在 datetime.phrases.toml）。
+[[phrases]]
+code = 'zzrq'
+text = '农历$LMD$LF'
+weight = 600
+position = 6
+
+[[phrases]]
+code = 'zzrq'
+text = '$LY$LZ年$LMD$LF'
+weight = 600
+position = 7
+
+# 农历专用组。取的是**当天**的农历，与快捷输入 `;2026.6.19` 的农历候选同一套换算。
+#
+# $LF（传统节日）在非节日展开为空，故带它的条目平常日子只是少一段、照常出候选；
+# 而 position 7 那条**只有** $LF，整条展开为空时会被丢弃——于是它只在春节、端午、
+# 中秋这些日子自己冒出来，平时不占位。这是「条件性条目」的推荐写法。
+[[phrases]]
+code = 'zznl'
+text = '农历$LMD$LF'
+weight = 1000
+position = 1
+
+[[phrases]]
+code = 'zznl'
+text = '$LMD'
+weight = 900
+position = 2
+
+[[phrases]]
+code = 'zznl'
+text = '$LY$LZ年$LMD$LF'
+weight = 900
+position = 3
+
+[[phrases]]
+code = 'zznl'
+text = '$LYN年$LMD'
+weight = 800
+position = 4
+
+[[phrases]]
+code = 'zznl'
+text = '$LY年'
+weight = 800
+position = 5
+
+[[phrases]]
+code = 'zznl'
+text = '$LZ年'
+weight = 800
+position = 6
+
+[[phrases]]
+code = 'zznl'
+text = '$LF'
+weight = 800
+position = 7
+
+[[phrases]]
+code = 'zznl'
+text = '$Y年$M月$D日 农历$LMD$LF'
+weight = 700
+position = 8
+
+[[phrases]]
+code = 'zzsj'
+text = '$HH:$mm:$ss'
+weight = 1000
+position = 1
+
+[[phrases]]
+code = 'zzsj'
+text = '$HH:$mm'
+weight = 800
+position = 2
+
+[[phrases]]
+code = 'zzsj'
+text = '$HH时$mm分$ss秒'
+weight = 800
+position = 3
+
+[[phrases]]
+code = 'zzxq'
+text = '星期$WC'
+weight = 1000
+position = 1
+
+[[phrases]]
+code = 'zzxq'
+text = '周$WC'
+weight = 800
+position = 2
+
+[[phrases]]
+code = 'zzxq'
+text = '$Y年$M月$D日 星期$WC'
+weight = 800
+position = 3
+
+[[phrases]]
+code = 'zzxq'
+text = '$Y年$M月$D日 周$WC'
+weight = 800
+position = 4
