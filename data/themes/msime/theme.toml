@@ -1,12 +1,7 @@
-# v3-C schema: base 单链继承唯一基础主题 _base。msime = 微软输入法观感。
-#
-# 与 _base（清风蓝）的关键分歧：**选中候选不用蓝底**。整窗保持中性灰白、选中项只比
-# 底色深一档，选中身份交给左侧蓝色强调条。故成套覆盖中性色 token，而非只换 primary
-# ——只换主色会得到「淡蓝选中块 + 蓝条」的双重强调。
-#
-# 覆盖的 token 一律成对给 light/dark：这些键在 _base 里都是双变体，只写一个字面色会
-# 让暗色主题跟着变亮。
-# 注意：顶层标量键 base 必须在任何 [table] 之前。
+# 微软输入法观感，继承 _base。选中候选不用蓝底：整窗中性灰白，选中项只比底色深一档，
+# 选中身份交给左侧蓝色强调条，因此成套覆盖中性色而非只换 primary。
+# 覆盖的颜色一律成对给 light/dark（_base 里均为双变体）。
+# 顶层标量键 base 必须在任何 [table] 之前。
 base = "_base"
 
 [meta]
@@ -20,34 +15,33 @@ always_show_pager = false
 show_page_number = false
 
 [colors]
-primary = "#0078D4"   # 微软蓝：只用于强调条 / accent 语义，不再当选中底色
+# 微软蓝：只用于强调条与 accent 语义，不作选中底色
+primary = "#0078D4"
 
 bg = { light = "#F9F9F9", dark = "#2B2B2B" }
 selection = { light = "#EDEDED", dark = "#3D3D3D" }
-# hover 必须显式给：_base 里 hover = "${selection}"，只改 selection 会让悬停与选中撞成
-# 同一个灰，鼠标划过时看不出落在哪一项。
+# hover 必须显式给：_base 里它引用 selection，不覆盖会与选中同色。
 hover = { light = "#F3F3F3", dark = "#353535" }
-# 边框须**明显深于软阴影**才划得出窗口的边，调阴影浓度时要连它一起看。暗色下阴影
-# （黑对黑）几乎不可见，边框是唯一的轮廓来源，故与底色的差值给得比浅色更足。
+# 边框须明显深于软阴影才划得出窗口边缘；暗色下阴影几乎不可见，边框差值给得更足。
 border = { light = "#D9D9D9", dark = "#464646" }
 text = { light = "#1A1A1A", dark = "#E8E8E8" }
-text_dim = { light = "#605E5C", dark = "#B3B0AD" }   # 微软的暖中灰
+# 微软的暖中灰
+text_dim = { light = "#605E5C", dark = "#B3B0AD" }
 
 [window]
-# 阴影用扩散式：无方向性硬偏移，靠模糊做环绕软投影，只留 1dp 下沉。
-#
-# ⚠️ blur 不只是观感参数——`candidate_window.rs` 会按 blur 把整窗下移（让浓阴影落在
-# caret 下方而非盖住它），blur 每大 1dp 候选窗就离光标远 1dp，故刻意压小。
-# 颜色比 _base 的硬边阴影更不透明：模糊把同样的 alpha 摊到几倍面积，照抄会淡到看不见。
-padding = [4, 6]   # 窗口内边距收紧（原继承 _base [6, 8]）
+# 扩散式软阴影，只留 1dp 下沉；颜色比 _base 更不透明以抵消模糊的稀释。
+# ⚠ blur 会让候选窗按其大小整体下移（candidate_window.rs），故刻意压小。
+# 窗口内边距比 _base 收紧。
+padding = [4, 6]
 shadow = { offset = [0, 1], blur = 6, color = { light = "#00000024", dark = "#00000059" } }
 
 [item]
-# 行高比与候选间距均小于 _base；窗口 padding 同步收紧，只改一处会显得比例失衡。
+# 行高与候选间距小于 _base，需与窗口 padding 一起调。
 padding = [4, 6]
 
 [index]
-color = "#605E5C"   # 灰色文本序号（比 _base 的蓝色序号克制）
+# 灰色序号，比 _base 的蓝色克制
+color = "#605E5C"
 font_size = 0
 
 [comment]
@@ -59,7 +53,8 @@ prev_image = { ref = "" }
 next_image = { ref = "" }
 
 [accent_bar]
-enabled = true   # 中性面板里它是**唯一**的选中身份标识，不可关
+# 中性面板里它是唯一的选中标识，不可关
+enabled = true
 width = 3
 height_ratio = 0.5
 

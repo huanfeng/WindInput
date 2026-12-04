@@ -1,12 +1,8 @@
-# 清风设计基础主题（_ 前缀目录 → 不在主题列表显示，仅供「清风·XX」系列继承）。
-# 继承 _base（沿用其资产链：footer chevron / 全部兜底语义色），在其上叠加「清风」设计体系：
-#   现代蓝(#3b82f6) + 半透明 accent 选中态 + 12px 圆角窗 + 柔和投影 + 预编辑底部分隔线 +
-#   淡色纯数字序号 + 半透明工具栏激活态 + 暗色深蓝灰面板 + 默认不显页码。
-# 「清风·XX」主题继承本主题，覆盖 primary / accent_text / accent_soft / accent_menu /
-# tooltip_accent 即整体换色（tooltip_accent 取本主题 accent_text 的暗档值——气泡底两档都是
-# 深色，不能写成 ${accent_text}：它的亮档是为白底调的深色）。
-#
-# 设计意图：所有「清风」品牌外观集中在此层，_base 保持中性黑白以最小化对第三方主题的影响。
+# 清风设计基础主题：_ 前缀目录不显示在主题列表，仅供「清风·XX」系列继承。
+# 在 _base 之上叠加清风外观：蓝色强调、半透明选中态、12px 圆角窗与柔和投影、淡色纯数字序号、
+# 暗色深蓝灰面板、默认不显页码。品牌外观集中在此层，_base 保持中性。
+# 派生主题覆盖 primary / accent_text / accent_soft / accent_menu / tooltip_accent 即整体换色；
+# tooltip_accent 取 accent_text 的暗档值（气泡底恒为深色，不能写 ${accent_text}）。
 base = "_base"
 
 [meta]
@@ -15,11 +11,11 @@ version = "1.0"
 
 [behavior]
 always_show_pager = false
-show_page_number = false   # 默认不显示页码数字（信息少但更整洁）
+show_page_number = false
 
 [colors]
 primary = "#3b82f6"
-# 中性色：亮色纯白 / 暗色深蓝灰（对齐设计稿暗色面板基调）。
+# 中性色：亮色纯白，暗色深蓝灰。
 bg = { light = "#FFFFFF", dark = "#121826" }
 surface = { light = "#F2F4F8", dark = "#1E2A3E" }
 border = { light = "#E2E5EB", dark = "#2E3650" }
@@ -29,14 +25,12 @@ text_hint = { light = "#9AA0AE", dark = "#5C6376" }
 accent = "${primary}"
 on_accent = "#FFFFFF"
 # 选中候选 / 激活按钮：文字色 accent_text + 半透明底色 accent_soft。
-# 派生主题覆盖这两色（+primary）即整体换色，其余引用处自动跟随。
 accent_text = { light = "#2563eb", dark = "#60a5fa" }
 accent_soft = { light = "#3b82f61A", dark = "#3b82f62E" }
-# 菜单高亮文字色（深蓝）：配 accent_soft 高亮框使用。亮色取设计稿 700 阶 #1D4ED8，
-# 暗色用亮蓝保证在深底高亮框上可读。
+# 菜单高亮文字色，配 accent_soft 高亮框使用。
 accent_menu = { light = "#1D4ED8", dark = "#60a5fa" }
 shadow = { light = "#0000001F", dark = "#00000066" }
-# 预编辑底部 / 工具栏分隔线（极淡）。
+# 预编辑底部 / 工具栏分隔线。
 separator = { light = "#00000012", dark = "#FFFFFF14" }
 
 selection = "${accent_soft}"
@@ -47,7 +41,7 @@ menu_bg = "${bg}"
 menu_border = { light = "#E2E5EB", dark = "${border}" }
 menu_text = "${text}"
 menu_disabled = { light = "#A8AEBC", dark = "#6B7180" }
-# 菜单高亮：与候选选中一致的半透明 accent 框（#3b82f6@10%）+ 深 accent 文字（不刺眼、对比足）。
+# 菜单高亮：与候选选中一致的半透明 accent 框 + 深 accent 文字。
 menu_hover_bg = "${accent_soft}"
 menu_hover_text = "${accent_menu}"
 menu_separator = { light = "#EBEDF2", dark = "${border}" }
@@ -74,36 +68,25 @@ toolbar_punct_english_text = "${text_dim}"
 toolbar_settings_bg = { light = "${surface}", dark = "${border}" }
 toolbar_settings_icon = "${text_dim}"
 toolbar_settings_hole = { light = "${surface}", dark = "${border}" }
-# 工具栏按钮鼠标悬停高亮（极淡：亮色 ~5% 黑 / 暗色 ~8% 白，对齐设计稿 status-btn:hover）。
+# 工具栏按钮鼠标悬停高亮。
 toolbar_hover = { light = "#0000000D", dark = "#FFFFFF14" }
 
-# ── 键盘域（移动端软键盘 + 桌面软键盘面板，两端共用）──────────
-#
-# 放在共享的 [colors] 而不是另立视图节点：这里缺的只有颜色，键高/圆角/间距由宿主的
-# 布局系统管（Android 侧 KeyboardDimens + layouts/*.toml；桌面侧 soft_keyboard.rs）。
-# 真要做带背景图/渐变的键盘节点时，节点仍可引用下面这几个语义色。
-#
-# ★ 桌面软键盘也读这几个键（`softkb_*` 是它的专用覆盖，缺省即落到这里）。改这里会
-# 同时影响两端——它们描述的本就是同一件事：一块键盘长什么样。
-#
-# ⚠ 一律用 ${var} 引用而非写死色值：派生主题（amber/jade/violet…）只覆盖
-# primary 与 accent 系，键盘色靠引用自动跟随——写死的话换成橙色主题，键盘还是蓝的。
+# 键盘域：移动端软键盘与桌面软键盘面板共用的颜色（桌面端 softkb_* 缺省落到这里）。
+# ⚠ 一律用 ${var} 引用而非写死色值，派生主题才能自动跟随换色。
 key_bg = "${bg}"
 key_text = "${text}"
-# 副字符角标（键面右上角的数字/符号）
+# 副字符角标
 key_hint = "${text_hint}"
-# 功能键（Shift / 退格 / 符号层 / 回车）：中性色，**刻意不跟随主色**——
-# 它们跟字母键的区别是「功能」而非「强调」，染上主色会和选中态抢视觉。
+# 功能键（Shift / 退格 / 符号层 / 回车）：中性色，刻意不跟随主色。
 key_special_bg = "${border}"
-# 按下态：半透明强调色，由宿主叠在 key_bg 之上（见 ThemeColors.blendOver）。
-# 用 accent_soft 而非独立色值，按下反馈才会跟着主题走。
+# 按下态：半透明强调色，由宿主叠在 key_bg 之上。
 key_pressed_bg = "${accent_soft}"
 # 键盘整体底色（键与键之间露出的部分）
 keyboard_bg = "${surface}"
-# 候选条底色：与工具栏同色，两者在视觉上是同一条区
+# 候选条底色：与工具栏同色
 candidate_bar_bg = "${toolbar_background}"
 
-# 候选窗：12px 圆角 + 柔和投影；padding 提供候选/预编辑统一 inset。
+# 候选窗：12px 圆角 + 柔和投影。
 [window]
 padding = 5
 radius = 12
@@ -111,8 +94,7 @@ border = { width = "1px", color = "${border}" }
 background = "${bg}"
 shadow = { offset = [0, 4], blur = 8, color = "${shadow}" }
 
-# 预编辑行：透明底（与窗口同色），靠下方分隔线（引擎按 separator 色绘制）与候选区分。
-# padding 左值即编码左缩进（candidate_top 独立条与 candidate_inline 内联模式都生效）。
+# 预编辑行：透明底，靠下方 separator 分隔线与候选区分；padding 左值即编码左缩进。
 [preedit_bar]
 padding = [6, 8]
 background = "transparent"
@@ -128,8 +110,7 @@ background = "${selection}"
 [item.hover]
 background = "${hover}"
 
-# 序号：淡色纯数字（无圆圈），略小于候选字。
-# padding 归零（覆盖 _base 的 left/right=3）+ 极小右间距：小数字周围不留多余空白，序号紧贴候选。
+# 序号：淡色纯数字（无圆圈），略小于候选字，紧贴候选。
 [index]
 color = "${text_hint}"
 shape = "none"
@@ -139,11 +120,10 @@ margin = { right = 1 }
 
 [text]
 margin = { left = 3 }
-# 普通候选文字用实色灰（文本渲染仅取 RGB、不支持 color alpha）：亮≈黑72%、暗≈白78% 预混合，
-# 弱化非选中项，使选中候选的 accent 蓝相对更突出。
+# 普通候选文字用实色灰（文本渲染不支持 alpha），弱化非选中项以突出选中候选。
 color = { light = "#4A4A4A", dark = "#C4C8D0" }
 
-# 选中候选文字用 accent 色高亮（对齐设计稿）。
+# 选中候选文字用 accent 色高亮。
 [text.selected]
 color = "${accent_text}"
 
@@ -155,8 +135,7 @@ font_size = -4
 [footer_bar]
 font_size = -4
 margin = { left = 8 }
-# 翻页箭头：启用态用 accent（可点击感），禁用态代码侧固定用 text_hint（灰显区分）。
-# 覆盖 _base 的 chevron SVG（ref="" → 解析为空 → 回退到细小文字 ‹ › 符号）。
+# 翻页箭头：ref 置空以覆盖 _base 的 chevron SVG，回退为文字 ‹ ›。
 prev_image = { ref = "" }
 next_image = { ref = "" }
 

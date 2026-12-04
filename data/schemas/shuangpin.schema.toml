@@ -15,39 +15,18 @@ scheme = "shuangpin"
 [engine.pinyin.shuangpin]
 layout = "xiaohe"
 
-# 英文候选：完整单词最靠前排第 2。两键一音节，the、good 这类词几乎都解得出中文，英文不抢首选。
+# 英文候选：完整单词最靠前排第 2，双拼两键一音节，避免英文抢首选。
 [engine.pinyin.english_merge]
 exact_position = 2
 
-# 辅助码：拼音候选的字形二次筛选（小鹤拆分码）。路径相对 schemas 目录。
-# 词组逐字首码匹配为固定语义（第 i 位命中第 i 字任一码的首字符；短于词字数 = 前缀态保留）。
-#
-# ⚠️ 本段只声明「双拼推荐哪张辅助码表」，**不代表功能开启**。
-# 默认关；在设置的「方案设置 → 辅助码」里开，或手写
-# %APPDATA%\WindInput\schema_overrides\shuangpin.toml：
-#     [engine.aux_code]
-#     enabled = true
-# 行为字段（enabled / max_phrase_len / direct）在此留空 = 取内置默认。
-#
-# 直接辅助码（不按引导键，任一音节后 1～2 位自动当该字辅码：gokqk → 「国情」）同样默认关，开启写：
-#     [engine.aux_code]
-#     enabled = true
-#     direct = true
-# 引导键（下方反引号）与直接辅助码并存：直接辅助的结果上仍可按反引号进筛选。
+# 辅助码：小鹤拆分码。机制与开关见 pinyin.schema.toml 同名段，文档站「辅助码」。
+# 默认关；直接辅助码（任一音节后自动取 1～2 位）另需 direct = true，与反引号引导并存。
 [engine.aux_code]
-# files 也可写 "schema:<码表方案 id>"，取该方案系统词库 + 用户词库里的编码，如
-# files = ["schema:wubi86"]。
 files = ["aux_code/flypy_full.txt"]
 
-# 反引号进辅助码（组码中有效；空缓冲时落普通标点）。覆盖全局 backtick = "temp_pinyin"
-# 的默认绑定——temp_pinyin_target 对拼音方案本就不成立，反引号在此是自由键。
-# 绑定本身不激活功能：enabled = false 时门卫拒绝进入，该键照常落普通标点。
-#
-# 分隔符臂在按键裁决里排在 key_actions 之前，本可以把这个键夺走（双拼已支持手动分隔符，
-# 见 docs/design/shuangpin-separator.md）。夺不走是因为 separator 的 auto 模式会**避让
-# 本段已绑的键**：双拼下反引号被这里占、`'` 被选词键占，桌面 auto 于是两个都不选。
-# 想在双拼用分隔符，显式写上方 [engine.pinyin] separator = "quote"（那时反引号仍归辅助码）。
-# 手机端 auto 例外：触屏没人按选词键，夺取 `'` 给「分词」键用；写 "none" 可关。
+# 反引号进辅助码（空缓冲时落普通标点），覆盖全局 backtick = "temp_pinyin"。
+# 分隔符的 auto 模式会避让此处已绑的键；要在双拼用分隔符，显式写
+# [engine.pinyin] separator = "quote"，见 docs/design/shuangpin-separator.md。
 [key_actions]
 backtick = "aux_code"
 
@@ -58,13 +37,7 @@ type = "rime_pinyin"
 default = true
 base_order = 0
 
-# 扩展词库（细胞词库）：放在主词库所在目录的 ext/ 下（schemas/pinyin/ext/），引擎自动识别、
-# 出现在「方案设置 → 扩展词库」里（默认不勾选），不用在这里声明（拼音 / 码表方案没写
-# [[dictionary_dirs]] 时都兜底这个目录）。下面逐张登记的是随包附带的 16 张——rime-frost
-# cn_dicts_cell 里体积小、开了对主库排序几乎无影响的那些——只为给出中文名称与分组
-# （`group`，设置端词库窗「分类词库」按它分组）。
-# 大库（composite / food / game / medication 等）不随包，用户自己放进 ext/ 即可，
-# 取舍见 docs/design/schema-dict-discovery.md §8。文件清单与 scripts/dev.sh 的 FROST_CELLS 同步。
+# 扩展词库与随包细胞词库的说明见 pinyin.schema.toml。
 [[dictionaries]]
 id = "cell_exthot"
 label = "网络热词"
@@ -209,10 +182,4 @@ path = "pinyin/ext/chess2.dict.yaml"
 type = "rime_pinyin"
 base_order = 16
 
-# 权重不归一化——这是刻意的，勿加 [weight_spec]：
-#   1. 拼音权重刻意在与码表不同的轴上（max 1537 万），其与码表的先后由协调器
-#      source_tier 的档位隔离决定，不靠比 weight；
-#   2. pinyin/mod.rs 的 COMPLETION_FAR_WEIGHT_FLOOR(100) 与
-#      SENTENCE_YIELD_WEIGHT_FLOOR(50) 是**按原始权重分布标定的绝对阈值**（该处
-#      代码注释亦有明示）。拼音 p50 仅 20，归一化后人人过线，两道闸门会静默失效。
-# 本库分布（供设计者查阅）：median≈200 max≈1926 万 —— 亦是上述 FLOOR 取值的依据。
+# 权重不归一化，勿加 [weight_spec]，原因见 pinyin.schema.toml。

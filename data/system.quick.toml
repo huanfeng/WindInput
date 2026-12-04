@@ -1,56 +1,36 @@
-# WindInput 快捷输入格式表
+# WindInput 快捷输入格式表（用法见文档站「快捷输入」）
 #
-# 自定义：把本文件拷贝到 %APPDATA%\WindInput\system.quick.toml 后修改，
-# 重启输入法服务生效。用户目录那份整份生效，请在完整副本上改。
+# 自定义：拷到 %APPDATA%\WindInput\system.quick.toml 后修改，重启服务生效；用户目录那份整份生效。
 #
-# 字段
-#   id        标识，同 kind 内唯一
-#   kind      类型，取值 date / month_day / year_month / number / calc
-#   text      模板，变量见下表；$$ 表示字面 $，${变量} 可显式定界
-#   position  同类内的顺序，升序；省略则按本文件出现顺序
+# 字段：id（同 kind 内唯一）、kind（date / month_day / year_month / number / calc）、
+#   text（模板，$$ 为字面 $，${变量} 显式定界）、position（同类内升序，省略按出现顺序）。
 #
-# 日期与数字的归属：只打一个小数点的输入归 number（12.25 出金额），
-# 要日期就打到第二个点（12.25. / 2025.12.）；三段写法 2025.12.25 本身已含两点。
+# 只打一个小数点归 number（12.25 出金额）；要日期需打到第二个点（12.25. / 2025.12.）。
 #
 # 变量
-#   date        输入 2025.12.25（三段，年是自己打的）
+#   date        输入 2025.12.25
 #     $Y 2025    $YYYY 2025   $YY 25   $YC 二〇二五
 #     $M 3       $MM 03       $MC 三
 #     $D 5       $DD 05       $DC 五
-#     农历（仅 date 与 month_day 可用，以 2026.6.19 为例）
+#     农历（仅 date / month_day，以 2026.6.19 为例）
 #     $LMD 五月初五   $LM 五月   $LD 初五
 #     $LY 丙午        $LZ 马     $LF 端午节   $LYN 2026
-#     $LY/$LZ/$LYN 按农历年（正月初一为界），元旦前后与 $Y 可能差 1。
-#     日期超出 1900-2100 时换算不出农历，这些条目整条不出现。
-#     $LF 在非节日展开为空串（条目照常出，只是少了节日名），
-#     故 '$LY年$LMD$LF' 平常日子给出「丙午年四月廿九」、端午当天追加「端午节」。
-#   month_day   输入 12.25.（两段，年由代码补当年）
-#     变量与 date 完全相同（$Y 系列 = 当前年，农历可用），只是另一组条目、
-#     另一份右键调整。默认把不带年的短写法排在前面。
-#   year_month  输入 2025.12.
-#     同 date，无 $D 系列，且不支持农历
+#     $LY/$LZ/$LYN 按农历年；超出 1900-2100 时农历条目不出现；$LF 非节日为空串。
+#   month_day   输入 12.25.，变量同 date，年取当年
+#   year_month  输入 2025.12.，同 date 但无 $D 系列、无农历
 #   number      输入 123.45
 #     $N 123.45           $THOU 1,234,567    $DIG 一二三
 #     $CNL 一百二十三      $CNU 壹佰贰拾叁     $AMT 壹佰贰拾叁元肆角伍分
 #   calc        输入 1+2*3
-#     $EXPR 1+2*3         $RESULT 7
-#     $EXACT 结果原始精度（未按小数位截断），只给 {pct()} 这类函数二次换算用，
-#     一般模板用不上，直接写 $RESULT 即可。
+#     $EXPR 1+2*3         $RESULT 7           $EXACT 未截断的原始结果，供 {pct()} 等函数用
 #
-# 函数写法（变量表达不了时用；一条模板内不能与 $变量 混用）
+# 函数写法（变量表达不了时用，一条模板内不能与 $变量 混用；开关类参数要加引号）：
 #   text = "{amt(unit='圆', zheng='false')}"   → 壹佰贰拾叁圆
-#   year(pad=4, cn='true')     month(...)  day(...)   同 $Y/$MM/$YC 系列
-#   raw()  cn(upper='true')  dig()
-#   thou(sep=' ', group=4)     amt(unit='元', zheng='true')
-#   lunar(part=...)  part 取 md(默认)/month/day/ganzhi/zodiac/year/festival/full
-#   expr()  result()
-#   pct(scale=100, decimals=2, suffix='%')   结果按比例转百分比/千分比/基点等；
-#     不带参数即百分比（1/3 → 33.33%），换 scale=1000, suffix='‰' 即千分比，
-#     decimals 是小数位数上限，整除时去尾零（1/2 在默认参数下是 50% 不是 50.00%）。
-#   不带参数时与对应的 $变量 完全相同；开关类参数要加引号（cn='true'）。
+#   year / month / day(pad, cn)   raw()  cn(upper)  dig()   thou(sep, group)   amt(unit, zheng)
+#   lunar(part=md/month/day/ganzhi/zodiac/year/festival/full)   expr()  result()
+#   pct(scale=100, decimals=2, suffix='%')  结果转百分比（scale=1000 为千分比），整除去尾零
 #
-# 渲染结果为空的条目不出现在候选中。
-# 本文件只排同类内部的顺序；各类之间的先后由方案的 mix_modes.members 决定。
+# 渲染为空的条目不出现。本文件只排同类内部顺序，类间先后由方案的 mix_modes.members 决定。
 
 # 日期
 [[formats]]
@@ -95,9 +75,7 @@ kind = 'date'
 text = '$LY年$LMD'
 position = 7
 
-# 月日（只打两段，如 12.25.）：不带年的短写法在前——用户没打年份，
-# 首选就不该替他补一个；农历紧随其后（同样不带公历年）。补年的两条垫底，
-# 需要时翻一下仍取得到。
+# 月日（如 12.25.）：不带年的写法在前，补年的两条垫底。
 [[formats]]
 id = 'month_day.cn'
 kind = 'month_day'

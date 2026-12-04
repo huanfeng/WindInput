@@ -1,15 +1,12 @@
 # WindInput 候选注释内置模板与默认分配
 #
-# 自定义：不要改本文件。用户的模板与分配写在 config.toml 的 [ui.comment]
-# （[[ui.comment.templates]] 与 [ui.comment.assign.*]），同 id 的用户模板覆盖内置，
-# 用户分配优先于本文件；想让某条默认分配失效，在用户分配里写 "inherit"。
+# 自定义：不要改本文件，在 config.toml 的 [ui.comment] 里写用户模板与分配
+# （同 id 覆盖内置，用户分配优先；要让某条默认分配失效写 "inherit"）。
+# 模板语法与分配规则见文档站「候选注释」。
 #
-# 模板串语法见 https://windinput.com/docs/settings/appearance/candidate-comment
-#
-# 格值：模板 id / "none"（不显示）/ "inherit"（跟随下一层同排布）。
-# 键名：default_horizontal / default_vertical / detail_horizontal / detail_vertical。
-# 横排为主：竖排格不写时，本层横排格有值就同横排，否则跟随下一层竖排；
-# 横排格不写即跟随下一层横排。默认分配只写横排格。
+# 格值：模板 id / "none"（不显示）/ "inherit"（跟随下一层）。
+# 键名：default_horizontal / default_vertical / detail_horizontal / detail_vertical；
+# 竖排格不写则同横排，默认分配只写横排格。
 
 [[templates]]
 id = "code"
@@ -83,14 +80,12 @@ name = "拆字 · 拼音 · 英文"
 text = "${chaizi}{ · ${pinyin}}{ · ${dict:zh_en}}"
 desc = "拆字、拼音、英文释义，取得到的依次显示"
 
-# 默认分配。编码类变量（code_rev / shuangpin）不再有档位开关，显不显示全看这里分到的模板：
-# 拼音 / 双拼默认不显示，混输给码表编码，临时拼音给完整的编码回退链，快捷输入不显示。
-# 拆字只给码表用户：码表、混输、临时拼音的详细态带拆字，全局（拼音用户落到这里）不带。
+# 默认分配：拼音 / 双拼默认不显示，混输给码表编码，临时拼音给完整编码回退链，
+# 快捷输入不显示；拆字只给码表、混输、临时拼音的详细态。
 [assign.global]
 default_horizontal = "code"
 detail_horizontal = "pinyin_en"
 
-# 码表默认态跟随全局：主路上没有拼音来源候选，code 与 code_hint 效果相同。
 [assign.type.codetable]
 detail_horizontal = "chaizi_pinyin"
 
@@ -112,13 +107,12 @@ detail_horizontal = "en_zh"
 default_horizontal = "none"
 detail_horizontal = "en_zh"
 
-# 临时拼音的上级是当前方案（拼音方案下会落到 none），默认态显式写上编码。
+# 临时拼音的上级是当前方案（可能是 none），默认态显式写上编码。
 [assign.mode.temp_pinyin]
 default_horizontal = "code"
 detail_horizontal = "chaizi_code"
 
-# mode.mix 是快捷输入的默认（界面上叫「快捷输入（默认）」）；单个快捷输入另写 mode."mix:<id>" 覆盖。
-# 日期、计算这类候选带注释只是干扰，两态都不显示。
+# 快捷输入的默认（单个快捷输入可另写 mode."mix:<id>" 覆盖），两态都不显示。
 [assign.mode.mix]
 default_horizontal = "none"
 detail_horizontal = "none"

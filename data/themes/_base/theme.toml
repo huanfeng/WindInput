@@ -1,11 +1,10 @@
-# 唯一基础主题（_ 前缀目录 → 不显示在主题列表，仅供 default/msime/jidian 等通过 base 继承）。
-# 配方：颜色=清风蓝；toolbar=跟随语义（${accent}/${surface}/${text_dim}）；候选窗几何基线
-# （item padding 保证合理行高）；序号=纯数字无圆圈（default 可 override 圆圈）。
+# 唯一基础主题：_ 前缀目录不显示在主题列表，仅供其他主题通过 base 继承。
+# 配色为清风蓝，工具栏颜色跟随语义色，候选窗几何给出合理行高的基线，序号为纯数字无圆圈。
 #
-# TOML 主题为「扁平人写形态」：视图节点直接顶层成表（[window]/[item]/…），radius/shape 上提到
-# 节点级，padding/margin 支持标量/数组简写，引擎加载时归一化为内存模型（见 wind-theme/normalize.rs）。
-# 视图节点白名单：window candidate_list preedit_bar item index text comment
-#                 accent_bar footer_bar mode_label status tooltip toast toolbar menu
+# 视图节点直接顶层成表（[window] / [item] / …），padding/margin 支持标量与数组简写，
+# 加载时归一化（见 wind-theme/normalize.rs）。
+# 节点白名单：window candidate_list preedit_bar item index text comment
+#             accent_bar footer_bar mode_label status tooltip toast toolbar menu
 
 [meta]
 name = "基础主题(清风蓝·跟随语义)"
@@ -13,7 +12,7 @@ version = "1.0"
 
 [colors]
 primary = "#4285F4"
-# 颜色派生固化：引擎只读最终色、不重算。derive 块仅供编辑器记录算法，引擎忽略。
+# 引擎只读最终色；derive 仅供编辑器记录算法，引擎忽略。
 derive = { enabled = true, algorithm = "hsl-shift" }
 
 bg = { light = "#FFFFFF", dark = "#2D2D2D" }
@@ -26,11 +25,9 @@ accent = "${primary}"
 on_accent = "#FFFFFF"
 shadow = { light = "#0000000F", dark = "#0000001A" }
 
-# 标准色契约：候选注释 / 悬停提示模板的内联色 `$[名]{…}` 写这些名字即跟随主题与明暗，
-# 所有继承 _base 的主题都保证能解析（设计 text-span-colors.md §5.4，含取值依据与对比度）。
-# 默认视图节点只在下方的 [tooltip.roles] 里引用它们（气泡角色色）。
-# accent_text 两档都等于 accent：_base 没有「强调色不可读」要另调，只为让名字在所有主题里存在；
-# 清风系自带调好的值，照旧覆盖。
+# 标准色契约：候选注释与悬停提示模板里的内联色 `$[名]{…}` 用这些名字即可跟随主题明暗，
+# 继承 _base 的主题都能解析（设计文档 text-span-colors.md §5.4）。
+# accent_text 在此等于 accent，仅保证名字存在；强调色不可读的主题自行覆盖。
 accent_text = "${accent}"
 success = { light = "#1E8E3E", dark = "#81C995" }
 warning = { light = "#B06000", dark = "#FDD663" }
@@ -51,9 +48,7 @@ menu_separator = { light = "#DBDBDB", dark = "${border}" }
 
 tooltip_bg = { light = "#3C3C3CF0", dark = "#1E1E1EF0" }
 tooltip_text = { light = "#FFFFFF", dark = "${text}" }
-# 气泡里的标准色：内联色在气泡里写 `x` 先取 `tooltip_x`（为深色气泡底调过），契约里每个名字
-# 都有一份。气泡底两档都是深色，故亮暗同值；没有语境意义的 on_accent / selection_text 等于
-# tooltip_text，保证写了也可读。清风系按各自强调色覆盖 tooltip_accent。
+# 气泡里的标准色：内联色在气泡里写 `x` 先取 `tooltip_x`。气泡底恒为深色，故亮暗同值。
 tooltip_text_dim = { light = "#BDBDBD", dark = "#BDBDBD" }
 tooltip_text_hint = { light = "#A0A0A0", dark = "#A0A0A0" }
 tooltip_accent = { light = "#8AB4F8", dark = "#8AB4F8" }
@@ -84,10 +79,8 @@ toolbar_settings_bg = { light = "${surface}", dark = "${border}" }
 toolbar_settings_icon = { light = "${text_dim}", dark = "#9B8CCE" }
 toolbar_settings_hole = { light = "${surface}", dark = "${border}" }
 
-# 任务栏语言栏图标主字色：cn = 中文态标签，en = 英文态标签（含不可输入态、CapsLock）。
-# 注意 light/dark 指**任务栏**明暗（浅色任务栏配深字、深色任务栏配浅字），与候选窗明暗无关。
-# 用 ${…} 引用别的 token 时按同一档取值：light 档取被引 token 的 light 值、dark 档取 dark 值
-# （引用不跟随候选窗当前明暗）。用户可在 [ui.langbar] text_color_* 覆盖。
+# 任务栏语言栏图标字色：cn 为中文态，en 为英文态（含不可输入态、CapsLock）。
+# light/dark 指任务栏明暗而非候选窗；${…} 引用按同一档取值。可在 [ui.langbar] text_color_* 覆盖。
 langbar_text_cn = { light = "#000000", dark = "#FFFFFF" }
 langbar_text_en = { light = "#000000", dark = "#FFFFFF" }
 
@@ -124,8 +117,7 @@ padding = { left = 3, right = 3 }
 margin = { left = 4 }
 color = "${text}"
 
-# 正确拼音提示（候选里的 (ping)）：与候选文字、注释色都区分开的橙，对白/深底 >= 3:1。
-# 选中态改了正文色的主题自动回落注释色；不配则整体回退注释色。
+# 正确拼音提示（候选里的 (ping)）的颜色；不配则回退注释色。
 [text.roles]
 pinyin_hint = { light = "#C2410C", dark = "#FDBA74" }
 
@@ -133,11 +125,8 @@ pinyin_hint = { light = "#C2410C", dark = "#FDBA74" }
 margin = { left = 6 }
 color = "${text_hint}"
 font_size = -4
-# 注释刻意不配角色色（设计 text-span-colors.md §18）：默认注释保持 text_hint 的原外观（用户验收时
-# 要求）。想分色的主题自己写 [comment.roles]，用户也可在模板里写 $[颜色]{…}。
-# 角色名即变量名，另有结构角色 literal（模板字面文字）、title（段名）、separator（${chaizi_all:／}
-# 一类变量的分隔符；不配时随所在变量同色）。
-# 唯一例外是 ${correct_pinyin}（正确拼音提示，默认模板不含它）：与上面的 pinyin_hint 同色。
+# 注释默认不配角色色，保持 text_hint 外观；想分色的主题自写 [comment.roles]。
+# 角色名即模板变量名，另有结构角色 literal（字面文字）、title（段名）、separator（变量分隔符）。
 
 [comment.roles]
 correct_pinyin = { light = "#C2410C", dark = "#FDBA74" }
@@ -159,9 +148,7 @@ color = "${status_text}"
 background = "${tooltip_bg}"
 color = "${tooltip_text}"
 
-# 气泡的角色色。⚠ 这里的 ${token} 按字面解析、不做 tooltip_ 作用域查找（§6.2），故显式写
-# tooltip_*（为深色气泡底调过的那组）。段名里的变量（「编码(五笔)」的 code_source）同样取角色色；
-# 段名的字面文字（title）与 ${char}、调试、词库注释不配色，保持气泡文字色。
+# 气泡的角色色。⚠ ${token} 按字面解析、不做 tooltip_ 作用域查找，故显式写 tooltip_*。
 [tooltip.roles]
 full_text = "${tooltip_accent_text}"
 readings = "${tooltip_accent_text}"
@@ -181,8 +168,7 @@ color = "${toast_text}"
 [toolbar]
 background = "${toolbar_background}"
 border = { color = "${toolbar_border}" }
-# 几何（dp）：整条高、拖动柄宽、每格宽、激活/悬停格高亮内缩。
-# button_radius 未列→引擎按「格内高×0.3」派生（随高自适应）；如需固定圆角可显式配置。
+# 几何（dp）：整条高、拖动柄宽、每格宽、高亮内缩。button_radius 未配则按格内高 x 0.3 派生。
 height = 30
 grip_width = 12
 button_width = 30
@@ -213,7 +199,7 @@ border = { width = 1, color = "${menu_border}" }
 
 [menu.item]
 color = "${menu_text}"
-# 几何：内边距（上下 4 / 左右 12）、hover 高亮圆角 4。行高由字号×1.9 派生。
+# 内边距（上下, 左右）与 hover 高亮圆角；行高由字号 x 1.9 派生。
 padding = [4, 12]
 radius = 4
 

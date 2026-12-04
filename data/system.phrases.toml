@@ -1,16 +1,11 @@
-# WindInput 系统短语
-# 随程序打包发布，用户不应直接修改此文件
-# 文本中的 $变量 会在运行时自动展开（$var / ${var}，$$ 转义为 $）
+# WindInput 系统短语（随程序发布，不要直接修改；用法见文档站「命令短语」，设计见 docs/design/command-bar-design.md）
+# 文本中的 $变量 运行时展开（$var / ${var}，$$ 为字面 $）。
 #
-# weight: 0~10000 短语 tier 内排序权重，未设置默认 1000（中位）
-# position: 仅同 code 多条 tie-break（升序）
-# platform: ""/"all"=全平台；"windows"/"macos"/"linux"/"android"=仅该平台（"darwin" 是 "macos" 的旧写法）；
-#   "desktop"=三种电脑（windows/macos/linux），手机上没有——打开网页、模拟按键、读写剪贴板这类
-#   手机上执行不了的条目写它，不必复制三份。
-#   按运行平台取舍：同一个 code 要在各平台做不同的事（路径、程序名不同），就每个平台各写一条。
-# enabled: 默认是否启用，缺省开。少数人用、编码又容易和码表撞的写 false（如时间戳 tmts），
-#   照样出现在短语管理里，用户自己打开即可；「恢复默认」回到这里的值。
-# 详见 docs/design/command-bar-design.md
+# weight:   0~10000，短语内排序权重，缺省 1000
+# position: 同 code 多条的次序（升序）
+# platform: ""/"all" 全平台；windows / macos / linux / android 仅该平台；
+#   desktop = 电脑三平台（手机上执行不了的条目用它）。各平台做法不同的 code 每平台各写一条。
+# enabled:  默认是否启用，缺省开；false 的条目仍出现在短语管理里，「恢复默认」回到这里的值。
 
 [[phrases]]
 code = 'date'
@@ -42,9 +37,7 @@ text = '${YC}年${MC}月${DC}日'
 weight = 800
 position = 5
 
-# 农历补两条，weight 低于全部公历形态故恒排其后。$LF 在非节日展开为空，
-# 于是同一条模板平常日子给「农历四月廿九」、端午当天给「农历五月初五端午节」。
-# 农历大全见 zznl。
+# 农历两条，weight 低于公历形态故排其后；$LF 非节日为空。农历大全见 zznl。
 [[phrases]]
 code = 'date'
 text = '农历$LMD$LF'
@@ -75,13 +68,8 @@ text = '$HH时$mm分$ss秒'
 weight = 800
 position = 3
 
-# ⚠️ datm 组权重高于同组默认的 1000/800：五笔 `datm` 是「万花筒」(w=1080) 的全码。
-# 协调器删除 PHRASE_WEIGHT_BASE(40M) 后短语与码表精确候选真比权重，1000 会输给 1080，
-# 打 datm 首选变成「万花筒」。54 个系统短语码里只有 datm 和 tmts 与五笔碰撞，
-# tmts 对手「身条」w=536 无需调整。
-#
-# 变体取 1100 而非沿用 800：三条都要越过 1080，否则「万花筒」会插进本组中间。
-# 组内次序由 weight 降序 → position 升序保证，1200 > 1100 已足够分出主条。
+# ⚠ datm 权重刻意高于常规的 1000/800：它是五笔「万花筒」(w=1080) 的全码，
+# 短语与码表精确候选直接比权重，三条都需越过 1080。
 [[phrases]]
 code = 'datm'
 text = '$Y年$M月$D日 $HH:$mm:$ss'
@@ -298,7 +286,7 @@ text = '${YC}年${MC}月${DC}日'
 weight = 800
 position = 5
 
-# 与 date 同两条（zzrq 是 date 的 zz 系列入口，两者内容必须一致）。
+# 与 date 的农历两条一致（zzrq 是 date 的 zz 系列入口）。
 [[phrases]]
 code = 'zzrq'
 text = '农历$LMD$LF'
@@ -311,11 +299,8 @@ text = '$LY$LZ年$LMD$LF'
 weight = 600
 position = 7
 
-# 农历专用组。取的是**当天**的农历，与快捷输入 `;2026.6.19` 的农历候选同一套换算。
-#
-# $LF（传统节日）在非节日展开为空，故带它的条目平常日子只是少一段、照常出候选；
-# 而 position 7 那条**只有** $LF，整条展开为空时会被丢弃——于是它只在春节、端午、
-# 中秋这些日子自己冒出来，平时不占位。这是「条件性条目」的推荐写法。
+# 农历专用组（当天农历）。position 7 只有 $LF，非节日整条展开为空被丢弃，
+# 因此只在节日当天出现。
 [[phrases]]
 code = 'zznl'
 text = '农历$LMD$LF'
@@ -430,8 +415,7 @@ text = '$CC("打开文本编辑", proc.run("open", "-a", "TextEdit"))'
 weight = 2000
 platform = 'macos'
 
-# Linux 各桌面自带的编辑器不同：按顺序试，第一个装了的即启动（GNOME / 旧 GNOME / KDE /
-# Xfce / Cinnamon / MATE / Deepin / LXQt / LXDE）。
+# Linux 各桌面编辑器不同：按顺序试，第一个装了的即启动。
 [[phrases]]
 code = 'cono'
 text = '$CC("打开文本编辑器", proc.any("gnome-text-editor", "gedit", "kate", "kwrite", "mousepad", "xed", "pluma", "deepin-editor", "featherpad", "leafpad"))'
@@ -503,8 +487,7 @@ text = '$CC("[删行]", key.seq("Ctrl+A", "Ctrl+K"))'
 weight = 2000
 platform = 'macos'
 
-# Linux 上的按键合成（key.tap / key.seq / key.hold / key.release）由 Fcitx5 addon 接住
-#   CMD_KEY_* 下行帧、经 forwardKey 交给当前应用（wind_linux/AGENTS.md「命令直通车按键合成」）。
+# Linux 上的按键合成由 Fcitx5 addon 经 forwardKey 交给当前应用。
 [[phrases]]
 code = 'codl'
 text = '$CC("[删行]", key.seq("Home", "Shift+End", "Backspace"))'
@@ -523,24 +506,9 @@ text = '$CC("剪贴板加词:{clip()}", dict.add(clip()))'
 platform = 'desktop'
 weight = 2000
 
-# 剪贴板反查：复制不认识的字或词 → 切回输入法 → 打 cofc → 候选即「文本: 编码 拼音」，
-# 选中上屏这行文字。
-#
-# `dict.rev(clip())` 省略 n ⇒ **整串**反查：复制「好吧」查的是「好吧」这个词在码表里的码，
-# 复制单字自然落回单字。想一次列出多个字，见下面的 `$SS` 写法（那才需要显式给 n）。
-#
-# 用 `$CC` 而不是纯模板，是为了让**显示**与**上屏**分开：
-#   display = default(反查结果, 提示语)  → 查不到时显示提示，不让用户面对一片空白
-#   动作    = type(反查结果)             → 查不到时 type 到空串，选中什么也不上屏
-# 写成纯模板 `{dict.rev(clip())}` 的话，display 既是显示又是上屏文本，二者绑死：
-# 要么查不到时整条候选消失（用户分不清「没复制」还是「功能坏了」），
-# 要么把提示语本身当文本打进文档。
-#
-# 逐字列举：`$SS` 列若干元素、各查第 n 个字（元素个数即上限，查不到的那几条自动不出现）：
-#   text = '$SS("反查", "{dict.rev(clip(),1)}", "{dict.rev(clip(),2)}", "{dict.rev(clip(),3)}")'
-# 版式也可换，变量同候选注释段：
-#   `{dict.rev(clip(), 1, format="${char} ${chaizi}[${chaizi_code}]")}`
-#   `{dict.rev(clip(), format="双拼 ${shuangpin}")}`
+# 剪贴板反查：复制字或词后打 cofc，候选为「文本: 编码 拼音」，选中上屏文字。
+# dict.rev(clip()) 省略 n 即整串反查。用 $CC 让显示与上屏分开：查不到时显示提示、
+# 上屏为空。逐字列举与版式自定义见文档站「命令短语」。
 [[phrases]]
 code = 'cofc'
 text = '$CC(default(dict.rev(clip()), "剪贴板反查（需先复制一个字或词）"), type(dict.rev(clip())))'
@@ -605,8 +573,7 @@ text = '$CC("切主题", ime.theme_cycle())'
 platform = 'desktop'
 weight = 2000
 
-# ── 手机专用（platform = 'android'）────────────────────────────────
-# 聊天里最常打的短回复与颜文字。电脑上用不着（有完整键盘），故只在手机上出现。
+# 手机专用（platform = 'android'）：常用短回复与颜文字。
 [[phrases]]
 code = 'zzhf'
 text = '$SS("常用回复", "好的", "收到", "好的，谢谢", "没问题", "稍等一下", "马上到", "在路上了", "在开会，稍后回复", "辛苦了", "晚点联系")'

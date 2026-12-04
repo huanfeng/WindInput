@@ -13,36 +13,17 @@ type = "pinyin"
 scheme = "full"
 
 # 辅助码：拼音候选的字形二次筛选（笔画码，h/s/p/n/z = 横竖撇捺折）。
-# 词组逐字首码匹配为固定语义（第 i 位命中第 i 字任一码的首字符；短于词字数 = 前缀态保留）。
-#
-# ⚠️ 本段只声明「全拼推荐哪张辅助码表」，**不代表功能开启**。
-# 默认关；在设置的「方案设置 → 辅助码」里开（落在 schema_overrides/pinyin.toml）。
+# 本段只声明推荐哪张辅助码表，不代表功能开启；默认关，在「方案设置 → 辅助码」里开。
+# 详见文档站「辅助码」。
 [engine.aux_code]
-# "schema:<码表方案 id>" = 取该方案系统词库 + 用户词库里的编码。这里引用内置的「笔画」
-# 码表方案（stroke.schema.toml，不在默认切换列表里，但装着），它的词库与
-# aux_code/stroke.txt 由同一次转换产出、码逐字相同，引用方案的好处是用户给笔画方案
-# 加的字也能拿来筛。换成别的码表如 files = ["schema:wubi86"]；也可写码表文件路径
-# （相对 schemas 目录，如 "aux_code/stroke.txt"，旧写法继续有效）。
-# 两种来源的数据都由构建脚本从上游拉取并转换，不入版本库（见 NOTICE.md）。
+# "schema:<码表方案 id>" 取该方案的系统词库与用户词库编码，这里引用内置的笔画方案
+# （stroke.schema.toml，不在默认切换列表里但已安装）；也可写码表文件路径（相对 schemas 目录）。
+# 辅助码数据由构建脚本拉取转换，不入版本库（见 NOTICE.md）。
 files = ["schema:stroke"]
 
-# ★ 全拼默认**不设**辅助码触发键，且这不是「暂时没配」——是键位预算不够。
-#
-# 全拼的音节边界必须靠符号键表达：默认 schema.pinyin.separator = "auto"，而 `'`
-# 已被 select_key_groups 占作选词键，于是 pinyin_separator_key 判定**反引号即音节
-# 分隔符**。按键分派里分隔符臂位于 [key_actions] 裁决之前（message_handler.rs 的
-# VK_QUOTE|VK_BACKTICK 臂 vs 兜底臂中的 D0），所以哪怕在 schema_overrides 里写了
-# backtick = "aux_code"，那个键也永远走不到辅助码——enter_aux_code 的门卫会为此
-# 打一条 warn，不再静默失效。
-#
-# 双拼没有这个问题：pinyin_separator_key 对双拼恒早退（buffer 会与 preedit 发散），
-# 反引号是自由键。这就是两个方案必须能分别开关的根本原因。
-#
-# 全拼要用辅助码，需在 schema_overrides/pinyin.toml 里改绑一个未被占用的键，例如：
-#     [engine.aux_code]
-#     enabled = true
-#     [key_actions]
-#     backslash = "aux_code"
+# 全拼默认不设辅助码触发键：音节分隔符占用反引号（选词键已占 '），且分隔符优先于
+# [key_actions]，绑到反引号也不生效。要用辅助码，在 schema_overrides/pinyin.toml 里改绑
+# 未被占用的键，如 [engine.aux_code] enabled = true 加 [key_actions] backslash = "aux_code"。
 
 [[dictionaries]]
 id = "pinyin_main"
@@ -51,13 +32,9 @@ type = "rime_pinyin"
 default = true
 base_order = 0
 
-# 扩展词库（细胞词库）：放在主词库所在目录的 ext/ 下（schemas/pinyin/ext/），引擎自动识别、
-# 出现在「方案设置 → 扩展词库」里（默认不勾选），不用在这里声明（拼音 / 码表方案没写
-# [[dictionary_dirs]] 时都兜底这个目录）。下面逐张登记的是随包附带的 16 张——rime-frost
-# cn_dicts_cell 里体积小、开了对主库排序几乎无影响的那些——只为给出中文名称与分组
-# （`group`，设置端词库窗「分类词库」按它分组）。
-# 大库（composite / food / game / medication 等）不随包，用户自己放进 ext/ 即可，
-# 取舍见 docs/design/schema-dict-discovery.md §8。文件清单与 scripts/dev.sh 的 FROST_CELLS 同步。
+# 扩展词库放在主词库目录的 ext/ 下，引擎自动识别、不必在此声明。下面登记随包附带的 16 张，
+# 只为给出名称与分组（group）。大库不随包，取舍见 docs/design/schema-dict-discovery.md §8；
+# 清单与 scripts/dev.sh 的 FROST_CELLS 同步。
 [[dictionaries]]
 id = "cell_exthot"
 label = "网络热词"
@@ -202,11 +179,5 @@ path = "pinyin/ext/chess2.dict.yaml"
 type = "rime_pinyin"
 base_order = 16
 
-# 权重不归一化——这是刻意的，勿加 [weight_spec]：
-#   1. 拼音权重刻意在与码表不同的轴上（max 1537 万），其与码表的先后由协调器
-#      source_tier 的档位隔离决定，不靠比 weight；
-#   2. pinyin/mod.rs 的 COMPLETION_FAR_WEIGHT_FLOOR(100) 与
-#      SENTENCE_YIELD_WEIGHT_FLOOR(50) 是**按原始权重分布标定的绝对阈值**（该处
-#      代码注释亦有明示）。拼音 p50 仅 20，归一化后人人过线，两道闸门会静默失效。
-# 本库分布（供设计者查阅）：median≈200 max≈1926 万 —— 亦是上述 FLOOR 取值的依据。
-
+# 权重不归一化，勿加 [weight_spec]：拼音与码表的先后由协调器档位决定，且 pinyin/mod.rs 的
+# 两个权重阈值按原始权重分布标定，归一化会让它们失效。

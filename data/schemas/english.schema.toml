@@ -9,31 +9,24 @@ description = "英文输入（词库补全）；也供临时英文与融合英�
 [engine]
 type = "english"
 
-# 英文方案不加载短语：定制短语的码与英文词直接撞车（`date` / `tel` / `em` 这类既是
-# 短语码也是英文词），打英文时会莫名跳出中文内容。
-#
-# 分类落地后可改成只加载某几类，如 `categories = ["工作"]`（不写 = 全部分类；
-# 空串 "" 匹配未分类短语）。见 docs/design/schema-scoped-behavior.md §6。
+# 不加载短语：短语码常与英文词相撞（date、tel），会在打英文时跳出中文。
+# 可改为只加载某几类，如 categories = ["工作"]，见 docs/design/schema-scoped-behavior.md §6。
 [phrases]
 enabled = false
 
-# 候选竖排：英文词长短不一，横排一行放不下几个。
-# follow（默认，跟随全局） | vertical | horizontal
+# 候选排布：follow（跟随全局） | vertical | horizontal。英文词长，默认竖排。
 [candidate]
 layout = "vertical"
 
-# 英文方案下用英文标点。用户仍可在本方案期间按 toggle_punct 临时切回中文标点，
-# 切走再切回本方案时恢复英文标点（代际感知覆盖，见设计文档 §4）。
-# follow（默认，不干预） | chinese | english
+# 标点：follow（不干预） | chinese | english。本方案下可按 toggle_punct 临时切回中文标点。
 [punct]
 mode = "english"
 
 [engine.codetable]
-# 英文词最长安全上界（前缀匹配用；english 引擎不触发顶码/自动上屏）。
+# 英文词最长安全上界，用于前缀匹配。
 max_code_length = 32
 
-# 词库数据由构建 assemble 从 .cache/rime-frost/en_dicts 注入 english/，不进 git。
-# type = "english"：code 列小写化，大小写不敏感前缀匹配（输入 hel → hello/help）。
+# 词库数据由构建注入 english/，不进 git；type = "english" 为大小写不敏感的前缀匹配。
 [[dictionaries]]
 id = "en_main"
 label = "英文主词库"
