@@ -13,6 +13,7 @@ pub const TIER_MID: i32 = 5000;
 /// 头档：对应主库多字词 P99。
 pub const TIER_TOP: i32 = 9999;
 /// 未写权重的缺省档（略低于中位，进候选不抢常用词）。
+/// 通用词库派生结果依赖此值，改动须同步升 `universal::derive::DERIVE_VERSION`。
 pub const TIER_DEFAULT: i32 = 2000;
 /// 超出头档后再走多少档到达主库最大值。
 const TIER_FORCE_SPAN: f64 = 10000.0;

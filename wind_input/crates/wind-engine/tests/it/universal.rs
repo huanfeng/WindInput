@@ -230,3 +230,21 @@ fn pinyin_universal_uses_explicit_pinyin_and_generates_the_rest() {
         "备选读音"
     );
 }
+
+#[test]
+fn hand_edited_registration_remounts_on_next_refresh() {
+    let fx = Fx::new("regedit", &codetable_toml, CT_MAIN);
+    let uid = format!("t{}", std::process::id());
+    fx.universal(&[(&uid, TERMS)], &[(&uid, true, &[])]);
+    let m = fx.manager();
+    assert!(m.universal_changed(), "没复核过、目录在：按变了算");
+    let _ = texts(&m, &fx.id, "khlg");
+    m.refresh_universal();
+    assert!(has_layer(&m, &fx.id, &uid));
+    // 只改登记、不走 dict.reload：派生文件不用重建，但下一轮复核要按新登记重挂
+    fx.universal(&[], &[(&uid, false, &[])]);
+    assert!(m.refresh_universal().is_empty());
+    let _ = texts(&m, &fx.id, "khlg");
+    assert!(!has_layer(&m, &fx.id, &uid));
+    assert!(m.universal_status(&uid).is_empty(), "停用后不留旧状态");
+}

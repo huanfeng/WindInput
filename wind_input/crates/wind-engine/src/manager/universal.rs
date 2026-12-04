@@ -225,7 +225,8 @@ impl EngineManager {
         let Some(text_dir) = self.user_text_dir().map(Path::to_path_buf) else {
             return Vec::new();
         };
-        self.universal_seen_fp(&text_dir);
+        // 登记或源文件在上次复核后被改过（手改 index.toml 等）：派生文件可能不用重建，但挂载要按新登记来
+        let regs_changed = self.universal_seen_fp(&text_dir);
         let regs = store_u::registrations(&text_dir);
         let mut done: Vec<(String, String)> = Vec::new();
         let mut changed: Vec<String> = Vec::new();
@@ -259,10 +260,19 @@ impl EngineManager {
             if pending.is_empty() {
                 continue;
             }
+            // 拼音族共用一份派生：输入固定取拼音数据方案本身，不随「先加载了哪个拼音方案」漂移
+            let (schema, tier_id) = if kind == "pinyin" {
+                match self.schema_without_universal(PINYIN_DATA_SCHEMA) {
+                    Some(p) => (p, PINYIN_DATA_SCHEMA.to_string()),
+                    None => (schema, schema_id.clone()),
+                }
+            } else {
+                (schema, schema_id.clone())
+            };
             let Some((dicts, digests)) = self.derive_sources(&schema) else {
                 continue;
             };
-            let tier = self.weight_tier(&schema_id);
+            let tier = self.weight_tier(&tier_id);
             let tier_fp = tier.map(|t| t.fingerprint()).unwrap_or_default();
             let inputs = match kind {
                 "codetable" => format!(
@@ -373,13 +383,24 @@ impl EngineManager {
                 .universal_status
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            // 整表换成本轮结果：停用、删除、移出范围的不留旧状态
+            let mut fresh = StatusMap::new();
             for (id, st) in statuses {
-                let v = g.entry(id).or_default();
-                v.retain(|s: &DeriveStatus| s.data_schema != st.data_schema);
-                v.push(st);
+                fresh.entry(id).or_default().push(st);
             }
+            *g = fresh;
         }
         changed.sort();
+        if regs_changed && changed.is_empty() {
+            for id in self.universal_target_schemas() {
+                if matches!(
+                    self.schema_engine_type(&id).as_deref(),
+                    Some("codetable") | Some("pinyin")
+                ) {
+                    self.invalidate_schema(&id);
+                }
+            }
+        }
         for ds in &changed {
             // 用到该数据方案的方案都失效（与用户分库同一扇出）
             self.invalidate_user_dicts(ds);
@@ -389,6 +410,10 @@ impl EngineManager {
 
     /// 删掉不再登记的通用词库的派生文件。
     fn sweep_orphan_derived(text_dir: &Path, regs: &[Registration]) {
+        // 读不了源目录（被占用、不存在）时登记表是空的，据此清扫会误删全部派生文件
+        if std::fs::read_dir(store_u::dir(text_dir)).is_err() {
+            return;
+        }
         let Some(root) = derived_root(text_dir) else {
             return;
         };
@@ -421,20 +446,20 @@ impl EngineManager {
             .unwrap_or_default()
     }
 
-    /// 记下当前通用词库目录指纹，返回它是否与上次记的不同（首次记为不同）。
+    /// 记下当前通用词库目录指纹；与上次记的不同返回 true（首次记录返回 false：此前挂载已按当时登记）。
     fn universal_seen_fp(&self, text_dir: &Path) -> bool {
         let now = store_u::fingerprint(text_dir);
         let mut g = self
             .universal_seen
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let differs = g.as_deref() != Some(now.as_str());
+        let differs = g.as_deref().is_some_and(|prev| prev != now);
         *g = Some(now);
         differs
     }
 
     /// `dict.reload` 全量扫描用：通用词库目录（源文件、登记）自上次复核以来变没变。
-    /// 从没复核过（没有登记的通用词库被用到）时恒为 false。
+    /// 从没复核过时，目录存在就算变了（用户可能刚手动放进文件）。
     pub fn universal_changed(&self) -> bool {
         let Some(dir) = self.user_text_dir() else {
             return false;
@@ -443,8 +468,10 @@ impl EngineManager {
             .universal_seen
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        g.as_deref()
-            .is_some_and(|seen| seen != store_u::fingerprint(dir))
+        match g.as_deref() {
+            Some(seen) => seen != store_u::fingerprint(dir),
+            None => store_u::dir(dir).is_dir(),
+        }
     }
 
     /// 通用词库的文件或登记变了：失效全部已加载的码表、拼音方案（重读时按新登记挂载），

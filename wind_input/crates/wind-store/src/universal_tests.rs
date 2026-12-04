@@ -369,3 +369,12 @@ fn fingerprint_changes_with_source_and_index() {
         .unwrap();
     assert_ne!(f2, fingerprint(&root));
 }
+
+#[test]
+fn text_starting_with_hash_is_rejected() {
+    let s = store("hash");
+    assert!(
+        s.import_universal("h", &dict("H", vec![ue("#号", None, None)]), None, true)
+            .is_err()
+    );
+}

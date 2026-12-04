@@ -417,6 +417,10 @@ fn prepare_entries(entries: &[UEntry]) -> anyhow::Result<Vec<UEntry>> {
         if text.is_empty() || text.contains(['\t', '\r', '\n']) {
             anyhow::bail!("词条文字不能为空，也不能含制表符或换行：{:?}", e.text);
         }
+        // 词库格式里 `#` 开头的行是注释，写进去读回来就没了
+        if text.starts_with('#') {
+            anyhow::bail!("词条文字不能以 # 开头：{text:?}");
+        }
         let pinyin = match e.pinyin.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             Some(p) => Some(
                 normalize_pinyin(p).ok_or_else(|| anyhow::anyhow!("拼音不合法：{text} {p:?}"))?,
