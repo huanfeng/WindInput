@@ -727,23 +727,24 @@ fn index_fill_cells_and_off() {
     assert_eq!(index_frame(&rx).1, 5);
 }
 
-/// 菜单开着时在另一格上右键：高亮与悬停都跟到新的这一格（悬停若停在旧格，旧格的悬停
-/// 底色会留在原处，看上去像高亮没跟过来）。
+/// 展开态右键某一格：悬停落到那一格（菜单作用于谁的提示），键盘高亮与页不动；菜单动作按
+/// 该格的绝对下标定位。菜单开着时在另一格上再右键同理，悬停与目标都跟过去。
 #[test]
-fn second_right_click_moves_highlight_and_hover() {
-    let (c, rx) = coord(true);
+fn right_click_in_grid_targets_the_cell_without_moving_highlight() {
+    let (c, _rx) = coord(true);
     seed(&c, PP * 3);
     c.handle_key_event(&key(keymap::VK_EQUAL));
+    let before = view(&c);
     for idx in [PP + 2, 2 * PP + 4] {
         c.handle_ui_event(UiEvent::RequestCandidateMenu {
             page_local: idx,
             x: 0,
             y: 0,
         });
+        assert_eq!(c.hover_target(), idx as i32);
+        assert_eq!(c.state.lock().unwrap().menu_target_abs, Some(idx));
     }
-    assert_eq!(c.hover_target(), (2 * PP + 4) as i32);
-    let (_, selected, _) = last_frame(&rx).unwrap();
-    assert_eq!(selected, 2 * PP + 4);
+    assert_eq!(view(&c), before, "右键不选中：页与高亮不变");
 }
 
 fn data_dir() -> std::path::PathBuf {
