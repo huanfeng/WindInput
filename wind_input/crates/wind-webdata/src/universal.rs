@@ -156,6 +156,18 @@ pub(super) fn origin_param(params: &Value) -> Option<wind_store::universal::Orig
     })
 }
 
+/// 在线更新只覆盖原本就装自同一市场条目的库：同 id 的本地库不能被一条链接整库替换。
+pub(super) fn ensure_same_market(
+    cur: Option<&wind_store::universal::Origin>,
+    new: &wind_store::universal::Origin,
+    id: &str,
+) -> anyhow::Result<()> {
+    match cur {
+        Some(o) if o.kind == "market" && o.market_id == new.market_id => Ok(()),
+        _ => anyhow::bail!("「{id}」不是从这个市场条目安装的，不能在线更新"),
+    }
+}
+
 /// `universal.update {id, content, origin}` → `{entries, badLines}`：在线更新，覆盖正文、保留开关与范围、
 /// 换来源。内容须是通用词库格式。
 pub(super) fn update<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::Result<Value> {
@@ -164,6 +176,12 @@ pub(super) fn update<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::R
     let content = str_param(params, "content")?;
     let dict = parse_content(content, id, true)?;
     let origin = origin_param(params).ok_or_else(|| anyhow::anyhow!("缺少 origin"))?;
+    let cur = st
+        .list_universal()?
+        .into_iter()
+        .find(|u| u.id == id)
+        .and_then(|u| u.origin);
+    ensure_same_market(cur.as_ref(), &origin, id)?;
     let entries = st.replace_universal(id, &dict, Some(origin))?;
     changed(h);
     Ok(json!({ "entries": entries, "badLines": dict.bad_lines }))

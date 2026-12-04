@@ -272,3 +272,37 @@ fn market_import_records_origin_and_update_keeps_switches() {
         "缺 origin"
     );
 }
+
+#[test]
+fn update_refuses_local_or_other_market_dict() {
+    let f = fx("upd_guard");
+    f.rpc(
+        "universal.import",
+        json!({"id": "loc", "name": "loc", "content": UNIVERSAL}),
+    )
+    .unwrap();
+    let o = json!({"kind": "market", "marketId": "loc", "version": "2", "url": ""});
+    assert!(
+        f.rpc(
+            "universal.update",
+            json!({"id": "loc", "content": UNIVERSAL, "origin": o})
+        )
+        .is_err(),
+        "本地导入的库不能被在线更新覆盖"
+    );
+    let o1 = json!({"kind": "market", "marketId": "m", "version": "1", "url": ""});
+    f.rpc(
+        "universal.import",
+        json!({"id": "mk", "name": "mk", "content": UNIVERSAL, "origin": o1}),
+    )
+    .unwrap();
+    let other = json!({"kind": "market", "marketId": "other", "version": "2", "url": ""});
+    assert!(
+        f.rpc(
+            "universal.update",
+            json!({"id": "mk", "content": UNIVERSAL, "origin": other})
+        )
+        .is_err(),
+        "别的市场条目不能覆盖"
+    );
+}

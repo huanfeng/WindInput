@@ -98,6 +98,12 @@ pub(super) fn update<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::R
     let id = str_param(params, "id")?;
     let content = str_param(params, "content")?;
     let origin = origin_param(params).ok_or_else(|| anyhow::anyhow!("缺少 origin"))?;
+    let cur = st
+        .list_phrase_sets()?
+        .into_iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.origin);
+    super::universal::ensure_same_market(cur.as_ref(), &origin, id)?;
     let entries = st.replace_phrase_set(id, content, Some(origin))?;
     changed(h);
     Ok(json!({ "entries": entries }))

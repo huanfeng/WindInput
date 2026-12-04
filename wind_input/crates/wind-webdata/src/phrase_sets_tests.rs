@@ -190,3 +190,21 @@ fn import_derives_id_and_rejects_bad_input() {
         "缺 origin"
     );
 }
+
+#[test]
+fn update_refuses_local_set() {
+    let f = fx("upd_guard");
+    f.rpc(
+        "phraseSets.import",
+        json!({"id": "loc", "name": "loc", "content": SET}),
+    )
+    .unwrap();
+    let o = json!({"kind": "market", "marketId": "loc", "version": "2", "url": ""});
+    assert!(
+        f.rpc(
+            "phraseSets.update",
+            json!({"id": "loc", "content": SET, "origin": o})
+        )
+        .is_err()
+    );
+}
