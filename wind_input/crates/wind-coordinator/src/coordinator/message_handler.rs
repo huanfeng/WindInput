@@ -487,6 +487,11 @@ impl MessageHandler for Coordinator {
     /// （-1 上页 / -2 下页，对齐 Go HandleCandidateSelect 的分流），复用本地窗口
     /// 点击翻页的 `mouse_page` 路径（翻页后经 notify_ui_update 重推帧）。
     fn handle_candidate_select(&self, page_local_index: i32) {
+        // 同悬停：宿主里菜单开着时，这次点击是「点菜单外面」，只由菜单的指针轮询收掉菜单。
+        #[cfg(windows)]
+        if self.is_menu_open() {
+            return;
+        }
         match page_local_index {
             -1 => self.mouse_page(-1, true),
             -2 => self.mouse_page(1, true),
@@ -556,6 +561,12 @@ impl MessageHandler for Coordinator {
             v if v >= 0 => v,
             _ => -1,
         };
+        // 菜单开着时候选窗不再响应悬停：宿主里菜单不是模态的，鼠标仍落在候选窗上，
+        // 高亮是「菜单作用于谁」，不能跟着动（本地菜单开着时候选窗本就收不到鼠标消息）。
+        #[cfg(windows)]
+        if self.is_menu_open() {
+            return;
+        }
         // 按住 Ctrl 固定当前候选（本地候选窗在 `CandidateMouse::tip_pinned` 做同一件事；宿主里
         // 鼠标事件由 DLL 转来、不经它）。
         #[cfg(windows)]

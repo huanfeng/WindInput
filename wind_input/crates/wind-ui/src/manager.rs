@@ -528,6 +528,11 @@ impl UiManager {
                         };
                         #[cfg(not(windows))]
                         let in_band = false;
+                        // 菜单盖着候选窗时悬停提示不该留在屏上（本地菜单走气泡自己的压制）。
+                        #[cfg(windows)]
+                        if in_band && let Some(hr) = &host_render {
+                            hr.hide_kind(wind_ipc::protocol::HOST_WINDOW_TOOLTIP);
+                        }
                         if !in_band && let Some(m) = &mut popup_menu {
                             m.show(items, anchor);
                         }
