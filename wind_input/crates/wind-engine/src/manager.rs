@@ -523,6 +523,12 @@ pub struct EngineManager {
     /// 已建引擎所用用户分库的指纹（方案 id → [(数据方案, 指纹)]），建引擎前记下。不带路径的
     /// `dict.reload` 据此判断分库变没变（[`Self::user_dicts_changed`]）。
     user_dicts_seen: Mutex<HashMap<String, Vec<(String, String)>>>,
+    /// 通用词库各数据方案的派生状态（`refresh_universal` 写）。
+    universal_status: Mutex<universal::StatusMap>,
+    /// 上次复核时通用词库目录的指纹（`universal_changed` 比对）。
+    universal_seen: Mutex<Option<String>>,
+    /// 后台派生复核的请求标记与唤醒。
+    universal_work: (Mutex<bool>, std::sync::Condvar),
     /// 方案级 `[key_actions]` 表缓存（schema_id → 表）。
     ///
     /// 必须缓存：消费点 `Coordinator::bound_action_for` 在按键热路径上。值用 `Arc`，
@@ -940,6 +946,9 @@ impl EngineManager {
             dict_stats_cache: Mutex::new(HashMap::new()),
             dict_stats_gates: Mutex::new(HashMap::new()),
             user_dicts_seen: Mutex::new(HashMap::new()),
+            universal_status: Mutex::new(HashMap::new()),
+            universal_seen: Mutex::new(None),
+            universal_work: (Mutex::new(false), std::sync::Condvar::new()),
             key_actions_cache: Mutex::new(HashMap::new()),
             session_actions_cache: Mutex::new(HashMap::new()),
             behavior_cache: Mutex::new(HashMap::new()),
@@ -2205,6 +2214,11 @@ impl EngineManager {
         ) else {
             return Default::default();
         };
+        let mut schema = schema;
+        // 通用词库层由单字码表派生而来，不能反过来进单字码表
+        schema
+            .dictionaries
+            .retain(|d| !d.id.starts_with(universal::ID_PREFIX));
         let cap = schema.engine.codetable.max_code_length;
         let dicts = Self::load_dicts_individually(&schema, &data_dir.join("schemas"));
         if dicts.is_empty() {
@@ -3081,6 +3095,7 @@ impl EngineManager {
                         );
                     }
                     info!("Loaded engine: {} (type={:?})", schema_id, engine_type);
+                    self.on_engine_loaded_universal();
                     // 活跃方案的引擎（重）建好了：影子层后台预热。非活跃方案等切过去时再热
                     // （`on_active_changed`），不为用户未必会用的方案读盘。
                     if schema_id == self.active_schema_id() {
@@ -6973,6 +6988,7 @@ impl EngineManager {
         // 用户分库在 override 之后登记：开关只认 dicts.toml，override 里同 id 的项不起作用。
         if let Some(dir) = user_text_dir {
             Self::inject_user_dicts(&mut base, schema_id, dir);
+            Self::inject_universal_dicts(&mut base, schema_id, dir);
         }
         // 字段级容错（`tolerant_de`）的回落是静默的，不触发段级降级。清空→反序列化→取走，
         // 把这些回落也收进 `degraded_items` 告知用户。
@@ -9144,6 +9160,7 @@ fn misplaced_dict_font_keys(schema: &toml::Value) -> Vec<String> {
 
 mod dict_stats;
 mod dict_view;
+pub mod universal;
 mod weight_tier;
 
 /// 全局模糊音配置 → 引擎 `FuzzyConfig`：`enabled` 作总开关，未启用时所有模糊标志归零。

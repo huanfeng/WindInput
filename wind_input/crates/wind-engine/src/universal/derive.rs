@@ -10,8 +10,9 @@ use crate::pinyin::generate::ReadingOptions;
 /// 派生算法版本：派生规则或产物格式变了就改，进派生键。
 pub const DERIVE_VERSION: &str = "universal-derive/v1";
 
-/// 派生文件头里记派生键的注释前缀。
+/// 派生文件头里记派生键、条数的注释前缀。
 const KEY_PREFIX: &str = "# derive-key: ";
+const STATS_PREFIX: &str = "# derive-stats: ";
 
 /// 一条源条目（`wind_store::universal::UEntry` 的借用视图）。
 #[derive(Debug, Clone, Copy)]
@@ -156,16 +157,18 @@ pub fn derive_pinyin(
     d
 }
 
-/// 派生文件正文：rime 词库形态，列 `[text, code, weight]`，头部注释记派生键。
-pub fn render_derived(label: &str, key: &str, rows: &[(String, String, i32)]) -> String {
+/// 派生文件正文：rime 词库形态，列 `[text, code, weight]`，头部注释记派生键与条数。
+pub fn render_derived(label: &str, key: &str, d: &Derived) -> String {
     let name: String = label
         .chars()
         .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
         .collect();
     let mut s = format!(
-        "# 清风输入法通用词库派生文件（自动生成，改动会被覆盖）\n{KEY_PREFIX}{key}\n---\nname: \"{name}\"\ncolumns: [text, code, weight]\n...\n"
+        "# 清风输入法通用词库派生文件（自动生成，改动会被覆盖）\n{KEY_PREFIX}{key}\n{STATS_PREFIX}{} {}\n---\nname: \"{name}\"\ncolumns: [text, code, weight]\n...\n",
+        d.rows.len(),
+        d.failed
     );
-    for (t, c, w) in rows {
+    for (t, c, w) in &d.rows {
         s.push_str(t);
         s.push('\t');
         s.push_str(c);
@@ -176,20 +179,37 @@ pub fn render_derived(label: &str, key: &str, rows: &[(String, String, i32)]) ->
     s
 }
 
-/// 读派生文件头里的派生键；文件不在或没有键为 `None`。只读到 `---` 为止。
-pub fn read_derived_key(path: &Path) -> Option<String> {
+/// 派生文件头：派生键、行数、失败数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedMeta {
+    pub key: String,
+    pub rows: usize,
+    pub failed: usize,
+}
+
+/// 读派生文件头；文件不在或没有键为 `None`。只读到 `---` 为止。
+pub fn read_derived_meta(path: &Path) -> Option<DerivedMeta> {
     use std::io::BufRead;
     let f = std::fs::File::open(path).ok()?;
+    let (mut key, mut rows, mut failed) = (None, 0, 0);
     for line in std::io::BufReader::new(f).lines().take(8) {
         let line = line.ok()?;
         if line.trim_end() == "---" {
             break;
         }
         if let Some(k) = line.strip_prefix(KEY_PREFIX) {
-            return Some(k.trim().to_string());
+            key = Some(k.trim().to_string());
+        } else if let Some(st) = line.strip_prefix(STATS_PREFIX) {
+            let mut it = st.split_whitespace().map(|x| x.parse().unwrap_or(0));
+            rows = it.next().unwrap_or(0);
+            failed = it.next().unwrap_or(0);
         }
     }
-    None
+    Some(DerivedMeta {
+        key: key?,
+        rows,
+        failed,
+    })
 }
 
 #[cfg(test)]

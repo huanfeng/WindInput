@@ -128,16 +128,26 @@ fn alternate_weight_never_exceeds_primary() {
 }
 
 #[test]
-fn render_and_read_key_round_trip() {
-    let rows = vec![("中国".to_string(), "khlg".to_string(), 10)];
-    let s = render_derived("计\"算机\n", "abc123", &rows);
+fn render_and_read_meta_round_trip() {
+    let d = Derived {
+        rows: vec![("中国".to_string(), "khlg".to_string(), 10)],
+        failed: 2,
+    };
+    let s = render_derived("计\"算机\n", "abc123", &d);
     assert!(s.contains("name: \"计算机\""));
     assert!(s.ends_with("...\n中国\tkhlg\t10\n"));
     let dir = std::env::temp_dir().join(format!("wi-derive-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("x.dict.yaml");
     std::fs::write(&p, &s).unwrap();
-    assert_eq!(read_derived_key(&p).as_deref(), Some("abc123"));
-    assert_eq!(read_derived_key(&dir.join("none.dict.yaml")), None);
+    assert_eq!(
+        read_derived_meta(&p),
+        Some(DerivedMeta {
+            key: "abc123".into(),
+            rows: 1,
+            failed: 2
+        })
+    );
+    assert_eq!(read_derived_meta(&dir.join("none.dict.yaml")), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
