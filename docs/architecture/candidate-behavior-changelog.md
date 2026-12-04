@@ -28,7 +28,7 @@
 ---
 
 ## 2026-12-03 · 空码空格可选「原码上屏并补空格」（0.136）
-- 合入：待填；范围：主输入路 / 临时拼音 / 快捷输入，与方案无关
+- 合入：0acd484ce；范围：主输入路 / 临时拼音 / 快捷输入，与方案无关
 - 变化：打了码但无候选时按空格。前（`commit`）：上屏原码，空格被吞，`hello world` 的空格丢失 → 后（`commit_space`）：上屏原码并补一个空格
 - 触发条件：需把 `input.space_on_empty_behavior` 设为 `commit_space`；出厂仍是 `commit`，默认行为不变
 - 回退旧行为：`input.space_on_empty_behavior = "commit"`
