@@ -1479,6 +1479,8 @@ pub struct Coordinator {
     /// 被压制的引导键 VK（0=无）。命中时 `bound_action_for` 按「未绑定」处理。
     /// 见 [`Coordinator::set_trigger_suppressed`]。
     pub(crate) trigger_suppressed: std::sync::atomic::AtomicU32,
+    /// 触摸数字按字面入临时英文缓冲、不当选词键（移动端）。见 [`Coordinator::set_touch_digits_literal`]。
+    pub(crate) touch_digits_literal: std::sync::atomic::AtomicBool,
     /// 启动时预热全部已装方案（桌面默认开；移动端关，见构造里的说明）
     pub(crate) eager_prewarm: std::sync::atomic::AtomicBool,
     /// 0=Idle 1=Preparing 2=Ready 3=Failed（见 [`Coordinator::readiness`]）
@@ -2234,6 +2236,13 @@ impl Coordinator {
             .store(vk, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// 触摸键盘的数字键：临时英文里按字面入缓冲（`D3`），不当选词键（电脑端数字选词，
+    /// 手机端数字从来不选候选）。宿主在 `key_down` 前置位、之后立即清除，默认 false，桌面不调用。
+    pub fn set_touch_digits_literal(&self, on: bool) {
+        self.touch_digits_literal
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// 声明宿主报的光标坐标可直接当权威（见字段 `host_caret_trusted`）。
     pub fn set_host_caret_trusted(&self, value: bool) {
         self.host_caret_trusted
@@ -2822,6 +2831,7 @@ impl Coordinator {
             host_no_inline_preedit: std::sync::atomic::AtomicBool::new(false),
             quiet_reload_toast: std::sync::atomic::AtomicBool::new(false),
             trigger_suppressed: std::sync::atomic::AtomicU32::new(0),
+            touch_digits_literal: std::sync::atomic::AtomicBool::new(false),
             eager_prewarm: std::sync::atomic::AtomicBool::new(true),
             readiness_state: std::sync::atomic::AtomicU8::new(0),
             pending_first_show: Mutex::new(false),

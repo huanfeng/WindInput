@@ -1065,3 +1065,27 @@ fn keypad_locked_pick_shares_frequency_with_digits() {
     let now = after.iter().position(|t| t == "米").expect("米");
     assert!(now < pos, "{before:?} → {after:?}");
 }
+
+/// 长按出的大写字母（Shift+字母）进临时英文；之后触摸数字是缓冲的一部分（D3），
+/// 不能把第 3 个候选顶上屏。物理键盘的数字仍照电脑习惯选词。
+#[test]
+fn touch_digit_in_temp_english_is_input_not_selection() {
+    let Some((m, _rx)) = core("tedigit", "wubi86", no_assoc) else {
+        return;
+    };
+    m.press(
+        PressKey::Char {
+            ch: 'd',
+            shifted: true,
+        },
+        KeySource::Touch,
+    );
+    assert!(m.coord.is_composing());
+    let out = m.press(ch('3'), KeySource::Touch);
+    assert!(
+        !out.ops.iter().any(|o| matches!(o, EditOp::Commit(_))),
+        "数字不该上屏候选：{out:?}"
+    );
+    assert!(m.coord.is_composing(), "仍在临时英文缓冲里");
+    assert_eq!(m.coord.debug_preedit(), "D3");
+}

@@ -1621,8 +1621,12 @@ impl Coordinator {
                 //    内容（hello2 / mp3 / x64），此时选词改走「方向/翻页键导航 + 空格上屏」。
                 // 2. 缓冲已是纯文本态（含非字母字符）——见 `temp_english_buffer_is_literal`。
                 //    白名单不含数字时靠这条兜底，否则 `C++11` 打不出来。
+                // 3. 触摸键盘的数字（宿主置位）：手机端数字从不选候选，长按出的大写字母 + 数字要得到 D3。
                 let digits_as_input = self.temp_english_char_allowed(ch)
-                    || Self::temp_english_buffer_is_literal(state);
+                    || Self::temp_english_buffer_is_literal(state)
+                    || self
+                        .touch_digits_literal
+                        .load(std::sync::atomic::Ordering::Relaxed);
                 // 数字：有词库候选（>1，即除原文外还有匹配）时按页选词；否则作输入（英文含数字 v2）
                 let (start, end) = self.select_range(state);
                 let gi = start + (data.key_code - 0x31) as usize;
