@@ -307,6 +307,18 @@ impl TooltipMouse {
         p.x >= l && p.x < r && p.y >= t && p.y < b
     }
 
+    /// 按住 Ctrl 时把「隐藏 / 进宽限」改成「过一会儿再复查」：Ctrl 是用户在固定提示，松开前不收。
+    fn hold_for_ctrl(&mut self, step: MenuStep) -> MenuStep {
+        if matches!(step, MenuStep::Hide | MenuStep::Grace)
+            && crate::candidate_window::ctrl_pressed()
+        {
+            self.start_recheck(RECHECK_MS);
+            MenuStep::Ignore
+        } else {
+            step
+        }
+    }
+
     /// 启动复查定时器（`ms` 后到期，见 [`RECHECK_MS`] / [`LEAVE_GRACE_MS`]）。
     #[cfg_attr(not(windows), allow(unused_variables))]
     fn start_recheck(&mut self, ms: u32) {
@@ -401,6 +413,9 @@ impl WindowMouse for TooltipMouse {
                 if !self.suppress_hide.get() {
                     tracing::info!("[tip-leave] 离开 {event:?} → {step:?}");
                 }
+                // 按住 Ctrl 是在把提示固定住（候选窗 `tip_pinned`）：移出气泡去别处再回来的途中
+                // 不收，松开后由复查来定去留。
+                let step = self.hold_for_ctrl(step);
                 match step {
                     MenuStep::AwaitMove => {
                         self.spurious += 1;
@@ -433,6 +448,7 @@ impl WindowMouse for TooltipMouse {
                     "[tip-leave] 复查到期 {event:?} spurious={} → {step:?}",
                     self.spurious
                 );
+                let step = self.hold_for_ctrl(step);
                 match step {
                     MenuStep::Retrack => self.retrack(),
                     MenuStep::Hide => self.hide_now(),

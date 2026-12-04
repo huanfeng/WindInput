@@ -774,6 +774,17 @@ impl Toolbar {
         self.auto_hide.next_deadline(now)
     }
 
+    /// 关掉菜单的那次菜单外按下（见 `CandidateWindow::menu_outside_press`）：右键落在工具栏上就
+    /// 合成一次工具栏右键——菜单开着时工具栏收不到鼠标消息，「关旧开新」只能由这里补。
+    pub fn menu_outside_press(&mut self, x: i32, y: i32, right: bool) {
+        if !right || !self.visible || !crate::window::window_at(self.window.hwnd(), x, y) {
+            return;
+        }
+        let m = self.mouse.borrow();
+        let (l, t, ..) = m.rect();
+        m.request_cell_menu((x - l) as f32, (y - t) as f32);
+    }
+
     /// UI 循环每轮调用：消费悬停脏标记（仅悬停格变化时本地重绘），并推进自动隐藏。
     pub fn tick(&mut self) {
         if !self.visible {
@@ -1040,6 +1051,15 @@ impl ToolbarMouse {
         }
     }
 
+    /// 右键 `(x, y)`（窗口内坐标）→ 该格的快捷菜单。认不认得这一格由协调器判断，认不得就回落
+    /// 主菜单；这里只报点在哪一格。
+    fn request_cell_menu(&self, x: f32, y: f32) {
+        let _ = self.events.send(UiEvent::RequestToolbarMenu {
+            action: self.cell_at(x, y),
+            anchor: self.cell_menu_anchor(x, y),
+        });
+    }
+
     fn cell_at(&self, x: f32, y: f32) -> Option<ToolbarAction> {
         self.hits
             .iter()
@@ -1269,11 +1289,7 @@ impl WindowMouse for ToolbarMouse {
                 Some(LRESULT(0))
             }
             WM_RBUTTONDOWN => {
-                // 右键 → 该格的快捷菜单。认不认得这一格由协调器判断，认不得就回落主菜单；这里只报点在哪一格。
-                let _ = self.events.send(UiEvent::RequestToolbarMenu {
-                    action: self.cell_at(cx, cy),
-                    anchor: self.cell_menu_anchor(cx, cy),
-                });
+                self.request_cell_menu(cx, cy);
                 Some(LRESULT(0))
             }
             // 中键点中英格 = 直接切到下一个方案。只认这一格：中键没有视觉提示，绑在管方案的格上才猜得到，

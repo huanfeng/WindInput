@@ -354,6 +354,9 @@ impl UiManager {
                 // 气泡的「菜单打开中」标志仍在，据此认出关掉的是它的菜单。
                 if let Some(p) = m.take_outside_press() {
                     candidate_window.menu_outside_press(p.x, p.y, p.right);
+                    if let Some(t) = &mut toolbar {
+                        t.menu_outside_press(p.x, p.y, p.right);
+                    }
                 }
             }
             // 推进软键盘（点击派发 / 长按重复 / 悬停重绘）

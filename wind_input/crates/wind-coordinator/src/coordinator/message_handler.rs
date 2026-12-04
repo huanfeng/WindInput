@@ -556,6 +556,12 @@ impl MessageHandler for Coordinator {
             v if v >= 0 => v,
             _ => -1,
         };
+        // 按住 Ctrl 固定当前候选（本地候选窗在 `CandidateMouse::tip_pinned` 做同一件事；宿主里
+        // 鼠标事件由 DLL 转来、不经它）。
+        #[cfg(windows)]
+        if (0..wind_ui_types::HOVER_PAGE_PREV).contains(&self.hover_target()) && ctrl_down() {
+            return;
+        }
         self.mouse_hover(target);
     }
 
@@ -4495,3 +4501,10 @@ mod menu_open_decode_tests {
 #[cfg(test)]
 #[path = "message_handler_shortcut_ownership_tests.rs"]
 mod shortcut_ownership_tests;
+
+/// Ctrl 此刻是否按着（物理键态，只取当前按着的 0x8000 位）。
+#[cfg(windows)]
+fn ctrl_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+    unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 }
+}

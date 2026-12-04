@@ -27,6 +27,7 @@ fn mouse(delay_ms: u64) -> (CandidateMouse, Receiver<UiEvent>) {
         engaged: false,
         engage_at: None,
         pending_raw: -1,
+        release_at: None,
         engage_delay_ms: delay_ms,
         hwnd: HWND::default(),
         dragging: false,
@@ -191,7 +192,7 @@ fn release_after_fresh_engage_same_target() {
     m.flush(later(), 0);
     assert_eq!(m.tip_hold, TipHold::AwaitMove, "菜单一关、鼠标没动：仍压着");
     real_move(&mut m, 6);
-    let armed = m.engage_at.expect("真实移动武装闸门");
+    let armed = m.release_at.expect("真实移动武装解除时刻");
     m.flush(armed - Duration::from_millis(1), 0);
     assert!(m.tip_hold.active(), "延迟没走完不解除");
     m.flush(armed, 0);
@@ -213,7 +214,29 @@ fn release_after_fresh_engage_new_target() {
     m.flush(Instant::now() + HOLD_MENU_TIMEOUT * 3, 0);
     assert_eq!(m.tip_hold, TipHold::Off);
     assert!(!m.tip_released);
-    assert_eq!(hovers(&rx), vec![1]);
+    assert_eq!(
+        hovers(&rx).last(),
+        Some(&1),
+        "菜单关后高亮已即时跟随，解除时再确认一次"
+    );
+}
+
+/// 已激活的窗口：右键菜单关闭后高亮立刻跟随光标（不等解除延迟），只有气泡还压着。
+#[test]
+fn highlight_follows_at_once_after_menu_closes() {
+    let (mut m, rx) = engaged_on_first(DELAY);
+    right_click(&mut m, 5);
+    set_menu_visible(true);
+    m.flush(Instant::now(), 0);
+    real_move(&mut m, 25);
+    assert!(
+        hovers(&rx).is_empty(),
+        "菜单开着，高亮是菜单的作用对象，不动"
+    );
+    set_menu_visible(false);
+    real_move(&mut m, 26);
+    assert_eq!(hovers(&rx), vec![1], "菜单关后立即切高亮");
+    assert!(m.tip_hold.active(), "气泡仍压着，等延迟");
 }
 
 /// M1：压制期间候选重绘过、协调器把悬停清成 -1（UI 画的是 -1），而 `last_hover` 还是 0。

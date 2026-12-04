@@ -520,6 +520,7 @@ impl CandidateWindow {
             engaged: false,
             engage_at: None,
             pending_raw: -1,
+            release_at: None,
             engage_delay_ms: 60,
             hwnd: window.hwnd(),
             dragging: false,
@@ -2658,6 +2659,7 @@ impl CandidateWindow {
         };
         [
             m.engage_deadline(),
+            m.release_at,
             hold,
             self.pixel_release.deadline(),
             // 装饰换帧：只在可见时登记；事件切了画面待重绘时立即醒。
@@ -2734,6 +2736,9 @@ pub struct CandidateMouse {
     engage_at: Option<Instant>,
     /// 最近一次命中目标（激活瞬间据此发出首个悬停）。
     pending_raw: i32,
+    /// 右键压制进入「等重新移动」后，真实移动再走完一次延迟才解除气泡压制的时刻。只管气泡：
+    /// 窗口已激活时高亮不等它，菜单一关就即时跟随光标。
+    release_at: Option<Instant>,
     /// 悬停激活延迟（毫秒）。来自 ui.tooltip.delay；默认 60。
     engage_delay_ms: u64,
     /// 本窗口句柄（拖动时 SetCapture / SetWindowPos 用）
@@ -2789,7 +2794,7 @@ struct PagerFollow {
 }
 
 /// 按住 Ctrl 才固定的是气泡：光标要穿过别的候选才到得了气泡，不固定的话高亮与气泡会一路跟着换。
-fn ctrl_pressed() -> bool {
+pub(crate) fn ctrl_pressed() -> bool {
     use crate::sys::{GetAsyncKeyState, VK_CONTROL};
     // 只取 0x8000 位（当前按着），低位是「上次查询以来按过」，别的进程按过也会置位。
     unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 }
@@ -2866,7 +2871,21 @@ impl CandidateMouse {
             // 进入「等菜单 / 菜单中」前武装的闸门一律作废（迟到的菜单从 AwaitMove 进来时
             // 闸门可能已在走）。
             self.engage_at = None;
+            self.release_at = None;
             return;
+        }
+        if let Some(at) = self.release_at
+            && now >= at
+        {
+            self.release_at = None;
+            self.tip_hold = TipHold::Off;
+            self.last_hover = self.pending_raw;
+            if self.pending_raw == drawn_hover {
+                // UI 画着的就是它：协调器不会重绘，由窗口本地补显示气泡。
+                self.tip_released = true;
+            } else {
+                let _ = self.events.send(UiEvent::Hover(self.pending_raw));
+            }
         }
         if self.engaged {
             return; // 已激活：悬停在 on_message 内即时发出
@@ -2899,8 +2918,9 @@ impl CandidateMouse {
             until: now + HOLD_MENU_TIMEOUT,
         };
         self.tip_released = false;
-        self.engaged = false;
+        // 只撤销尚未到期的激活；已激活的窗口保持激活，菜单关后高亮即时跟随（压制的只是气泡）。
         self.engage_at = None;
+        self.release_at = None;
     }
 
     /// 气泡是否被 Ctrl 固定：气泡显示着、跟着某个候选，且 Ctrl 按着。
@@ -2937,6 +2957,7 @@ impl CandidateMouse {
         self.last_hover = -1;
         self.engaged = false;
         self.engage_at = None;
+        self.release_at = None;
         self.pending_raw = -1;
         self.tip_hold = TipHold::Off;
         self.tip_released = false;
@@ -3220,9 +3241,16 @@ impl WindowMouse for CandidateMouse {
                 if self.engaged {
                     // 已激活：高亮 / 气泡即时跟随，无逐项延迟。按住 Ctrl 时固定在当前候选上，
                     // 方便鼠标穿过别的候选移到气泡里。
-                    if raw != self.last_hover && !self.tip_pinned() {
+                    // 菜单等待 / 开着时高亮就是「菜单作用于谁」的提示，不能跟着动。
+                    if !self.tip_hold.blocks_gate() && raw != self.last_hover && !self.tip_pinned()
+                    {
                         self.last_hover = raw;
                         let _ = self.events.send(UiEvent::Hover(raw));
+                    }
+                    // 菜单已关：真实移动一次后再走完延迟，才让气泡回来（见 `release_at`）。
+                    if self.tip_hold == TipHold::AwaitMove && self.release_at.is_none() {
+                        self.release_at =
+                            Some(Instant::now() + Duration::from_millis(self.engage_delay_ms));
                     }
                 } else if self.engage_at.is_none() && !self.tip_hold.blocks_gate() {
                     // 首次真实移动：启动窗口级激活闸门（仅一次，~60ms）。
