@@ -33,7 +33,7 @@ impl Fx {
     }
 }
 
-const UNIVERSAL: &str = "---\nname: \"地名\"\nversion: \"1\"\ncolumns: [text, pinyin, weight]\n...\n北京\tbei jing\t100\n上海\tshang hai\t\n";
+const UNIVERSAL: &str = "---\nname: \"地名\"\nversion: \"1\"\ngroup: \"地理\"\ncolumns: [text, pinyin, weight]\n...\n北京\tbei jing\t100\n上海\tshang hai\t\n";
 
 #[test]
 fn import_autodetects_universal_format() {
@@ -111,6 +111,7 @@ fn list_reports_registration_and_status_shape() {
     assert_eq!(it["id"], "地名");
     assert_eq!(it["enabled"], false);
     assert_eq!(it["entries"], 2);
+    assert_eq!(it["group"], "地理");
     assert_eq!(it["offSchemas"], json!([]));
     assert!(it["file"].is_string());
     assert!(it["status"].is_array());

@@ -54,6 +54,7 @@ pub(super) fn list<H: WebDataRpc + ?Sized>(h: &H, _params: &Value) -> anyhow::Re
             let mut v = json!({
                 "id": u.id,
                 "label": u.label,
+                "group": u.group,
                 "enabled": u.enabled,
                 "offSchemas": u.off_schemas,
                 "entries": u.entries,

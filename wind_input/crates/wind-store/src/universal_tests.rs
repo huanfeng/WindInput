@@ -19,6 +19,7 @@ fn dict(name: &str, entries: Vec<UEntry>) -> UDict {
     UDict {
         name: name.into(),
         version: "1".into(),
+        group: String::new(),
         category: Category::General,
         entries,
         bad_lines: 0,
@@ -102,6 +103,7 @@ fn render_parse_round_trip() {
     let d = UDict {
         name: "带\"引号\"".into(),
         version: String::new(),
+        group: "人名".into(),
         category: Category::Name,
         entries: vec![
             ue("甲", Some("jia"), Some(10)),

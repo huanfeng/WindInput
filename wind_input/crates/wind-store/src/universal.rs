@@ -48,6 +48,8 @@ pub struct UEntry {
 pub struct UDict {
     pub name: String,
     pub version: String,
+    /// 文件头 `group`：词库窗中栏按它分组，空 = 不分组。
+    pub group: String,
     pub category: Category,
     pub entries: Vec<UEntry>,
     /// 解析不了而跳过的行数（含解析不了的文件头）。
@@ -97,6 +99,7 @@ impl Registration {
 pub struct UniversalInfo {
     pub id: String,
     pub label: String,
+    pub group: String,
     pub enabled: bool,
     pub off_schemas: Vec<String>,
     pub entries: usize,
@@ -243,6 +246,7 @@ pub fn parse(content: &str) -> UDict {
             Ok(v) if v.is_mapping() => {
                 d.name = yaml_scalar(&v, "name");
                 d.version = yaml_scalar(&v, "version");
+                d.group = yaml_scalar(&v, "group");
                 if yaml_scalar(&v, "category") == "name" {
                     d.category = Category::Name;
                 }
@@ -293,6 +297,9 @@ pub fn render(d: &UDict) -> String {
     let mut out = format!("{FILE_BANNER}\n---\nname: {}\n", quoted(&d.name));
     if !d.version.is_empty() {
         out.push_str(&format!("version: {}\n", quoted(&d.version)));
+    }
+    if !d.group.is_empty() {
+        out.push_str(&format!("group: {}\n", quoted(&d.group)));
     }
     out.push_str(&format!(
         "kind: universal\ncategory: {}\ncolumns: [text, pinyin, weight]\n...\n",
@@ -582,18 +589,18 @@ impl Store {
             .into_iter()
             .map(|r| {
                 let p = source_path(root, &r.id);
-                let (label, entries, bad_lines, modified) = match parse_file(&p) {
+                let (label, group, entries, bad_lines, modified) = match parse_file(&p) {
                     Ok((d, bytes)) => {
                         issues::report_parse(&p, d.bad_lines);
                         let modified = r.origin.as_ref().is_some_and(|o| {
                             !o.sha256.is_empty()
                                 && !o.sha256.eq_ignore_ascii_case(&sha256_hex(&bytes))
                         });
-                        (d.name, d.entries.len(), d.bad_lines, modified)
+                        (d.name, d.group, d.entries.len(), d.bad_lines, modified)
                     }
                     Err(_) => {
                         issues::report(&p, IssueKind::Isolated);
-                        (String::new(), 0, 0, false)
+                        (String::new(), String::new(), 0, 0, false)
                     }
                 };
                 UniversalInfo {
@@ -602,6 +609,7 @@ impl Store {
                     } else {
                         label
                     },
+                    group,
                     file: format!("{DIR}/{}{SUFFIX}", r.id),
                     enabled: r.enabled,
                     off_schemas: r.off_schemas,
