@@ -163,6 +163,32 @@ impl Coordinator {
         }
     }
 
+    /// 起通用词库派生线程：有复核请求（方案加载完、通用词库变动）才重建派生文件，
+    /// 每轮 upgrade、用完即放，不长期持有协调器；协调器析构后自行退出。
+    #[cfg(feature = "desktop-ui")]
+    pub(crate) fn spawn_universal_derive(&self) {
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("universal-derive".into())
+            .spawn(move || {
+                loop {
+                    let Some(c) = weak.upgrade() else {
+                        break;
+                    };
+                    if c.engine_mgr
+                        .wait_universal_work(std::time::Duration::from_secs(5))
+                    {
+                        c.engine_mgr.refresh_universal();
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("无法启动通用词库派生线程: {e}（通用词库不会自动生效）");
+        }
+    }
+
     /// 配置重载时 `schema.keep_all_loaded` 变了：立即按新策略对齐，不需要重启。
     ///
     /// - true → false：保护名单外的引擎立即摘掉（`idle = 0`）。

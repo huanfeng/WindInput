@@ -27,6 +27,9 @@ pub fn reload_dict_files<H: WebDataHost + ?Sized>(
                     .into_iter()
                     .map(|ds| format!("{}{ds}", wind_store::user_words::USER_DICTS_CHANGED)),
             );
+            if h.engine_mgr().universal_changed() {
+                r.push(wind_store::user_words::UNIVERSAL_CHANGED.to_string());
+            }
             r
         }
     };

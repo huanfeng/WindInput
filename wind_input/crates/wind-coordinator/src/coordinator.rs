@@ -9772,6 +9772,9 @@ impl Coordinator {
         if has("charsets") {
             self.reload_charsets();
         }
+        if has(wind_store::user_words::UNIVERSAL_CHANGED) {
+            self.engine_mgr.invalidate_universal();
+        }
         for c in changed {
             if let Some(ds) = c.strip_prefix(wind_store::user_words::USER_DICTS_CHANGED) {
                 self.engine_mgr.invalidate_user_dicts(ds);
