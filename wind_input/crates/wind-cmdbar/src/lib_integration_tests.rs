@@ -57,3 +57,20 @@ fn template_uses_context() {
         "编码 abc 共 3 位"
     );
 }
+
+#[test]
+fn effect_functions_detect_side_effects_only() {
+    assert_eq!(effect_functions_in("$open(\"https://a.com\")"), ["open"]);
+    assert_eq!(
+        effect_functions_in("$proc.run(\"notepad.exe\") $open(\"x\") $proc.run(\"y\")"),
+        ["proc.run", "open"],
+        "去重保序、名字含点"
+    );
+    assert!(effect_functions_in("$Y年$M月 $date(\"Y\") 普通文字(括号)").is_empty());
+    assert!(effect_functions_in("open").is_empty(), "无括号不算");
+    assert_eq!(
+        effect_functions_in("$upper(open(\"x\"))"),
+        ["open"],
+        "嵌套调用"
+    );
+}
