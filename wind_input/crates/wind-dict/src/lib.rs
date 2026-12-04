@@ -40,6 +40,7 @@ pub mod reverseidx;
 pub mod stats;
 pub mod trie;
 pub mod weight_norm;
+pub mod weight_tier;
 
 pub use codetable::{RimeLayout, RimeRow, RimeRowParser, rime_body_layout, rime_layout};
 pub use composite::CompositeDict;

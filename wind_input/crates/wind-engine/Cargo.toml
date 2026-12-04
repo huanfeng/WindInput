@@ -32,6 +32,10 @@ eval = []
 name = "pinyin_regen_eval"
 required-features = ["eval"]
 
+[[test]]
+name = "weight_tier_eval"
+required-features = ["eval"]
+
 [target.'cfg(windows)'.dev-dependencies]
 # 只给「禁用词库后文件不再被占用」那条 e2e 用：判据必须走 `DeleteFileW`。
 # Rust std 的 `remove_file`/`rename` 在新版 Windows 上不被 mmap 阻止 —— 实测连必定被映射的
