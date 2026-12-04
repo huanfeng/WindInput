@@ -160,7 +160,6 @@ enum MenuStep {
 
 /// 真实离开气泡后的宽限期（毫秒）。移回所属候选行要穿过空隙，而那时悬停值没变、协调器不重绘，
 /// 一离开就藏气泡就不回来了。280ms 覆盖正常手速穿过空隙（常见 hover-intent 取 200–300ms）。
-/// 与 `candidate_window::TIP_GRACE` 同值，两侧对称。
 pub(crate) const LEAVE_GRACE_MS: u32 = 280;
 
 /// 连续伪离开的上限：到达后按真实离开处理。每条伪离开之后复查补挂一次跟踪，若系统始终
@@ -308,6 +307,18 @@ impl TooltipMouse {
         p.x >= l && p.x < r && p.y >= t && p.y < b
     }
 
+    /// 按住 Ctrl 时把「隐藏 / 进宽限」改成「过一会儿再复查」：Ctrl 是用户在固定提示，松开前不收。
+    fn hold_for_ctrl(&mut self, step: MenuStep) -> MenuStep {
+        if matches!(step, MenuStep::Hide | MenuStep::Grace)
+            && crate::candidate_window::ctrl_pressed()
+        {
+            self.start_recheck(RECHECK_MS);
+            MenuStep::Ignore
+        } else {
+            step
+        }
+    }
+
     /// 启动复查定时器（`ms` 后到期，见 [`RECHECK_MS`] / [`LEAVE_GRACE_MS`]）。
     #[cfg_attr(not(windows), allow(unused_variables))]
     fn start_recheck(&mut self, ms: u32) {
@@ -402,6 +413,9 @@ impl WindowMouse for TooltipMouse {
                 if !self.suppress_hide.get() {
                     tracing::info!("[tip-leave] 离开 {event:?} → {step:?}");
                 }
+                // 按住 Ctrl 是在把提示固定住（候选窗 `tip_pinned`）：移出气泡去别处再回来的途中
+                // 不收，松开后由复查来定去留。
+                let step = self.hold_for_ctrl(step);
                 match step {
                     MenuStep::AwaitMove => {
                         self.spurious += 1;
@@ -434,6 +448,7 @@ impl WindowMouse for TooltipMouse {
                     "[tip-leave] 复查到期 {event:?} spurious={} → {step:?}",
                     self.spurious
                 );
+                let step = self.hold_for_ctrl(step);
                 match step {
                     MenuStep::Retrack => self.retrack(),
                     MenuStep::Hide => self.hide_now(),
@@ -486,8 +501,6 @@ pub struct Tooltip {
     candidate_delta: f32,
     /// 窗口是否显示中（与 `TooltipMouse` 共享：离开隐藏在那边执行）。
     visible: Rc<Cell<bool>>,
-    /// 最近一次显示的内容盒屏幕矩形 `(left, top, right, bottom)`，见 [`Self::content_rect`]。
-    placed: Cell<(i32, i32, i32, i32)>,
     bg: [u8; 4],
     fg: [u8; 4],
     /// 主题位图背景 + z 层（jidian tooltip 吃九宫格 panel + 角标水印）。
@@ -545,7 +558,6 @@ impl Tooltip {
             base_logical: FONT_PX,
             candidate_delta: 0.0,
             visible,
-            placed: Cell::new((0, 0, 0, 0)),
             bg: BG,
             fg: FG,
             bg_image: None,
@@ -752,7 +764,6 @@ impl Tooltip {
         // 内容盒按工作区钳位（下方优先，不足上翻到候选行上方）；窗口原点 = 内容锚点 − 左/上 margin。
         let (px, py) = clamp_to_work_area(x, anchor_top, anchor_bottom, cw, ch);
         self.window.show(px - ml as i32, py - mt as i32);
-        self.placed.set((px, py, px + cw as i32, py + ch as i32));
         self.visible.set(true);
     }
 
@@ -778,7 +789,6 @@ impl Tooltip {
         let (cw, ch, ml, mt, ..) = self.render_to_window(&text);
         let (px, py) = clamp_beside(win_left, win_right, row_top, row_bottom, cw, ch);
         self.window.show(px - ml as i32, py - mt as i32);
-        self.placed.set((px, py, px + cw as i32, py + ch as i32));
         self.visible.set(true);
     }
 
@@ -818,21 +828,10 @@ impl Tooltip {
         self.mouse.borrow_mut().anchor = Some(rect);
     }
 
-    /// 「是否显示中」的共享标志：候选窗的悬停宽限读 `tip_rect` 之前先问它（气泡自己收起时
-    /// 候选窗那边不知道）。
+    /// 「是否显示中」的共享标志：候选窗按住 Ctrl 固定气泡时，先问有没有显示着的（气泡自己
+    /// 收起时候选窗那边不知道）。
     pub(crate) fn visible_flag(&self) -> Rc<Cell<bool>> {
         self.visible.clone()
-    }
-
-    /// 显示中的内容盒屏幕矩形 `(left, top, right, bottom)`；没显示为 `None`。候选窗的悬停
-    /// 宽限据此判「光标正朝气泡去」。
-    pub fn content_rect(&self) -> Option<(i32, i32, i32, i32)> {
-        self.visible.get().then(|| self.placed.get())
-    }
-
-    /// 光标此刻是否在气泡上（窗口可见时才可能为真）。候选窗的悬停宽限据此判「已进入气泡」。
-    pub fn cursor_on_tip_now(&self) -> bool {
-        self.visible.get() && self.cursor_on_tip()
     }
 
     /// 本地窗口是否处于显示态（测试用；Windows 上问系统见 [`Self::is_visible`]）。

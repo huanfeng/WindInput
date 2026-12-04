@@ -595,7 +595,7 @@ fn hover_accepts_cells_beyond_the_first_row() {
     assert_eq!(c.hover_target(), (PP + 1) as i32);
 }
 
-/// 滚轮 / 翻页箭头在展开态滚一行；往上滚到顶不收起。收起态往下滚先展开。
+/// 滚轮在展开态滚一行；往上滚到顶不收起。收起态往下滚先展开。
 #[test]
 fn mouse_page_scrolls_rows() {
     let (c, _rx) = coord(true);
@@ -607,6 +607,32 @@ fn mouse_page_scrolls_rows() {
     c.handle_ui_event(UiEvent::Page(-1));
     c.handle_ui_event(UiEvent::Page(-1));
     assert_eq!(view(&c), (0, 0, Some(0)), "滚到顶停住");
+}
+
+/// 点翻页箭头：展开态里往上到第一行再点是收起（滚轮不会，见上一条）；往下同滚轮。
+#[test]
+fn page_click_up_at_top_collapses_grid() {
+    let (c, _rx) = coord(true);
+    seed(&c, PP * 3);
+    c.handle_ui_event(UiEvent::PageClick(1));
+    assert_eq!(view(&c), (0, 0, Some(0)), "点下一页 = 展开");
+    c.handle_ui_event(UiEvent::PageClick(1));
+    assert_eq!(view(&c).0, 1);
+    c.handle_ui_event(UiEvent::PageClick(-1));
+    assert_eq!(view(&c), (0, 0, Some(0)), "还没到顶：上滚一行");
+    c.handle_ui_event(UiEvent::PageClick(-1));
+    assert_eq!(view(&c).2, None, "第一行再点上一页：收起");
+}
+
+/// 点箭头没翻成页（末页再点下一页）：不重绘，协调器记着的悬停也不丢。
+#[test]
+fn page_click_without_change_keeps_hover() {
+    let (c, _rx) = coord(false);
+    seed(&c, 3);
+    c.handle_ui_event(UiEvent::Hover(wind_ui_types::HOVER_PAGE_NEXT));
+    assert_eq!(c.hover_target(), wind_ui_types::HOVER_PAGE_NEXT);
+    c.handle_ui_event(UiEvent::PageClick(1));
+    assert_eq!(c.hover_target(), wind_ui_types::HOVER_PAGE_NEXT);
 }
 
 /// 只有横排展开：竖排下翻页键照旧翻页。

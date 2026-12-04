@@ -4,6 +4,7 @@
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 -- 下次换帧 +100ms
@@ -43,6 +44,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 -- 下次换帧 +50ms
@@ -66,6 +68,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 -- 下次换帧 +100ms
@@ -89,6 +92,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 -- 下次换帧 +70ms
@@ -112,6 +116,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 -- 下次换帧 +50ms
@@ -135,6 +140,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 -- 下次换帧 +50ms
@@ -158,6 +164,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 -- 下次换帧 +50ms
@@ -181,6 +188,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=0.5
@@ -203,6 +211,7 @@ skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=
 -- 命中 1 Rect { x: 77.2, y: 34.6, w: 71.2, h: 35.6 }
 -- 命中 2 Rect { x: 148.4, y: 34.6, w: 43.6, h: 35.6 }
 -- 命中 3 Rect { x: 192.0, y: 34.6, w: 103.600006, h: 35.6 }
+-- 命中 100000 Rect { x: 303.6, y: 34.6, w: 30.0, h: 35.6 }
 -- 命中 100001 Rect { x: 366.0, y: 34.6, w: 30.0, h: 35.6 }
 -- 鼠标 窗体=Some(Rect { x: 0.0, y: 2.0, w: 403.0, h: 73.0 }) 不拖动=[] 可点击=[(0, Rect { x: 398.0, y: 70.0, w: 10.0, h: 10.0 }, true), (1, Rect { x: 397.0, y: 0.0, w: 4.0, h: 4.0 }, false)]
 skin variant=(false, false) frame_path=<skin>/skinfix/frame_h.png frame_k=0.5 k=0.5

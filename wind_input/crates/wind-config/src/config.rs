@@ -6198,6 +6198,10 @@ pub struct UiCandidateConfig {
     /// 横排下翻页栏本就落在行尾，此项无影响；蒙文旋转态维持底部独立行（并入会让箭头跟着转 90°）。
     #[serde(default)]
     pub pager_in_preedit: bool,
+    /// 点翻页箭头后候选窗尺寸变了、按钮挪了位置，就把鼠标移到按钮的新位置，便于连续点击。
+    /// 只有 Windows 做得到光标移动，别的平台忽略。
+    #[serde(default = "default_true")]
+    pub pager_follow_cursor: bool,
     /// 双击候选窗空白处（编码栏 / 内边距）把候选窗当前画面截图复制到剪贴板（默认关）。
     ///
     /// 只认空白处：候选项按下即上屏、窗口消失，翻页键会换页；空白处单击只起拖动，双击不误伤。
@@ -6344,6 +6348,7 @@ impl Default for UiCandidateConfig {
             flip_when_above: false,
             swap_preedit_when_above: false,
             pager_in_preedit: false,
+            pager_follow_cursor: true,
             double_click_screenshot: false,
             position_mode: default_candidate_position_mode(),
             offset_x: 0,
