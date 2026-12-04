@@ -22,11 +22,15 @@ fn origin() -> Origin {
 fn parse_doc_counts_entries_and_rejects_bad_input() {
     let d = parse_doc(SET).unwrap();
     assert_eq!((d.name.as_str(), d.version.as_str()), ("常用", "1"));
-    assert_eq!(d.texts, ["甲", "乙"]);
+    assert_eq!(
+        d.rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        ["甲", "乙"]
+    );
+    assert_eq!(d.rows[1].code, "b");
     assert!(parse_doc("[[phrases]\n").is_err(), "坏 toml");
     assert!(parse_doc("[[phrases]]\ncode = \"a\"\n").is_err(), "缺 text");
     assert!(parse_importable("name = \"x\"\n").is_err(), "0 条");
-    assert!(parse_doc("name = \"x\"\n").unwrap().texts.is_empty());
+    assert!(parse_doc("name = \"x\"\n").unwrap().rows.is_empty());
 }
 
 #[test]
@@ -69,7 +73,7 @@ fn import_then_list_and_errors() {
     let i = &list[0];
     assert_eq!((i.id.as_str(), i.label.as_str()), ("t", "常用"));
     assert!(!i.enabled && i.entries == 2 && i.file == "phrase_sets/t.phrases.toml");
-    assert_eq!(i.texts, ["甲", "乙"]);
+    assert_eq!(i.rows.len(), 2);
     assert_eq!(
         i.origin.as_ref().unwrap().sha256.len(),
         64,

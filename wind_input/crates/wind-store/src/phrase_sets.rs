@@ -18,13 +18,20 @@ pub const INDEX: &str = "index.toml";
 const SUFFIX: &str = ".phrases.toml";
 const INDEX_BANNER: &str = "# 清风输入法短语集登记";
 
+/// 条目的编码与文字。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhraseRow {
+    pub code: String,
+    pub text: String,
+}
+
 /// 一个短语集文件的概要。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhraseDoc {
     pub name: String,
     pub version: String,
-    /// 各条目的文字（统计运行指令用）。
-    pub texts: Vec<String>,
+    /// 各条目（统计运行指令、给预览示例用）。
+    pub rows: Vec<PhraseRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,8 +40,7 @@ pub struct PhraseSetInfo {
     pub label: String,
     pub enabled: bool,
     pub entries: usize,
-    /// 各条目的文字。
-    pub texts: Vec<String>,
+    pub rows: Vec<PhraseRow>,
     /// 相对数据目录、`/` 分隔。
     pub file: String,
     pub origin: Option<Origin>,
@@ -123,14 +129,17 @@ pub fn parse_doc(content: &str) -> anyhow::Result<PhraseDoc> {
             .trim()
             .to_string()
     };
-    let mut texts = Vec::new();
+    let mut rows = Vec::new();
     match table.get("phrases") {
         None => {}
         Some(toml::Value::Array(a)) => {
             for (i, p) in a.iter().enumerate() {
                 let field = |k: &str| p.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
                 match (field("code"), field("text")) {
-                    (Some(_), Some(t)) => texts.push(t.to_string()),
+                    (Some(c), Some(t)) => rows.push(PhraseRow {
+                        code: c.to_string(),
+                        text: t.to_string(),
+                    }),
                     _ => anyhow::bail!("第 {} 条短语缺少 code 或 text", i + 1),
                 }
             }
@@ -140,14 +149,14 @@ pub fn parse_doc(content: &str) -> anyhow::Result<PhraseDoc> {
     Ok(PhraseDoc {
         name: s("name"),
         version: s("version"),
-        texts,
+        rows,
     })
 }
 
 /// 导入 / 预览用：同 [`parse_doc`]，且至少一条。
 pub fn parse_importable(content: &str) -> anyhow::Result<PhraseDoc> {
     let d = parse_doc(content)?;
-    if d.texts.is_empty() {
+    if d.rows.is_empty() {
         anyhow::bail!("没有可导入的短语");
     }
     Ok(d)
@@ -223,8 +232,8 @@ impl Store {
                     },
                     file: format!("{DIR}/{}{SUFFIX}", r.id),
                     enabled: r.enabled,
-                    entries: doc.texts.len(),
-                    texts: doc.texts,
+                    entries: doc.rows.len(),
+                    rows: doc.rows,
                     origin: r.origin,
                     modified,
                     id: r.id,
@@ -249,7 +258,7 @@ impl Store {
             anyhow::bail!("短语集已存在：{id}");
         }
         self.check_not_editing(&p)?;
-        let n = parse_importable(content)?.texts.len();
+        let n = parse_importable(content)?.rows.len();
         let text = body_with_name(content, name)?;
         fold::commit_text(&p, text.as_bytes(), Some(&fold::fingerprint(None)))?;
         let origin = stamped(origin, &text);
@@ -272,7 +281,7 @@ impl Store {
         self.ensure_writable()?;
         let p = self.phrase_set_file(id)?;
         self.check_not_editing(&p)?;
-        let n = parse_importable(content)?.texts.len();
+        let n = parse_importable(content)?.rows.len();
         let (old_text, old) = read_file(&p)?;
         let old_name = parse_doc(&old_text).map(|d| d.name).unwrap_or_default();
         let text = body_with_name(content, &old_name)?;
