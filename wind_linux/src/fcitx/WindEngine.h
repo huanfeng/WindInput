@@ -10,6 +10,7 @@
 #pragma once
 
 #include "Bridge.h"
+#include "EatenKeys.h"
 #include "KeyMap.h"
 #include "KeySynth.h"
 #include "ResponseRouter.h"
@@ -174,8 +175,9 @@ private:
     bool stallPending_ = false;
     bool untrustedWarned_ = false;
     /// 按下时被本输入法吃掉的键（按硬件键码记）。松开时同样吃掉，免得宿主收到一个没有
-    /// 按下的松开——多数宿主无所谓，但有的会据此触发快捷键。
-    std::unordered_set<int> eatenKeys_;
+    /// 按下的松开——多数宿主无所谓，但有的会据此触发快捷键；反过来按下交还了宿主的，
+    /// 松开也要交还（见 EatenKeys）。
+    EatenKeys eatenKeys_;
 
     fcitx::TrackableObjectReference<fcitx::InputContext> currentIC_;
     fcitx::EventDispatcher dispatcher_;

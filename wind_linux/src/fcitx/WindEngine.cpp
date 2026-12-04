@@ -1118,7 +1118,7 @@ void WindEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& event
             }
             return;
         }
-        if (eatenKeys_.erase(code) > 0) {
+        if (eatenKeys_.onRelease(code)) {
             // 吃掉过按下的功能键（F1–F12）：松开也报给服务端，按住档的注释切换键靠它收起详细态。
             if (uint32_t fvk = keysymToVK(sym); fvk >= 0x70 && fvk <= 0x7B && ensureConnected()) {
                 sendKeyUp(ic, fvk, statesToModifiers(states), statesToToggles(states));
@@ -1128,6 +1128,9 @@ void WindEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& event
         return;
     }
 
+    // 先按「交还宿主」记：下面各条提前 return 的路径（含重复按下里透传的那几次）都是交还，
+    // 只有最后真被吃掉才改记为吃。
+    eatenKeys_.onPress(code, false);
     tap_.onPress(sym, nowMs());
     // 菜单开着时按键由服务端转给菜单（方向键 / 回车 / Esc / 其它键关菜单并吞掉）：
     // 键盘操作同样算菜单上的活动，空闲计时重新起算。
@@ -1198,7 +1201,7 @@ void WindEngine::keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& event
         sendCaretUpdate(ic);
     }
     if (consumed) {
-        eatenKeys_.insert(code);
+        eatenKeys_.onPress(code, true);
         event.filterAndAccept();
     } else {
         router_.noteKeyPassthrough(vk, mods);

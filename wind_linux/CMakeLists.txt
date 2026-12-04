@@ -70,7 +70,7 @@ target_link_libraries(windcore PUBLIC Threads::Threads)
 enable_testing()
 foreach(t codec_test keymap_test router_test bridge_test protocol_sync_test shm_test launcher_test
         settings_launcher_test menu_test host_ui_test overlay_input_test keysynth_test
-        retired_surfaces_test gnome_caret_geom_test)
+        retired_surfaces_test gnome_caret_geom_test eaten_keys_test)
     add_executable(${t} tests/${t}.cpp)
     target_link_libraries(${t} PRIVATE windcore)
     target_compile_definitions(${t} PRIVATE
