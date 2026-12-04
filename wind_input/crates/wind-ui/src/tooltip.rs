@@ -524,7 +524,12 @@ pub struct Tooltip {
     mouse: Rc<RefCell<TooltipMouse>>,
     /// 当前内容的分段颜色（[`Self::set_doc`] 按当前主题现求，等于正文色的已丢弃）。
     runs: Vec<ColorRun>,
+    /// 内容末尾是否附「按住 Ctrl 键固定此窗口」提示行（候选展开时由候选窗置位）。
+    footer: Cell<bool>,
 }
+
+/// 气泡末尾的固定提示行，不属于 [`TooltipDoc`]：复制 / 上屏 / 右键命中都不含它。
+const PIN_FOOTER: &str = "按住 Ctrl 键固定此窗口";
 
 impl Tooltip {
     pub fn new(events: Sender<UiEvent>) -> Result<Self, String> {
@@ -572,6 +577,7 @@ impl Tooltip {
             hits,
             mouse,
             runs: Vec::new(),
+            footer: Cell::new(false),
         })
     }
 
@@ -878,7 +884,15 @@ impl Tooltip {
                 m.settle_hidden();
             }
         }
-        let styled = doc.to_styled();
+        let mut styled = doc.to_styled();
+        if self.footer.get() && !styled.as_str().is_empty() {
+            let dim = wind_ui_types::SpanStyle {
+                color: Some(Arc::new(wind_theme::InlineColor::parse("text_hint"))),
+                ..Default::default()
+            };
+            styled.push("\n", &wind_ui_types::SpanStyle::default());
+            styled.push(PIN_FOOTER, &dim);
+        }
         self.runs = match &self.theme {
             Some(t) => crate::span_runs::color_runs(
                 t,
@@ -895,6 +909,11 @@ impl Tooltip {
         h.candidate = candidate;
         h.text_box = None;
         styled.into_string()
+    }
+
+    /// 开 / 关末尾的固定提示行；下一次 `show` / `render_frame` 起生效。
+    pub fn set_footer(&self, on: bool) {
+        self.footer.set(on);
     }
 
     /// 将当前渲染帧保存为 PNG 文件（截图用）。

@@ -1518,6 +1518,9 @@ pub struct Coordinator {
     /// [`Coordinator::clear_hover`] 不需要 state 锁，才能放进有 40+ 调用点的
     /// [`Coordinator::notify_ui_hide`] 而不埋死锁。
     pub(crate) hover_index: std::sync::atomic::AtomicI32,
+    /// 当前的悬停目标是不是按键（`toggle_tip`）设的。`ui.tooltip.hover` 关着时只有它设的目标才弹提示；
+    /// 鼠标改了悬停目标、悬停清除时复位。
+    pub(crate) tip_by_key: std::sync::atomic::AtomicBool,
     /// 本轮组合的首显是否用了非权威坐标（fast 的试探采样 / instant 沿用的旧坐标）。
     /// 置位后，该轮第一次权威坐标到达时改用放宽的容差判断要不要校正——校正动作本身
     /// 才是抖动的观感来源，小偏差不动比「跳一下修正」更稳。组合结束时复位。
@@ -2849,6 +2852,7 @@ impl Coordinator {
             caret_overlay_frame: Mutex::new(None),
             candidate_flipped: std::sync::atomic::AtomicBool::new(false),
             hover_index: std::sync::atomic::AtomicI32::new(-1),
+            tip_by_key: std::sync::atomic::AtomicBool::new(false),
             composition_start: Mutex::new((0, 0, false)),
             locked_rect_anchor: Mutex::new((0, 0, false)),
             last_pre_reflow_probe: Mutex::new((0, 0, false)),
@@ -5385,9 +5389,9 @@ impl Coordinator {
         // 候选窗尺寸下限（ui.candidate.min_window_width_* / min_window_height_* / min_rows，抗抖动）
         self.send_candidate_min_size();
         // 悬停提示延迟（ui.tooltip.delay）
-        let _ = self
-            .ui_tx
-            .send(UiCommand::SetTooltipDelay(bundle.config.ui.tooltip.delay));
+        let _ = self.ui_tx.send(UiCommand::SetTooltipDelay(
+            bundle.config.ui.tooltip.effective_delay(),
+        ));
         // 工具栏自动隐藏（ui.toolbar.auto_hide / auto_hide_delay 秒→毫秒；下限 1 秒防误设 0 即隐）。
         let tb = &bundle.config.ui.toolbar;
         let _ = self.ui_tx.send(UiCommand::SetToolbarAutoHide {
@@ -5549,6 +5553,8 @@ impl Coordinator {
         };
         self.hover_index
             .store(target, std::sync::atomic::Ordering::Relaxed);
+        self.tip_by_key
+            .store(target >= 0, std::sync::atomic::Ordering::Relaxed);
         self.notify_ui_update(state);
         KeyAction::Consumed
     }
@@ -7252,6 +7258,14 @@ impl Coordinator {
         // 展开态一帧有好几页候选，悬停气泡只为鼠标下的那一格渲染：UI 本来只显示那一格，逐格渲染
         // 会把持锁热路径的开销放大成行数倍。
         let hover_now = self.hover_target();
+        // 悬停提示关着（`ui.tooltip.hover`）时只有按键开出来的那一格渲染提示，鼠标悬停不弹气泡。
+        let tip_by_hover = self.rt().config.ui.tooltip.hover;
+        let tip_target_now =
+            if tip_by_hover || self.tip_by_key.load(std::sync::atomic::Ordering::Relaxed) {
+                hover_now
+            } else {
+                -1
+            };
         // 展开态带序号的格子（平铺下标区间）：从高亮行行首起，按 `grid_index_fill` 往下顺延，
         // 与数字键的选择范围 `select_range` 同源。
         let grid_index = self.grid_index_of(state, grid_range);
@@ -7339,7 +7353,8 @@ impl Coordinator {
             .map(|(i, c)| {
                 let full = self.cand_display_text(state, c);
                 let disp = truncate(&full);
-                let tip_skipped = grid_range.is_some() && i as i32 != hover_now;
+                let tip_skipped =
+                    (grid_range.is_some() || !tip_by_hover) && i as i32 != tip_target_now;
                 let rendered = if tip_skipped {
                     Default::default()
                 } else {
@@ -8074,6 +8089,8 @@ impl Coordinator {
             .swap(new_hover, std::sync::atomic::Ordering::Relaxed)
             != new_hover
         {
+            self.tip_by_key
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             self.notify_ui_update(&state);
         }
     }

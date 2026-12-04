@@ -53,6 +53,8 @@ impl Coordinator {
     pub(crate) fn clear_hover(&self) {
         self.hover_index
             .store(-1, std::sync::atomic::Ordering::Relaxed);
+        self.tip_by_key
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// 当前鼠标悬停目标（原始 tag；-1 = 无）。

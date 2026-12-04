@@ -707,6 +707,8 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.theme.animation", Bool),
     f("ui.mode_indicator.style", Enum(&["short", "full", "none"])),
     f("ui.tooltip.enabled", Bool),
+    f("ui.tooltip.hover", Bool),
+    f("ui.tooltip.key", Enum(crate::config::TOOLTIP_KEY_VALUES)),
     f("ui.tooltip.delay", Int),
     f("ui.tooltip.max_chars", Int),
     f("ui.tooltip.wrap_width", Int),

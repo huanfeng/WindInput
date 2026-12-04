@@ -1938,6 +1938,12 @@ impl CandidateWindow {
         }
     }
 
+    /// 气泡末尾要不要附「按住 Ctrl 键固定此窗口」：只有展开态（鼠标得穿过别的候选才到得了气泡）
+    /// 且平台有 Ctrl 固定（Windows）时才附。
+    fn pin_hint(&self) -> bool {
+        cfg!(windows) && self.grid.is_some()
+    }
+
     /// 悬停时在该候选下方显示其编码（反查）；无悬停或无编码则隐藏。
     /// `(wx, wy)` 为候选窗口屏幕原点（命中矩形坐标的基准）。
     /// 横排：tooltip 在候选行下方（不足时上翻）。
@@ -1962,7 +1968,9 @@ impl CandidateWindow {
         };
         // 锚点先算好：下面要可变借用气泡，`tip_anchor` 读的是窗口自身的状态。
         let anchor = info.as_ref().map(|(_, r)| self.tip_anchor(r));
+        let pin_hint = self.pin_hint();
         if let Some(tip) = self.tooltip.as_mut() {
+            tip.set_footer(pin_hint);
             match info {
                 Some((code, r)) => {
                     // 旋转态一并走「侧边」：它的候选项是又高又窄的一列，
@@ -2080,7 +2088,9 @@ impl CandidateWindow {
         }
         // 判据见 `tip_anchor`（与 `update_tooltip` 同源）；先于可变借用气泡算好。
         let anchor = info.as_ref().map(|(_, r, _)| self.tip_anchor(r));
+        let pin_hint = self.pin_hint();
         let tip = self.tooltip.as_mut()?;
+        tip.set_footer(pin_hint);
         match info {
             Some((code, r, hover)) => {
                 let (beside, x0, x1, y0, y1) =
