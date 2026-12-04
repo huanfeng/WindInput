@@ -12,10 +12,10 @@ fn align_hints(
     align(typed, syllables, cfg, ends_here).hints
 }
 
-/// 出厂纠错规则 + `cfg()` 的模糊组。
+/// 默认纠错规则 + `cfg()` 的模糊组。
 fn corr_cfg() -> FuzzyConfig {
     let mut c = wind_config::CorrectionConfig::default();
-    c.rules.gn_ng = true; // 出厂关；用例是 gognping
+    c.rules.gn_ng = true; // 默认关；用例是 gognping
     FuzzyConfig {
         correction: Arc::new(CorrectionRules::from_config(&c)),
         ..cfg()

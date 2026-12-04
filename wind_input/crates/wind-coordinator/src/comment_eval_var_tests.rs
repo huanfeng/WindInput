@@ -430,7 +430,7 @@ fn unknown_name_is_none() {
     assert_eq!(eval(&co, "code_rev_typo", &nihao()), None);
 }
 
-/// 出厂分配下当前态、横排落到的模板串。
+/// 默认分配下当前态、横排落到的模板串。
 fn factory_tpl(available: &[&str], active: &str, mode: Option<ModeKind>) -> String {
     factory_tpl_with(available, active, mode, |_| {})
 }
@@ -453,7 +453,7 @@ fn factory_tpl_with(
     co.comment_template_for(&cfg, &st, false)
 }
 
-/// 出厂分配（设计 §13.6）：拼音方案默认不显示编码，码表跟随全局，混输给码表编码，
+/// 默认分配（设计 §13.6）：拼音方案默认不显示编码，码表跟随全局，混输给码表编码，
 /// 临时拼音给完整回退链——哪怕当前方案是拼音；快捷输入不显示。
 #[test]
 fn factory_assignment_reproduces_retired_code_hint_defaults() {

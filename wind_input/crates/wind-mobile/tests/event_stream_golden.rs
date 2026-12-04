@@ -15,7 +15,7 @@
 //! 冷启动帧（预热 prepare 的帧、刚切到的拼音方案的后台索引补刷帧）在录制前预热掉，
 //! 不进基线；基线里保留确定性的重复事件（如菜单切英文连发两个 `H`）。
 //!
-//! 缺出厂数据：设了 `CI` 环境变量（主仓 CI 没有 build_dev/data）则打印原因并跳过；
+//! 缺默认数据：设了 `CI` 环境变量（主仓 CI 没有 build_dev/data）则打印原因并跳过；
 //! 没设 `CI` 则失败，本地不允许悄悄跳过。
 //! `UPDATE_GOLDEN` 只认精确的 `1`，且设了 `CI` 时拒绝写入。
 //!
@@ -197,7 +197,7 @@ fn mobile_event_stream_matches_golden() {
     if !(data_dir.join("config.toml").exists()
         && data_dir.join("schemas/wubi86.schema.toml").exists())
     {
-        let msg = format!("缺少出厂数据 {}", data_dir.display());
+        let msg = format!("缺少默认数据 {}", data_dir.display());
         if std::env::var_os("CI").is_some() {
             eprintln!("跳过：{msg}（CI 环境）");
             return;

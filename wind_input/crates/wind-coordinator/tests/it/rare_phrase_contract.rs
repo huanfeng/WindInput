@@ -7,19 +7,19 @@
 //! 能把对照测试写在 wind-config 内，是因为那个枚举本就住在 wind-config 里。
 //!
 //! 三处漂移的症状都是**静默**的：设置页写进一个 core 不认的值 ⇒ 落回默认而界面照常显示
-//! 用户选的那项；或者出厂默认与枚举默认分叉 ⇒ 「没配」与「配错」表现不一致。
+//! 用户选的那项；或者预置值与枚举默认分叉 ⇒ 「没配」与「配错」表现不一致。
 
 use wind_candidate::RarePhrasePolicy;
 use wind_config::config_schema::{self, FieldType};
 
-/// 出厂默认与判据默认必须是同一档。
+/// 预置值与判据默认必须是同一档。
 #[test]
 fn config_default_matches_policy_default() {
     let cfg = wind_config::config::InputConfig::default();
     assert_eq!(
         RarePhrasePolicy::from_config(&cfg.rare_phrase),
         RarePhrasePolicy::default(),
-        "InputConfig 的出厂值 {:?} 解析后与 RarePhrasePolicy::default() 不是同一档",
+        "InputConfig 的默认值 {:?} 解析后与 RarePhrasePolicy::default() 不是同一档",
         cfg.rare_phrase
     );
     assert_eq!(

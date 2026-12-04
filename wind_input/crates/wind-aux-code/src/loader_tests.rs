@@ -183,7 +183,7 @@ fn read_name_reads_only_first_line() {
 ///
 /// 修之前带 `# name:` 头的 CR 文件整份被当成一条注释 → **0 字、无任何提示**；
 /// 不带头的则只认出 1 个字，且它的码是 `mz\r樱=my\r河=sk` 这种含 CR 的垃圾串。
-/// 出厂的 flypy_full.txt / stroke.txt 都带 `# name:` 头，所以前一种才是常态。
+/// 默认的 flypy_full.txt / stroke.txt 都带 `# name:` 头，所以前一种才是常态。
 ///
 /// ⚠️ 样本在代码里构造，不要改用仓库里的 fixture：git 的 core.autocrlf 会按平台
 /// 改写文件行尾，那样这条测的就是 git 配置而不是解析器。

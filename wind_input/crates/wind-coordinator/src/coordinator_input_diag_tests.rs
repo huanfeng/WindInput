@@ -120,7 +120,7 @@ fn toggle_hud_flips_visibility() {
 fn config_off_constructs_without_suppress() {
     use std::sync::atomic::Ordering::Relaxed;
     let mut cfg = Config::default();
-    assert!(cfg.input.password_force_english, "前置条件：出厂开");
+    assert!(cfg.input.password_force_english, "前置条件：默认开");
     cfg.input.password_force_english = false;
     let c = Coordinator::new_headless(cfg, None);
     assert!(!c.password_suppress_enabled.load(Relaxed));

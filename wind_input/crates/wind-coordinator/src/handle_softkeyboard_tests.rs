@@ -675,7 +675,7 @@ mod linux_host {
             .expect("前置：兜底面至少有一个符号键位")
     }
 
-    /// 出厂热键 ctrl+shift+k 开得出面板，主键区随之接管（会话位与 C++ 吃键判定同步置位）。
+    /// 默认热键 ctrl+shift+k 开得出面板，主键区随之接管（会话位与 C++ 吃键判定同步置位）。
     #[test]
     fn open_softkeyboard_works_on_linux_host() {
         let (c, rx) = coord_with_ui();

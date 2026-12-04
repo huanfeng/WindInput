@@ -1,7 +1,7 @@
 //! 中立事件通道：`Coordinator::new_session` + `InputProfile::mobile()`。
 //!
 //! 事件在调用线程里同步发出（按键处理期间持锁发送），故每次按键后 `try_iter` 就能取到
-//! 这次按键产生的全部事件。缺出厂数据：设了 `CI` 则打印原因跳过，否则失败，本地不许悄悄跳过。
+//! 这次按键产生的全部事件。缺默认数据：设了 `CI` 则打印原因跳过，否则失败，本地不许悄悄跳过。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,10 +29,10 @@ fn has_data() -> bool {
         return true;
     }
     if std::env::var_os("CI").is_some() {
-        eprintln!("跳过：缺少出厂数据 {}（CI 环境）", d.display());
+        eprintln!("跳过：缺少默认数据 {}（CI 环境）", d.display());
         return false;
     }
-    panic!("缺少出厂数据 {}，本地不允许跳过", d.display());
+    panic!("缺少默认数据 {}，本地不允许跳过", d.display());
 }
 
 fn config(chinese_mode: bool) -> Config {

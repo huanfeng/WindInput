@@ -153,7 +153,7 @@ fn prefix_fallback_gives_store_layer_its_own_quota() {
     s.add_user_word("pinyin", "baichengxian", "拜城县", 1200, 0b100001001)
         .unwrap();
     // 配额调到 6、系统层放满 12 条：系统层 ①② 先占满 6 席，配额若共用，用户层 ③④ 一席不剩。
-    // 用出厂值（50）时系统层占不满，测不出共用。
+    // 用默认值（50）时系统层占不满，测不出共用。
     let mut cfg = PyConfig::default();
     cfg.abbrev_fallback.per_cut_long = 6;
     let e = engine_with_store_cfg(sys_dict("fallback_quota", BCX_ENTRIES.len()), s, cfg);

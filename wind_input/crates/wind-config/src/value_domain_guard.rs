@@ -359,7 +359,7 @@ fn assert_no_regression(kind: &str, salvaged: &[String], fatal: &[String]) {
     );
     assert!(
         salvaged.is_empty(),
-        "{kind} 里这些键只能靠段级降级救回——写错一个键会连累同段其它设置一起回落出厂值。\
+        "{kind} 里这些键只能靠段级降级救回——写错一个键会连累同段其它设置一起回落默认值。\
          给它们挂 `#[serde(deserialize_with = \"crate::tolerant_de::tolerant\")]`：{salvaged:#?}"
     );
 }

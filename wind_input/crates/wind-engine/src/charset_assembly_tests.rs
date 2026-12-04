@@ -10,10 +10,10 @@ fn charset_banner_matches_store_backfill() {
     );
 }
 
-/// 造合并结果：先垫两个模拟出厂的区块类，再叠加测试自己那份。
+/// 造合并结果：先垫两个模拟默认的区块类，再叠加测试自己那份。
 ///
 /// 区块类在 `data/charsets/blocks.yaml`，单元测试不读它（测的是「叠加」本身，不是块表内容）；
-/// 真实出厂文件由 `tests/charset_factory_assembly.rs` 验。
+/// 真实默认文件由 `tests/charset_factory_assembly.rs` 验。
 fn merged(text: &str) -> BTreeMap<String, MergedClass> {
     let mut m = BTreeMap::new();
     for stub in [
@@ -36,7 +36,7 @@ order: 900
     m
 }
 
-/// 出厂零配置：装配出来的 registry **一个字符都不表态**，行为与本机制出现之前一致。
+/// 默认零配置：装配出来的 registry **一个字符都不表态**，行为与本机制出现之前一致。
 #[test]
 fn no_config_means_no_opinion() {
     let reg = assemble(&BTreeMap::new(), None, ExternalRefs::default());

@@ -131,7 +131,7 @@ fn misread_recall_follows_reload() {
     let (coord, rx) = open(&f, set_misread(true));
     assert!(coord.set_config_overlay(misread_overlay));
     let has = |coord: &Coordinator| texts_for(coord, &rx, "xinxin").contains(&"莘莘".to_string());
-    assert!(has(&coord), "前提：出厂召回");
+    assert!(has(&coord), "前提：默认召回");
 
     set_misread(false);
     coord.reload_user_config();

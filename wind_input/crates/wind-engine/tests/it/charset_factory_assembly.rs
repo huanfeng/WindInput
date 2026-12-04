@@ -1,7 +1,7 @@
-//! 拿仓里真实的出厂目录（`data/charsets/` + `data/schemas/`）走一遍完整装配。
+//! 拿仓里真实的默认目录（`data/charsets/` + `data/schemas/`）走一遍完整装配。
 //!
 //! 与 `charset_assembly.rs` 里用内联 yaml 的单元测试互补：那些证明装配器自洽，这里证明实际发出去的
-//! 文件装配出来是对的（例如把 `default: rare` 误写进出厂 `emoji.yaml`，前者抓不住）。
+//! 文件装配出来是对的（例如把 `default: rare` 误写进默认 `emoji.yaml`，前者抓不住）。
 //! 解析层的同款守门见 `wind-config/tests/charsets_factory_files.rs`。
 
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use wind_engine::charset_assembly::{ExternalRefs, assemble};
 
 /// 仓库根下的 `data/`。
 ///
-/// 找不到就 panic 而不是 return：静默跳过会让计数照常显示「通过」，而这是唯一验真实出厂内容的测试。
+/// 找不到就 panic 而不是 return：静默跳过会让计数照常显示「通过」，而这是唯一验真实默认内容的测试。
 fn data_dir() -> PathBuf {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -19,7 +19,7 @@ fn data_dir() -> PathBuf {
     let d = repo.join("data");
     assert!(
         d.join("charsets").is_dir(),
-        "找不到出厂字符类目录 {}",
+        "找不到默认字符类目录 {}",
         d.join("charsets").display()
     );
     d
@@ -31,9 +31,9 @@ fn factory_registry() -> wind_candidate::CharsetRegistry {
     assemble(&defs, Some(&d), ExternalRefs::default())
 }
 
-/// 出厂零回归的判据：不是「没人表态」，而是「表的态与现状一模一样」。
+/// 默认零回归的判据：不是「没人表态」，而是「表的态与现状一模一样」。
 ///
-/// `common_han.yaml` 出厂就是表态的（`default: common` / `outside: rare`），复现的是 `CommonChars`
+/// `common_han.yaml` 默认就是表态的（`default: common` / `outside: rare`），复现的是 `CommonChars`
 /// 的判定；不表态等于把常用字过滤整个关掉。所以逐码位与朴素参照实现对答案。
 ///
 /// 参照物不能是 `CommonChars`：`is_base_common` 本身就是问 registry，拿它比对是自反断言，
@@ -83,7 +83,7 @@ fn common_han_reproduces_the_pre_wiring_verdict_codepoint_by_codepoint() {
     }
 }
 
-/// 除 `common_han` 之外，出厂没有任何类表态或开启并集属性。
+/// 除 `common_han` 之外，默认没有任何类表态或开启并集属性。
 ///
 /// emoji 类只定义「谁是 emoji」，不写判定字段；写上 `default: rare` 会让升级用户的 emoji 从候选里消失。
 #[test]
@@ -95,10 +95,10 @@ fn only_common_han_has_an_opinion() {
         }
         assert!(c.default_common.is_none(), "{} 表了 default", c.key);
         assert!(c.outside_common.is_none(), "{} 表了 outside", c.key);
-        assert!(!c.no_freq, "{} 出厂开了 no_freq", c.key);
-        assert!(!c.in_rare, "{} 出厂开了 in_rare", c.key);
+        assert!(!c.no_freq, "{} 默认开了 no_freq", c.key);
+        assert!(!c.in_rare, "{} 默认开了 in_rare", c.key);
     }
-    // 并集属性一个都没开 ⇒ 免词频与生僻准入出厂恒假，与现状（配置为空）一致。
+    // 并集属性一个都没开 ⇒ 免词频与生僻准入默认恒假，与现状（配置为空）一致。
     for probe in ["我", "龘", "😀", "⭐", "★", "a"] {
         assert!(!reg.no_freq(probe), "{probe} 被判免词频");
         assert!(!reg.in_rare(probe), "{probe} 被判进生僻模式");
@@ -108,7 +108,7 @@ fn only_common_han_has_an_opinion() {
 /// `exclude_blocks` / `include_blocks` 里能写的每个名字，装配后都解析得出来。
 ///
 /// 少一个的后果是静默的：那一行被当成「未识别」跳过，功能不生效而无报错。`emoji` 组名不由内置
-/// 块类提供，全靠出厂 `emoji.yaml` 在场，最容易掉。
+/// 块类提供，全靠默认 `emoji.yaml` 在场，最容易掉。
 #[test]
 fn every_configurable_name_resolves() {
     let reg = factory_registry();
@@ -120,7 +120,7 @@ fn every_configurable_name_resolves() {
     }
 }
 
-/// 出厂 `blocks.yaml` 与代码里的区块表逐码位一致。
+/// 默认 `blocks.yaml` 与代码里的区块表逐码位一致。
 ///
 /// 区块类由 `gen_block_charsets` 从 `charblock::BLOCKS` 生成，改了一侧没同步另一侧时不会报错，
 /// 只会让标签与 `exclude_blocks` 认的名字对不上、某段码位归错类。逐码位比对 registry 命中的区块类

@@ -1,4 +1,4 @@
-//! 出厂短语的按平台取舍与 Linux 上 `proc.any` 词条的端到端守门。
+//! 默认短语的按平台取舍与 Linux 上 `proc.any` 词条的端到端守门。
 //!
 //! `system.phrases.toml` 里打开记事本 / 计算器 / 主目录这几条按平台各写一份
 //! （`platform = 'windows' / 'darwin' / 'linux'`），过滤须按当前平台收；只收 `windows` 时
@@ -20,11 +20,11 @@ fn repo_phrases() -> PathBuf {
 
 fn entries() -> Vec<wind_phrase::SystemPhraseEntry> {
     let p = repo_phrases();
-    assert!(p.is_file(), "找不到出厂短语文件：{}", p.display());
+    assert!(p.is_file(), "找不到默认短语文件：{}", p.display());
     let v = wind_phrase::PhraseLayer::parse_system_entries(&p);
     assert!(
         !v.is_empty(),
-        "出厂短语解析出 0 条——解析失败会让下面的断言全部空过"
+        "默认短语解析出 0 条——解析失败会让下面的断言全部空过"
     );
     v
 }
@@ -38,7 +38,7 @@ fn texts_of<'a>(v: &'a [wind_phrase::SystemPhraseEntry], code: &str) -> Vec<&'a 
 
 fn entries_for(platform: &str) -> Vec<wind_phrase::SystemPhraseEntry> {
     let v = wind_phrase::PhraseLayer::parse_system_entries_for(&repo_phrases(), platform);
-    assert!(!v.is_empty(), "{platform}: 出厂短语解析出 0 条");
+    assert!(!v.is_empty(), "{platform}: 默认短语解析出 0 条");
     v
 }
 
@@ -162,7 +162,7 @@ fn windows_entries_are_identical_to_the_old_filter() {
     assert_eq!(new, old);
 }
 
-/// 出厂文件里每个平台的每条 `$CC` 都只调用已注册的函数、参数个数合法、具名参数在白名单内。
+/// 默认文件里每个平台的每条 `$CC` 都只调用已注册的函数、参数个数合法、具名参数在白名单内。
 ///
 /// 非本平台的条目本机选不中（或选中也不跑），写错函数名时用户侧只表现为「选了没反应」。
 #[test]
@@ -392,7 +392,7 @@ fn windows_upgrade_keeps_every_row() {
             weight: r.weight.unwrap_or(1000),
             position: r.position.unwrap_or(0),
             category: r.category.unwrap_or_default(),
-            // 出厂开关取文件里写的（时间戳出厂关闭是有意的改动，不算「条目集变了」）
+            // 默认开关取文件里写的（时间戳默认关闭是有意的改动，不算「条目集变了」）
             enabled: r.enabled.unwrap_or(true),
         })
         .collect();
@@ -513,7 +513,7 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        // 出厂顺序：gnome-calculator, kcalc, deepin-calculator, mate-calc, …
+        // 默认顺序：gnome-calculator, kcalc, deepin-calculator, mate-calc, …
         fake_program(&bin, "deepin-calculator", &root.join("launched.log"));
         fake_program(&bin, "mate-calc", &root.join("launched.log"));
 

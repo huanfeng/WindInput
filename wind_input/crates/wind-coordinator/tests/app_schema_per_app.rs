@@ -322,7 +322,7 @@ fn toggle_schema_survives_auto_switch_round_trip() {
     let c = make();
     let press = |c: &Coordinator| {
         c.handle_key_event(&KeyEventData {
-            key_code: 0x4E, // N（ctrl+shift+e 是出厂 switch_engine）
+            key_code: 0x4E, // N（ctrl+shift+e 是默认 switch_engine）
             scan_code: 0,
             modifiers: MOD_CTRL | MOD_SHIFT,
             event_type: EVENT_KEY_DOWN,

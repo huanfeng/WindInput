@@ -235,7 +235,7 @@ fn pinyin_readd_after_delete_under_separator() {
         return;
     }
     let mut cfg = config("pinyin");
-    cfg.keys.select_key_groups.clear(); // 出厂 `;'` 选二三候选，会把 `'` 吃掉
+    cfg.keys.select_key_groups.clear(); // 默认 `;'` 选二三候选，会把 `'` 吃掉
     let store = fresh_store("py_sep");
     let single = first_single_char(&cfg, &store, "ni'hao");
     let (victim, (_, code)) = delete_on_page(&cfg, &store, "ni'hao", Some(&single));

@@ -6,7 +6,7 @@ fn tmp(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     d
 }
-/// 每段文本一层（出厂 < data_custom < 用户），走生产加载路径。
+/// 每段文本一层（默认 < data_custom < 用户），走生产加载路径。
 fn load(layers: [&str; 3], tag: &str) -> AppCompat {
     let dirs: Vec<_> = (0..3).map(|i| tmp(&format!("{tag}{i}"))).collect();
     for (d, t) in dirs.iter().zip(layers) {
@@ -202,7 +202,7 @@ fn within_a_tier_more_literal_patterns_win_then_layer_then_row_order() {
     let r = c.resolve(&ctx("x.exe", "Chrome_WidgetWin", ""));
     let r = r.rule.as_ref().unwrap();
     assert_eq!(r.caret_offset_x, 2, "同样具体：data_custom 的那条后叠");
-    assert_eq!(r.caret_offset_y, 9, "用户层的同身份行叠在出厂那条上");
+    assert_eq!(r.caret_offset_y, 9, "用户层的同身份行叠在默认那条上");
 }
 
 /// 同级、字面字符数也相同的平手：同一层按行序（后写的赢）。
@@ -216,7 +216,7 @@ fn a_tie_within_one_layer_goes_to_the_later_row() {
     assert_eq!((r.caret_offset_x, r.caret_offset_y), (2, 2));
 }
 
-/// 平手跨层：出厂 < data_custom < 用户，高层（该身份首次出现的层）赢。
+/// 平手跨层：默认 < data_custom < 用户，高层（该身份首次出现的层）赢。
 #[test]
 fn a_tie_across_layers_goes_to_the_higher_layer() {
     let c = load(
@@ -229,7 +229,7 @@ fn a_tie_across_layers_goes_to_the_higher_layer() {
     );
     let r = c.resolve(&ctx("x.exe", "AA", ""));
     let r = r.rule.as_ref().unwrap();
-    assert_eq!(r.caret_offset_x, 2, "data_custom 压过出厂");
+    assert_eq!(r.caret_offset_x, 2, "data_custom 压过默认");
     assert_eq!(r.caret_offset_y, 3, "用户层压过 data_custom");
 }
 
@@ -263,7 +263,7 @@ fn a_process_unset_also_cancels_the_wildcard_value() {
         "unsetstar",
     );
     let foo = c.get_rule("foo.exe").unwrap();
-    assert_eq!(foo.first_show_mode, None, "出厂值与通配值一并取消");
+    assert_eq!(foo.first_show_mode, None, "默认值与通配值一并取消");
     assert_eq!(foo.auto_pair, Some(false), "没 unset 的字段照常继承通配");
     assert_eq!(
         c.get_rule("bar.exe").and_then(|r| r.first_show_mode),
@@ -370,7 +370,7 @@ fn get_rule_is_resolve_without_a_window() {
 }
 
 /// 进入类字段的跨越判据只认「自己写了（或 unset 了）进入类字段」的窗口规则：只管占位、定位的
-/// 窗口规则（出厂的 `Chrome_WidgetWin_*`）命中与否，不该让同进程内换窗口重算初始模式。
+/// 窗口规则（默认的 `Chrome_WidgetWin_*`）命中与否，不该让同进程内换窗口重算初始模式。
 #[test]
 fn resolve_reports_entry_window_matches_only_for_rules_touching_entry_fields() {
     let c = one(r#"

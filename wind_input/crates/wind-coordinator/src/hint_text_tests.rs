@@ -76,7 +76,7 @@ fn hint_kind_enabled_follows_source_flags() {
     assert!(hint_kind_enabled(&h, HintKind::Correction));
 }
 
-/// 出厂来源：模糊、误读勾，纠错不勾。
+/// 默认来源：模糊、误读勾，纠错不勾。
 #[test]
 fn default_sources_exclude_correction() {
     let h = PinyinHintConfig::default();

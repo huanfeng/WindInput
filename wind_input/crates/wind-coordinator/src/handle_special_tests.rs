@@ -240,7 +240,7 @@ mod rare_char {
     fn include_blocks_config_reaches_the_verdict() {
         let mut cfg = Config::default();
         cfg.input.rare_char.include_blocks = vec!["emoji".to_string()];
-        // `emoji` 不是内置区块组，它的成员来自出厂 charsets/emoji.yaml。
+        // `emoji` 不是内置区块组，它的成员来自默认 charsets/emoji.yaml。
         // 不给 data_dir 的话这个名字解析不出来，测试会以「配置没生效」的形态失败
         // ——与真实故障同形，看不出根因是夹具缺文件。
         let dir = crate::charset_test_support::charsets_only_data_dir("rare_include");
@@ -312,7 +312,7 @@ mod rare_char {
             .schema
             .mix_modes
             .get_mut(0)
-            .expect("出厂应有内置 quick_mix");
+            .expect("默认应有内置 quick_mix");
         m.members = vec![wind_config::config::MIX_MEMBER_RARE_CHAR.to_string()];
         let c = Coordinator::new_headless(cfg, None);
 

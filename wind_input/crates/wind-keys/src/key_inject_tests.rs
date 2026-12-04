@@ -208,7 +208,7 @@ fn vk_to_cgkeycode_digits() {
 
 #[test]
 fn vk_to_cgkeycode_oem_symbols() {
-    // 出厂默认 keys.activate_ime = "ctrl+shift+[" 就落在 OEM_4 上：漏了它，
+    // 默认 keys.activate_ime = "ctrl+shift+[" 就落在 OEM_4 上：漏了它，
     // macOS 的「切换到本输入法」热键开箱即注册不上（只有一条 warn）。
     assert_eq!(vk_to_cgkeycode(0xDB), Some(33)); // [
     assert_eq!(vk_to_cgkeycode(0xDD), Some(30)); // ]

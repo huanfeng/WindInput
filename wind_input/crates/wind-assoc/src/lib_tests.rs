@@ -209,7 +209,7 @@ fn word_kind_never_yields_punctuation() {
 fn smart_kind_does_yield_punctuation() {
     let punct = Fixed(AssocSource::Punct, vec![("，", 9999)]);
     let prefix = Fixed(AssocSource::Prefix, vec![("中国", 5)]);
-    // 显式开 punct：本条测档位放行语义，桌面出厂默认由 `desktop_smart_yields_no_punct_by_default` 钉。
+    // 显式开 punct：本条测档位放行语义，桌面默认由 `desktop_smart_yields_no_punct_by_default` 钉。
     let cfg = AssocConfig {
         kind: AssocKind::Smart,
         punct: true,
@@ -323,12 +323,12 @@ fn mobile_section_switches_kind_mode_and_punct() {
     assert!(!desktop.punct, "桌面基线：标点联想默认关");
 
     let mobile = AssocConfig::from_config(&base, Some(&m));
-    assert_eq!(mobile.kind, AssocKind::Smart, "移动端出厂：智能联想");
+    assert_eq!(mobile.kind, AssocKind::Smart, "移动端默认：智能联想");
     assert_eq!(mobile.mode, AssocMode::Continuous);
-    assert!(mobile.punct, "移动端出厂：标点联想开");
+    assert!(mobile.punct, "移动端默认：标点联想开");
 }
 
-/// 空格选不选联想：移动端段说了算（出厂关），桌面基线（出厂开）在手机上不起作用；
+/// 空格选不选联想：移动端段说了算（默认关），桌面基线（默认开）在手机上不起作用；
 /// 用户在手机上打开后确实生效。
 #[test]
 fn mobile_section_switches_space_commits() {
@@ -339,7 +339,7 @@ fn mobile_section_switches_space_commits() {
     let mut m = wind_config::MobileAssociationConfig::default();
     assert!(
         !AssocConfig::from_config(&base, Some(&m)).space_commits,
-        "移动端出厂：空格出空格、不选联想"
+        "移动端默认：空格出空格、不选联想"
     );
     m.space_commits = true;
     assert!(
@@ -545,7 +545,7 @@ fn mobile_section_does_not_touch_other_fields() {
     assert!(!got.prefix);
 }
 
-/// 桌面智能联想默认不出标点（`punct` 桌面默认关）。走完整 `associate` 链路、用出厂配置，
+/// 桌面智能联想默认不出标点（`punct` 桌面默认关）。走完整 `associate` 链路、用默认配置，
 /// 钉的是用户可感行为而非字段值。
 #[test]
 fn desktop_smart_yields_no_punct_by_default() {
@@ -620,7 +620,7 @@ fn association_is_off_by_default() {
     assert_eq!(AssocMode::parse(&d.mode), AssocMode::OneShot);
 }
 
-/// 移动端出厂值就该是智能联想 + 持续。与 `data/config.toml` 的一致性由
+/// 移动端默认值就该是智能联想 + 持续。与 `data/config.toml` 的一致性由
 /// `wind-config` 的 `data_config_toml_covers_registry` 一族守护，这里钉值本身。
 #[test]
 fn mobile_association_defaults_are_the_mobile_values() {

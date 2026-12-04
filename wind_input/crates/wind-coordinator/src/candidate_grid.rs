@@ -445,7 +445,7 @@ impl Coordinator {
         }
     }
 
-    /// Tab（或 Shift+Tab）能不能拿来切分类：没绑任何会话动作，或绑的就是出厂那组高亮上下
+    /// Tab（或 Shift+Tab）能不能拿来切分类：没绑任何会话动作，或绑的就是默认那组高亮上下
     /// （展开态下它们本是换行，让给分类不丢功能——方向键照样换行）；且不是整句切换键。
     fn tab_free_for_grid(&self, shift: bool) -> bool {
         use wind_config::SessionAction as A;

@@ -218,7 +218,7 @@ fn missing_freq_source_hides_weighted_metrics_and_mixed_is_rejected() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// 真实出厂数据冒烟，数值与草案原型（Python 直接解析 yaml）对照。要 build_dev/data，
+/// 真实默认数据冒烟，数值与草案原型（Python 直接解析 yaml）对照。要 build_dev/data，
 /// 故默认 ignore（缺数据时静默通过就是假绿）：`cargo test -p wind-engine -- --ignored real_data`。
 #[test]
 #[ignore = "需 build_dev/data"]
@@ -263,7 +263,7 @@ fn real_data_smoke_wubi86_and_pinyin() {
     assert!(w.freq_source.is_some());
     let rate = w.charsets[2].dyn_rate.unwrap();
     assert!(rate > 0.0 && rate < 0.01, "{rate}");
-    // 重码不计纯 emoji：最大组不再是 emoj，Top 成员都含汉字（数值以出厂词库为准）。
+    // 重码不计纯 emoji：最大组不再是 emoj，Top 成员都含汉字（数值以默认词库为准）。
     assert_ne!(w.dup.max_code, "emoj");
     assert!(
         w.dup.top[0]

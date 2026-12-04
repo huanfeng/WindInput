@@ -216,7 +216,7 @@ fn null_on_a_system_field_writes_unset_and_reset_field_undoes_it() {
         .unwrap();
     assert!(
         user_row(&l, Section::Apps, "Feishu.exe").is_none(),
-        "还原 = 继承出厂，痕迹全清"
+        "还原 = 继承默认，痕迹全清"
     );
     assert_eq!(state_of(&l, "Feishu.exe"), RuleState::System);
 }
@@ -735,7 +735,7 @@ fn import_preview_does_not_mutate_layers() {
     assert_eq!(before, after);
 }
 
-/// 导入按字段叠加：稀疏片段不得让系统规则里的其它字段丢失，显式 false 能覆盖出厂的 true。
+/// 导入按字段叠加：稀疏片段不得让系统规则里的其它字段丢失，显式 false 能覆盖默认的 true。
 #[test]
 fn import_sparse_snippet_keeps_the_system_fields_and_explicit_false_overrides() {
     let mut l = layers(SYS, "");
@@ -745,7 +745,7 @@ fn import_sparse_snippet_keeps_the_system_fields_and_explicit_false_overrides() 
     )
     .unwrap();
     let v = l.view_of(Section::Apps, "Weixin.exe").unwrap();
-    assert_eq!(v.effective["caret_use_top"], json!(true), "出厂修复不能丢");
+    assert_eq!(v.effective["caret_use_top"], json!(true), "默认修复不能丢");
     assert_eq!(v.effective["stale_probe_guard"], json!(true));
     assert_eq!(v.effective["first_show_mode"], json!("wait"));
     l.import_apply(
@@ -1106,7 +1106,7 @@ fn rpc_clear_and_reset_field_on_a_legacy_key_leave_only_the_new_key() {
     assert!(r.wrote);
     let f = &r.value["rule"]["fields"]["ignore_host_ime_switch"];
     assert_eq!(f["source"], json!("system"), "{}", r.value);
-    assert_eq!(f["value"], json!(true), "还原 = 继承出厂");
+    assert_eq!(f["value"], json!(true), "还原 = 继承默认");
     let text = std::fs::read_to_string(u.join(COMPAT_FILE_NAME)).unwrap();
     assert!(!text.contains("ignore_host_ime_close"), "{text}");
     assert!(text.contains("future_key = 3"), "{text}");
@@ -1563,7 +1563,7 @@ fn unreadable_user_content_is_an_error_but_reset_all_recovers() {
     cleanup(&d, &u);
 }
 
-/// 用户目录与系统预置目录相同（拿不到用户配置目录的兜底）时拒绝写入，免得删掉出厂字段。
+/// 用户目录与系统预置目录相同（拿不到用户配置目录的兜底）时拒绝写入，免得删掉默认字段。
 #[test]
 fn writes_are_refused_when_the_user_dir_is_the_system_dir() {
     let (d, u) = rpc_dirs("samedir");
@@ -1631,7 +1631,7 @@ fn fields_source_user_when_the_user_really_differs() {
     );
 }
 
-/// 用户显式关掉出厂打开的开关：`effective` 里这个键会消失，`fields` 必须仍然说清「用户设为关」。
+/// 用户显式关掉默认打开的开关：`effective` 里这个键会消失，`fields` 必须仍然说清「用户设为关」。
 #[test]
 fn fields_distinguish_user_off_from_user_cleared() {
     let l = layers(
@@ -1644,7 +1644,7 @@ fn fields_distinguish_user_off_from_user_cleared() {
     assert_eq!(off.user_value, json!(false));
     assert_eq!(off.system_value, json!(true));
     let cleared = field_of(&l, "Weixin.exe", "stale_probe_guard");
-    assert_eq!(cleared.source, FieldSource::Cleared, "unset = 取消出厂设定");
+    assert_eq!(cleared.source, FieldSource::Cleared, "unset = 取消默认设定");
     assert_eq!(
         cleared.value,
         json!(false),

@@ -9,7 +9,7 @@ const ALL_SOURCES: [Src; 5] = [
     Src::Menu,
 ];
 
-/// 出厂（开）：任何来源、任何方向都不拒绝——升级后行为必须逐字不变。
+/// 默认（开）：任何来源、任何方向都不拒绝——升级后行为必须逐字不变。
 #[test]
 fn enabled_never_rejects() {
     for src in ALL_SOURCES {
@@ -93,7 +93,7 @@ fn push_carries_effective_value() {
     assert_eq!(
         cap.try_iter().collect::<Vec<_>>(),
         vec![msg(true)],
-        "出厂推开"
+        "默认推开"
     );
 
     c.refresh_config_in_memory(|cfg| cfg.keys.ctrl_space_toggle = false);

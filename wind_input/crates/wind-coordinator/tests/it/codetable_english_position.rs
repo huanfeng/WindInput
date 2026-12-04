@@ -70,14 +70,14 @@ fn wubi(f: impl FnOnce(&mut Config)) -> Config {
     cfg
 }
 
-/// 回归：五笔打 `git`（无中文全码）出厂下完整单词英文排第 1；`exact_position` 能把它压后。
+/// 回归：五笔打 `git`（无中文全码）默认下完整单词英文排第 1；`exact_position` 能把它压后。
 #[test]
 fn codetable_exact_position() {
     if !ready("wubi86") {
         return;
     }
     let (natural, len) = english_index(wubi(|_| {}), "git", "git", "ct_default");
-    assert_eq!(natural, 0, "五笔 git 没有中文全码，出厂下英文 git 应排第 1");
+    assert_eq!(natural, 0, "五笔 git 没有中文全码，默认下英文 git 应排第 1");
     assert!(len >= 4, "前提：首页得有足够的中文候选（{len}）");
     let (placed, _) = english_index(
         wubi(|c| c.schema.codetable.english_merge.exact_position = 3),
@@ -86,7 +86,7 @@ fn codetable_exact_position() {
         "ct_floor",
     );
     assert_eq!(placed, 2, "exact_position = 3 应压到第 3 位");
-    // 0 回退出厂值 1。
+    // 0 回退默认值 1。
     let (zero, _) = english_index(
         wubi(|c| c.schema.codetable.english_merge.exact_position = 0),
         "git",

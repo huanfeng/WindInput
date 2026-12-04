@@ -810,7 +810,7 @@ pub(crate) fn engine_reload_needed(
 /// 否则 `hello world` 的空格被吞掉。唯一解释器是 [`Coordinator::space_empty_code_policy`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpaceEmptyCodePolicy {
-    /// 上屏原码，空格键本身不出字符（出厂）。
+    /// 上屏原码，空格键本身不出字符（默认）。
     Commit,
     /// 上屏原码，并补上空格键应出的那个空格。
     CommitWithSpace,
@@ -833,7 +833,7 @@ pub(crate) enum SpaceEmptyCodePolicy {
 pub(crate) enum PunctEmptyCodePolicy {
     /// 上屏原码，标点跟在其后照常上屏。非空码时也是这一态（本开关不管有候选的情形）。
     Commit,
-    /// 丢弃废码（连同已转换前缀），标点照常上屏。出厂值。
+    /// 丢弃废码（连同已转换前缀），标点照常上屏。默认值。
     Clear,
     /// 丢弃废码，标点本身也不上屏——整个按键当没按过。
     ///
@@ -1320,7 +1320,7 @@ pub struct Coordinator {
     /// system.phrases.toml 路径（None=无 data_dir，如 headless 测试）。
     /// "恢复默认"据此重读文件，使手工编辑无需重启服务即可生效。
     pub(crate) system_phrase_path: Option<std::path::PathBuf>,
-    /// `system.comments.toml`（内置注释模板与出厂分配），启动时读一次。
+    /// `system.comments.toml`（内置注释模板与默认分配），启动时读一次。
     pub(crate) system_comments: wind_config::comment_lib::SystemComments,
     /// 合并后的注释模板库，配置生效时重建，见 [`Self::rebuild_comment_lib`]。
     pub(crate) comment_lib: std::sync::RwLock<Arc<wind_config::comment_lib::CommentLibrary>>,
@@ -1390,7 +1390,7 @@ pub struct Coordinator {
     /// 启动加载后不变，故无锁：改完须重启服务（全仓覆盖点都没有文件监视器）。加载失败已在
     /// `FormatTable::load` 内回落内置默认表，此处恒可用。
     pub(crate) quick_formats: wind_quick_input::FormatTable,
-    /// 软键盘映射表（出厂画布 ⊕ 用户按面覆盖）。设置端编辑器写完用户层后经
+    /// 软键盘映射表（默认画布 ⊕ 用户按面覆盖）。设置端编辑器写完用户层后经
     /// `reload_softkeyboard` 整表换新，故是 `RwLock<Arc<_>>`：读侧取一份 `Arc` 快照即放锁，
     /// 按键路径上不会与重载互等。读用 [`Self::softkeyboard_table`]。
     pub(crate) softkeyboard: std::sync::RwLock<Arc<wind_softkeyboard::SoftKeyboardTable>>,
@@ -1436,7 +1436,7 @@ pub struct Coordinator {
     ///
     /// 真相在用户数据目录的 `quick_format.toml`，这里是热路径读缓存。右键操作必须写库并更新
     /// 本镜像，只写库就是「调了没反应、重启才生效」。GUI 调整绝不回写 `system.quick.toml`：
-    /// 那会抢走手写文件的所有权，也让用户永久脱离出厂更新。
+    /// 那会抢走手写文件的所有权，也让用户永久脱离默认更新。
     pub(crate) quick_adjust:
         std::sync::RwLock<std::collections::HashMap<String, wind_quick_input::FormatAdjust>>,
     /// 拆字资产当前生效状态（库解析路径 / 已下发字根字体），reload 变更检测用。
@@ -1732,7 +1732,7 @@ pub struct Coordinator {
     /// 单向 `switch_schema` 的送达记录：`(触发键 VK, 送达时的方案代际)`。
     ///
     /// 唯一用途：目标方案里再按这把键时吞键。否则目标方案没有这条绑定，键会落到
-    /// `is_toggle_mode_keycode`，而 `lshift`/`rshift` 出厂就是 `toggle_mode`——配的是切方案却切了中英。
+    /// `is_toggle_mode_keycode`，而 `lshift`/`rshift` 默认就是 `toggle_mode`——配的是切方案却切了中英。
     /// 不复用 [`SchemaToggleOrigin`]：那里每个字段都为回程服务，单向记录两样都不需要。
     /// 代际用于失效，与往返记录同源（见 `schema_toggle_key_authorized`）。
     pub(crate) schema_switch_arrival: Mutex<Option<(u32, u64)>>,
@@ -1943,7 +1943,7 @@ fn load_system_comments(data_dir: Option<&Path>) -> wind_config::comment_lib::Sy
     sys
 }
 
-/// 合并出厂与用户注释配置，问题逐条告警。
+/// 合并默认与用户注释配置，问题逐条告警。
 fn build_comment_lib(
     system: &wind_config::comment_lib::SystemComments,
     cfg: &Config,
@@ -1958,7 +1958,7 @@ fn build_comment_lib(
 /// 读盘加载一个方向的简繁转换器（`to_traditional` = 简入繁出）。数据缺失返回 `None`。
 ///
 /// 转换链里每本 octrie 各自按层序解析（`resolve_data_file`），定制层只放一本也能工作，缺的
-/// 落回出厂。不能整份目录胜出，理由见 `Converter::load_variant_resolved`（残链会一个字都不转）。
+/// 落回默认。不能整份目录胜出，理由见 `Converter::load_variant_resolved`（残链会一个字都不转）。
 pub(crate) fn load_converter(
     data_dir: Option<&Path>,
     config: &Config,
@@ -2538,14 +2538,14 @@ impl Coordinator {
                 p
             });
         // 快捷输入格式表：日期/数字/金额/计算候选的文本与组内顺序。同样支持用户整份覆盖，
-        // 是给高频输入者的高级特性，普通用户不会碰到（缺文件时回落内置默认表，行为与出厂一致）。
+        // 是给高频输入者的高级特性，普通用户不会碰到（缺文件时回落内置默认表，行为与默认一致）。
         let quick_formats = wind_quick_input::FormatTable::load(
             Config::resolve_data_file(data_dir, "system.quick.toml").as_deref(),
         );
         // 表达式条目在这里预检一次：写错的表达式运行期只表现为那条候选不出现，热路径又不能逐键告警。
         crate::quick_eval::precheck(&quick_formats);
 
-        // 软键盘映射表：出厂画布 ⊕ 定制层按面覆盖 ⊕ 用户层按面覆盖（分层理由见函数文档）。
+        // 软键盘映射表：默认画布 ⊕ 定制层按面覆盖 ⊕ 用户层按面覆盖（分层理由见函数文档）。
         let softkeyboard = crate::handle_softkeyboard::load_softkeyboard_table(data_dir, true);
 
         // 拼音读音表同样支持用户覆盖（整体替代）：改多音字取音、补生僻字读音都靠换这张表。
@@ -2764,7 +2764,7 @@ impl Coordinator {
             comment_lib: std::sync::RwLock::new(Arc::new(comment_lib)),
             s2t: Mutex::new(s2t),
             t2s: Mutex::new(t2s),
-            // 只含出厂基表：用户覆盖住在 store 里，而 store 在本结构体构造之后才可用，
+            // 只含默认基表：用户覆盖住在 store 里，而 store 在本结构体构造之后才可用，
             // 故由 new() 里的 `reload_common_chars` 补灌（与 `quick_adjust` 同一套路）。
             common_chars: std::sync::Arc::new(std::sync::RwLock::new(common_chars)),
             toolbar_anchors: Mutex::new(toolbar_anchors_init),
@@ -2803,7 +2803,7 @@ impl Coordinator {
                 runtime_state.softkeyboard_pinned,
             ),
             // 空初值：真正的装载在 new() 里经 `reload_quick_adjust` 完成（需要 store，
-            // 而 store 在本结构体构造之后才可用）。headless 无 store 时保持空 = 出厂顺序。
+            // 而 store 在本结构体构造之后才可用）。headless 无 store 时保持空 = 默认顺序。
             quick_adjust: std::sync::RwLock::new(std::collections::HashMap::new()),
             chaizi_assets: Mutex::new(ChaiziAssets {
                 db: chaizi_db,
@@ -2994,7 +2994,7 @@ impl Coordinator {
         // 通配键与既有按键功能的冲突体检（只告警）：先查反查模式内的通配键（不看通配主开关，
         // 反查模式不可用时跳过），再查组码中的通配键（通配关闭时跳过）。
         coordinator.warn_wildcard_conflicts();
-        // 档位循环触发键的撞车体检（只告警）。出厂不配 ⇒ 默认直接返回。
+        // 档位循环触发键的撞车体检（只告警）。默认不配 ⇒ 默认直接返回。
         coordinator.warn_english_case_cycle_conflict();
         coordinator.warn_sentence_cycle_conflict();
         coordinator.warn_comment_switch_conflict();
@@ -3811,7 +3811,7 @@ impl Coordinator {
     ///    见 `MODE_SWITCH_CTRL_HELD`）；
     /// 2. 来源是 compartment：按键兜底与功能菜单是我们自己发起的，永远照办；
     /// 3. 生效值为真：该应用规则写了 `ignore_host_ime_switch` 就以它为准，没写取全局
-    ///    `input.ignore_host_ime_switch`（出厂关）。
+    ///    `input.ignore_host_ime_switch`（默认关）。
     pub(crate) fn host_ime_switch_ignored(
         &self,
         source: wind_ipc::protocol::ModeSwitchSource,
@@ -3963,7 +3963,7 @@ impl Coordinator {
     /// 只在 [`Self::cancel_caps_on_switch`] 返回真时调用；没取消时两条路径照旧（Shift 翻转、
     /// Ctrl+空格 按请求）。
     ///
-    /// `chinese`（出厂）对两条路径给不同结果是有意的：Shift 没有方向，归位中文（翻转的话被大写
+    /// `chinese`（默认）对两条路径给不同结果是有意的：Shift 没有方向，归位中文（翻转的话被大写
     /// 压着的 `chinese_mode=true` 会翻成英文，像是切了没反应）；Ctrl+空格带着系统算好的目标，按目标。
     pub(crate) fn mode_after_caps_cancel(
         setting: &str,
@@ -4964,10 +4964,10 @@ impl Coordinator {
         }
     }
 
-    /// 方案文件/方案覆盖里某些段解析失败、已回落出厂默认值 ⇒ 提示用户。返回是否弹了。
+    /// 方案文件/方案覆盖里某些段解析失败、已回落默认值 ⇒ 提示用户。返回是否弹了。
     ///
     /// 段级降级（`EngineManager::salvage_schema`）救回了方案的其余部分，代价是被降级的那一段
-    /// 悄悄变回出厂值；没有提示用户只会看到「写了没反应」。同 [`Self::notify_config_syntax_error`]。
+    /// 悄悄变回默认值；没有提示用户只会看到「写了没反应」。同 [`Self::notify_config_syntax_error`]。
     ///
     /// 列表限长（批量改坏能攒出十几条）；数量只由外层 `{total}` 说一次，括号里超长只补「等」，
     /// 同 `UnparsableLayer::lines_phrase`。
@@ -4997,7 +4997,7 @@ impl Coordinator {
             listed
         };
         self.show_toast(
-            &format!("方案「{label}」有 {total} 项设置无法识别（{items}），已按出厂默认处理"),
+            &format!("方案「{label}」有 {total} 项设置无法识别（{items}），已按默认处理"),
             ToastPosition::BottomCenter,
             ToastKind::Error,
         );
@@ -5718,7 +5718,7 @@ impl Coordinator {
                     return Some(KeyAction::Consumed);
                 }
             }
-            // 整音节跳（出厂绑 Ctrl+←/→，rime `left_by_syllable` / `right_by_syllable`）。
+            // 整音节跳（默认绑 Ctrl+←/→，rime `left_by_syllable` / `right_by_syllable`）。
             // 门卫同 `CaretLeft`：overlay 让位、无会话放行；无切分时退回单字符。
             wind_config::SessionAction::SyllablePrev | wind_config::SessionAction::SyllableNext => {
                 if state.active.is_some() || !Self::has_input_session(state) {
@@ -6242,13 +6242,13 @@ impl Coordinator {
         Some(self.accumulate_code_char(state, lower, ch))
     }
 
-    /// 组码中符号入缓冲闸门（`input.buffer_symbol_chars`，出厂 `-`）：打 `sun-panel`。
+    /// 组码中符号入缓冲闸门（`input.buffer_symbol_chars`，默认 `-`）：打 `sun-panel`。
     ///
     /// 与 [`Self::try_code_char_gate`] 的分工是「谁让位」：那道管真码元（方案 `input_chars`），
     /// 无条件夺取该键，冲突由 [`Self::code_char_conflicts`] 告警。本闸门让位优先，只捡该键此刻
     /// 空着的那一格（见 [`Self::symbol_buffer_key_free`]），本身不制造冲突，不进那张清单。
     ///
-    /// 存在理由：`-` 既是英文标识符高频字符又是出厂翻页键。配成翻页键时首页按下被吞、没反应；
+    /// 存在理由：`-` 既是英文标识符高频字符又是默认翻页键。配成翻页键时首页按下被吞、没反应；
     /// 不配则落标点臂顶码上屏；写进 `input_chars` 又会夺走翻页身份，且拼音方案的 `input_chars`
     /// 由双拼布局推导、不读该字段。
     ///
@@ -8932,7 +8932,7 @@ impl Coordinator {
     /// CapsLock 在英文输入态临时夺取为「候选大小写档位循环」：默认 → 全大写 → 全小写 → 默认。
     /// 返回 `None` = 本次不夺取，按键归原有语义。
     ///
-    /// 三道守卫缺一不可：`input.capslock.english_case_cycle`（出厂关）；[`Self::in_english_input_context`
+    /// 三道守卫缺一不可：`input.capslock.english_case_cycle`（默认关）；[`Self::in_english_input_context`
     /// ]（英文方案常驻或临英）；有候选（空闲时 CapsLock 仍是大写锁定）。
     ///
     /// 重建候选而不是就地改写：就地重套档位要先把每条还原成词库原文（`case_source`），漏一条就切一半，
@@ -9052,11 +9052,11 @@ impl Coordinator {
     /// 整句切换键（拼音 / 码表各一把，见 [`Self::active_sentence_cycle_key`]）：在整句池里滚动显示窗口。
     ///
     /// 与英文大小写档位循环同属「候选显示期间生效的快捷键」、同为临时夺取：守卫任一不成立即返回
-    /// `None`，按键落回本来的语义（Tab 出厂是高亮下移键）。
+    /// `None`，按键落回本来的语义（Tab 默认是高亮下移键）。
     ///
     /// 守卫：配了键 / 按的就是那个键（含 Shift 位）/ 不是本方案的手动分隔符、也没被本方案
     /// `[key_actions]` 绑定（那两者在打拼音中途有自己的语义）/ 普通拼音输入态（无 overlay）/
-    /// 有输入 / 整句池 ≥ 2 条（出厂 `sentence_max_count = 1` 时池子恒空，配了键也不吃）。
+    /// 有输入 / 整句池 ≥ 2 条（默认 `sentence_max_count = 1` 时池子恒空，配了键也不吃）。
     ///
     /// 切换不重新转换：池子是这串输入的完整解码结果，换窗口只是换显示；下一次按键时池子与窗口
     /// 一并重置（见 `State::sentence_pool`）。
@@ -9977,7 +9977,7 @@ impl Coordinator {
         // `${word_code}` / `${code_source}` 的来源方案（循环外解析一次，没有段引用就不碰）：码表方案=
         // 自身、混输=其主码表成员、拼音=全局主码表。编码按词查方案词库反查索引（含用户层，见
         // text-code-lookup.md），不按取码规则生成。来源方案≠活跃方案（或临拼/快捷输入反查模式）时
-        // `${code_source}` 才有值，出厂段名据此显示为 [编码(五笔)]。
+        // `${code_source}` 才有值，默认段名据此显示为 [编码(五笔)]。
         let code_schema = (tip.references("word_code") || tip.references("code_source"))
             .then(|| self.engine_mgr.code_source_schema())
             .filter(|s| !s.is_empty());
@@ -10228,7 +10228,7 @@ impl Coordinator {
 /// - `is_synthesized`：引擎新拼出来的，还是词库本就有这个词条（同文合并会给后者补上整句身份）；
 /// - `is_sentence_demoted`：是否已让位于精确整词（还在列表里，只是不占首位）。
 ///
-/// N-best 名次 `sentence_rank` 只在 ≥ 2 时写成 `整句#2(…)`，最优解与出厂单条整句不标号。
+/// N-best 名次 `sentence_rank` 只在 ≥ 2 时写成 `整句#2(…)`，最优解与默认单条整句不标号。
 fn sentence_debug_tag(c: &Candidate) -> Option<String> {
     if !c.is_sentence {
         return None;

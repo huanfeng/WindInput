@@ -111,7 +111,7 @@ fn direct_requires_enabled_and_shuangpin() {
     );
     assert!(
         !m.aux_code_settings_of("sp_follow").direct,
-        "方案不写 = 跟随全局（出厂关）"
+        "方案不写 = 跟随全局（默认关）"
     );
     assert!(
         !m.aux_code_settings_of("qp_on").direct,
@@ -151,7 +151,7 @@ fn cached_settings_follow_override_writes_and_reload() {
     cfg.schema.available = vec!["sp".into()];
     cfg.schema.active = "sp".into();
     let m = EngineManager::with_store_override(&cfg, Some(&dir), None, Some(ov.clone()));
-    assert!(!m.aux_code_settings_cached().direct, "出厂关");
+    assert!(!m.aux_code_settings_cached().direct, "默认关");
     // 设置页写覆盖层（`write_schema_override` → `invalidate_schema`）。
     let v: toml::Value = toml::from_str("[engine.aux_code]\ndirect = true\n").unwrap();
     m.write_schema_override("sp", &v).unwrap();

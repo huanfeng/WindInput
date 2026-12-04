@@ -158,7 +158,7 @@ fn set_keep_all(keep_all: bool) {
 fn dirty_schema_save() {
     let p = user().join("config.toml");
     let mut text = std::fs::read_to_string(&p).unwrap();
-    // 夹具没有 data/config.toml，出厂值取 L1（false），故写 true 才是一次变更。
+    // 夹具没有 data/config.toml，默认值取 L1（false），故写 true 才是一次变更。
     text.push_str("[schema.codetable]\ntop_code_commit = true\n");
     std::fs::write(&p, text).unwrap();
 }

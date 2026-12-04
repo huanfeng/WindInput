@@ -205,7 +205,7 @@ fn user_patch_only_when_rows_absent() {
         r#"
 [[pages]]
 id = "t"
-name = "出厂"
+name = "默认"
 rows = ["a b c"]
 "#,
     );
@@ -221,7 +221,7 @@ keys = { "1" = "X" }
     assert_eq!(p.output("grave", false), Some("a"), "基础画布不动");
     assert_eq!(p.output("1", false), Some("X"), "补丁生效");
     assert_eq!(p.output("2", false), Some("c"));
-    assert_eq!(p.name, "出厂", "没给 name 就不动");
+    assert_eq!(p.name, "默认", "没给 name 就不动");
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn user_rows_replace_whole_page() {
         r#"
 [[pages]]
 id = "t"
-name = "出厂"
+name = "默认"
 rows = ["a b c"]
 "#,
     );
@@ -245,7 +245,7 @@ rows = ["X"]
     let p = t.page("t").unwrap();
     assert_eq!(p.output("grave", false), Some("X"));
     assert_eq!(p.output("1", false), None, "整面替换，旧画布不残留");
-    assert_eq!(p.name, "出厂", "名字缺省时保留出厂名");
+    assert_eq!(p.name, "默认", "名字缺省时保留默认名");
 }
 
 #[test]

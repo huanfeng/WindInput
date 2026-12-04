@@ -4,15 +4,15 @@
 //! ## 文件是真相源（P4a 起，设计 §2.4）
 //!
 //! ```text
-//! 出厂 data/charsets/*.yaml（只读，随安装包）
+//! 默认 data/charsets/*.yaml（只读，随安装包）
 //!   ↓ 定制 data_custom/charsets/*.yaml（只读）
-//!   ↓ 用户层 <userdata>/data/charsets/<key>.yaml（自建类、对出厂类的字段覆盖与成员增删）
+//!   ↓ 用户层 <userdata>/data/charsets/<key>.yaml（自建类、对默认类的字段覆盖与成员增删）
 //! registry
 //! ```
 //!
 //! 曾经放进 redb，唯一的理由是「程序和人同写一个文件，后保存者赢、另一方静默丢失」。现在程序
 //! 的写入是显式的整份替换（设置页保存、新建，「这份就是新内容」），手改文件经
-//! `sync_charsets` 在配置重载 / `dict.reload` / 结束编辑时生效。重建时按出厂校验
+//! `sync_charsets` 在配置重载 / `dict.reload` / 结束编辑时生效。重建时按默认校验
 //! （`wind_engine::charset_assembly::validated_user_docs`），不合规的登记问题。仍存在的一种
 //! 冲突：设置页保存与编辑器同时保存同一个类，后写者胜（设置页的写入是显式整份替换，不复核）。
 //!
@@ -58,7 +58,7 @@ impl Store {
         Ok(())
     }
 
-    /// 删掉一个类的用户层（自建类 = 整个类消失；出厂类 = 回到出厂）。`false` = 本就没有。
+    /// 删掉一个类的用户层（自建类 = 整个类消失；默认类 = 回到默认）。`false` = 本就没有。
     pub fn remove_charset_doc(&self, key: &str) -> anyhow::Result<bool> {
         let p = self.charset_path(key)?;
         self.check_not_editing(&p)?;

@@ -2706,7 +2706,7 @@ impl CandidateScene {
 
         // 旋转包裹只套候选列表：独立编码栏、模式标记、翻页栏留在屏幕坐标系里横着排。包裹层是
         // 裸的，装饰全在 `list` 上一起转。`candidate_inline` 时编码是 `list` 的子节点，会跟着转
-        // （非出厂路径，出厂是 `app_inline`）。
+        // （非默认路径，默认是 `app_inline`）。
         // 判据须与 `list_vertical` 同源，不能只判 `inp.rotated`：无候选时列表退化成 Row，再套
         // 旋转会把「只有模式徽标」的那一帧转成又窄又高的一竖条。
         let list = if list_vertical && inp.rotated {

@@ -5,7 +5,7 @@
 use wind_candidate::CommonChars;
 
 /// 逐字符逐串对照：加入一条多码位覆盖（打开闸门）后，**其余字符的判定一个都不能变**。
-/// 与 `CommonChars::from_base` 配套的 registry：出厂 `common_han` 类的形态。
+/// 与 `CommonChars::from_base` 配套的 registry：默认 `common_han` 类的形态。
 ///
 /// 集成测试看不见 crate 内部的测试 helper，故这里另写一份——两处必须同形，
 /// 否则同一批字在单测与集成测试里会得到不同的默认判定。

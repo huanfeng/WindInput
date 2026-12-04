@@ -112,7 +112,7 @@ const THEMES_SITES: &[(&str, usize, &str)] = &[
 const OPENCC_SITES: &[(&str, usize, &str)] = &[(
     "apps/service/src/config_cli/custom_check.rs",
     2,
-    "诊断而非加载：列定制层与出厂层的 opencc 目录做文件名比对，不构建 Converter",
+    "诊断而非加载：列定制层与默认层的 opencc 目录做文件名比对，不构建 Converter",
 )];
 
 #[test]

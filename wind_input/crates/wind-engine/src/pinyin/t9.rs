@@ -34,7 +34,7 @@ pub const SEPARATOR: u8 = b'\'';
 const LAYER_BUDGET: usize = 512;
 
 /// 整句里每个词扣的分（对数概率轴）：歧义大时高频单字容易拼满整串（`等` 被拆成 `的你`），
-/// 偏向少而长的词。取值见 `docs/design/t9-pinyin.md` §4：开语法模型（手机出厂）时在独立口语
+/// 偏向少而长的词。取值见 `docs/design/t9-pinyin.md` §4：开语法模型（手机默认）时在独立口语
 /// 评测上 5–8 持平、3 低 1.5 个点；单词评测 5 以上逐步走低，取 5。
 const NODE_PENALTY: f64 = 5.0;
 

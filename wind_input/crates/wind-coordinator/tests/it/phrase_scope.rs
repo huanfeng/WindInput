@@ -141,7 +141,7 @@ fn phrases_off_does_not_veto_top_code() {
         eprintln!("跳过：缺少 wubi86 方案");
         return;
     }
-    // 顶码默认关（出厂 true、Config::default() false），必须显式打开，否则测的是关着的功能。
+    // 顶码默认关（默认 true、Config::default() false），必须显式打开，否则测的是关着的功能。
     let mut c = cfg();
     c.schema.codetable.top_code_commit = true;
     let ov = phrases_override("veto", "wubi86", "enabled = false");

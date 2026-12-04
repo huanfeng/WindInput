@@ -20,7 +20,7 @@ const CONFIG_NAME: &str = "config.toml";
 /// 报告级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Level {
-    /// 会让功能不生效或让终端用户的配置回落出厂值。
+    /// 会让功能不生效或让终端用户的配置回落默认值。
     Error,
     /// 现在能工作，但形态不对——多半在下一次主程序升级时变成故障。
     Warn,
@@ -122,7 +122,7 @@ impl Report {
 /// 体检一个定制层目录。
 ///
 /// - `custom_dir`：待检查的 `data_custom/` 目录（可以还没安装，指向打包目录即可）。
-/// - `data_dir`：出厂 `data/` 目录。`None` 时需要出厂数据作对照的检查一律跳过并声明，不用残缺对照下结论。
+/// - `data_dir`：默认 `data/` 目录。`None` 时需要默认数据作对照的检查一律跳过并声明，不用残缺对照下结论。
 /// - `app_version`：当前主程序版本，用于与清单的 `base_version` 比对。
 pub(super) fn check_layer(custom_dir: &Path, data_dir: Option<&Path>, app_version: &str) -> Report {
     let mut rep = Report::default();
@@ -420,8 +420,8 @@ struct Leaf {
 }
 
 fn check_custom_config(custom: &toml::Value, data_dir: Option<&Path>, rep: &mut Report) {
-    // 冗余检查要拿「出厂值」作对照，而出厂值只在 data/config.toml 里看得见。
-    // 拿不到就**不做**这项检查（只用 L1 默认当对照会把 data 层改过的键全报成「与出厂不同」，
+    // 冗余检查要拿「默认值」作对照，而默认值只在 data/config.toml 里看得见。
+    // 拿不到就**不做**这项检查（只用 L1 默认当对照会把 data 层改过的键全报成「与默认不同」，
     // 那是在制造噪音）——同 `preset_for_pruning` 取不到 preset 就退化为不清理。
     let factory = data_dir
         .map(|d| d.join(CONFIG_NAME))
@@ -463,7 +463,7 @@ fn check_custom_config(custom: &toml::Value, data_dir: Option<&Path>, rep: &mut 
                     Some(key.clone()),
                     format!(
                         "类型不符：应为 {expected}，这里写的是 {got}。\n\
-                         后果最重的一类：加载时这个键所在的整段配置会被丢掉换成出厂默认值，\
+                         后果最重的一类：加载时这个键所在的整段配置会被丢掉换成默认值，\
                          而这份定制包发出去之后，**每个用户、每次启动**都会踩到——他们自己\
                          对这一段做的所有设置都跟着回落，且只有日志里一行 WARN。"
                     ),
@@ -519,7 +519,7 @@ fn check_custom_config(custom: &toml::Value, data_dir: Option<&Path>, rep: &mut 
             );
         }
 
-        // 只写差异键：与出厂值相同的键现在没有任何作用，但它会在主程序**将来改这个默认值**
+        // 只写差异键：与默认值相同的键现在没有任何作用，但它会在主程序**将来改这个默认值**
         // 时把旧值顶住——那时的现象是「新版本的改进在定制版上没生效」，极难归因。
         if let Some(base) = &factory
             && let Some(bv) = get_path(base, &key)
@@ -528,9 +528,9 @@ fn check_custom_config(custom: &toml::Value, data_dir: Option<&Path>, rep: &mut 
             rep.warn(
                 CONFIG_NAME,
                 Some(key.clone()),
-                "这个键的值与出厂值完全相同，现在不起任何作用。但主程序将来调整这个默认值时，\
+                "这个键的值与默认值完全相同，现在不起任何作用。但主程序将来调整这个默认值时，\
                  定制层里的这份旧值会把新默认顶住——现象是「新版本的改进在定制版上没生效」。",
-                "删掉它。定制层只写与出厂**不同**的键，差异越小，跨版本存活率越高。",
+                "删掉它。定制层只写与默认**不同**的键，差异越小，跨版本存活率越高。",
             );
         }
     }
@@ -548,10 +548,10 @@ fn check_custom_config(custom: &toml::Value, data_dir: Option<&Path>, rep: &mut 
 
 /// 第二道类型判据：把合并结果真的反序列化一次（即 `Config::load` 的 `try_into`），接住注册表
 /// 看不见的坏值：`Map` / `StructList` 表里的值（如自定义标点写成 `"," = "，"`，值须是数组，
-/// 运行时 `input.punct` 整段回落出厂默认），以及注册表表达不了的值域（`per_page = -1`）。
+/// 运行时 `input.punct` 整段回落默认），以及注册表表达不了的值域（`per_page = -1`）。
 ///
 /// 三条免责：
-/// 1. 先拿 `L1⊕L2` 单独试一次作对照，出厂配置自己就反序列化不了时跳过并声明，不栽给定制层；
+/// 1. 先拿 `L1⊕L2` 单独试一次作对照，默认配置自己就反序列化不了时跳过并声明，不栽给定制层；
 /// 2. 前一道判据已点名的键不重复报（那边措辞更好）；
 /// 3. 这里没跑 `Config::load` 的 `migrate_*_value`（wind-config 私有）。其中会改写已注册键的两条
 ///    （`index_labels`、`empty_code_behavior`）是普通标量键，注册表检查先一步点名，免责 2 兜住。
@@ -562,16 +562,16 @@ fn check_deserialization(
     named_before: &BTreeSet<String>,
     rep: &mut Report,
 ) {
-    // 没有出厂对照就没有免责 1，宁可不做：拿 L1 默认当基准会把 data 层的既有问题算到
+    // 没有默认对照就没有免责 1，宁可不做：拿 L1 默认当基准会把 data 层的既有问题算到
     // 定制层头上。同 `preset_for_pruning` 取不到 preset 就退化为不清理。
     let Some(base) = factory else {
         return;
     };
     if Config::from_toml_value(base.clone()).is_err() {
         rep.warn(
-            format!("data/{CONFIG_NAME}（出厂值）"),
+            format!("data/{CONFIG_NAME}（默认值）"),
             None,
-            "出厂配置自身就反序列化不了，无法判断定制层是否引入了新的坏值，本项检查已跳过\
+            "默认配置自身就反序列化不了，无法判断定制层是否引入了新的坏值，本项检查已跳过\
              （其余检查照常）。",
             "这不是定制包的问题。请向主程序作者报告，并附上本命令的完整输出。",
         );
@@ -604,8 +604,8 @@ fn check_deserialization(
         path.clone(),
         format!(
             "{head}原始错误：{msg}\n\
-             这是把「出厂配置 ⊕ 你的定制层」真的加载一遍得到的结果，与程序启动时走的是\
-             同一条路。加载失败 ⇒ 这个值所在的整段配置会被丢掉换成出厂默认值，而这份\
+             这是把「默认配置 ⊕ 你的定制层」真的加载一遍得到的结果，与程序启动时走的是\
+             同一条路。加载失败 ⇒ 这个值所在的整段配置会被丢掉换成默认值，而这份\
              定制包发出去之后，**每个用户、每次启动**都会踩到。\n\
              最常见的一种：映射表的值写成了单个值而不是数组（`\",\" = \"，\"` 应为 \
              `\",\" = [\"，\"]`）——这类表的**内容**注册表检查不到，只有真加载一次才看得见。"
@@ -670,14 +670,14 @@ fn collect_leaves(prefix: &str, value: &toml::Value, out: &mut Vec<Leaf>, rep: &
             });
             return;
         }
-        // 前缀底下有已登记的键 ⇒ 它是配置段，必须是表，否则加载时整段回落出厂默认。
+        // 前缀底下有已登记的键 ⇒ 它是配置段，必须是表，否则加载时整段回落默认。
         if !value.is_table() {
             rep.error(
                 CONFIG_NAME,
                 Some(prefix.to_string()),
                 format!(
                     "`{prefix}` 是一个配置**段**，这里却给了一个 {} 值。加载时这一段会整段\
-                     回落出厂默认，本定制包的每个用户都会踩到。",
+                     回落默认，本定制包的每个用户都会踩到。",
                     toml_type_name(value)
                 ),
                 format!("写成 `[{prefix}]` 段，把具体的键写在段里。"),
@@ -811,12 +811,12 @@ fn check_hide_lists(
         None => rep.warn(
             CUSTOM_MANIFEST_NAME,
             None,
-            "找不到出厂 data/ 目录，「hide 的方案/主题是否真的存在」这项检查已跳过。",
+            "找不到默认 data/ 目录，「hide 的方案/主题是否真的存在」这项检查已跳过。",
             "用 --data <目录> 指向定制包里的 data/，或把本命令放在安装目录下跑。",
         ),
     }
 
-    // 还在被引用的 hide 目标。引用可能来自出厂 data/config.toml，故合并出「这个定制版
+    // 还在被引用的 hide 目标。引用可能来自默认 data/config.toml，故合并出「这个定制版
     // 生效的配置」再查——只看定制层自己的 config.toml 会漏掉绝大多数真实情况。
     // 刻意**不含用户层**：体检的是这个包发出去之后的样子。
     let merged = merged_config(data_dir, custom_cfg);
@@ -1040,8 +1040,8 @@ fn origin_of(key: &str, custom_cfg: Option<&toml::Value>, data_dir: Option<&Path
         .is_some();
     if in_data {
         Origin {
-            file: format!("data/{CONFIG_NAME}（出厂值）"),
-            how: "在 data_custom/config.toml 里写这个键把出厂值盖掉——别去改 data/",
+            file: format!("data/{CONFIG_NAME}（默认值）"),
+            how: "在 data_custom/config.toml 里写这个键把默认值盖掉——别去改 data/",
         }
     } else {
         Origin {
@@ -1073,33 +1073,33 @@ fn check_opencc(custom_dir: &Path, data_dir: Option<&Path>, rep: &mut Report) {
         if factory.contains(&name) {
             continue;
         }
-        // 只差大小写？出厂那本的正确拼法一并给出来。
+        // 只差大小写？默认那本的正确拼法一并给出来。
         let case_twin = factory
             .iter()
             .find(|f| f.eq_ignore_ascii_case(&name))
             .cloned();
         let problem = match &case_twin {
             Some(correct) => format!(
-                "大小写与出厂的 {correct}.octrie 不一致。简繁转换链是按**文件名**逐本跨层取的，\
-                 而它按出厂那个拼法（{correct}.octrie）去找：在 Windows 与 macOS 这类\
+                "大小写与默认的 {correct}.octrie 不一致。简繁转换链是按**文件名**逐本跨层取的，\
+                 而它按默认那个拼法（{correct}.octrie）去找：在 Windows 与 macOS 这类\
                  大小写不敏感的卷上，你这本**现在能被取到**——但那是在赌文件系统的行为。\
                  换到区分大小写的地方（Linux、开了大小写敏感的 NTFS 目录、某些打包/解包链路）\
-                 就取不到了，届时程序照常用出厂那本工作，现象是「同一个包在这台机器上换了词表、\
+                 就取不到了，届时程序照常用默认那本工作，现象是「同一个包在这台机器上换了词表、\
                  在那台上一个字都没变」。"
             ),
-            None => "出厂 data/opencc/ 里没有叫这个名字的。简繁转换链是按**文件名**逐本跨层\
+            None => "默认 data/opencc/ 里没有叫这个名字的。简繁转换链是按**文件名**逐本跨层\
                      取的，链里不认识这个名字 ⇒ 这本在**任何**平台上都永远不会被加载，程序\
-                     照常用出厂的那几本工作，现象是「换了词表却一个字都没变」。"
+                     照常用默认的那几本工作，现象是「换了词表却一个字都没变」。"
                 .to_string(),
         };
         let fix = match &case_twin {
             Some(correct) => format!(
                 "把它改名成 {correct}.octrie（逐字对齐大小写）。\
-                 只覆盖其中一两本是正常用法，没放的那几本会自动用出厂的。"
+                 只覆盖其中一两本是正常用法，没放的那几本会自动用默认的。"
             ),
             None => format!(
                 "对照 data/opencc/ 的文件名改名（大小写要逐字一致）。现有：{}。\
-                 只覆盖其中一两本是正常用法，没放的那几本会自动用出厂的。",
+                 只覆盖其中一两本是正常用法，没放的那几本会自动用默认的。",
                 join_preview(&factory)
             ),
         };
@@ -1120,8 +1120,8 @@ pub(super) fn render(rep: &Report, custom_dir: &Path, data_dir: Option<&Path>, a
     }
     println!("当前主程序版本：{app_version}");
     match data_dir {
-        Some(d) => println!("出厂数据：{}", d.display()),
-        None => println!("出厂数据：<未找到，部分检查已跳过>"),
+        Some(d) => println!("默认数据：{}", d.display()),
+        None => println!("默认数据：<未找到，部分检查已跳过>"),
     }
     println!();
 
@@ -1141,7 +1141,7 @@ pub(super) fn render(rep: &Report, custom_dir: &Path, data_dir: Option<&Path>, a
     }
     println!("共 {} 条错误、{} 条警告。", rep.errors(), rep.warns());
     if rep.errors() > 0 {
-        println!("错误必须改：它们会让定制内容不生效，或让每个终端用户的配置回落出厂值。");
+        println!("错误必须改：它们会让定制内容不生效，或让每个终端用户的配置回落默认值。");
     }
 }
 
@@ -1176,8 +1176,8 @@ fn read_toml(path: &Path) -> TomlRead {
     }
 }
 
-/// 读一份**只作对照用**的 TOML（出厂 `data/config.toml`）。任何读不到/读不出的形态
-/// 都退化为 `None`，由调用方跳过那项检查——出厂层的毛病不该栽给定制者。
+/// 读一份**只作对照用**的 TOML（默认 `data/config.toml`）。任何读不到/读不出的形态
+/// 都退化为 `None`，由调用方跳过那项检查——默认层的毛病不该栽给定制者。
 fn read_toml_opt(path: &Path) -> Option<toml::Value> {
     match read_toml(path) {
         TomlRead::Parsed(v) => Some(v),

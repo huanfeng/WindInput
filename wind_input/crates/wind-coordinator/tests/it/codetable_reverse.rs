@@ -287,7 +287,7 @@ fn reverse_yields_in_pinyin_schema() {
     assert_eq!(c.debug_active_mode(), None);
 }
 
-/// `z_key_action = "reverse"` 在出厂 `zz*` 短语下经 z 夺取进入。
+/// `z_key_action = "reverse"` 在默认 `zz*` 短语下经 z 夺取进入。
 #[test]
 fn z_key_action_reverse_enters_via_z_fallback() {
     if !dict_ready() {
@@ -331,7 +331,7 @@ fn reverse_focus_lost_after_relax_leaves_no_residue() {
 
 /// 反查模式里 `handle_candidate_nav` 排在通配键进缓冲之前：通配键配成
 /// 翻页 / 选词键时模式内它先被导航吃掉，通配进不了缓冲。不改按键顺序，由体检报出。
-/// 对照：出厂通配键 `z` 不报；没绑反查键时不报（模式进不去，谈不上模式内冲突）。
+/// 对照：默认通配键 `z` 不报；没绑反查键时不报（模式进不去，谈不上模式内冲突）。
 #[test]
 fn reverse_wildcard_key_on_nav_key_is_reported() {
     if !dict_ready() {
@@ -350,7 +350,7 @@ fn reverse_wildcard_key_on_nav_key_is_reported() {
     // 选词键不是冲突：`apply_session_action` 对选词 / 以词定字 / 独立辅助码返回 None 不吃键，
     // 随后反查的符号通配键臂排在选词臂之前，`;` 照常进缓冲（下方实跑）。
     assert!(with_key(";", true).is_empty(), "次选键不吃键，不报");
-    assert!(with_key("z", true).is_empty(), "对照：出厂 z 无冲突");
+    assert!(with_key("z", true).is_empty(), "对照：默认 z 无冲突");
     assert!(with_key("-", false).is_empty(), "对照：没绑反查键不报");
 
     // 报的是真冲突：模式内按 `-` 被翻页吃掉，不进缓冲。
@@ -374,7 +374,7 @@ fn reverse_wildcard_key_on_nav_key_is_reported() {
     assert_eq!(c.debug_preedit(), "\\a;", "`;` 作通配进了缓冲");
 }
 
-/// 修饰键绑反查、在拼音方案里按：门卫没过必须不吞键，落回全局链照常切中英（出厂
+/// 修饰键绑反查、在拼音方案里按：门卫没过必须不吞键，落回全局链照常切中英（默认
 /// `toggle_mode_keys` 含 rshift）。反查让位判据若排在修饰键早退之前，keyup 通路会把 Yield 当
 /// 「显式 none」吞掉。
 #[test]
@@ -391,7 +391,7 @@ fn reverse_modifier_binding_in_pinyin_still_toggles_mode() {
         .insert("rshift".into(), "reverse".into());
     assert!(
         cfg.keys.toggle_mode_keys.iter().any(|k| k == "rshift"),
-        "前置：rshift 出厂是 toggle_mode 键"
+        "前置：rshift 默认是 toggle_mode 键"
     );
     let c = Coordinator::new_headless(cfg, Some(&data_dir()));
     assert!(c.is_chinese_mode());

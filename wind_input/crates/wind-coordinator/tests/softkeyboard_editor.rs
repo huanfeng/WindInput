@@ -42,7 +42,7 @@ fn editor_writes_the_user_layer_and_hot_reloads() {
     write_at(
         &data,
         wind_softkeyboard::FILE_NAME,
-        "[[pages]]\nid = \"p\"\nname = \"出厂\"\nkeys = { q = \"D_Q\" }\n",
+        "[[pages]]\nid = \"p\"\nname = \"默认\"\nkeys = { q = \"D_Q\" }\n",
     );
 
     let coord = Coordinator::new_headless(Config::default(), Some(&data));

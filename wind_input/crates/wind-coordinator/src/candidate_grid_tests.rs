@@ -5,7 +5,7 @@ use std::sync::mpsc::Receiver;
 use wind_bridge::handler::{KeyAction, MessageHandler};
 use wind_ui_types::{CandidateGrid, UiCommand, UiEvent};
 
-/// 出厂每页 7 个、可见 5 行。
+/// 默认每页 7 个、可见 5 行。
 const PP: usize = 7;
 const ROWS: usize = 5;
 
@@ -354,7 +354,7 @@ fn page_key_skip_clamps_at_last_row_and_is_off_by_default() {
     cfg.ui.candidate.grid_expand = true;
     cfg.ui.candidate.grid_expand_advance = false;
     cfg.ui.candidate.per_page = 5;
-    assert!(!cfg.ui.candidate.grid_page_skip_numbered, "出厂关");
+    assert!(!cfg.ui.candidate.grid_page_skip_numbered, "默认关");
     let (c, _rx) = Coordinator::new_headless_with_ui(cfg.clone(), None);
     c.debug_mark_coords_ready();
     seed(&c, 5 * 8);
@@ -655,7 +655,7 @@ fn index_frame(rx: &Receiver<UiCommand>) -> (u16, u16, Vec<String>) {
         .expect("应下发展开态的帧")
 }
 
-/// 只补整行（出厂）：每页 5 个时高亮行 1–5、下一行 6–9、0（第 10 个由数字键 0 选，序号沿用
+/// 只补整行（默认）：每页 5 个时高亮行 1–5、下一行 6–9、0（第 10 个由数字键 0 选，序号沿用
 /// 普通候选窗的写法），数字键的选择范围跟着延到下一行。
 #[test]
 fn indices_continue_onto_whole_rows() {
@@ -1035,7 +1035,7 @@ fn tab_click_in_temp_english_keeps_the_preedit() {
 }
 
 /// 当前候选里一条都没有的分类不给：合成候选全是非汉字，单字 / 词组都不出现，标签栏消失，
-/// Tab 回到它原本的绑定（出厂高亮下移 ⇒ 展开态下换行），而不是被一路跳过的循环吞掉。
+/// Tab 回到它原本的绑定（默认高亮下移 ⇒ 展开态下换行），而不是被一路跳过的循环吞掉。
 #[test]
 fn empty_categories_are_not_offered() {
     let (c, rx) = coord(true);
@@ -1192,7 +1192,7 @@ fn tab_left_alone_when_bound_elsewhere() {
     let (c, _rx) = coord(true);
     assert!(
         c.tab_free_for_grid(false),
-        "出厂 Tab = 高亮下移，可以让给分类"
+        "默认 Tab = 高亮下移，可以让给分类"
     );
     let mut cfg = wind_config::Config::default();
     cfg.ui.candidate.grid_expand = true;
@@ -1205,7 +1205,7 @@ fn tab_left_alone_when_bound_elsewhere() {
 /// 真实词库：常用字表在时给「生僻」，切过去只剩非常用（或手动标生僻）的汉字。
 ///
 /// 无头构造不会从数据目录装常用字表，这里注入一张小表：名单里的算常用，其余汉字生僻。
-/// 检索范围取「全部字符」：出厂智能档下同码有常用字就滤掉生僻字，完整列表里压根没有
+/// 检索范围取「全部字符」：默认智能档下同码有常用字就滤掉生僻字，完整列表里压根没有
 /// 生僻字，标签也就（正确地）不给。
 #[test]
 fn rare_category_keeps_only_uncommon_han() {
@@ -1267,8 +1267,8 @@ fn number_key_follows_indices_onto_the_next_row() {
     }
 }
 
-/// 五笔主方案下的临时拼音同样能展开（真实词库）：出厂引导键 `` ` ``，以及用户把 `;`
-/// 改绑成临拼。出厂的 `;` 是快捷输入（mix），见下方 `mix_*` 那组。
+/// 五笔主方案下的临时拼音同样能展开（真实词库）：默认引导键 `` ` ``，以及用户把 `;`
+/// 改绑成临拼。默认的 `;` 是快捷输入（mix），见下方 `mix_*` 那组。
 #[test]
 fn temp_pinyin_under_wubi_expands() {
     let d = data_dir();
@@ -1369,7 +1369,7 @@ fn preedit_of(c: &Coordinator) -> String {
 }
 
 /// 横排（显式 horizontal，或 follow 且全局横排）：PageDown 只展开不翻页；
-/// 竖排（出厂 vertical，或 follow 且全局竖排）照旧翻页、不展开。
+/// 竖排（默认 vertical，或 follow 且全局竖排）照旧翻页、不展开。
 #[test]
 fn mix_expands_only_when_its_effective_layout_is_horizontal() {
     use wind_config::LayoutIntent as L;
@@ -1440,7 +1440,7 @@ fn mix_grid_navigation_and_selection() {
     }
 }
 
-/// 展开态下快捷输入选词键（出厂 Ctrl+数字）与数字键同一范围：Ctrl+9 选顺延到第二行的
+/// 展开态下快捷输入选词键（默认 Ctrl+数字）与数字键同一范围：Ctrl+9 选顺延到第二行的
 /// 第 9 格，Ctrl+0 选第 10 格。
 #[test]
 fn mix_grid_quick_select_key_follows_index_span() {

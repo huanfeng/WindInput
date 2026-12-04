@@ -22,7 +22,7 @@
 //! - `WIND_PINYIN_EVAL_SEED`  随机种子（默认 20260721）
 //! - `WIND_PINYIN_EVAL_DUMP`  每类导出的未命中明细条数（默认 40）
 //! - `WIND_PINYIN_EVAL_FUZZY` 开模糊音：逗号分隔的组名（`in_ing,an_ang`）或 `all`
-//! - `WIND_PINYIN_EVAL_CORRECTION` 换位纠错：不设 = 出厂；`off` = 关；否则为逗号分隔的规则 id
+//! - `WIND_PINYIN_EVAL_CORRECTION` 换位纠错：不设 = 默认；`off` = 关；否则为逗号分隔的规则 id
 //!   （`gn_ng,on_ong`，`all` = 八条全开）
 //! - `WIND_PINYIN_EVAL_PER_RULE` F/G 类每条规则抽样数（默认 300）
 //! - `WIND_PINYIN_EVAL_LATENCY=1` 额外跑一遍逐键耗时（每条样本按前缀逐键 convert）
@@ -75,7 +75,7 @@
 //!
 //! 界面序（第二张表）= 以协调器的 limit（[`UI_LIMIT`]）取候选 → 同文纠错让位 → 同一个
 //! `candidate_display_order` 排序 → 按文本去重（保留第一条）→ 纠错不占首选（D6）。协调器此后的
-//! 英文定位、整句块等后处理对纯拼音出厂配置不改变顺序，与协调器对拍逐条一致。
+//! 英文定位、整句块等后处理对纯拼音默认配置不改变顺序，与协调器对拍逐条一致。
 //! 判断一个排序改动对用户的影响，看界面序。
 
 use std::collections::HashMap;
@@ -123,7 +123,7 @@ fn manager(dir: &Path) -> EngineManager {
     if let Ok(m) = std::env::var("WIND_GRAM_MODEL") {
         cfg.schema.pinyin.grammar.model = m;
     }
-    // 模糊音：逗号分隔的组名（`in_ing,an_ang`），`all` = 13 组全开。不设 = 出厂（全关）。
+    // 模糊音：逗号分隔的组名（`in_ing,an_ang`），`all` = 13 组全开。不设 = 默认（全关）。
     if let Ok(groups) = std::env::var("WIND_PINYIN_EVAL_FUZZY") {
         let f = &mut cfg.input.fuzzy;
         f.enabled = true;
@@ -216,7 +216,7 @@ const CORRECTION_RULE_IDS: [&str; 8] = [
     "ai_ia",
 ];
 
-/// `WIND_PINYIN_EVAL_CORRECTION`：不设 = 出厂；`off` = 关纠错；否则为逗号分隔的规则 id
+/// `WIND_PINYIN_EVAL_CORRECTION`：不设 = 默认；`off` = 关纠错；否则为逗号分隔的规则 id
 /// （只开这几条，`all` = 八条全开），自定义规则恒为空。
 fn apply_correction_env(c: &mut wind_config::CorrectionConfig) {
     let Ok(v) = std::env::var("WIND_PINYIN_EVAL_CORRECTION") else {
@@ -870,7 +870,7 @@ const TOP_N: usize = 10;
 /// 引擎先排序后截断，上限不同则活过截断的候选不同，故必须与协调器同值，不能沿用 [`TOP_N`]。
 const UI_LIMIT: usize = 300;
 
-/// 界面每页候选数（`ui.per_page` 出厂值）。`page` 指标 = 界面序进首页。
+/// 界面每页候选数（`ui.per_page` 默认值）。`page` 指标 = 界面序进首页。
 const PAGE: usize = 7;
 
 /// 界面序候选：与协调器同一串加工——同文纠错让位 → 同一个比较器排序 → 按文本去重

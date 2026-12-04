@@ -3639,7 +3639,7 @@ fn the_pre_reflow_baseline_rejects_even_on_the_fast_typing_path() {
     *c.last_authoritative_caret.lock().unwrap() = (1401, 1205, true);
     c.caret_cache_verified
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    // 连打：按键间隔落进 fast_typing_window_ms（出厂 100ms）⇒ 快路径武装
+    // 连打：按键间隔落进 fast_typing_window_ms（默认 100ms）⇒ 快路径武装
     *c.last_key_interval_ms.lock().unwrap() = Some(60);
     let mut pre = probe_at(STALE.0, STALE.1, 31);
     pre.source = wind_ipc::protocol::caret_source::PRE_REFLOW;
@@ -3892,7 +3892,7 @@ fn coord_with_idle_report() -> Arc<Coordinator> {
         .store(true, std::sync::atomic::Ordering::Relaxed);
     c.caret_cache_is_idle_report
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    // 本判据逐宿主开启，测微信这类宿主时要显式打开（出厂只给 Weixin.exe 配）
+    // 本判据逐宿主开启，测微信这类宿主时要显式打开（默认只给 Weixin.exe 配）
     c.active_compat.lock().unwrap().stale_probe_guard = true;
     *c.pending_first_show.lock().unwrap() = true;
     c
@@ -4228,7 +4228,7 @@ fn ignore_host_ime_switch_gates() {
     assert!(!c.host_ime_switch_ignored(Src::CtrlSpaceKey, false));
     assert!(!c.host_ime_switch_ignored(Src::Menu, false));
 
-    // 换成没配规则的应用、全局出厂关 ⇒ 一律照办。
+    // 换成没配规则的应用、全局默认关 ⇒ 一律照办。
     c.pid_names
         .lock()
         .unwrap()
@@ -4241,7 +4241,7 @@ fn ignore_host_ime_switch_gates() {
 fn ignore_host_ime_switch_per_app_overrides_global() {
     use wind_ipc::protocol::ModeSwitchSource as Src;
     let mut cfg = Config::default();
-    assert!(!cfg.input.ignore_host_ime_switch, "出厂关");
+    assert!(!cfg.input.ignore_host_ime_switch, "默认关");
     cfg.input.ignore_host_ime_switch = true;
     let c = Coordinator::new_headless(cfg, None);
     let pid = 4242u32;

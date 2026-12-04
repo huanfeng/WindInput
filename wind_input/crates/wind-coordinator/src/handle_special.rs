@@ -723,7 +723,7 @@ impl Coordinator {
             keymap::VK_A..=keymap::VK_Z => {
                 // 字母：小写归一，在光标处插入
                 let ch = (b'a' + (data.key_code - 0x41) as u8) as char;
-                // z 首键进来、还没打码：`z` + 这个字母若是活码前缀（出厂 `zz*` 短语），用户要的是正常输入。
+                // z 首键进来、还没打码：`z` + 这个字母若是活码前缀（默认 `zz*` 短语），用户要的是正常输入。
                 if state.special_z_lead && state.special_buffer.is_empty() {
                     let combined = format!("z{ch}");
                     if self.has_code_prefix(&combined) {

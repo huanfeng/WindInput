@@ -56,7 +56,7 @@ fn without_manifest_softkeyboard_keeps_the_old_two_layer_behavior() {
     write_at(
         &data,
         wind_softkeyboard::FILE_NAME,
-        "[[pages]]\nid = \"p_data\"\nname = \"出厂\"\nkeys = { q = \"D_Q\", w = \"D_W\" }\n",
+        "[[pages]]\nid = \"p_data\"\nname = \"默认\"\nkeys = { q = \"D_Q\", w = \"D_W\" }\n",
     );
     // 有目录、有软键盘文件，但**没有清单** ⇒ 整层忽略。
     write_at(
@@ -80,20 +80,20 @@ fn without_manifest_softkeyboard_keeps_the_old_two_layer_behavior() {
         "无清单 ⇒ data_custom 里的面不得出现（契约 2：判据是 custom.toml 在场）"
     );
 
-    let page = table.page("p_data").expect("出厂面必须在");
+    let page = table.page("p_data").expect("默认面必须在");
     assert_eq!(
         page.output("q", false),
         Some("U_Q"),
-        "用户层的补丁照常叠加在出厂画布上（加层前后完全一致）"
+        "用户层的补丁照常叠加在默认画布上（加层前后完全一致）"
     );
     assert_eq!(
         page.output("w", false),
         Some("D_W"),
-        "用户层没碰的键保持出厂值——按面合并，不是整份取代"
+        "用户层没碰的键保持默认值——按面合并，不是整份取代"
     );
     assert_eq!(
-        page.name, "出厂",
-        "用户层只打补丁、没写 name ⇒ 保留出厂面名"
+        page.name, "默认",
+        "用户层只打补丁、没写 name ⇒ 保留默认面名"
     );
 
     let _ = std::fs::remove_dir_all(&tmp);

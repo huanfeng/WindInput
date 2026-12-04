@@ -14,7 +14,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// 建一份干净的两层夹具：出厂 5 个方案 / 2 个主题 / 2 本 octrie，
+    /// 建一份干净的两层夹具：默认 5 个方案 / 2 个主题 / 2 本 octrie，
     /// 定制层只有清单。各用例在此基础上按需写坏一处。
     fn new() -> Self {
         let dir = tempfile::TempDir::new().expect("临时目录");
@@ -181,7 +181,7 @@ fn enum_out_of_range_is_error_with_allowed_values() {
     );
 }
 
-/// 配置段被写成标量：整段会回落出厂默认，是最重的一类。
+/// 配置段被写成标量：整段会回落默认，是最重的一类。
 #[test]
 fn section_given_a_scalar_is_error() {
     let f = Fixture::new();
@@ -291,7 +291,7 @@ fn key_actions_in_custom_layer_is_warned_with_the_reason() {
 #[test]
 fn trigger_keys_in_custom_layer_is_warned() {
     let f = Fixture::new();
-    // 刻意用一个与出厂值不同的绑定：与出厂相同的话会同时触发「冗余键」那条，
+    // 刻意用一个与默认值不同的绑定：与默认相同的话会同时触发「冗余键」那条，
     // 本用例就分不清自己钉住的是哪一条判据了。
     f.config("[input.temp_pinyin]\ntrigger_keys = [\"f9\", \"f10\"]\n");
     let rep = f.run();
@@ -304,23 +304,23 @@ fn trigger_keys_in_custom_layer_is_warned() {
 #[test]
 fn key_equal_to_factory_value_is_warned_as_redundant() {
     let f = Fixture::new();
-    // 出厂 data/config.toml 里 per_page 就是 5。
+    // 默认 data/config.toml 里 per_page 就是 5。
     f.config("[ui.candidate]\nper_page = 5\n");
     let rep = f.run();
     let text = one(&rep, Level::Warn, "ui.candidate.per_page");
-    assert!(text.contains("出厂值"), "{text}");
+    assert!(text.contains("默认值"), "{text}");
 }
 
-/// 出厂 `data/config.toml` 拿不到时不做这项检查：只拿内置默认当对照，
-/// 会把 data 层调过的键统统报成「与出厂不同」，那是纯噪音。
+/// 默认 `data/config.toml` 拿不到时不做这项检查：只拿内置默认当对照，
+/// 会把 data 层调过的键统统报成「与默认不同」，那是纯噪音。
 #[test]
 fn redundancy_check_is_skipped_without_the_data_layer() {
     let f = Fixture::new();
     f.config("[ui.candidate]\nper_page = 5\n");
     let rep = check_layer(&f.custom, None, APP_VERSION);
     assert!(
-        !dump(&rep).contains("与出厂值完全相同"),
-        "不该在没有出厂对照时下这个结论：\n{}",
+        !dump(&rep).contains("与默认值完全相同"),
+        "不该在没有默认对照时下这个结论：\n{}",
         dump(&rep)
     );
 }
@@ -458,13 +458,13 @@ fn hidden_schema_still_in_available_is_error_pointing_at_the_factory_file() {
     let text = one(&rep, Level::Error, "schema.available[1]");
     assert!(
         text.contains("data_custom/config.toml"),
-        "引用来自出厂文件时，改法必须是「在定制层盖掉」而不是「去改 data/」：{text}"
+        "引用来自默认文件时，改法必须是「在定制层盖掉」而不是「去改 data/」：{text}"
     );
     assert!(
         rep.findings
             .iter()
             .any(|x| x.file.contains("data/config.toml")),
-        "应指明引用出自出厂 config.toml：\n{}",
+        "应指明引用出自默认 config.toml：\n{}",
         dump(&rep)
     );
 }
@@ -538,7 +538,7 @@ fn hidden_theme_still_selected_is_error() {
 // ---- M1：注册表看不见的坏值（Map / StructList 的内部、越界的整数） ----
 
 /// Map 内部的值注册表看不见：`"," = "，"`（值必须是数组）只过了一层形状判定，
-/// 运行时反序列化失败会让 `input.punct` 整段回落出厂默认，体检必须报错。
+/// 运行时反序列化失败会让 `input.punct` 整段回落默认，体检必须报错。
 #[test]
 fn map_value_with_the_wrong_shape_is_error() {
     let f = Fixture::new();
@@ -599,30 +599,30 @@ fn registry_named_key_is_not_reported_twice() {
     );
 }
 
-/// 免责 1：出厂 `data/config.toml` 自己就反序列化不了时，把责任栽给定制层是最坏的
+/// 免责 1：默认 `data/config.toml` 自己就反序列化不了时，把责任栽给定制层是最坏的
 /// 一种误报。此时跳过本项并明说，其余检查照常。
 #[test]
 fn broken_factory_config_skips_the_probe_instead_of_blaming_the_custom_layer() {
     let f = Fixture::new();
     std::fs::write(
         f.data.join("config.toml"),
-        "[ui.candidate]\nper_page = \"出厂就是坏的\"\n",
+        "[ui.candidate]\nper_page = \"默认就是坏的\"\n",
     )
     .unwrap();
     f.config("[input.punct.custom_mappings]\n\",\" = \"，\"\n");
     let rep = f.run();
     let text = dump(&rep);
     assert!(
-        text.contains("出厂配置自身就反序列化不了"),
+        text.contains("默认配置自身就反序列化不了"),
         "应声明本项已跳过：{text}"
     );
     assert!(
         !text.contains("input.punct.custom_mappings"),
-        "不该把出厂层的毛病算到定制层头上：{text}"
+        "不该把默认层的毛病算到定制层头上：{text}"
     );
 }
 
-/// 没有出厂对照（`--data` 拿不到）时同样不做——理由与冗余键那条同构。
+/// 没有默认对照（`--data` 拿不到）时同样不做——理由与冗余键那条同构。
 #[test]
 fn probe_is_skipped_without_the_data_layer() {
     let f = Fixture::new();

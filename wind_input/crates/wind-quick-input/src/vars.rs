@@ -28,7 +28,7 @@ pub enum QuickValues {
     /// 只打了月日（`12.25`），`y` 是代码补的当前年。
     ///
     /// 与 [`Self::Date`] 同构且共用 [`date_var`]——差别不在取值，而在**渲染哪一组条目**
-    /// （见 [`FormatKind::MonthDay`]）。合成一个变体就没法让两种输入形态各有出厂格式集。
+    /// （见 [`FormatKind::MonthDay`]）。合成一个变体就没法让两种输入形态各有默认格式集。
     MonthDay {
         y: i32,
         m: u32,

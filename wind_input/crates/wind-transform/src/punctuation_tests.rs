@@ -52,7 +52,7 @@ fn test_custom_disabled() {
 #[test]
 fn custom_mapping_follows_live_config() {
     let mut p = PunctuationConverter::new();
-    assert_eq!(p.lookup_custom(&PunctConfig::default(), '/', 0), None); // 出厂无映射
+    assert_eq!(p.lookup_custom(&PunctConfig::default(), '/', 0), None); // 默认无映射
     assert_eq!(
         p.lookup_custom(&custom_cfg(true), '/', 0).as_deref(),
         Some("、")

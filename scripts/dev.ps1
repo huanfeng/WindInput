@@ -527,7 +527,7 @@ function Download-Dicts {
     Get-Dict "$frostBase/cn_dicts/others.dict.yaml"      "$rimeFrostCn\others.dict.yaml"        "容错词"       | Out-Null
     Get-Dict "$frostBase/cn_dicts/corrections.dict.yaml" "$rimeFrostCn\corrections.dict.yaml"   "错音词"       | Out-Null
     Get-Dict "$frostBase/cn_dicts/tencent.dict.yaml"     "$rimeFrostCn\tencent.dict.yaml"       "腾讯词频"     | Out-Null
-    # emoji / 符号表: emoji 附加模块的数据源 (wind-config 的 EMOJI_MODULES, 出厂只开 emoji)
+    # emoji / 符号表: emoji 附加模块的数据源 (wind-config 的 EMOJI_MODULES, 默认只开 emoji)
     New-Item -ItemType Directory -Path "$rimeFrost\opencc" -Force | Out-Null
     Get-Dict "$frostBase/opencc/emoji.txt"  "$rimeFrost\opencc\emoji.txt"  "emoji 表"        | Out-Null
     Get-Dict "$frostBase/opencc/others.txt" "$rimeFrost\opencc\others.txt" "符号 / 杂项表"   | Out-Null
@@ -608,7 +608,7 @@ function Download-Dicts {
     Get-Dict "$openccBase/TWPhrases.txt"    "$opencc\TWPhrases.txt"    "台湾词汇"   | Out-Null
     Get-Dict "$openccBase/HKVariants.txt"   "$opencc\HKVariants.txt"   "香港字形"   | Out-Null
 
-    # Emoji 候选扩展 (设计见 docs\design\emoji-suggestion.md, 出厂关闭)。
+    # Emoji 候选扩展 (设计见 docs\design\emoji-suggestion.md, 默认关闭)。
     # ⚠️ rime-emoji 是 LGPL-3.0, 与本仓 GPL-3.0 不同。政策与 rime-stroke 一致 —— 只下载不入库;
     #    但**分发方式刻意不同**: 本表随发行版**原样**分发 (不做构建期转换), 我们分发的因此是
     #    逐字副本而非衍生作品, LGPL 的修改版义务不触发。繁->简归一与二进制化都在**用户本机**
@@ -774,7 +774,7 @@ function Assemble-Data ([string]$outdir = $BuildDevDir) {
     #    (权重取 rime-frost 单字字频; 方案文件 stroke.schema.toml 入库、随 data\ 一起复制)。
     #    全拼默认辅助码引用的就是这个方案 (schema:stroke); stroke.txt 照旧产出, 供旧写法的用户 override。
     #    与五笔同理: 产物只进 build 目录, 不入版本库 (rime-stroke 是 LGPL-3.0, 见 NOTICE.md)。
-    #    功能出厂关闭, 故缺表只是「辅助码 / 笔画方案用不了」, 不影响其它一切 —— 用 Warn 不中断构建。
+    #    功能默认关闭, 故缺表只是「辅助码 / 笔画方案用不了」, 不影响其它一切 —— 用 Warn 不中断构建。
     $auxCache = "$CacheDir\aux-code"
     if (Test-Path "$auxCache\stroke.dict.yaml") {
         Gray "生成辅助码表 + 笔画方案词库 (gen_aux_code) ..."
@@ -790,14 +790,14 @@ function Assemble-Data ([string]$outdir = $BuildDevDir) {
     #    繁->简归一、撞键合并与二进制化全部推迟到用户本机首次启用时 —— 这样我们分发的是
     #    LGPL 原文的逐字副本, 而非衍生作品 (见 NOTICE.md 与 design\emoji-suggestion.md §3.5)。
     #    LICENSE 必须一并复制: 缺了它这份分发就不合规。
-    #    功能出厂关闭, 故缺表只是「emoji 扩展用不了」, 用 Warn 不中断构建。
+    #    功能默认关闭, 故缺表只是「emoji 扩展用不了」, 用 Warn 不中断构建。
     $emojiCache = "$CacheDir\rime-emoji"
     if (Test-Path "$emojiCache\opencc\emoji_word.txt") {
         Gray "复制 emoji 扩展表 (原样) ..."
         $emojiOut = "$data\emoji"
         New-Item -ItemType Directory -Path $emojiOut -Force | Out-Null
         Copy-Item "$emojiCache\opencc\emoji_word.txt"     "$emojiOut\" -Force
-        # 分类表可缺 (出厂关), 缺了不影响主表。
+        # 分类表可缺 (默认关), 缺了不影响主表。
         if (Test-Path "$emojiCache\opencc\emoji_category.txt") {
             Copy-Item "$emojiCache\opencc\emoji_category.txt" "$emojiOut\" -Force
         }
@@ -900,14 +900,14 @@ function Verify-DistData ([string]$outdir = $BuildDir) {
         @{ Path = "schemas\wubi86\wubi86_frost.dict.yaml";        Min = 100 },
         @{ Path = "schemas\wubi86\wubi86_jidian_emoji.dict.yaml"; Min = 1000 },
         @{ Path = "schemas\wubi86\wubi86_jidian_extra_district.dict.yaml"; Min = 10000 },
-        # 辅助码表同为生成物、同样不入库。功能虽出厂关闭, 缺表的后果仍是「用户在设置里
+        # 辅助码表同为生成物、同样不入库。功能虽默认关闭, 缺表的后果仍是「用户在设置里
         # 打开了却毫无反应」—— 门卫只 warn 一行日志, 用户看不到。故照样在此硬拦。
         @{ Path = "schemas\aux_code\stroke.txt";     Min = 500000 },
         @{ Path = "schemas\aux_code\flypy_full.txt"; Min = 50000 },
         # 笔画方案词库同为 gen_aux_code 生成物; 全拼默认辅助码经 schema:stroke 引用它
         @{ Path = "schemas\stroke\stroke.dict.yaml"; Min = 500000 },
         # 内置中英释义注释词库 (comment_dicts\build.py 生成物): 生成失败在组装时只 Warn,
-        # 缺了出厂详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
+        # 缺了默认详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
         @{ Path = "schemas\comments\en_zh.txt"; Min = 300000 },
         @{ Path = "schemas\comments\zh_en.txt"; Min = 3000000 }
     )

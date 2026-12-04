@@ -116,9 +116,9 @@ fn collect(text: &str, want: &str) -> anyhow::Result<BTreeSet<u32>> {
 
 /// 写字符类文件：meta 头 + `...` + 列表体，与 `.dict.yaml` 同构。
 ///
-/// 出厂 meta 只声明身份，不写任何判定字段：`default` / `no_freq` / `in_rare` 留空即不表态，
+/// 默认 meta 只声明身份，不写任何判定字段：`default` / `no_freq` / `in_rare` 留空即不表态，
 /// 本类只提供「这些字符属于 emoji」这个事实，不改变既有行为。
-/// 别在出厂文件里替用户表态：写上 `default: rare` 会让升级用户的 emoji 候选突然消失。
+/// 别在默认文件里替用户表态：写上 `default: rare` 会让升级用户的 emoji 候选突然消失。
 fn write_table(out: &Path, chars: &BTreeSet<char>, version: &str) -> anyhow::Result<()> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;

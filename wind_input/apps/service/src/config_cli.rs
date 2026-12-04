@@ -65,7 +65,7 @@ fn print_usage() {
          \n\
          check 的选项:\n  \
          --custom <目录>      要体检的 data_custom 目录（省略则用本机安装的那个）\n  \
-         --data <目录>        出厂 data 目录（省略则用本机安装的那个）\n\
+         --data <目录>        默认 data 目录（省略则用本机安装的那个）\n\
          \n\
          退出码: 0 无错误 / 1 检出错误 / 2 用法错误"
     );
@@ -174,7 +174,7 @@ fn print_key_origin(key: &str) {
     // 但语法故障不报「未生效」：此时 `taints` 对任何路径恒为真，那是写盘闸的保守判据，
     // 拿来呈现会把好好生效的键说成没生效。故照常报来源，语法故障只在底部附加警示。
     if origin.degraded && origin.syntax_error.is_none() {
-        println!("来源:   ⚠ 本次未生效——所在配置段解析失败，已整段回落出厂默认");
+        println!("来源:   ⚠ 本次未生效——所在配置段解析失败，已整段回落默认");
     } else {
         match origin.effective_layer {
             Some(l) => println!("来源:   {}", layer_label(l)),
@@ -226,7 +226,7 @@ fn print_key_origin(key: &str) {
     } else if origin.degraded {
         // 这一条是「配置文件里白纸黑字写着，程序却在用别的值」的唯一解释。
         println!(
-            "\n⚠ 该键所在的配置段本次解析失败、已整段回落出厂默认——上面各层的声明\n\
+            "\n⚠ 该键所在的配置段本次解析失败、已整段回落默认——上面各层的声明\n\
              \x20 本次都没有生效。日志里搜「解析失败」可定位到具体是哪个值的问题。"
         );
     }
@@ -236,7 +236,7 @@ fn print_key_origin(key: &str) {
 fn layer_label(layer: &str) -> String {
     let what = match layer {
         "default" => "代码默认",
-        "data" => "出厂",
+        "data" => "默认",
         "custom" => "定制版",
         "user" => "用户",
         other => other,
@@ -279,7 +279,7 @@ fn cmd_set(key: &str, raw: &str) -> i32 {
 fn cmd_export() -> i32 {
     match Config::load(Config::data_dir().as_deref()) {
         Ok(cfg) if cfg.degradation.is_degraded() => {
-            // 降级过就拒绝导出：坏段已被出厂值顶掉，导出再回写会把这次数据丢失固化成新配置。
+            // 降级过就拒绝导出：坏段已被默认值顶掉，导出再回写会把这次数据丢失固化成新配置。
             // 语法故障单独讲，因为修法（改那一行）与段级降级（改那个键的类型）不同。
             if let Some(u) = cfg.degradation.unparsable.first() {
                 // 「只加载了部分」与「一个字都没加载」的判据是 `is_salvaged()`，不是
@@ -309,7 +309,7 @@ fn cmd_export() -> i32 {
                 return 1;
             }
             eprintln!(
-                "拒绝导出：本次加载有配置段解析失败并回落了出厂默认值，导出的内容不是你的真实配置。"
+                "拒绝导出：本次加载有配置段解析失败并回落了默认值，导出的内容不是你的真实配置。"
             );
             if cfg.degradation.total_fallback {
                 eprintln!("  受影响：整份配置（无法定位到具体段）");
@@ -371,7 +371,7 @@ fn cmd_check(args: &[String]) -> i32 {
         }
     }
 
-    // `--custom` 显式给出 ⇒ 体检的是**别人的定制包**，出厂对照必须来自同一个包。
+    // `--custom` 显式给出 ⇒ 体检的是**别人的定制包**，默认对照必须来自同一个包。
     let explicit_custom = custom.is_some();
     let custom_dir = match custom.or_else(Config::custom_data_dir) {
         Some(d) => d,
@@ -383,10 +383,10 @@ fn cmd_check(args: &[String]) -> i32 {
             return 2;
         }
     };
-    // 给了 `--custom` 而省略 `--data` 时，绝不能回落到本机安装的 data 目录：那会拿本机出厂
+    // 给了 `--custom` 而省略 `--data` 时，绝不能回落到本机安装的 data 目录：那会拿本机默认
     // 数据去对照别人的包，冗余键、hide 目标、opencc 文件名三项检查全会得出错误结论。
     // 改在 `--custom` 同级找 `data/`（两者同级是硬契约，见 `variant::install_root`）；
-    // 找不到就是 `None`，需要出厂对照的检查跳过并在抬头声明。
+    // 找不到就是 `None`，需要默认对照的检查跳过并在抬头声明。
     let data_dir = data.or_else(|| {
         if explicit_custom {
             custom_dir

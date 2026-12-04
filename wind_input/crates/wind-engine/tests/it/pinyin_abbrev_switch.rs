@@ -43,7 +43,7 @@ fn off(c: &mut wind_config::Config) {
     c.schema.pinyin.abbrev.enabled = false;
 }
 
-/// `enabled = false` 传到了引擎：`nh` 不再出「你好」，全拼 `nihao` 照旧；出厂开着时照常出。
+/// `enabled = false` 传到了引擎：`nh` 不再出「你好」，全拼 `nihao` 照旧；默认开着时照常出。
 #[test]
 fn manager_wires_enabled() {
     let Some(dir) = data_dir() else {
@@ -53,7 +53,7 @@ fn manager_wires_enabled() {
     let on = texts(&manager(&dir, "pinyin", |_| {}), "pinyin", "nh");
     assert!(
         has(&on, "你好"),
-        "出厂开着，nh 应出「你好」: {:?}",
+        "默认开着，nh 应出「你好」: {:?}",
         &on[..on.len().min(20)]
     );
 

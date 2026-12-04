@@ -98,7 +98,7 @@ fn comment_mode_commits_rendered_comment_untruncated() {
             text: "[${pinyin}]".into(),
             ..Default::default()
         });
-    // 夹具是拼音方案：拼音类型出厂默认态 none，模板分到类型上。
+    // 夹具是拼音方案：拼音类型默认态 none，模板分到类型上。
     cfg.ui.comment.assign.by_type.insert(
         "pinyin".into(),
         wind_config::comment_lib::CommentCells {
@@ -129,7 +129,7 @@ fn empty_annotation_keeps_session() {
     assert_eq!(c.debug_candidate_count(), before, "会话必须原样保留");
 }
 
-/// 出厂关：Alt+1 不被认领，落到既有的 Ctrl/Alt 兜底臂（清组合、键归宿主）。
+/// 默认关：Alt+1 不被认领，落到既有的 Ctrl/Alt 兜底臂（清组合、键归宿主）。
 #[test]
 fn off_by_default_does_not_claim_alt_digit() {
     if !has_schemas() {

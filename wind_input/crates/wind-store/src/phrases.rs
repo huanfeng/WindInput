@@ -21,7 +21,7 @@ pub struct SystemPhrase {
     /// 分类（`""` = 未分类）。供方案级 `[phrases] categories` 过滤，见
     /// `docs/design/schema-scoped-behavior.md` §6。
     pub category: String,
-    /// 出厂启用（TOML `enabled`，缺省开）。用户的开关写在修改行里，优先于它。
+    /// 默认启用（TOML `enabled`，缺省开）。用户的开关写在修改行里，优先于它。
     pub enabled: bool,
 }
 
@@ -442,7 +442,7 @@ impl Store {
 
     /// 系统短语同步哈希的文件：`<text_dir>/phrases.sys_hash`。它描述的是「短语文件里的修改行
     /// 已按哪一版系统 TOML 归一过」，所以跟着短语文件（用户目录）走——放本机状态目录的话，换机 /
-    /// 清 state 后哈希缺失会触发一次同步，把用户对系统短语的修改重置回出厂。
+    /// 清 state 后哈希缺失会触发一次同步，把用户对系统短语的修改重置回默认。
     pub fn phrase_sys_hash_path(&self) -> std::path::PathBuf {
         self.user_text_dir().join("phrases.sys_hash")
     }
@@ -575,9 +575,9 @@ impl Store {
             .collect())
     }
 
-    /// 系统"恢复默认"：修改行的开关回到出厂值（TOML `enabled`，缺省开）。返回改动条数。
+    /// 系统"恢复默认"：修改行的开关回到默认值（TOML `enabled`，缺省开）。返回改动条数。
     ///
-    /// 不是一律打开：出厂就关着的条目（时间戳这类）恢复默认后应当仍是关的。
+    /// 不是一律打开：默认就关着的条目（时间戳这类）恢复默认后应当仍是关的。
     pub fn reset_system_enabled(&self) -> anyhow::Result<usize> {
         use std::collections::HashMap;
         self.phrase_table().sync();

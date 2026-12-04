@@ -63,7 +63,7 @@ fn schema_switch_entries_do_not_early_return_past_the_finish() {
 
 /// 切方案的状态归位不得受 CapsLock 那个开关（`input.capslock.cancel_on_mode_switch`）门控。
 ///
-/// 该开关出厂 `false`，被它门控时英文半角态/大写态按方案直达热键，方案换了用户却看不到
+/// 该开关默认 `false`，被它门控时英文半角态/大写态按方案直达热键，方案换了用户却看不到
 /// 任何变化（那两种状态下按键不进引擎：英文半角在 `handle_key_event` 透传，大写被 C++ 的
 /// `capsLockLetterPassthrough` 透传）。
 ///
@@ -73,7 +73,7 @@ fn finish_user_schema_switch_is_not_gated_by_capslock_option() {
     let body = body_of("finish_user_schema_switch");
     assert!(
         !body.contains("cancel_on_mode_switch"),
-        "切方案的归位不得读 input.capslock.cancel_on_mode_switch——它出厂关闭，\
+        "切方案的归位不得读 input.capslock.cancel_on_mode_switch——它默认关闭，\
              一读就等于「英文态/大写态下方案切换毫无反应」"
     );
     assert!(

@@ -1,6 +1,6 @@
 //! `input.temp_english.shift_when_composing`：已有编码时按 Shift+字母的行为。
 //!
-//! - `buffer`（出厂）：大写字母照常进编码缓冲，不进临英（论坛 t255 的现状）。
+//! - `buffer`（默认）：大写字母照常进编码缓冲，不进临英（论坛 t255 的现状）。
 //! - `commit_enter`：上屏高亮候选，再以该大写字母进临英。
 //!
 //! ⚠️ 依赖 `build_dev/data` 真实词库；缺失时**静默跳过**（判据是耗时 0.00s）。
@@ -71,7 +71,7 @@ fn buffer_default_keeps_uppercase_in_code_buffer() {
     assert_eq!(
         c.debug_active_mode(),
         None,
-        "出厂档：大写进编码缓冲，不进临英"
+        "默认档：大写进编码缓冲，不进临英"
     );
 }
 

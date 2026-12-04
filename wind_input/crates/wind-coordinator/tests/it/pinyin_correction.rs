@@ -29,7 +29,7 @@ fn config(schema: &str) -> Config {
     c.schema.available = vec![schema.into()];
     c.schema.active = schema.into();
     c.input.default.chinese_mode = true;
-    c.input.correction.rules.gn_ng = true; // 出厂关；用例是 gognping / hagn
+    c.input.correction.rules.gn_ng = true; // 默认关；用例是 gognping / hagn
     c
 }
 
@@ -252,8 +252,8 @@ fn assert_plain_order_kept(input: &str, on: &[CandidateItem], off: &[CandidateIt
 
 /// 简拼冲突类输入：首选与关纠错时相同；非纠错候选在首页的相对顺序不变。
 ///
-/// `xign` 只断言后一半：本文件 `config()` 开了 `gn_ng`（出厂关），纠出的「型」按 D6 可压过
-/// 简拼，首选必然变（设计 §5.2 的冲突示例）；出厂配置下见 [`xign_top_unchanged_with_factory_rules`]。
+/// `xign` 只断言后一半：本文件 `config()` 开了 `gn_ng`（默认关），纠出的「型」按 D6 可压过
+/// 简拼，首选必然变（设计 §5.2 的冲突示例）；默认配置下见 [`xign_top_unchanged_with_factory_rules`]。
 /// 它首页全是纠错候选，故改比全部候选并先断言交集非空；被挤出取数窗口尾部是允许的（Ruling 8）。
 #[test]
 fn abbrev_inputs_unaffected_by_correction() {
@@ -287,7 +287,7 @@ fn abbrev_inputs_unaffected_by_correction() {
     }
 }
 
-/// 出厂规则（`gn_ng` 关）：`xign` 首选与关纠错时相同（「习惯」）。
+/// 默认规则（`gn_ng` 关）：`xign` 首选与关纠错时相同（「习惯」）。
 #[test]
 fn xign_top_unchanged_with_factory_rules() {
     if !has_data() {

@@ -694,7 +694,7 @@ fn inline_color_reaches_the_tooltip_leaf() {
     );
 }
 
-/// 非出厂测试主题的气泡角色色：段名装饰与字面走 title、段名里的变量回落 title、readings 自有色。
+/// 非默认测试主题的气泡角色色：段名装饰与字面走 title、段名里的变量回落 title、readings 自有色。
 #[cfg(mock_text)]
 #[test]
 fn theme_roles_color_the_tooltip() {

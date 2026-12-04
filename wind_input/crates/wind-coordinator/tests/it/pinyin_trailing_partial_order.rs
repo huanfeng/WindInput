@@ -28,7 +28,7 @@ fn config() -> Config {
     cfg.schema.available = vec!["pinyin".into()];
     cfg.schema.active = "pinyin".into();
     cfg.input.default.chinese_mode = true;
-    // 必须显式设回 2，不能吃出厂默认（4）：出厂门槛下 `zhonghuar`（started=3）的「中华人民」
+    // 必须显式设回 2，不能吃默认（4）：默认门槛下 `zhonghuar`（started=3）的「中华人民」
     // 在召回层就没了，「让位」断言会因样本缺失而红。召回门槛由 `pinyin_completion_recall_gate` 守。
     cfg.schema.pinyin.completion.min_syllables = 2;
     cfg.schema.pinyin.completion.max_extra_syllables = 3;

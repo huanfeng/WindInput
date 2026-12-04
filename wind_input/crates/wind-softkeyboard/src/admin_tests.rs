@@ -93,7 +93,7 @@ fn setting_back_to_default_removes_the_patch_and_the_shell() {
     let back = apply(&lower(), &once, &[set("punct", "q", false, Some("“"))]).unwrap();
     assert!(
         !back.contains("[[pages]]"),
-        "出厂面的空壳条目应删掉: {back}"
+        "默认面的空壳条目应删掉: {back}"
     );
     assert!(!view(&lower(), &back).unwrap()[0].has_user_entry);
 }

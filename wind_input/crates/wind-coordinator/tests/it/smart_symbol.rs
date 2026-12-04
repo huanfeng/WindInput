@@ -374,7 +374,7 @@ fn held(a: &KeyAction) -> Option<&str> {
 }
 
 /// `。` 挂在组合态里，时限内打一个不在 `smart_chars` 参与集合里的标点（Shift+5 → `%`），
-/// 上屏文本必须只有 `%`。出厂 `smart_chars` 不含 Shift+数字那族符号，下面另有一条同族断言。
+/// 上屏文本必须只有 `%`。默认 `smart_chars` 不含 Shift+数字那族符号，下面另有一条同族断言。
 #[test]
 fn hold_then_non_member_punct_commits_symbol_only_once() {
     let coord = Coordinator::new_headless(cfg_hold(), Some(&data_dir()));
@@ -491,7 +491,7 @@ fn press_policed(coord: &Coordinator, vk: u32, prev_char: u16) -> KeyAction {
     })
 }
 
-/// 出厂 `DeleteReplace` 方案 + 宿主读不回文档：`。` → 字母 `ni`（有候选）→ `.`。
+/// 默认 `DeleteReplace` 方案 + 宿主读不回文档：`。` → 字母 `ni`（有候选）→ `.`。
 ///
 /// `prev_char == 0` 是 press2 判定给「宿主读不回文档」留的兜底口，光标前字符对照因此失效；
 /// 此时光标在组合区里，若返回 `ReplaceBackward{1, "."}` 删掉的就是候选本身。
@@ -501,7 +501,7 @@ fn intervening_letters_do_not_trigger_press2() {
         return;
     }
     let mut cfg = cfg_smart();
-    // 标点顶码上屏：出厂 `schema.codetable.punct_commit = false` 会让这一按变成吞键
+    // 标点顶码上屏：默认 `schema.codetable.punct_commit = false` 会让这一按变成吞键
     // （`Consumed`），下面的正面断言就无从谈起。本用例要看的正是普通标点流程那条路。
     cfg.schema.codetable.punct_commit = true;
     let coord = Coordinator::new_headless(cfg, Some(&data_dir()));

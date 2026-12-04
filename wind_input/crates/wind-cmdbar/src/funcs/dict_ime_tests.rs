@@ -133,7 +133,7 @@ fn ime_set_comment_accepts_state_values() {
     assert_eq!(rec.0.lock().unwrap().pop().unwrap(), "set dict:x=true");
 }
 
-/// 省略 n 时整串反查（出厂 `cofc` 即 `dict.rev(clip())`）：「好吧」查词码，不是首字。
+/// 省略 n 时整串反查（默认 `cofc` 即 `dict.rev(clip())`）：「好吧」查词码，不是首字。
 #[test]
 fn rev_defaults_to_whole_text_with_default_format() {
     let ctx = rev_echo_ctx();

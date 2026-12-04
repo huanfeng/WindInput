@@ -68,7 +68,7 @@ fn wubi_config() -> Config {
     cfg.schema.available = vec!["wubi86".into()];
     cfg.schema.active = "wubi86".into();
     cfg.input.default.chinese_mode = true;
-    // 一简位出厂保护首选；放开，让调频有机会动首位（正向对照才测得出东西）。
+    // 一简位默认保护首选；放开，让调频有机会动首位（正向对照才测得出东西）。
     let f = &mut cfg.schema.codetable.frequency;
     f.protect_top_n_len1 = 0;
     f.strategy = "top".into();

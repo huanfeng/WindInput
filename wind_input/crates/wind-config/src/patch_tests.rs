@@ -16,7 +16,7 @@ fn parse_failure_is_whole_fragment_error() {
     assert!(parse_fragment("[unclosed\n").is_err());
 }
 
-/// 降级闸：Map 条目的合并种子来自生效配置，坏段处那张表是出厂值 ⇒ 必须拒绝应用，
+/// 降级闸：Map 条目的合并种子来自生效配置，坏段处那张表是默认值 ⇒ 必须拒绝应用，
 /// 否则「加一条映射」会把用户已有的整表抹掉（永久、无痕）。标量键则不受牵连。
 #[test]
 fn degraded_map_seed_is_rejected_but_scalars_still_apply() {
@@ -28,7 +28,7 @@ fn degraded_map_seed_is_rejected_but_scalars_still_apply() {
         "前置：这份片段本身合法，后面的 error 只能来自降级闸"
     );
 
-    // `input.punct` 整段降级 ⇒ `custom_mappings` 的当前表是出厂空表。
+    // `input.punct` 整段降级 ⇒ `custom_mappings` 的当前表是默认空表。
     let deg = ConfigDegradation {
         sections: vec!["input.punct".into()],
         total_fallback: false,

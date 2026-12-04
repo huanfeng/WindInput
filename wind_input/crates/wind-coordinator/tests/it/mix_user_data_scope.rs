@@ -298,7 +298,7 @@ fn member_quota_caps_each_member_segment() {
         eprintln!("跳过：词库不存在");
         return;
     }
-    // 出厂 quick_mix 的成员序：quick_input.* → $primary_pinyin → english，英文在末位。
+    // 默认 quick_mix 的成员序：quick_input.* → $primary_pinyin → english，英文在末位。
     //
     // 码必须让靠前的拼音成员也吃满配额，否则前面没东西去挤后面、这条恒绿：`hi` 不是合法拼音音节，
     // 拼音成员零候选；`ni` 两边都有候选，才构成竞争。

@@ -1,7 +1,7 @@
 //! 含生僻字的词在检索范围过滤下的可见性（端到端，真实词库）。
 //!
 //! 常用性判据是「整串每字都常用」（`CommonChars::is_string_common`，《通用规范汉字表》8105 字），
-//! 只因一个字在表外的词会被整条判非常用。出厂档 `input.rare_phrase = "keep"` 让过滤只作用在单字上。
+//! 只因一个字在表外的词会被整条判非常用。默认档 `input.rare_phrase = "keep"` 让过滤只作用在单字上。
 //!
 //! 素材：「饕餮」「耄耋」「旮旯」「貔貅」其实全在表内，拿它们两档结果相同。表外的是异体字、
 //! 日韩汉字与冷僻化学/人名用字：「磺」、「馎饦」、五笔的「磳」。换素材前先 grep
@@ -58,7 +58,7 @@ fn candidates(schema: &str, filter_mode: &str, rare_phrase: &str, code: &str) ->
     coord.debug_all_candidate_texts()
 }
 
-/// 同一个码在两档下的对照：出厂 `keep` 要出这个词，旧行为 `filter` 要滤掉它。
+/// 同一个码在两档下的对照：默认 `keep` 要出这个词，旧行为 `filter` 要滤掉它。
 ///
 /// 两边都断言是刻意的：只断言 `keep` 的话，「这个码本来就没被滤」同样能绿。
 fn assert_word_only_survives_under_keep(schema: &str, mode: &str, code: &str, word: &str) {
@@ -83,7 +83,7 @@ fn general_keeps_word_whose_char_is_off_table() {
     assert_word_only_survives_under_keep("pinyin", "general", "benhuangsuan", "苯磺酸");
 }
 
-/// 智能档（出厂档）：同码位有常用词「剥脱」，`filter` 下「馎饦」被遮蔽。孤儿码位（同码没有
+/// 智能档（默认档）：同码位有常用词「剥脱」，`filter` 下「馎饦」被遮蔽。孤儿码位（同码没有
 /// 常用候选）智能档本就放行，故素材必须挑同码有常用词的，否则 `filter` 那半会红。
 #[test]
 fn smart_keeps_word_shadowed_by_a_common_word() {
@@ -121,7 +121,7 @@ fn drive_with_auto_commit(rare_phrase: &str, code: &str) -> (KeyAction, Vec<Stri
 /// `is_scope_filtered`）不再唯一。别「修」成唯一性判据忽略被豁免的词：屏上两条候选却直接上屏
 /// 首选，正是 `phrase_vs_auto_commit.rs` 在防的显示与处置不一致。
 ///
-/// 素材稀有：出厂五笔 4 码位里「过滤时精确唯一 + 放行后多出含表外字的词」只有 `dqqm`
+/// 素材稀有：默认五笔 4 码位里「过滤时精确唯一 + 放行后多出含表外字的词」只有 `dqqm`
 /// （`duda` 还有「磅礴」，本就不唯一）。反向对照（`filter` 档照旧上屏）防自动上屏整个坏掉时假绿。
 #[test]
 fn admitted_word_suppresses_full_code_auto_commit() {

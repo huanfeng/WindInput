@@ -20,14 +20,14 @@
 //! -☯                       # `-` 前缀 = 从本类移除
 //! ```
 //!
-//! 三层：`data/charsets/`（出厂）→ `data_custom/charsets/`（定制）→ 用户层在 redb
+//! 三层：`data/charsets/`（默认）→ `data_custom/charsets/`（定制）→ 用户层在 redb
 //! （`wind_store::charsets`，一个类一条，value 是本格式文本），靠后者覆盖靠前者。前两层是目录，
 //! 文件名任意。用户层不用目录，因为程序和人不能写同一个文件：人要改走外部编辑，
 //! [`render_edit_view`] 导出完整视图，改完用 [`diff_against_factory`] 折回稀疏 diff 存库。
 //!
 //! # 覆盖是「字段级 + 列表增量」，不是整文件替换
 //!
-//! 整文件覆盖会让只想改一个字段的用户复制整份字表，从此出厂字表更新对他静默失效。故 meta 头
+//! 整文件覆盖会让只想改一个字段的用户复制整份字表，从此默认字表更新对他静默失效。故 meta 头
 //! 逐字段合并，列表体默认追加、`-` 前缀删除，只有显式 `replace: true` 才整份替换。用户层通常
 //! 只有几行：
 //!
@@ -109,7 +109,7 @@ pub struct CharsetDef {
     /// 成员来自外部字表文件（相对 `schemas/`，走 `resolve_schema_resource` 的整体替换语义），
     /// 与内嵌列表取并集。
     ///
-    /// 出厂不用它，只给用户自己的类引用大字表。别拿它做出厂数据的落点：两个数据源并存，
+    /// 默认不用它，只给用户自己的类引用大字表。别拿它做默认数据的落点：两个数据源并存，
     /// 用户改了一个，另一个仍在生效。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
@@ -153,14 +153,14 @@ pub struct CharsetDef {
 
     /// 本层的列表体整份替换下层，而不是增量叠加。
     ///
-    /// 写了它就接管整份字表、不再跟随出厂更新，所以必须显式声明，不能从「写了列表」推断。
+    /// 写了它就接管整份字表、不再跟随默认更新，所以必须显式声明，不能从「写了列表」推断。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<bool>,
 }
 
 /// `order` 缺省值。取中间值，让用户既能插到内置类前面也能插到后面。
 ///
-/// 汉字上缺省值轮不到：出厂 `common_han` 是 10 且对整个汉字域表态，故新建类由
+/// 汉字上缺省值轮不到：默认 `common_han` 是 10 且对整个汉字域表态，故新建类由
 /// `handle_charset::TEMPLATE_ORDER` 显式给更小的值。别为此改这个常量，否则已有自建类的
 /// 仲裁结果会静默翻转。
 pub const DEFAULT_ORDER: i32 = 100;
@@ -249,7 +249,7 @@ fn split_members(line: &str) -> impl Iterator<Item = (bool, String)> + '_ {
 /// （见设计文档 §3.5）。多类形态让几十个内置区块既可配置又不淹没 `charsets/` 目录。
 pub fn parse_docs(text: &str) -> anyhow::Result<Vec<CharsetDoc>> {
     let (head, body) = split_head_body(text);
-    // 判据要跳过注释与空行：出厂多类文件以说明注释开头，否则会被误判成单类而整份解析失败。
+    // 判据要跳过注释与空行：默认多类文件以说明注释开头，否则会被误判成单类而整份解析失败。
     let first = head
         .lines()
         .map(str::trim)
@@ -397,9 +397,9 @@ pub fn load_layer(dir: &Path) -> Vec<CharsetDoc> {
     out
 }
 
-/// 出厂两层（`data/charsets` → `data_custom/charsets`）的合并结果。
+/// 默认两层（`data/charsets` → `data_custom/charsets`）的合并结果。
 ///
-/// 本模块里「出厂」恒指这两层之和，编辑视图与 diff 都以它为基准；把定制层算进用户层，
+/// 本模块里「默认」恒指这两层之和，编辑视图与 diff 都以它为基准；把定制层算进用户层，
 /// 「恢复默认」会把定制层一并丢掉。
 pub fn load_factory(
     data_dir: Option<&Path>,
@@ -414,7 +414,7 @@ pub fn load_factory(
     merged
 }
 
-/// 三层加载：出厂两层目录 + 用户层 docs（来自库，见 [`parse_stored_docs`]）。
+/// 三层加载：默认两层目录 + 用户层 docs（来自库，见 [`parse_stored_docs`]）。
 pub fn load_layered(
     data_dir: Option<&Path>,
     custom_dir: Option<&Path>,
@@ -491,13 +491,13 @@ pub const STORED_DOC_BANNER: &str = "# 清风输入法 · 字符类的个人调�
 /// 文本头注释。用户在备份包里会直接看到，要说明「只含改过的字段」，否则会奇怪 emoji 类的
 /// 备份里为什么没有 emoji。
 const STORED_DOC_HEADER: &str = "\
-# 只含你改过的字段与增删的成员；没写的沿用下层（定制层 → 出厂层）。
+# 只含你改过的字段与增删的成员；没写的沿用下层（定制层 → 默认层）。
 # 列表体在 `...` 之后：裸行 = 加进本类，`-` 开头 = 从本类移除。
 ";
 
 /// 把一份用户层调整渲染成 yaml 文本（存库 / 进备份包）。
 ///
-/// 只写 `Some` 的字段：写全量会把当前出厂值固化进用户层（见设计文档 §4.1）。
+/// 只写 `Some` 的字段：写全量会把当前默认值固化进用户层（见设计文档 §4.1）。
 pub fn render_doc(doc: &CharsetDoc) -> anyhow::Result<String> {
     anyhow::ensure!(
         is_valid_key(&doc.def.key),

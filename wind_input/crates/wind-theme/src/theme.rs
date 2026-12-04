@@ -200,7 +200,7 @@ pub fn validate_text(text: &str) -> anyhow::Result<()> {
 
 /// 目录下全部主题 id（含 `theme.toml` 的子目录名，含 `_` 开头的抽象 base），按名排序。
 ///
-/// 出厂主题的逐个测试（渲染 golden、角色色为空、标准色契约）都从这里枚举，新加一个出厂
+/// 默认主题的逐个测试（渲染 golden、角色色为空、标准色契约）都从这里枚举，新加一个默认
 /// 主题不会因为谁忘了改一张硬编码清单而漏测。
 pub fn list_theme_ids(dir: &Path) -> Vec<String> {
     let mut ids: Vec<String> = std::fs::read_dir(dir)

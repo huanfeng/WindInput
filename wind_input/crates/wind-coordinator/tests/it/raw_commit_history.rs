@@ -274,7 +274,7 @@ fn main_space_raw_commit_enters_history() {
     commit_then_repeat(&coord, VK_SPACE, "你vvvvvvvv");
 }
 
-/// 无候选按标点：顶掉的原码进历史，不含标点本身。`punct_on_empty_behavior` 出厂是
+/// 无候选按标点：顶掉的原码进历史，不含标点本身。`punct_on_empty_behavior` 默认是
 /// `clear`（丢原码），须拨到 `commit` 才上屏原码。
 #[test]
 fn main_punct_raw_commit_enters_history() {
@@ -326,7 +326,7 @@ fn temp_english_space_raw_commit_enters_history() {
     commit_then_repeat(&coord, VK_SPACE, "Helo");
 }
 
-/// 临英无候选按标点对齐英文方案主路、读 `punct_on_empty_behavior`（出厂 `clear` 丢原文），
+/// 临英无候选按标点对齐英文方案主路、读 `punct_on_empty_behavior`（默认 `clear` 丢原文），
 /// 故显式取 `commit` 档——同上方主路那两条。
 #[test]
 fn temp_english_punct_raw_commit_enters_history() {

@@ -5,7 +5,7 @@
 //! ```
 //!
 //! 规模 50 / 500 / 5000 条 `[[apps]]`，窗口规则占 10% / 50%；测三样，均取多轮中位数：
-//! - **构建**：三层（出厂 / 定制 / 用户）原始文本 → 解析 → 清理 → 叠加 → 运行时表，即
+//! - **构建**：三层（默认 / 定制 / 用户）原始文本 → 解析 → 清理 → 叠加 → 运行时表，即
 //!   `AppCompat::load_layered` 去掉读文件的部分；
 //! - **换标题 resolve**：每次换一个标题（表里没有标题规则）。两级缓存之前这是缓存必不命中的冷路径；
 //!   之后一级按 (进程, 类名) 命中、不比标题，与热路径同量级；
@@ -22,7 +22,7 @@ use crate::compat_overlay::{Raw, overlay_raw, parse_raw};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-/// 生成一层规则文本。`offset` 让定制层 / 用户层与出厂层的身份部分重叠（跨层叠加）、部分新增。
+/// 生成一层规则文本。`offset` 让定制层 / 用户层与默认层的身份部分重叠（跨层叠加）、部分新增。
 fn layer_text(n: usize, window_pct: usize, offset: usize) -> String {
     let mut s = String::from("[[apps]]\nprocess = \"*\"\ncomposition_placeholder = \"space\"\n\n");
     let windows = n * window_pct / 100;
@@ -51,7 +51,7 @@ fn layer_text(n: usize, window_pct: usize, offset: usize) -> String {
     s
 }
 
-/// 三层：出厂 n 条；定制层 n/10 条（与出厂错开一半）；用户层 n/10 条（与出厂错开 n/20）。
+/// 三层：默认 n 条；定制层 n/10 条（与默认错开一半）；用户层 n/10 条（与默认错开 n/20）。
 fn layers(n: usize, window_pct: usize) -> [String; 3] {
     [
         layer_text(n, window_pct, 0),
@@ -98,7 +98,7 @@ fn run(n: usize, window_pct: usize) {
     }
     let table = table.unwrap();
 
-    // 焦点进程：一个纯进程规则的进程（出厂层最后一条，必是纯进程规则）。
+    // 焦点进程：一个纯进程规则的进程（默认层最后一条，必是纯进程规则）。
     let process = format!("app{}.exe", n - 1);
     let class = "Chrome_WidgetWin_1";
     const COLD_PER_ROUND: usize = 200;

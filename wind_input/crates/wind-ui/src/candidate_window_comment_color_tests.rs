@@ -109,7 +109,7 @@ fn selected_state_falls_back_unless_inline_says_selected() {
     );
 }
 
-/// 非出厂测试主题 `span-roles`（wind-theme testdata）：主题角色色真的接到注释叶子，
+/// 非默认测试主题 `span-roles`（wind-theme testdata）：主题角色色真的接到注释叶子，
 /// 且选中 / 悬停态按 §6.3 回落。
 fn roles_theme() -> wind_theme::Resolved {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

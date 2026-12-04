@@ -118,7 +118,7 @@ fn backdrop_composites_layers_in_order() {
     assert_ne!(want, co(list, co(item, co(text, WHITE))));
 }
 
-/// 窗口底未配走出厂白；常态候选项不配底色就不参与合成。
+/// 窗口底未配走默认白；常态候选项不配底色就不参与合成。
 #[test]
 fn backdrop_defaults_to_factory_window_bg() {
     let v = RvViews::default();
@@ -191,7 +191,7 @@ fn backdrop_none_when_any_layer_has_art() {
     assert!(candidate_backdrop(&v, TextState::Hover).is_some());
 }
 
-/// 选中 / 悬停态候选项不配底色时走出厂兜底（悬停 HOVER_BG、选中 SELECTED_BG），配了用配的。
+/// 选中 / 悬停态候选项不配底色时走默认兜底（悬停 HOVER_BG、选中 SELECTED_BG），配了用配的。
 #[test]
 fn backdrop_state_item_bg_falls_back_to_factory() {
     use wind_theme::fallback::{HOVER_BG, SELECTED_BG};

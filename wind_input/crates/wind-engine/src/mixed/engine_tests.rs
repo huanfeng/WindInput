@@ -602,7 +602,7 @@ fn clear_fires_when_guard_disabled_even_with_pinyin_candidates() {
     assert!(r.should_clear, "① 关时有拼音候选也不得拦清空");
 }
 
-/// 反向锁：开关开（出厂默认）时两道守护照常拦住，勿把上面两例误改成无条件清空。
+/// 反向锁：开关开（默认）时两道守护照常拦住，勿把上面两例误改成无条件清空。
 #[test]
 fn clear_still_vetoed_when_guard_enabled() {
     let e = MixedEngine::new(
@@ -947,7 +947,7 @@ fn topcode_allowed_when_no_english_candidate() {
 
 #[test]
 fn topcode_english_guard_off_allows_topcode() {
-    // ③ 关（出厂默认）→ 即便有英文候选也顶码，保持零回归。
+    // ③ 关（默认）→ 即便有英文候选也顶码，保持零回归。
     let primary = ct_engine_topcode(&[("gith", "不算", 1822)]);
     let english = english_engine(&[("github", "GitHub", 100)]);
     let e = MixedEngine::new(
@@ -1243,7 +1243,7 @@ fn mixed_allows_auto_commit_when_english_guard_off() {
     let r = build(false).convert("good", 50).unwrap();
     assert!(r.should_commit, "英文守护关时应放行全码上屏");
     assert_eq!(r.commit_text, "工");
-    // 成词级出厂开：整串 `good` 是英文单词 ⇒ 否决（前缀级仍关着）。
+    // 成词级默认开：整串 `good` 是英文单词 ⇒ 否决（前缀级仍关着）。
     assert!(!MixConfig::default().auto_commit_block_on_english);
     assert!(!build(true).convert("good", 50).unwrap().should_commit);
 }

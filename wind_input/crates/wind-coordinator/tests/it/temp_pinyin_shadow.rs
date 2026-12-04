@@ -252,7 +252,7 @@ fn hidden_in_pinyin_bucket_is_hidden_in_temp_pinyin() {
 /// 双拼归一码：临拼目标方案是双拼时，规则键必须是全拼码。
 ///
 /// 全拼下 `ConvertResult::shadow_code` 恒为空串（只有双拼一臂产出它），上面四条测不到这一支。
-/// 出厂 `shuangpin` 是小鹤布局（`c` = ao）⇒ 击键 `hc` 对应全拼 `hao`；规则写在 `hao` 上
+/// 默认 `shuangpin` 是小鹤布局（`c` = ao）⇒ 击键 `hc` 对应全拼 `hao`；规则写在 `hao` 上
 /// （双拼方案自己置顶时落的键），临拼打 `hc` 必须命中，不归一则两个键互不相认且完全静默。
 #[test]
 fn shuangpin_target_reads_rule_under_normalized_full_pinyin_code() {
@@ -293,7 +293,7 @@ fn shuangpin_target_reads_rule_under_normalized_full_pinyin_code() {
 // 词频（`apply_freq_rerank_in` / `record_selection_in`）——与候选调整同一条归属纪律。
 //
 // 三处须一致取归属方案，且三者失效时互相掩盖：
-//   ① 开关：取 active 会拿到码表那档（出厂 `enabled = false`），临拼一个字都不学；
+//   ① 开关：取 active 会拿到码表那档（默认 `enabled = false`），临拼一个字都不学；
 //   ② 写端归属：键须落 `"pinyin"` 桶，不落 `"wubi86"`；
 //   ③ 读端：`update_temp_pinyin_candidates` 须接 `apply_freq_rerank_in`。
 // ─────────────────────────────────────────────────────────────────────────────
@@ -344,7 +344,7 @@ fn temp_pinyin_freq_lands_in_pinyin_bucket_not_active_schema() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 开关跟着归属走（①）：出厂配置下（码表调频关、拼音调频开）临拼必须记词频。
+/// 开关跟着归属走（①）：默认配置下（码表调频关、拼音调频开）临拼必须记词频。
 ///
 /// `freq_settings_for` 按 engine_type 分流，取 active 会拿到码表那档。反向对照
 /// [`temp_pinyin_freq_respects_pinyin_switch_off`] 证明读的是拼音那档而非「无条件记」。
@@ -356,13 +356,13 @@ fn temp_pinyin_freq_follows_pinyin_switch_not_codetable() {
         return;
     }
     let mut cfg = wubi_config();
-    cfg.schema.codetable.frequency.enabled = false; // 出厂：码表关
-    cfg.schema.pinyin.frequency.enabled = true; // 出厂：拼音开
+    cfg.schema.codetable.frequency.enabled = false; // 默认：码表关
+    cfg.schema.pinyin.frequency.enabled = true; // 默认：拼音开
     let (store, path) = fresh_store("wind_tps_freq_switch_on.redb");
     let picked = temp_pinyin_commit_first(cfg, Arc::clone(&store), "ni");
     assert!(
         store.get_freq("pinyin", "ni", &picked).unwrap().is_some(),
-        "出厂组合（码表关/拼音开）下临拼应照常记词频；\
+        "默认组合（码表关/拼音开）下临拼应照常记词频；\
          开关若取 active 的码表档，这里一个字都不会记（选中 {picked:?}）"
     );
     let _ = std::fs::remove_file(&path);

@@ -92,7 +92,7 @@ fn sync_correction_refreshes_hint_switch_and_flags_rebuild() {
     let mut cfg = Config::default();
     cfg.input.fuzzy.enabled = true;
     let m = EngineManager::new(&cfg, None);
-    assert!(!m.pinyin_hint_active(), "出厂不显示提示");
+    assert!(!m.pinyin_hint_active(), "默认不显示提示");
     let mut on = cfg.clone();
     on.input.correction.hint.enabled = true;
     assert!(!m.sync_correction(&on), "只改提示显示不重建");
@@ -256,7 +256,7 @@ fn reverse_index_path_is_scoped_by_schema_id_only() {
     let p = EngineManager::reverse_index_cache_path_in(root, "ime_wubi86").unwrap();
     assert_eq!(p, root.join("ime_wubi86").join("ime_wubi86.wridx"));
 
-    // 出厂扁平方案：与旧实现逐字节一致，存量索引不失效。
+    // 默认扁平方案：与旧实现逐字节一致，存量索引不失效。
     assert_eq!(
         EngineManager::reverse_index_cache_path_in(root, "wubi86").unwrap(),
         root.join("wubi86").join("wubi86.wridx")
@@ -1354,8 +1354,8 @@ fn wildcard_folds_from_schema_and_overlay_does_not_inherit() {
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
-/// 出厂笔画方案显式 `wildcard = false`：它的 `z` 是「折」，全局开了通配（出厂键 `z`）也
-/// 不跟随。读的是仓库 `data/` 里的出厂方案文件本身。对照：同一全局下五笔 86 跟随开启。
+/// 默认笔画方案显式 `wildcard = false`：它的 `z` 是「折」，全局开了通配（默认键 `z`）也
+/// 不跟随。读的是仓库 `data/` 里的默认方案文件本身。对照：同一全局下五笔 86 跟随开启。
 #[test]
 fn factory_stroke_schema_opts_out_of_wildcard() {
     let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data");
@@ -1655,7 +1655,7 @@ const PINYIN_WITH_DIR: &str = "[[dictionaries]]\nid = \"main\"\npath = \"pinyin/
         type = \"rime_pinyin\"\ndefault = true\n\
         [[dictionary_dirs]]\npath = \"pinyin/cn_dicts_cell\"\ntype = \"rime_pinyin\"\n";
 
-/// 目录里的词库登记成出厂关的扩展库，id 带前缀、label 取词库头 name（空则文件名）。
+/// 目录里的词库登记成默认关的扩展库，id 带前缀、label 取词库头 name（空则文件名）。
 #[test]
 fn dir_dicts_are_injected_disabled_with_name_or_file_label() {
     let base = inject_with(
@@ -1680,7 +1680,7 @@ fn dir_dicts_are_injected_disabled_with_name_or_file_label() {
     assert_eq!(idiom.path, "pinyin/cn_dicts_cell/idiom.dict.yaml");
     assert_eq!(idiom.dict_type, "rime_pinyin");
     assert!(!idiom.default);
-    assert!(!idiom.is_enabled(), "出厂关：开不开由用户在扩展词库里决定");
+    assert!(!idiom.is_enabled(), "默认关：开不开由用户在扩展词库里决定");
     assert_eq!(
         schema.dictionaries[2].label, "food",
         "词库头没写 name 时退回文件名"
@@ -1782,7 +1782,7 @@ fn codetable_without_dirs_falls_back_to_main_dict_ext() {
     assert!(!schema.dictionaries[2].is_enabled());
 }
 
-/// 拼音方案同样兜底：出厂全拼 / 双拼的随包细胞库就在 `pinyin/ext`，类型取 rime_pinyin。
+/// 拼音方案同样兜底：默认全拼 / 双拼的随包细胞库就在 `pinyin/ext`，类型取 rime_pinyin。
 #[test]
 fn pinyin_without_dirs_falls_back_to_main_dict_ext() {
     let src = "[engine]\ntype = \"pinyin\"\n\
@@ -1795,8 +1795,8 @@ fn pinyin_without_dirs_falls_back_to_main_dict_ext() {
     assert_eq!(schema.dictionary_dirs[0].dict_type, "rime_pinyin");
 }
 
-/// 英文方案同样兜底：出厂主库在 `english/en.dict.yaml`，类型取 english，扫到的库排在
-/// 内置 en_ext 之后、出厂关。
+/// 英文方案同样兜底：默认主库在 `english/en.dict.yaml`，类型取 english，扫到的库排在
+/// 内置 en_ext 之后、默认关。
 #[test]
 fn english_without_dirs_falls_back_to_main_dict_ext() {
     let src = "[engine]\ntype = \"english\"\n\
@@ -2118,7 +2118,7 @@ type = \"codetable\"
     assert_eq!(
         schema.candidate.text_orientation,
         wind_config::config::TextOrientation::Normal,
-        "写错的那一项回落出厂默认"
+        "写错的那一项回落默认"
     );
     assert_eq!(
         schema.candidate.font_family, "Noto Sans Mongolian",

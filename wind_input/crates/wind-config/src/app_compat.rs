@@ -140,13 +140,13 @@ impl FirstShowMode {
 /// 上屏文本里的换行用什么字符表达。
 ///
 /// 富文本宿主（Word 等）里只有 CR 构成换行，字节即存储的宿主里任何转换都是改写用户数据，
-/// 没有全局正确值，故按应用配置（见 [`CommitNewlineRule`]）。出厂 [`Keep`](Self::Keep)：
+/// 没有全局正确值，故按应用配置（见 [`CommitNewlineRule`]）。默认 [`Keep`](Self::Keep)：
 /// 漏配的代价是看得见的显示异常，好过静默改写行尾。见
 /// `docs/architecture/app-compat-host-notes.md` 第一节。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewlineStyle {
-    /// 原样透传，一个字符都不改。出厂默认。
+    /// 原样透传，一个字符都不改。默认。
     #[default]
     Keep,
     /// 一律折成单个 CR（`\r`）——Windows 富文本模型的段落分隔符。
@@ -571,7 +571,7 @@ impl StatusAnchor {
 /// （见 [`STATUS_POSITION_MODES`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusPositionMode {
-    /// 跟随光标（出厂默认）。光标坐标不可信时按 [`StatusFallback`] 兜底。
+    /// 跟随光标（默认）。光标坐标不可信时按 [`StatusFallback`] 兜底。
     FollowCaret,
     /// 固定屏幕坐标（全局 `custom_x/y`；按应用 `status_x/y`）。
     Fixed,
@@ -593,7 +593,7 @@ pub const STATUS_POSITION_MODES: [&str; 9] = [
 ];
 
 impl StatusPositionMode {
-    /// 配置串 → 枚举；认不出返回 `None`（调用方回落：全局取出厂默认，按应用取跟随全局）。
+    /// 配置串 → 枚举；认不出返回 `None`（调用方回落：全局取默认，按应用取跟随全局）。
     pub fn from_config(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "follow_caret" => Some(Self::FollowCaret),
@@ -616,7 +616,7 @@ impl StatusPositionMode {
 /// （见 [`STATUS_FALLBACK_POSITIONS`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFallback {
-    /// 最近一次有效坐标（出厂默认 = 本功能引入前的行为）。
+    /// 最近一次有效坐标（默认 = 本功能引入前的行为）。
     Last,
     /// 不显示。
     Hide,
@@ -1104,7 +1104,7 @@ pub struct AppCompatRule {
     /// `None` = 跟随全局 `input.ignore_host_ime_switch`，`Some(v)` 覆盖全局。旧键
     /// `ignore_host_ime_close` 作读取别名（`compat_overlay::LEGACY_APP_KEYS`）。
     ///
-    /// 开启有代价：gvim 一类宿主正确依赖 OPENCLOSE 值语义，故全局出厂关。Ctrl 按住时放行（区分系统
+    /// 开启有代价：gvim 一类宿主正确依赖 OPENCLOSE 值语义，故全局默认关。Ctrl 按住时放行（区分系统
     /// 热键 Ctrl+Space，判据由 DLL 经 `MODE_SWITCH_CTRL_HELD` 交代）。宿主背景见
     /// `docs/architecture/tsf-openclose-compartment-semantics.md` 第 7 节。
     #[serde(
@@ -1116,7 +1116,7 @@ pub struct AppCompatRule {
     /// 这个宿主读走候选串时，是否当它在自绘、从而收起我们的候选窗。
     /// `None` = 否（默认），`Some(true)` = 是，`Some(false)` = **显式关闭**。
     ///
-    /// `Some(false)` 与 `None` 不同义：显式 `false` 才挡得住出厂同名规则（如 `MapleStory.exe = true`）
+    /// `Some(false)` 与 `None` 不同义：显式 `false` 才挡得住默认同名规则（如 `MapleStory.exe = true`）
     /// 与 `process = "*"` 通配。
     ///
     /// 只管「宿主没声明、却把候选串读走了」（`UIELEMENT_FLAG_HOST_READS`）这条推断；宿主声明接管
@@ -1206,7 +1206,7 @@ fn update_user_raw(
 ) -> Result<(), std::io::Error> {
     let _guard = lock_user_compat();
     // 用户目录退化成数据目录时（拿不到用户配置目录的兜底），「用户层」与「系统层」是同一个文件：
-    // 此时写入会把系统预置里被判为「冗余」的字段当场删掉。拒绝比改坏出厂文件好。
+    // 此时写入会把系统预置里被判为「冗余」的字段当场删掉。拒绝比改坏默认文件好。
     #[cfg(not(test))]
     if crate::config::Config::data_dir().is_some_and(|d| d == user_dir) {
         return Err(std::io::Error::other(
@@ -1295,7 +1295,7 @@ pub(crate) fn with_menu_system<R>(system: Raw, known: bool, f: impl FnOnce() -> 
 
 /// 对 `[[apps]]` 里某一条（按身份定位）的差异行做一批字段编辑。传进程名即**纯进程键**那一条，
 /// 同进程带 class / title 的规则不受影响；右键菜单在当前值来自更具体的窗口规则时传那条的身份
-/// （协调器 `menu_writeback_target`），出厂规则则在用户层写同身份的覆盖。
+/// （协调器 `menu_writeback_target`），默认规则则在用户层写同身份的覆盖。
 fn edit_user_apps(
     user_dir: &Path,
     target: impl Into<RuleKey>,
@@ -1684,7 +1684,7 @@ pub struct ResolvedRule {
     pub window_matches: Vec<RuleId>,
     /// `window_matches` 里**自己写了（或 `unset` 了）进入类字段**（[`ENTRY_FIELDS`]）的那些，同序。
     ///
-    /// 进入类字段的跨越判据看的是它而不是 `window_matches`：出厂的 `Chrome_WidgetWin_*` 只管
+    /// 进入类字段的跨越判据看的是它而不是 `window_matches`：默认的 `Chrome_WidgetWin_*` 只管
     /// 占位字符，VS Code 里弹出个原生对话框（类名不同）就让它不再命中——若按 `window_matches`
     /// 判，这一下就会被当成「切进了另一个规则窗口」，把用户在 VS Code 里手切的中英态冲掉。
     pub entry_window_matches: Vec<RuleId>,
@@ -2232,7 +2232,7 @@ impl AppCompat {
             });
         }
         // 稳定排序：同一合成级里平手的，保持 `rows` 的顺序，即该身份首次出现的层
-        // （出厂 < data_custom < 用户）与行序（见 `compat_overlay::overlay`）。
+        // （默认 < data_custom < 用户）与行序（见 `compat_overlay::overlay`）。
         candidates.sort_by_key(|c| c.id.compose_order());
 
         let mut any_process_idx = Vec::new();

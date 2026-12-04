@@ -106,7 +106,7 @@ impl Coordinator {
             .active_is_leading_char(ch.to_ascii_lowercase())
     }
 
-    /// 空缓冲下这个键是否归符号通配键：是则全局层绑定（出厂反引号 = 临拼触发）让位，
+    /// 空缓冲下这个键是否归符号通配键：是则全局层绑定（默认反引号 = 临拼触发）让位，
     /// 键落普通输入、由 `try_code_char_gate` 收作通配。方案级显式绑定仍优先
     /// （判据内含，见 `wildcard_symbol_takes_lead`）。
     ///
@@ -195,7 +195,7 @@ impl Coordinator {
 
         // 已有编码时 Shift+字母（`temp_english.shift_when_composing = "commit_enter"`）：
         // 上屏高亮候选（含已转换前缀），再以该大写字母进临时英文，对齐临拼「顶字进模式」。
-        // 出厂 `buffer` 不进本分支。门卫与上面那支同源，区别只在缓冲非空；联想态由上面处理。
+        // 默认 `buffer` 不进本分支。门卫与上面那支同源，区别只在缓冲非空；联想态由上面处理。
         if (!state.input_buffer.is_empty() || !state.committed_text.is_empty())
             && !state.assoc_active()
             && self.rt().config.input.temp_english.enabled
@@ -319,13 +319,13 @@ impl Coordinator {
             return BoundKeyDecision::Yield;
         }
         // 方案级 `switch_schema` 不让位（单向切走、回程由别的键负责是合法配法）。目标方案里
-        // 该键走到 `NotBound` 会落到 `is_toggle_mode_keycode`（lshift/rshift 出厂即 toggle_mode），
+        // 该键走到 `NotBound` 会落到 `is_toggle_mode_keycode`（lshift/rshift 默认即 toggle_mode），
         // 由 `Coordinator::schema_switch_arrival` 记录 + `handle_bound_modifier_key_up` 的
         // `NotBound` 分支吞键兜底。
         // 用户在方案 `[key_actions]` 里亲手写的绑定：不再按「活码前缀」让位。写这一行就是声明这个
-        // 字母归功能，其下的短语 / 编码（如出厂 `zz*`）由用户自己腾挪，我们无从检测、也不该替他否决。
+        // 字母归功能，其下的短语 / 编码（如默认 `zz*`）由用户自己腾挪，我们无从检测、也不该替他否决。
         // 例外是有夺取回路的目标（临拼 / 临英 / mix / special / 生僻字 / 反查）：它们让位后打 `z…` 仍会被夺取进模式，
-        // 出厂 `zz*` 与功能能共存，保持原仲裁。其余目标让位一次就再也进不去，形同虚设。
+        // 默认 `zz*` 与功能能共存，保持原仲裁。其余目标让位一次就再也进不去，形同虚设。
         // 只认方案表里的显式条目：全局层绑定仍按原仲裁（`z_key_action` 兜底只受下面 `z_browse` 影响）。
         let has_hijack_path = matches!(
             action,
@@ -863,7 +863,7 @@ impl Coordinator {
         }
         // 门卫没过（目标模式不可加载 / 临拼目标方案不是码表 / 辅助码无候选可筛）时仍然吞键：
         // 引导键落下去是打出一个字符（无害），组合键落下去是把 `Ctrl+;` 交给宿主执行它自己的
-        // 加速键。中文态守卫一过这个键就归本函数管。出厂 `input.temp_pinyin.hotkey` 也走这里，
+        // 加速键。中文态守卫一过这个键就归本函数管。默认 `input.temp_pinyin.hotkey` 也走这里，
         // 活跃方案是拼音时 `temp_pinyin_target()` 恒为 `None`，属正常配置。
         Some(
             self.commit_and_enter_bound_action(&mut state, &parsed, 0)
@@ -961,7 +961,7 @@ impl Coordinator {
                     return Some(self.schema_switch_key_action(commit));
                 }
                 // 方案级单向切换刚把用户送到这里：吞键、不动作。绝不能返回 `None` 落回全局链：
-                // `lshift`/`rshift` 出厂是 `toggle_mode`，「切方案」会变成「切了中英文」。
+                // `lshift`/`rshift` 默认是 `toggle_mode`，「切方案」会变成「切了中英文」。
                 // 与上面那条的区别是吞键 vs 回程：单向没有回程。
                 if self.schema_switch_key_arrived(key_code) {
                     debug!("switch_schema: 0x{key_code:02X} 是本方案的单向送达键，吞键不动作");

@@ -179,7 +179,7 @@ fn step4_skip_matches_full_scan_on_synthetic_dict() {
     inputs.extend(extra_inputs());
 
     let plain = yaml_engine("plain", Config::default(), ENTRIES);
-    let (_, skipped) = assert_parity("出厂", &debug_of(&plain), &inputs);
+    let (_, skipped) = assert_parity("默认", &debug_of(&plain), &inputs);
     assert!(skipped > 0, "对拍须真的覆盖到跳过分支");
 
     let fuzzy = yaml_engine("fuzzy", Config::default(), ENTRIES).with_fuzzy(fuzzy_all());
@@ -310,7 +310,7 @@ fn real_dict_syllable_inputs(dir: &std::path::Path) -> (Vec<Vec<String>>, Vec<St
     (multi, flat)
 }
 
-/// 真实词库逐字段对拍（出厂 / 模糊音全开 / 小鹤双拼+全拼降级）。
+/// 真实词库逐字段对拍（默认 / 模糊音全开 / 小鹤双拼+全拼降级）。
 ///
 /// 跑法：`cargo test -p wind-engine --release --lib step4_skip_matches_full_scan_on_real_dict
 /// -- --ignored --nocapture`
@@ -344,7 +344,7 @@ fn step4_skip_matches_full_scan_on_real_dict() {
         f.un_ong = true;
         f.eng_ong = true;
     }
-    for (label, cfg) in [("出厂", base.clone()), ("模糊音全开", fuzzy)] {
+    for (label, cfg) in [("默认", base.clone()), ("模糊音全开", fuzzy)] {
         let mgr = crate::EngineManager::new(&cfg, Some(&dir));
         let conv = |s: &str| format!("{:?}", mgr.convert(s, 300));
         let (total, skipped) = assert_parity(label, &conv, &inputs);

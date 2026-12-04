@@ -53,7 +53,7 @@ fn hidden_themes_vanish_from_list_and_from_resolution() {
     std::fs::create_dir_all(&tmp).unwrap();
     std::fs::write(&conf, user.to_string_lossy().as_bytes()).unwrap();
 
-    // 清单必须在任何 OnceLock 初始化之前就位。定制者要删掉出厂的 msime 主题。
+    // 清单必须在任何 OnceLock 初始化之前就位。定制者要删掉默认的 msime 主题。
     write_at(
         &custom,
         "custom.toml",

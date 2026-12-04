@@ -7,23 +7,23 @@ use std::sync::Arc;
 
 use wind_config::comment_lib::{CommentCells, CommentTemplateDef, SystemComments};
 
-/// 出厂配置 = L1 ⊕ L2：直接拿仓库里的 `data/config.toml` 反序列化（缺的键走 serde 默认即 L1）。
+/// 默认配置 = L1 ⊕ L2：直接拿仓库里的 `data/config.toml` 反序列化（缺的键走 serde 默认即 L1）。
 /// 不用 `Config::load`：它会叠上本机用户层。
 fn factory() -> Config {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/config.toml");
-    let text = std::fs::read_to_string(&p).expect("读出厂 data/config.toml");
-    let mut c: Config = toml::from_str(&text).expect("出厂配置可解析");
+    let text = std::fs::read_to_string(&p).expect("读默认 data/config.toml");
+    let mut c: Config = toml::from_str(&text).expect("默认配置可解析");
     c.normalize();
     c
 }
 
-/// 出厂 `data/system.comments.toml`。
+/// 默认 `data/system.comments.toml`。
 fn shipped() -> SystemComments {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/system.comments.toml");
     SystemComments::parse(&std::fs::read_to_string(&p).unwrap()).unwrap()
 }
 
-/// 只有全局默认态 `code_hint` 的出厂表：出厂详细态模板都引用拆字，测「某格引用了才装」
+/// 只有全局默认态 `code_hint` 的默认表：默认详细态模板都引用拆字，测「某格引用了才装」
 /// 得先把它们拿掉。
 fn plain() -> SystemComments {
     let full = shipped();
@@ -103,7 +103,7 @@ fn one_cell(slot: &str, id: &str) -> CommentCells {
     cells
 }
 
-/// 关掉悬停「编码」段（出厂唯一引用 `${word_code}` 的段）。
+/// 关掉悬停「编码」段（默认唯一引用 `${word_code}` 的段）。
 fn without_code_section(mut c: Config) -> Config {
     let mut hit = false;
     for s in &mut c.ui.tooltip.sections {
@@ -114,7 +114,7 @@ fn without_code_section(mut c: Config) -> Config {
     }
     assert!(
         hit,
-        "前置条件：出厂悬停段里有引用 ${{word_code}} 的「编码」段"
+        "前置条件：默认悬停段里有引用 ${{word_code}} 的「编码」段"
     );
     c
 }
@@ -133,7 +133,7 @@ fn factory_needs() {
             correct_pinyin: false,
             assoc_bigram: false,
         },
-        "出厂：悬停[编码]开着 ⇒ 反查与用户层要；详细态模板引用拆字 ⇒ 启动即装；\
+        "默认：悬停[编码]开着 ⇒ 反查与用户层要；详细态模板引用拆字 ⇒ 启动即装；\
              简繁两向都关；模板不含 ${{correct_pinyin}}；桌面联想不是智能档 ⇒ 不读下一词表"
     );
     assert_eq!(derive(&Config::default()), n, "L1 与 L2 在这几项上应一致");
@@ -149,7 +149,7 @@ fn smart_association_needs_bigram() {
     assert!(!derive(&c).assoc_bigram);
 }
 
-/// 关掉悬停[编码]后反查仍然要：临拼 / 快捷输入出厂分到的模板含 `${code_rev}`。
+/// 关掉悬停[编码]后反查仍然要：临拼 / 快捷输入默认分到的模板含 `${code_rev}`。
 /// 把它们也改成不显示才真正不要。
 #[test]
 fn code_section_off_leaves_temp_pinyin_code_rev_as_consumer() {
@@ -157,7 +157,7 @@ fn code_section_off_leaves_temp_pinyin_code_rev_as_consumer() {
     let n = derive(&c);
     assert!(
         n.reverse_index && n.user_text,
-        "临拼 / 快捷输入的出厂模板仍是消费者"
+        "临拼 / 快捷输入的默认模板仍是消费者"
     );
 
     let mut off = c.clone();
@@ -198,7 +198,7 @@ fn code_section_off_leaves_temp_pinyin_code_rev_as_consumer() {
     assert!(!derive(&unreachable).reverse_index);
 }
 
-/// 混输类型出厂给码表编码：只在装了混输方案时算消费者，纯拼音用户不为它常驻反查索引；
+/// 混输类型默认给码表编码：只在装了混输方案时算消费者，纯拼音用户不为它常驻反查索引；
 /// 混输改成只要剩余编码后也不要。
 #[test]
 fn mixed_type_counts_only_with_mixed_schema() {
@@ -379,7 +379,7 @@ fn chaizi_in_enabled_tooltip_section_only() {
             s.enabled = true;
         }
     }
-    assert!(derive_plain(&c).chaizi, "出厂拆字段打开 ⇒ 要");
+    assert!(derive_plain(&c).chaizi, "默认拆字段打开 ⇒ 要");
 }
 
 /// `${correct_pinyin}`：每个作用范围的每一格与悬停段（候选上下文回落 `eval_var`）都算；
@@ -389,7 +389,7 @@ fn correct_pinyin_in_every_template_slot() {
     const V: &str = "{(${correct_pinyin})}";
     assert!(
         !derive_plain(&factory()).correct_pinyin,
-        "前置条件：出厂不引用"
+        "前置条件：默认不引用"
     );
     let mut cases = every_cell_referencing(V);
     cases.extend(
@@ -411,7 +411,7 @@ fn correct_pinyin_in_every_template_slot() {
 
 // ───────────────────── 两个总开关（设计 §4.3，S2） ─────────────────────
 
-/// 打开出厂「拆字」悬停段（出厂关着）。
+/// 打开默认「拆字」悬停段（默认关着）。
 fn with_chaizi_tip_section(mut c: Config) -> Config {
     let mut hit = false;
     for s in &mut c.ui.tooltip.sections {
@@ -420,7 +420,7 @@ fn with_chaizi_tip_section(mut c: Config) -> Config {
             hit = true;
         }
     }
-    assert!(hit, "前置条件：出厂悬停段里有引用 ${{chaizi}} 的「拆字」段");
+    assert!(hit, "前置条件：默认悬停段里有引用 ${{chaizi}} 的「拆字」段");
     c
 }
 
@@ -443,9 +443,9 @@ fn all_layers_reference_chaizi(mut c: Config) -> Config {
     c
 }
 
-/// 两个开关都关：出厂里会让反查 / 用户层 / 拆字为真的贡献全部归零。
+/// 两个开关都关：默认里会让反查 / 用户层 / 拆字为真的贡献全部归零。
 ///
-/// 前提里联想关着（出厂 `off`）、辅助码与自动造词不在用（`SchemaFacts` 缺省）——它们
+/// 前提里联想关着（默认 `off`）、辅助码与自动造词不在用（`SchemaFacts` 缺省）——它们
 /// 不属注释也不属悬停，仍能让 `reverse_index` 为真，另见下一条。
 #[test]
 fn both_toggles_off_zero_reverse_user_text_and_chaizi() {
@@ -584,7 +584,7 @@ fn schema_fixture(tag: &str, id: &str, plain: bool) -> PathBuf {
     let schemas = dir.join("schemas");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(schemas.join(id)).unwrap();
-    // 空的出厂表：不让内置副本的分配混进来。
+    // 空的默认表：不让内置副本的分配混进来。
     std::fs::write(dir.join("system.comments.toml"), "").unwrap();
     let tpl = if plain { "${code_hint}" } else { "${chaizi}" };
     std::fs::write(
@@ -615,7 +615,7 @@ fn has_chaizi(c: &Coordinator) -> bool {
 
 /// 用户给方案分配了引用拆字的模板 ⇒ 构造期就装上；方案文件里的旧模板键不算 ⇒ 不装。
 ///
-/// 夹具的 `system.comments.toml` 是空表，出厂分配为空，拆字的消费者只可能来自这两处。
+/// 夹具的 `system.comments.toml` 是空表，默认分配为空，拆字的消费者只可能来自这两处。
 #[test]
 fn schema_level_chaizi_loads_at_construction() {
     for (assigned, want) in [(true, true), (false, false)] {
@@ -656,7 +656,7 @@ fn has_comments_data() -> bool {
     has_data() && data_dir().join("system.comments.toml").exists()
 }
 
-/// 拆字：出厂详细态模板引用拆字 ⇒ 启动即装，切到详细态注释出字根；关掉注释总开关并生效
+/// 拆字：默认详细态模板引用拆字 ⇒ 启动即装，切到详细态注释出字根；关掉注释总开关并生效
 /// 配置后卸载，再打开又装上。
 #[test]
 fn chaizi_follows_config_load_and_unload() {
@@ -668,7 +668,7 @@ fn chaizi_follows_config_load_and_unload() {
         wubi(|c| c.ui.comment.state = wind_config::comment_lib::CommentState::Detail),
         Some(&data_dir()),
     );
-    assert!(has_chaizi(&c), "出厂详细态引用拆字，启动即装");
+    assert!(has_chaizi(&c), "默认详细态引用拆字，启动即装");
     let want = c.reverse.read().unwrap().radicals_of("好", "");
     assert!(!want.is_empty(), "前置条件：wubi86 拆字库收了「好」");
     assert!(
@@ -708,7 +708,7 @@ fn runtime_format_loads_chaizi_in_background() {
     assert!(!c.reverse_render("好", "${chaizi}").is_empty(), "下次就有");
 }
 
-/// 预热：不需要反查时不建主码表反查索引；出厂（要）时照建。
+/// 预热：不需要反查时不建主码表反查索引；默认（要）时照建。
 #[test]
 fn prewarm_skips_reverse_index_when_not_needed() {
     if !has_data() {
@@ -731,7 +731,7 @@ fn prewarm_skips_reverse_index_when_not_needed() {
     c.prewarm_indexes();
     assert!(
         c.engine_mgr.reverse_index_if_ready("wubi86").is_some(),
-        "出厂（悬停[编码]开着）照常预热"
+        "默认（悬停[编码]开着）照常预热"
     );
 }
 
@@ -847,7 +847,7 @@ fn toggles_off_release_user_text_and_chaizi() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 简繁：出厂两个转换器都不装；开着的方向构造期就装。
+/// 简繁：默认两个转换器都不装；开着的方向构造期就装。
 #[test]
 fn converters_preload_only_enabled_direction() {
     if !has_data() {
@@ -855,7 +855,7 @@ fn converters_preload_only_enabled_direction() {
         return;
     }
     let c = Coordinator::new_headless(wubi(|_| {}), Some(&data_dir()));
-    assert_eq!(c.debug_conversion().1, (false, false), "出厂两向都不预载");
+    assert_eq!(c.debug_conversion().1, (false, false), "默认两向都不预载");
 
     let c = Coordinator::new_headless(wubi(|c| c.input.t2s.enabled = true), Some(&data_dir()));
     assert_eq!(c.debug_conversion().1, (false, true), "只预载开着的 t2s");
@@ -1171,7 +1171,7 @@ fn zhongguo_comment(c: &Coordinator) -> String {
 fn correct_pinyin_template_toggle_does_not_rebuild_engine() {
     let (dir, cfg) = fuzzy_fixture();
     let c = Coordinator::new_headless(cfg, Some(&dir));
-    assert_eq!(zhongguo_comment(&c), "", "出厂模板不引用");
+    assert_eq!(zhongguo_comment(&c), "", "默认模板不引用");
     let built = c.engine_mgr.engines_generation();
 
     let set_tpl = |tpl: &str| {
@@ -1180,7 +1180,7 @@ fn correct_pinyin_template_toggle_does_not_rebuild_engine() {
             cfg.ui.comment.assign.by_type.remove("pinyin");
             if !tpl.is_empty() {
                 add_template(cfg, "t", tpl);
-                // 夹具是拼音方案：拼音类型出厂默认态是 none，模板分到类型上。
+                // 夹具是拼音方案：拼音类型默认态是 none，模板分到类型上。
                 cfg.ui.comment.assign.by_type.insert(
                     "pinyin".into(),
                     CommentCells {

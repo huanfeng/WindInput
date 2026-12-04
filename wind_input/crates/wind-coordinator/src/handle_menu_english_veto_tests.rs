@@ -65,5 +65,5 @@ fn switching_back_to_chinese_shows_toolbar_again() {
 fn english_mode_keeps_toolbar_when_disabled() {
     let (c, rx) = coord(false, false);
     c.notify_toolbar();
-    assert_eq!(last_toolbar(&rx), Some(true), "出厂关闭：英文态照常显示");
+    assert_eq!(last_toolbar(&rx), Some(true), "默认关闭：英文态照常显示");
 }

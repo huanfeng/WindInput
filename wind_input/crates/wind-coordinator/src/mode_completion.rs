@@ -12,7 +12,7 @@
 //! | 回车 | 恒上屏缓冲原文，无论有没有候选 |
 //!
 //! 回车是用户否决候选的出口：补全猜错时必须还有一个键能拿回原文（打 `abc@gm` 回车要的就是
-//! `abc@gm`）。出厂 `input.url.history_enabled = false` ⇒ 网址模式恒无候选，两个键都上屏原文。
+//! `abc@gm`）。默认 `input.url.history_enabled = false` ⇒ 网址模式恒无候选，两个键都上屏原文。
 
 use crate::coordinator::{Coordinator, State};
 use wind_bridge::handler::KeyAction;

@@ -1,14 +1,14 @@
 //! emoji 附加模块（`EMOJI_MODULES`）与它散落在别处的几份清单必须一致。
 //!
-//! - 出厂 `data/config.toml` 的 `[input.emoji.modules]`：键与默认值。少一个键，设置页那个开关
-//!   读不到值；默认值不一致，出厂行为取决于哪层先被读到。
+//! - 默认 `data/config.toml` 的 `[input.emoji.modules]`：键与默认值。少一个键，设置页那个开关
+//!   读不到值；默认值不一致，默认行为取决于哪层先被读到。
 //! - `config_schema` 的登记：漏登记的键 `config set` 认不出来，设置端也写不进去。
 //! - 构建脚本的 `others.txt` 剔除清单（`著名表演艺术家` 等）：真相源是
 //!   `scripts/lib/frost-cells.sh` 的 `FROST_OTHERS_EXCLUDE`（`scripts/dev.sh` 与
 //!   `wind_linux/nix/data.nix` 都 source 它），`scripts/mac/dev.sh` 与 `scripts/dev.ps1`
 //!   仍各有一份；漏一处，那个平台的安装包就带上了本不该分发的内容，且没有任何运行期症状。
 //!
-//! ⚠️ 读仓库里的真实出厂文件，不是夹具。
+//! ⚠️ 读仓库里的真实默认文件，不是夹具。
 
 use std::path::{Path, PathBuf};
 use wind_config::EMOJI_MODULES;
@@ -28,23 +28,23 @@ fn read(rel: &str) -> String {
 
 #[test]
 fn factory_config_lists_every_module_with_its_default() {
-    let cfg: toml::Value = toml::from_str(&read("data/config.toml")).expect("解析出厂配置");
+    let cfg: toml::Value = toml::from_str(&read("data/config.toml")).expect("解析默认配置");
     let table = cfg
         .get("input")
         .and_then(|v| v.get("emoji"))
         .and_then(|v| v.get("modules"))
         .and_then(|v| v.as_table())
-        .expect("出厂配置缺 [input.emoji.modules]");
+        .expect("默认配置缺 [input.emoji.modules]");
     let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();
     keys.sort_unstable();
     let mut ids: Vec<&str> = EMOJI_MODULES.iter().map(|m| m.id).collect();
     ids.sort_unstable();
-    assert_eq!(keys, ids, "出厂配置的模块键与 EMOJI_MODULES 不一致");
+    assert_eq!(keys, ids, "默认配置的模块键与 EMOJI_MODULES 不一致");
     for m in EMOJI_MODULES {
         assert_eq!(
             table[m.id].as_bool(),
             Some(m.default_on),
-            "{} 的出厂值与注册表不一致",
+            "{} 的默认值与注册表不一致",
             m.id
         );
     }
@@ -60,7 +60,7 @@ fn modules_table_is_registered_as_a_map() {
     );
 }
 
-/// 用户放进数据根 `emoji/` 的 `*.txt` 自动成为模块（出厂关、排在内置之后、按文件名序）；
+/// 用户放进数据根 `emoji/` 的 `*.txt` 自动成为模块（默认关、排在内置之后、按文件名序）；
 /// 内置表的源文件不算模块；与内置模块撞名的跳过。
 #[test]
 fn user_files_in_emoji_dir_become_modules() {

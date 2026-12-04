@@ -57,10 +57,10 @@ fn press_vk(coord: &Coordinator, vk: u32, shift: bool) -> KeyAction {
 }
 
 const VK_SLASH: u32 = 0xBF; // `/`，Shift 即 `?`
-const VK_SEMICOLON: u32 = 0xBA; // `;`（出厂次选键）
+const VK_SEMICOLON: u32 = 0xBA; // `;`（默认次选键）
 const VK_SPACE: u32 = 0x20;
 
-/// 本键上屏的文本。顶字在出厂 `direct_commit` 档下返回的是 `CommitThenDeferComposition`，
+/// 本键上屏的文本。顶字在默认 `direct_commit` 档下返回的是 `CommitThenDeferComposition`，
 /// 只认 `InsertText` 的话「不顶字」断言恒真。
 fn committed(a: &KeyAction) -> Option<&str> {
     match a {
@@ -80,7 +80,7 @@ fn wubi(wildcard: bool, key: &str) -> Config {
     cfg
 }
 
-/// 真机出厂 `zz*` 标点短语的最小替身（同 input_flow.rs 的 `zz_system_phrases`）。
+/// 真机默认 `zz*` 标点短语的最小替身（同 input_flow.rs 的 `zz_system_phrases`）。
 fn zz_phrases() -> Vec<wind_phrase::PhraseSeed> {
     let seed = |code: &str, text: &str| wind_phrase::PhraseSeed {
         code: code.into(),
@@ -175,7 +175,7 @@ fn lead_symbol_wildcard_enters_buffer() {
 
 /// 非首位通配键与次选键冲突 ⇒ 让位（`;` 照常选第 2 个候选）且体检报冲突。
 /// 同一键只报一条（`;` 的会话动作就是次选，不再另报成「会话键」）。
-/// 对照：通配键 `z` 在出厂键位下无冲突。
+/// 对照：通配键 `z` 在默认键位下无冲突。
 #[test]
 fn mid_composition_conflict_yields_and_is_reported() {
     if !dict_ready() {
@@ -200,7 +200,7 @@ fn mid_composition_conflict_yields_and_is_reported() {
     let coord = Coordinator::new_headless(wubi(true, "z"), Some(&data_dir()));
     assert!(
         coord.wildcard_conflicts().is_empty(),
-        "对照：z 在出厂键位下无冲突"
+        "对照：z 在默认键位下无冲突"
     );
 }
 
@@ -804,8 +804,8 @@ fn commit_under_wildcard_records_freq_by_full_code() {
         eprintln!("跳过：五笔词库不存在");
         return;
     }
-    // 标点顶屏取 Shift+1（「！」）：出厂 `,` `.` 在组码中是翻页键；码表的标点顶屏
-    // 开关（`punct_commit`）出厂关，这里打开。
+    // 标点顶屏取 Shift+1（「！」）：默认 `,` `.` 在组码中是翻页键；码表的标点顶屏
+    // 开关（`punct_commit`）默认关，这里打开。
     for (tag, vk, shift) in [("space", VK_SPACE, false), ("bang", 0x31, true)] {
         let base =
             std::env::temp_dir().join(format!("wind_wcard_freq_{tag}_{}", std::process::id()));
@@ -877,7 +877,7 @@ fn phrases_do_not_join_wildcard_results() {
     }
 }
 
-/// §3.2 回归：出厂 `top_code_commit = true` 下，满码通配串再敲第 5 键不得把通配结果顶上屏，
+/// §3.2 回归：默认 `top_code_commit = true` 下，满码通配串再敲第 5 键不得把通配结果顶上屏，
 /// 且通配开 / 关行为逐字一致（混输与纯五笔都钉）。
 fn fifth_key_outcome(cfg: Config, keys: &str, fifth: &str) -> (Option<String>, String) {
     let coord = Coordinator::new_headless(cfg, Some(&data_dir()));
@@ -935,7 +935,7 @@ fn pure_wubi_wildcard_fifth_key_never_top_commits() {
 
 // ─────────────────────── 常用字过滤与翻页扩充（spec §11） ───────────────────────
 
-/// 显式钉住检索范围档与词豁免档（`Config::default()` 的出厂档将来变了，语义会静默换掉）。
+/// 显式钉住检索范围档与词豁免档（`Config::default()` 的默认档将来变了，语义会静默换掉）。
 fn with_filter(mut cfg: Config, mode: &str) -> Config {
     cfg.input.filter_mode = mode.into();
     cfg.input.rare_phrase = "keep".into();
@@ -971,7 +971,7 @@ fn pure_wildcard_smart_filters_like_general() {
     }
 }
 
-const VK_NEXT: u32 = 0x22; // PageDown，出厂翻页键组 "pageupdown"
+const VK_NEXT: u32 = 0x22; // PageDown，默认翻页键组 "pageupdown"
 
 /// 关掉末页放宽：翻页类用例只看扩容，末页多按一下的放宽会把被滤的字追加回来、把条数弄乱。
 fn no_relax(mut cfg: Config) -> Config {

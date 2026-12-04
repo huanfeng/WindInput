@@ -1,10 +1,10 @@
-//! 出厂 `data/charsets/*.yaml` 必须能被 `charset_def` 解析，且**不表态**。
+//! 默认 `data/charsets/*.yaml` 必须能被 `charset_def` 解析，且**不表态**。
 //!
-//! ★ 「不表态」这条是本测试的重点：出厂文件一旦写上 `default`，升级到该版的用户会
-//! 突然发现 emoji 从候选里消失，而他们什么都没改。出厂只声明身份、不改变既有行为，
-//! 变更出厂行为必须是一次单独的决策。
+//! ★ 「不表态」这条是本测试的重点：默认文件一旦写上 `default`，升级到该版的用户会
+//! 突然发现 emoji 从候选里消失，而他们什么都没改。默认只声明身份、不改变既有行为，
+//! 变更默认行为必须是一次单独的决策。
 //!
-//! ⚠️ 本测试读仓库里的真实出厂文件，不是夹具——夹具只能证明解析器自洽，证明不了
+//! ⚠️ 本测试读仓库里的真实默认文件，不是夹具——夹具只能证明解析器自洽，证明不了
 //! 我们实际发出去的那两个文件是对的。
 
 use std::path::{Path, PathBuf};
@@ -25,10 +25,10 @@ fn charsets_dir() -> PathBuf {
 fn factory_files_parse_and_stay_silent_on_verdicts() {
     let docs = charset_def::load_layer(&charsets_dir());
     let keys: Vec<&str> = docs.iter().map(|d| d.def.key.as_str()).collect();
-    assert!(keys.contains(&"emoji"), "出厂应有 emoji 类，实得 {keys:?}");
+    assert!(keys.contains(&"emoji"), "默认应有 emoji 类，实得 {keys:?}");
     assert!(
         keys.contains(&"common_han"),
-        "出厂应有 common_han 类，实得 {keys:?}"
+        "默认应有 common_han 类，实得 {keys:?}"
     );
 
     for d in &docs {
@@ -37,17 +37,17 @@ fn factory_files_parse_and_stay_silent_on_verdicts() {
         }
         assert_eq!(
             d.def.default, None,
-            "{} 不该在出厂替用户表态 default",
+            "{} 不该在默认替用户表态 default",
             d.def.key
         );
         assert_eq!(
             d.def.no_freq, None,
-            "{} 不该在出厂替用户表态 no_freq",
+            "{} 不该在默认替用户表态 no_freq",
             d.def.key
         );
         assert_eq!(
             d.def.in_rare, None,
-            "{} 不该在出厂替用户表态 in_rare",
+            "{} 不该在默认替用户表态 in_rare",
             d.def.key
         );
     }
@@ -66,7 +66,7 @@ fn emoji_class_carries_the_generated_list() {
     // 两者在设置页会并排列出，同名的话用户分不清哪个是精确字表、哪个是那一个区块。
     assert_eq!(emoji.def.display_name(), "Emoji 表情");
     assert_eq!(emoji.added.len(), 1427, "字表条数");
-    assert!(emoji.removed.is_empty(), "出厂不该有移除项");
+    assert!(emoji.removed.is_empty(), "默认不该有移除项");
 
     for bad in ["0", "9", "#", "*"] {
         assert!(

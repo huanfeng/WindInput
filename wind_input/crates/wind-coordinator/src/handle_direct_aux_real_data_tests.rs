@@ -392,7 +392,7 @@ fn direct_aux_perf() {
 }
 
 /// 全局 `continuous = false`（设置页「风格」选串尾）与逃生口写覆盖文件等价：
-/// 单字 2 位辅码提前（手 + pl → 手\*），连续（出厂）下不提前。
+/// 单字 2 位辅码提前（手 + pl → 手\*），连续（默认）下不提前。
 #[test]
 fn global_continuous_off_means_tail_style() {
     if !has_data() {

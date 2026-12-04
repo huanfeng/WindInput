@@ -11,12 +11,12 @@ use wind_engine::EngineManager;
 
 /// 「盖伦」场景。
 ///
-/// 「盖伦」在系统词库里本就有（w=237），同码「概论」w=1217；手动加词的出厂权重是 1200
-/// （`handle_addword.rs::ADD_WORD_WEIGHT`），仍比「概论」低。本探针量出厂路径够不够用：
+/// 「盖伦」在系统词库里本就有（w=237），同码「概论」w=1217；手动加词的默认权重是 1200
+/// （`handle_addword.rs::ADD_WORD_WEIGHT`），仍比「概论」低。本探针量默认路径够不够用：
 /// 主断言是 w=1200 那一行就要让整句改变，退回「概论」说明 `USER_NODE_BONUS` 没生效或被改小。
 const INPUTS: &[&str] = &["yougailunma", "gailunhenqiang", "wanyigailun"];
 
-/// 权重梯度：0 = 不加用户词（对照），1200 = 手动加词出厂值，其余为用户手调。
+/// 权重梯度：0 = 不加用户词（对照），1200 = 手动加词默认值，其余为用户手调。
 const WEIGHTS: &[i32] = &[0, 1200, 1300, 5000, 50_000];
 
 fn data_dir() -> Option<std::path::PathBuf> {
@@ -54,7 +54,7 @@ fn user_word_changes_the_sentence_on_real_dict() {
     cfg_on.schema.pinyin.sentence_uses_user_words = true;
 
     println!("\n用户词「盖伦」(gai|lun) 的权重梯度对整句的影响");
-    println!("（系统库：概论 w=1217、盖伦 w=237；手动加词出厂 w=1200）\n");
+    println!("（系统库：概论 w=1217、盖伦 w=237；手动加词默认 w=1200）\n");
     print!("{:<8}", "用户词w");
     for i in INPUTS {
         print!(" | {i:<16}");
@@ -73,7 +73,7 @@ fn user_word_changes_the_sentence_on_real_dict() {
                 .add_user_word("pinyin", "gailun", "盖伦", w, 0b1001)
                 .unwrap();
         }
-        // w=0 那一行用关闭态跑，即出厂基线。
+        // w=0 那一行用关闭态跑，即默认基线。
         let cfg = if w == 0 { &cfg_off } else { &cfg_on };
         let mgr = EngineManager::with_store(cfg, Some(&dir), Some(store));
 
@@ -94,12 +94,12 @@ fn user_word_changes_the_sentence_on_real_dict() {
         Some(w) => println!("\n⇒ 用户词权重达到 {w} 时整句开始改变"),
         None => println!("\n⇒ 梯度内整句始终未变"),
     }
-    // 主断言：出厂路径（手动加词 w=1200）就要能翻过来。
+    // 主断言：默认路径（手动加词 w=1200）就要能翻过来。
     // 拉到 50000 才变说明加成没生效；完全不变说明这条路没接通。
     assert_eq!(
         changed_at,
         Some(1200),
-        "出厂加词权重就该让整句改变（USER_NODE_BONUS 的存在意义）"
+        "默认加词权重就该让整句改变（USER_NODE_BONUS 的存在意义）"
     );
 }
 
@@ -201,7 +201,7 @@ fn temp_word_in_abbrev_sentence_on_real_dict() {
         let _ = std::fs::remove_file(&db);
         let store = Arc::new(wind_store::Store::open(&db).unwrap());
         if learn {
-            // 出厂自动学词权重 800（coordinator `LEARN_ADD_WEIGHT`），bai|cheng|xian → 0/3/8
+            // 默认自动学词权重 800（coordinator `LEARN_ADD_WEIGHT`），bai|cheng|xian → 0/3/8
             store
                 .learn_temp_word("pinyin", "baichengxian", "拜城县", 800, 0b100001001)
                 .unwrap();
@@ -310,7 +310,7 @@ fn fuzzy_store_node_cost_on_real_dict() {
         EngineManager::with_store(&c, Some(&dir), Some(store.clone()))
     };
     let configs = [
-        ("出厂", mk(false, false)),
+        ("默认", mk(false, false)),
         ("模糊全开+S2", mk(true, true)),
         ("模糊全开,S2关", mk(true, false)),
         ("模糊关+S2", mk(false, true)),

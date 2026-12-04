@@ -31,7 +31,7 @@ pub enum CachePolicy {
 }
 
 impl CachePolicy {
-    /// 配置值 → 策略。认不得的值（含空串）取出厂值 `Lock`——注册表会在写入时拦掉非法值，
+    /// 配置值 → 策略。认不得的值（含空串）取默认值 `Lock`——注册表会在写入时拦掉非法值，
     /// 这里只兜手改文件的情形。
     pub fn from_config(s: &str) -> Self {
         match s {
@@ -97,7 +97,7 @@ pub fn budget_bytes() -> u64 {
     BUDGET.load(Ordering::Relaxed)
 }
 
-/// 预算的出厂算法：`min(512 MB, 物理内存的 1/8)`；取不到物理内存时只用 512 MB。
+/// 预算的默认算法：`min(512 MB, 物理内存的 1/8)`；取不到物理内存时只用 512 MB。
 /// 程序能判定的不进配置——这是安全网，不是用户要调的旋钮。
 pub fn default_budget() -> u64 {
     const CAP: u64 = 512 << 20;

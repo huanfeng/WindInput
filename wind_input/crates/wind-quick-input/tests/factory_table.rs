@@ -1,20 +1,20 @@
-//! 零回归闸门：出厂格式表、内置默认表、以及格式表化之前的硬编码行为，三者必须一致。
+//! 零回归闸门：默认格式表、内置默认表、以及格式表化之前的硬编码行为，三者必须一致。
 
 use wind_quick_input::{FormatTable, QuickSource, generate, generate_with};
 
-/// 出厂 `data/system.quick.toml` 的实际路径（crate → 仓库根 → data/）。
+/// 默认 `data/system.quick.toml` 的实际路径（crate → 仓库根 → data/）。
 fn factory_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/system.quick.toml")
 }
 
-/// 出厂文件与代码内置表不得漂移：文件给正常路径，`builtin()` 给文件缺失/损坏的兜底路径，
+/// 默认文件与代码内置表不得漂移：文件给正常路径，`builtin()` 给文件缺失/损坏的兜底路径，
 /// 只改一处的话兜底时候选会变且无报错。
 #[test]
 fn factory_file_matches_builtin_table() {
     let path = factory_path();
     let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("读不到出厂格式表 {}: {}", path.display(), e));
-    let from_file = FormatTable::parse(&text).expect("出厂格式表必须能解析");
+        .unwrap_or_else(|e| panic!("读不到默认格式表 {}: {}", path.display(), e));
+    let from_file = FormatTable::parse(&text).expect("默认格式表必须能解析");
     assert_eq!(
         from_file,
         FormatTable::builtin(),
@@ -22,7 +22,7 @@ fn factory_file_matches_builtin_table() {
     );
 }
 
-/// 出厂文件里的每一条都必须被接受。单条非法只会被静默剔除，「解析成功」不等于一条没丢，故比条数。
+/// 默认文件里的每一条都必须被接受。单条非法只会被静默剔除，「解析成功」不等于一条没丢，故比条数。
 #[test]
 fn factory_file_loses_no_entry() {
     let text = std::fs::read_to_string(factory_path()).unwrap();
@@ -31,7 +31,7 @@ fn factory_file_loses_no_entry() {
     assert_eq!(
         parsed.entries().len(),
         declared,
-        "出厂表声明了 {} 条，只有 {} 条通过校验——有条目被静默剔除",
+        "默认表声明了 {} 条，只有 {} 条通过校验——有条目被静默剔除",
         declared,
         parsed.entries().len()
     );

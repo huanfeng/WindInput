@@ -266,7 +266,7 @@ fn to_vk(key: PressKey) -> Option<(u32, u32)> {
         PressKey::Char { ch, shifted } => match ch {
             'a'..='z' if !shifted => Some((0x41 + (ch as u32 - 'a' as u32), 0)),
             // Shift 态字母一律进引擎：英文方案里进组合（句首自动大写后补全不能断）；
-            // 中文方案里由 `input.temp_english.shift_behavior` 定——进临时英文（出厂）或直接上屏大写
+            // 中文方案里由 `input.temp_english.shift_behavior` 定——进临时英文（默认）或直接上屏大写
             'a'..='z' => Some((0x41 + (ch as u32 - 'a' as u32), SHIFT)),
             _ => us_layout_vk(ch).map(|(vk, shift)| (vk, if shift { SHIFT } else { 0 })),
         },

@@ -1,5 +1,5 @@
 //! `input.emoji.block_auto_commit`：候选里有追加出来的 emoji / 附加模块符号时，不做全码唯一
-//! 自动上屏（码表与短语两侧）。出厂关，行为同既往。
+//! 自动上屏（码表与短语两侧）。默认关，行为同既往。
 //!
 //! emoji 表只从 `Config::data_dir()`（安装根）加载（headless 构造器也不加载，经
 //! `debug_sync_emoji_dict` 补上），不认构造时注入的数据目录，故整棵目录树经
@@ -53,7 +53,7 @@ fn root() -> &'static Path {
     })
 }
 
-/// wubi86 + 全码唯一自动上屏 + emoji 扩展（出厂附加模块含白霜 Emoji）；`block` 即新选项。
+/// wubi86 + 全码唯一自动上屏 + emoji 扩展（默认附加模块含白霜 Emoji）；`block` 即新选项。
 fn open(tag: &str, block: bool, phrase: Option<(&str, &str)>) -> Arc<Coordinator> {
     root();
     let store_path = root().join(format!("{tag}.redb"));
@@ -100,7 +100,7 @@ fn committed(a: &KeyAction) -> Option<&str> {
     }
 }
 
-/// 出厂关：`aarx` 戒指（白霜 Emoji 补 💍）照旧全码唯一自动上屏。
+/// 默认关：`aarx` 戒指（白霜 Emoji 补 💍）照旧全码唯一自动上屏。
 #[test]
 fn off_keeps_auto_commit_with_appended_candidate() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());

@@ -195,7 +195,7 @@ impl Coordinator {
     }
 
     /// 调试菜单改呈现参数：写进用户配置并热重载（这些量本就用户可配，不写 state.toml）。
-    /// `set_user_value` 会删掉等于出厂默认的值，点回默认不会在用户层钉死显式值。
+    /// `set_user_value` 会删掉等于默认的值，点回默认不会在用户层钉死显式值。
     #[cfg(all(feature = "desktop-ui", windows))]
     pub(crate) fn set_langbar_config(&self, key: &str, value: toml::Value) {
         if let Err(e) = Config::set_user_value(&["ui", "langbar", key], value) {
@@ -503,10 +503,10 @@ mod default_parity_tests {
         assert_eq!(
             cfg.badges.len(),
             rendered.len(),
-            "配置与渲染器的出厂规则条数不一致"
+            "配置与渲染器的默认规则条数不一致"
         );
         for (i, (c, r)) in cfg.badges.iter().zip(&rendered).enumerate() {
-            assert!(c.enabled, "第 {i} 条出厂规则应是启用的");
+            assert!(c.enabled, "第 {i} 条默认规则应是启用的");
             assert_eq!(
                 BadgeState::from_id(&c.state),
                 Some(r.state),
@@ -527,14 +527,14 @@ mod default_parity_tests {
                 r.color_dark.rgb,
                 "第 {i} 条规则的深色任务栏配色不一致"
             );
-            // 出厂色值都是 6 位，不指定不透明度、跟随全局。
+            // 默认色值都是 6 位，不指定不透明度、跟随全局。
             assert_eq!(
                 r.color_light.alpha, None,
-                "第 {i} 条出厂规则不该自带不透明度"
+                "第 {i} 条默认规则不该自带不透明度"
             );
             assert_eq!(
                 r.color_dark.alpha, None,
-                "第 {i} 条出厂规则不该自带不透明度"
+                "第 {i} 条默认规则不该自带不透明度"
             );
             assert_eq!(c.scale, r.scale, "第 {i} 条规则的条目倍率不一致");
         }

@@ -5,12 +5,12 @@
 //! cargo test -p wind-coordinator --test it a2_39_temp_english_hotword_rank:: -- --ignored --nocapture
 //! ```
 //!
-//! 量六组：英文调频 {出厂关, 开} × 打法 {打全按空格, 打全选小写那条, 打 `tran` 翻页选}，
+//! 量六组：英文调频 {默认关, 开} × 打法 {打全按空格, 打全选小写那条, 打 `tran` 翻页选}，
 //! 各报选 0/1/3/5 次后 `t` 下 `translation` 的原序位次（0 起的全列表下标）与页号，末轮后
 //! `tr`/`tra`/`tran` 下的位次，以及英文桶里实际记下的词频行。
 //! `observe_recall_other_entries_and_cost` 另量英文方案 / 快捷输入的位次与召回的每键耗时。
 //!
-//! 配置取出厂（`Config::load` = 代码默认 + `build_dev/data/config.toml` + 用户层；用例覆盖
+//! 配置取默认（`Config::load` = 代码默认 + `build_dev/data/config.toml` + 用户层；用例覆盖
 //! `schema.available/active` 与调频开关，用户层若另改了临英/英文段会混进来，读数前先看一眼）。
 //! 依赖 `build_dev/data` 真实词库；缺失时跳过。
 
@@ -60,7 +60,7 @@ fn enter(coord: &Coordinator, word: &str) {
     }
 }
 
-/// 比对一律忽略大小写：出厂 `case_follow_input` 开着，临英缓冲首字母恒大写，候选面文本
+/// 比对一律忽略大小写：默认 `case_follow_input` 开着，临英缓冲首字母恒大写，候选面文本
 /// 被投影成 `Translation`。
 ///
 /// 前缀 `prefix` 下 `translation` 的全列表下标（None = 不在列表里）、候选总数、首页条数。
@@ -106,9 +106,9 @@ fn fmt_rank((r, total, page): (Option<usize>, usize, usize)) -> String {
 /// 一次「用过 translation」的三种打法。
 #[derive(Clone, Copy)]
 enum Via {
-    /// 打全 `translation` 按空格：上屏的是首条原文 `Translation`（出厂 `raw_candidate = always`）。
+    /// 打全 `translation` 按空格：上屏的是首条原文 `Translation`（默认 `raw_candidate = always`）。
     FullSpace,
-    /// 打全 `translation` 选页上第一条小写 `translation`（出厂 `case_variants` 开时是大小写变形）。
+    /// 打全 `translation` 选页上第一条小写 `translation`（默认 `case_variants` 开时是大小写变形）。
     FullPickLower,
     /// 打 `tran` 从列表里翻页选 `translation`（必是词库候选）。
     TranPick,
@@ -172,7 +172,7 @@ fn observe(freq: bool, via: Via) {
     let coord = Coordinator::new_headless_with_store(cfg, Some(&data_dir()), Arc::clone(&store));
     let tag = format!(
         "调频={} | {}",
-        if freq { "开" } else { "关(出厂)" },
+        if freq { "开" } else { "关(默认)" },
         via.name()
     );
     eprintln!(
@@ -237,7 +237,7 @@ fn observe_recall_other_entries_and_cost() {
     for _ in 0..5 {
         store.record_freq("english", WORD, WORD).unwrap();
     }
-    // 20 个 t 开头、原序多在池外的词（取自出厂 en.dict.yaml）。
+    // 20 个 t 开头、原序多在池外的词（取自默认 en.dict.yaml）。
     for w in [
         "tackling",
         "taxation",

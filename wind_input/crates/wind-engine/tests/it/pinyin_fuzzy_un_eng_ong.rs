@@ -43,7 +43,7 @@ fn head(v: &[String]) -> &[String] {
     &v[..v.len().min(10)]
 }
 
-/// 断言：开关打开时 `input` 召回 `want`，出厂配置下不召回。
+/// 断言：开关打开时 `input` 召回 `want`，默认配置下不召回。
 fn assert_gated(input: &str, want: &str, on: impl FnOnce(&mut Config)) {
     let Some(with_fuzzy) = candidates(input, |cfg| {
         cfg.input.fuzzy.enabled = true;
@@ -60,7 +60,7 @@ fn assert_gated(input: &str, want: &str, on: impl FnOnce(&mut Config)) {
     let without = candidates(input, |_| {}).expect("词库已确认存在");
     assert!(
         !without.iter().any(|t| t == want),
-        "出厂配置下 {input} 不该出「{want}」，否则本测试证明不了模糊路径生效，实际前 10 项: {:?}",
+        "默认配置下 {input} 不该出「{want}」，否则本测试证明不了模糊路径生效，实际前 10 项: {:?}",
         head(&without)
     );
 }

@@ -53,7 +53,7 @@ impl Coordinator {
     /// 调用方只管在「上屏原文」的出口调它，判据（开关、能否造词、是否已在库里）全在这里。
     ///
     /// `schema`：英文数据归属——英文方案主路传活跃方案 id（第三方英文类方案落自己的桶），
-    /// 临英传它的英文方案 id（出厂 `english`）。
+    /// 临英传它的英文方案 id（默认 `english`）。
     pub(crate) fn learn_english_raw(&self, schema: &str, text: &str) {
         let (enabled, promote_count) = {
             let en = self.engine_mgr.english_settings();

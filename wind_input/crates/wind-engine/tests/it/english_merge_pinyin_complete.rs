@@ -1,8 +1,8 @@
 //! 拼音「英文候选」的可选前缀补全（`schema.pinyin.english_merge.complete_min_length`）。
 //!
 //! 判据：中文侧有候选时，只在输入达到 `complete_min_length` 且整串切不成完整全拼音节时补，
-//! 与完整单词合计不超 `max_count`（出厂 2），不与精确命中重复；双拼下不生效。补全关着
-//! （出厂 0）时的行为由 `english_merge_exact_only.rs` 守。
+//! 与完整单词合计不超 `max_count`（默认 2），不与精确命中重复；双拼下不生效。补全关着
+//! （默认 0）时的行为由 `english_merge_exact_only.rs` 守。
 //!
 //! 词库缺失时整族跳过（worktree 里要自备 `build_dev/data`，核对耗时）。
 
@@ -91,7 +91,7 @@ fn full_pinyin_is_not_completed() {
     }
 }
 
-/// 有精确命中时：完整单词优先，补全只填 `max_count`（出厂 2）剩下的座位，且不重复。
+/// 有精确命中时：完整单词优先，补全只填 `max_count`（默认 2）剩下的座位，且不重复。
 #[test]
 fn exact_plus_completion_within_max_count() {
     if !ready("pinyin") {
@@ -113,7 +113,7 @@ fn exact_plus_completion_within_max_count() {
     assert_eq!(
         extra.len(),
         1,
-        "出厂 max_count = 2：精确之外补 1 条，实际 {en:?}"
+        "默认 max_count = 2：精确之外补 1 条，实际 {en:?}"
     );
     let mut dedup = en.clone();
     dedup.sort();
@@ -160,7 +160,7 @@ fn shuangpin_ignores_completion() {
     assert!(!english_texts(&manager("pinyin", true), "templa").is_empty());
 }
 
-/// `exact_position` 取方案的设置：出厂全拼 1、双拼方案文件写 2；`complete_position` 出厂 2。
+/// `exact_position` 取方案的设置：默认全拼 1、双拼方案文件写 2；`complete_position` 默认 2。
 /// 改类型内置默认只影响没写这一项的方案。
 #[test]
 fn exact_position_comes_from_scheme() {

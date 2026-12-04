@@ -1013,7 +1013,7 @@ impl EngineManager {
     /// `schema_overrides` 深合并）折叠全局基线 `[schema.pinyin].separator`，
     /// 与 `[engine.aux_code].enabled` 同构的 tri-state（`None` = 跟随全局）。
     ///
-    /// 必须能按方案分：全拼与双拼的键位预算不同，双拼出厂把反引号给了辅助码
+    /// 必须能按方案分：全拼与双拼的键位预算不同，双拼默认把反引号给了辅助码
     /// （`shuangpin.schema.toml` 的 `backtick = "aux_code"`），全局唯一的 `separator`
     /// 一改就会夺走双拼的辅助码触发键。
     pub fn pinyin_separator_mode_of(&self, schema_id: &str) -> String {
@@ -1026,7 +1026,7 @@ impl EngineManager {
     /// 复用韵母键集缓存（Some 即双拼），与 `shuangpin_final_key` 同源、
     /// 方案切换/reload 自动失效。
     ///
-    /// 别按「是不是双拼」去关某个拼音特性：拼音族的差异应落在方案级配置上（如双拼出厂
+    /// 别按「是不是双拼」去关某个拼音特性：拼音族的差异应落在方案级配置上（如双拼默认
     /// `separator = "none"`，见 `docs/design/shuangpin-separator.md`），按引擎类型硬判会把
     /// 用户显式配的东西一并否掉。
     pub fn pinyin_is_shuangpin(&self) -> bool {
@@ -1896,7 +1896,7 @@ impl EngineManager {
     /// 反查索引缓存路径：`<cache>/<方案键>/<方案键>.wridx`。
     ///
     /// 整条路径（目录与文件名）只由方案 id 决定，不从主词库路径推：索引内容取决于方案启用的
-    /// 整组词库，而共用主库的方案很常见（出厂 `shuangpin` 与 `pinyin`）；且调用点手里的主库
+    /// 整组词库，而共用主库的方案很常见（默认 `shuangpin` 与 `pinyin`）；且调用点手里的主库
     /// 路径是缓存里的 `.wdat`，没有 `schemas` 段，推出来的命名空间会退化成父目录名。
     ///
     /// 无缓存根时返回 `None` = 本次不落盘，不像 `cache_path` 回退到源文件旁（安装目录常只读，
@@ -4707,7 +4707,7 @@ impl EngineManager {
     }
 
     /// 活跃方案里英文候选的位次下限 `(完整单词, 前缀补全)`（1 起），供协调器
-    /// `place_english_after_common_exact` 定位。配置 0 回退各自出厂值（1 / 2）。
+    /// `place_english_after_common_exact` 定位。配置 0 回退各自默认值（1 / 2）。
     ///
     /// 码表取方案级折叠后的 `english_merge.{exact,complete}_position`，混输取
     /// `schema.mix.english_{exact,complete}_position`，拼音取 `schema.pinyin.english_merge`
@@ -5482,9 +5482,9 @@ impl EngineManager {
     /// 不是 `CodetableGlobal::default()`：那是结构体零值，大量测试依赖它（顶码/标点上屏都关），
     /// 两个概念别共用一处定义。
     ///
-    /// 取值与 `data/config.toml` 出厂值一致，除 z 的两项（`z_key_repeat` / `z_key_action`）：
+    /// 取值与 `data/config.toml` 默认值一致，除 z 的两项（`z_key_repeat` / `z_key_action`）：
     /// `z` 在小符号表里多半是正经编码，不能被抢走。「不继承全局」的意义是用户改了全局后特殊
-    /// 方案不跟着变，不是让出厂表现不同。
+    /// 方案不跟着变，不是让默认表现不同。
     fn special_schema_baseline() -> wind_config::CodetableGlobal {
         wind_config::CodetableGlobal {
             top_code_commit: true,
@@ -6029,7 +6029,7 @@ impl EngineManager {
         })())
     }
 
-    /// 此刻起作用的英文方案：活跃方案是英文类就是它，否则是出厂英文方案（临时英文、混入的
+    /// 此刻起作用的英文方案：活跃方案是英文类就是它，否则是默认英文方案（临时英文、混入的
     /// 英文候选都用它）。
     pub fn english_scheme_in_effect(&self) -> String {
         let active = self.active_schema_id();
@@ -6443,7 +6443,7 @@ impl EngineManager {
         settings
     }
 
-    /// 装配字符类 registry：出厂两层目录 + store 里的用户层 + 两个外部引用。
+    /// 装配字符类 registry：默认两层目录 + store 里的用户层 + 两个外部引用。
     ///
     /// 全进程只装配这一份：生僻字模式准入（`input.rare_char.include_blocks`）也在这里吃进去，
     /// coordinator 经 [`Self::charsets`] 取同一份，免得免词频与生僻准入对同一个 key 解析出不同的类。
@@ -6462,7 +6462,7 @@ impl EngineManager {
             data_dir,
             wind_config::Config::custom_data_dir().as_deref(),
         );
-        // 用户层按出厂校验（改出厂范围 / 整份替换被忽略并登记问题），再叠上去
+        // 用户层按默认校验（改默认范围 / 整份替换被忽略并登记问题），再叠上去
         if let Some(store) = store {
             let docs = crate::charset_assembly::validated_user_docs(store, &defs);
             for doc in docs {
@@ -6492,7 +6492,7 @@ impl EngineManager {
         ));
     }
 
-    /// 出厂两层（data + custom）的字符类合并结果——编辑视图与 diff 的基准。
+    /// 默认两层（data + custom）的字符类合并结果——编辑视图与 diff 的基准。
     ///
     /// 与装配用的是同一个 `load_factory`：基准若另算一份，diff 出来的「用户新增」
     /// 可能是定制层本来就有的，用户「恢复默认」就把定制层一并丢了。
@@ -6748,7 +6748,7 @@ impl EngineManager {
     ///
     /// 返回值按层序（`user > custom > data`，层内按文件名序），同名 id 只留首次出现的那一层。
     /// 别改成整体 `sort()`：[`Self::resolve_active_schema_id`] 拿它挑降级目标，定制者自带的
-    /// 方案必须排在出厂方案前面。
+    /// 方案必须排在默认方案前面。
     ///
     /// 已剔除被定制版 hide 的 id，免得下游 `read_schema` 把正常的定制当配置错误告警。
     /// 未按 `is_supported()` 过滤——那要读文件，由调用方按需做。
@@ -6900,7 +6900,7 @@ impl EngineManager {
                 Some(s)
             }
             // 不能直接 `None`：一个坏字段就让整个方案读不出来，几十个调用点一起归零且不报错。
-            // 走段级降级：有毒的段回落出厂默认值，其余照常，降级清单挂在
+            // 走段级降级：有毒的段回落默认值，其余照常，降级清单挂在
             // `Schema::degraded_items` 上交给协调器 toast。
             Err(root_err) => Self::salvage_schema(schema_id, base, &root_err),
         }?;
@@ -6930,7 +6930,7 @@ impl EngineManager {
         }
     }
 
-    /// `read_schema` 的段级降级分支：把有毒的段回落出厂默认值，救回方案的其余部分。
+    /// `read_schema` 的段级降级分支：把有毒的段回落默认值，救回方案的其余部分。
     ///
     /// 救不回来（探不出毒、或回落后仍失败）才返回 `None`——那时方案确实无法使用，
     /// 与降级前的行为一致。
@@ -6957,9 +6957,9 @@ impl EngineManager {
             Ok(mut s) => {
                 for (path, err) in &bad {
                     // WARN 而非 INFO：这是异常不是正常降级，压成 INFO 会掩盖真实的
-                    // 值域收缩（改了枚举取值却没写迁移，会在这里悄悄「自愈」成出厂值）。
+                    // 值域收缩（改了枚举取值却没写迁移，会在这里悄悄「自愈」成默认值）。
                     warn!(
-                        "方案 {schema_id} 的 [{path}] 解析失败，已回落出厂默认值\
+                        "方案 {schema_id} 的 [{path}] 解析失败，已回落默认值\
                          （该项在本方案里本次不生效）；原始错误：{err}"
                     );
                 }
@@ -7935,7 +7935,7 @@ impl EngineManager {
     ///
     /// 生成项：`id = "dir:<相对路径去掉 .dict.yaml>"`（带前缀，不与方案手写的 id 撞；按完整
     /// 路径而非文件名，两个目录里的同名文件不会合成一项），`label` 取词库头的 `name:`、空则
-    /// 文件名，出厂关（不写 `default_enabled`），码表的 `base_order` 排在已声明的库之后。
+    /// 文件名，默认关（不写 `default_enabled`），码表的 `base_order` 排在已声明的库之后。
     ///
     /// 跳过两类文件：
     /// - 方案已手写声明的（同 path）——手写的有 label / base_order 等设计，优先；
@@ -8041,7 +8041,7 @@ impl EngineManager {
     ///
     /// 生成项：`id = "user:<名>"`、label 取词库头 `name:`（空则名字）、`path` 为绝对路径、类型同
     /// 主词库、`base_order = -3`（码表与用户词同档，排在系统库前；拼音不读它）、`enabled` 取
-    /// `dicts.toml`（出厂开）。拼音族的数据方案折叠到 `pinyin`（与 [`Self::data_schema_id`] 同口径）。
+    /// `dicts.toml`（默认开）。拼音族的数据方案折叠到 `pinyin`（与 [`Self::data_schema_id`] 同口径）。
     fn inject_user_dicts(base: &mut toml::Value, schema_id: &str, user_text_dir: &Path) {
         let Some(table) = base.as_table_mut() else {
             return;
@@ -8110,7 +8110,7 @@ impl EngineManager {
     }
 
     /// 码表 / 拼音 / 英文方案（`[engine] type = "codetable" | "pinyin" | "english"`）没写
-    /// `dictionary_dirs` 键时，补一个兜底发现目录 `<主词库所在目录>/ext`，类型同主词库。出厂与
+    /// `dictionary_dirs` 键时，补一个兜底发现目录 `<主词库所在目录>/ext`，类型同主词库。默认与
     /// 第三方方案不改文件就能放扩展词库。混输不兜底：它没有自己的词库。
     ///
     /// 补进方案本身而不是只在扫描时用：`schema.getConfig` 也就带上它，设置端的「打开扩展词库

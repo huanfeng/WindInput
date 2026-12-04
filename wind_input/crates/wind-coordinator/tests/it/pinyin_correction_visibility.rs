@@ -29,7 +29,7 @@ fn run(input: &str) -> (Vec<String>, String) {
     c.schema.available = vec!["pinyin".into()];
     c.schema.active = "pinyin".into();
     c.input.default.chinese_mode = true;
-    c.input.correction.rules.gn_ng = true; // 出厂关；用例是 dagnshi / gognping / xign
+    c.input.correction.rules.gn_ng = true; // 默认关；用例是 dagnshi / gognping / xign
     let coord = Coordinator::new_headless(c, Some(&data_dir()));
     for ch in input.chars() {
         coord.handle_key_event(&KeyEventData {
@@ -80,7 +80,7 @@ fn xign_shows_correction_and_keeps_abbrev() {
 }
 
 /// 非首字的纠错读法吃满整串，不被同文的简拼读法（`bu`+`y`）去重挡掉：
-/// 简拼开（出厂）时「不用」「恐龙」也要排在简拼候选之前，而不是沉到第 3 位。
+/// 简拼开（默认）时「不用」「恐龙」也要排在简拼候选之前，而不是沉到第 3 位。
 #[test]
 fn corrected_full_reading_beats_same_text_abbrev_reading() {
     if !has_data() {

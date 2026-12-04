@@ -27,7 +27,7 @@ use wind_host::KeyProbe;
 use wind_ipc::protocol::EVENT_KEY_DOWN;
 use wind_webdata::WebDataRpc;
 
-const VK_OEM_2: u32 = 0xBF; // `/`：中文标点表无映射 ⇒ 出厂在透传集里
+const VK_OEM_2: u32 = 0xBF; // `/`：中文标点表无映射 ⇒ 默认在透传集里
 
 fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data")
@@ -80,10 +80,10 @@ fn check(active: &str) {
     cfg.input.default.chinese_punct = true;
     let c = Coordinator::new_headless_with_override(cfg, Some(&data_dir()), Some(ov_dir.clone()));
 
-    // 前提：出厂 `/` 在透传集里（否则本用例测不出东西，见 memory「护栏要先验可观测性」）。
+    // 前提：默认 `/` 在透传集里（否则本用例测不出东西，见 memory「护栏要先验可观测性」）。
     assert!(
         !c.should_handle_key(&KeyProbe::new(VK_OEM_2)),
-        "[{active}] 前提不成立：出厂 `/` 本该透传"
+        "[{active}] 前提不成立：默认 `/` 本该透传"
     );
 
     save_schema_punct(&c, active);
@@ -145,7 +145,7 @@ fn schema_invalidate_refreshes_key_gate() {
     let c = Coordinator::new_headless_with_override(cfg, Some(&data_dir()), Some(ov_dir.clone()));
     assert!(
         !c.should_handle_key(&KeyProbe::new(VK_OEM_2)),
-        "前提：出厂 `/` 本该透传"
+        "前提：默认 `/` 本该透传"
     );
 
     std::fs::write(

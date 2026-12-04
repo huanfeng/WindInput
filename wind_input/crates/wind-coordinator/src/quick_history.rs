@@ -1,7 +1,7 @@
 //! 快捷输入历史（成员 `quick_input.history`）：在快捷输入里上屏过的字面文本，下次按前缀补全。
 //!
 //! 作为成员而非另一套融合规则：与英文、拼音谁先谁后由用户在成员列表里排，成员在列表里即启用
-//! （出厂不在任何实例里）。
+//! （默认不在任何实例里）。
 //!
 //! # 存储
 //!
@@ -115,7 +115,7 @@ impl Coordinator {
             return none;
         };
         // 全量取出再按小写前缀过滤：store 只提供区分大小写的前缀扫描，而条数有
-        // `history_max` 封顶（出厂 1000），逐键一次读事务可以接受。
+        // `history_max` 封顶（默认 1000），逐键一次读事务可以接受。
         let rows = match store.list_completions(CompletionKind::QuickHistory, "", 0, 0) {
             Ok((rows, _)) => rows,
             Err(e) => {

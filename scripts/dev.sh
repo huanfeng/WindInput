@@ -568,7 +568,7 @@ download_dicts() {
     download_file "$FROST_BASE/cn_dicts/others.dict.yaml"         "$rime_frost_cn/others.dict.yaml"         "容错词"
     download_file "$FROST_BASE/cn_dicts/corrections.dict.yaml"    "$rime_frost_cn/corrections.dict.yaml"    "错音词"
     download_file "$FROST_BASE/cn_dicts/tencent.dict.yaml"        "$rime_frost_cn/tencent.dict.yaml"        "腾讯词频 ~17MB"
-    # emoji / 符号表：emoji 附加模块的数据源（wind-config 的 EMOJI_MODULES，出厂只开 emoji）
+    # emoji / 符号表：emoji 附加模块的数据源（wind-config 的 EMOJI_MODULES，默认只开 emoji）
     mkdir -p "$rime_frost/opencc"
     download_file "$FROST_BASE/opencc/emoji.txt"  "$rime_frost/opencc/emoji.txt"  "emoji 表"
     download_file "$FROST_BASE/opencc/others.txt" "$rime_frost/opencc/others.txt" "符号 / 杂项表"
@@ -651,7 +651,7 @@ download_dicts() {
     download_file "$HANZI_BASE/data-unicode/Unicode-CJK%20%E3%80%87.txt" \
         "$aux_code/charset/Unicode-CJK 〇.txt" "字集: 〇"
 
-    # Emoji 候选扩展（设计见 docs/design/emoji-suggestion.md，出厂关闭）。
+    # Emoji 候选扩展（设计见 docs/design/emoji-suggestion.md，默认关闭）。
     # ⚠️ rime-emoji 是 LGPL-3.0，与本仓 GPL-3.0 不同。政策与 rime-stroke 一致 —— 只下载不入库；
     #    但**分发方式刻意不同**：本表随发行版**原样**分发（不做构建期转换），我们分发的因此是
     #    逐字副本而非衍生作品，LGPL 的修改版义务不触发。繁→简归一与二进制化都在**用户本机**
@@ -798,7 +798,7 @@ assemble_data() {
     # （权重取 rime-frost 单字字频；方案文件 stroke.schema.toml 入库、已随第 1 步复制）。
     # 全拼默认辅助码引用的就是这个方案（schema:stroke）；stroke.txt 照旧产出，供旧写法的用户 override。
     # 与五笔同理：产物只进 build 目录、不入版本库（rime-stroke 是 LGPL-3.0，见 NOTICE.md）。
-    # 功能出厂关闭，故缺表只是「辅助码 / 笔画方案用不了」，不影响其它一切 —— 用 warn 不中断构建。
+    # 功能默认关闭，故缺表只是「辅助码 / 笔画方案用不了」，不影响其它一切 —— 用 warn 不中断构建。
     if [ -f "$CACHE_DIR/aux-code/stroke.dict.yaml" ]; then
         gray "生成辅助码表 + 笔画方案词库 (gen_aux_code) ..."
         mkdir -p "$schemas/aux_code"
@@ -813,13 +813,13 @@ assemble_data() {
     # 繁→简归一、撞键合并与二进制化全部推迟到用户本机首次启用时 —— 这样我们分发的是
     # LGPL 原文的逐字副本，而非衍生作品（见 NOTICE.md 与 design/emoji-suggestion.md §3.5）。
     # LICENSE 必须一并复制：缺了它这份分发就不合规。
-    # 功能出厂关闭，故缺表只是「emoji 扩展用不了」，用 warn 不中断构建。
+    # 功能默认关闭，故缺表只是「emoji 扩展用不了」，用 warn 不中断构建。
     local emoji_cache="$CACHE_DIR/rime-emoji"
     if [ -f "$emoji_cache/opencc/emoji_word.txt" ]; then
         gray "复制 emoji 扩展表 (原样) ..."
         mkdir -p "$data/emoji"
         cp -f "$emoji_cache/opencc/emoji_word.txt" "$data/emoji/"
-        # 分类表可缺（出厂关），缺了不影响主表。
+        # 分类表可缺（默认关），缺了不影响主表。
         [ -f "$emoji_cache/opencc/emoji_category.txt" ] \
             && cp -f "$emoji_cache/opencc/emoji_category.txt" "$data/emoji/"
         if [ -f "$emoji_cache/LICENSE" ]; then
@@ -1427,7 +1427,7 @@ verify_dist_data() {
         # 引用它，缺了则笔画方案与全拼辅助码都用不了，且用户只看得到「没反应」
         "schemas/stroke/stroke.dict.yaml|500000"
         # 内置中英释义注释词库（comment_dicts/build.py 生成物）：生成失败在组装时只 warn，
-        # 缺了出厂详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
+        # 缺了默认详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
         "schemas/comments/en_zh.txt|300000"
         "schemas/comments/zh_en.txt|3000000"
     )

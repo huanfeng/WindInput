@@ -30,7 +30,7 @@ fn key(key_code: u32) -> KeyEventData {
     }
 }
 
-/// 英文方案出厂不加载短语，用方案级 override 打开。
+/// 英文方案默认不加载短语，用方案级 override 打开。
 fn override_with_phrases() -> PathBuf {
     let dir = std::env::temp_dir().join("wind_en_prefix_phrases_ov");
     std::fs::create_dir_all(&dir).expect("建 override 目录失败");

@@ -82,7 +82,7 @@ fn the_hotkey_session_flag_is_pushed_when_it_changes() {
     // ── 命中 key_down 热键 ⇒ 无条件推，哪怕状态前后都没变 ──
     //
     // C++ 在 WM_HOTKEY 上乐观置位且不看动作，制造的是协调器观察不到的 DLL 侧状态；比较法够不着它。
-    // 出厂的 `open_add_word_dialog` 就既不改 `add_word_active` 也不推状态，只靠设置端窗口的焦点
+    // 默认的 `open_add_word_dialog` 就既不改 `add_word_active` 也不推状态，只靠设置端窗口的焦点
     // 往返顺带纠正——那是副作用不是机制。去掉 `push_hotkey_session_if_changed` 里的 `forced ||` 本段即红。
     {
         // 状态前后都是 false（模拟 open_add_word_dialog），但命中过热键。
@@ -251,25 +251,25 @@ fn add_word_placeholder_follows_the_focused_apps_rule() {
     }
 }
 
-/// 占位 composition 的逐模式开关（`[input.caret]`），在出厂配置下逐条验。
+/// 占位 composition 的逐模式开关（`[input.caret]`），在默认配置下逐条验。
 ///
 /// 直达热键进入加词/临拼/特殊/生僻字时组合区为空，发一个占位 composition 撑开 range 取坐标；
 /// 而占位建在当前 selection 上，用户选中着文字时会被替换掉。关掉即不发，坐标退到
 /// GUITHREADINFO/GetCaretPos 回退链。
 ///
-/// 必须用 `Config::default()`、不动 `preedit_display`：出厂是 `app_inline`，若改成别的值测，
-/// 会整条绕开出厂路径。去掉任一 `enter_*` 里的开关判断，对应那条即红。
+/// 必须用 `Config::default()`、不动 `preedit_display`：默认是 `app_inline`，若改成别的值测，
+/// 会整条绕开默认路径。去掉任一 `enter_*` 里的开关判断，对应那条即红。
 ///
 /// TODO：本用例里断言具体值的两处钉的是「占位归谁造」的契约（加词由协调器造，overlay 由 C++
 /// 兜底补），不是开关；应拆成独立用例（`factory_add_word_sends_the_placeholder_itself` /
 /// `hotkey_entry_leaves_the_placeholder_to_the_dll`），免得整理开关测试时被当冗余删掉。
 #[test]
 fn caret_switches_are_read_in_the_factory_config() {
-    // 前提先钉死：出厂就是 app_inline。这条若变了，本测试的前提说明也要跟着改。
+    // 前提先钉死：默认就是 app_inline。这条若变了，本测试的前提说明也要跟着改。
     assert_eq!(
         Config::default().ui.candidate.preedit_display,
         "app_inline",
-        "出厂 preedit_display 变了，请重新审视本组测试的前提"
+        "默认 preedit_display 变了，请重新审视本组测试的前提"
     );
 
     // ── 加词：display 恒为空，开关直接决定发不发占位 ──
@@ -279,26 +279,26 @@ fn caret_switches_are_read_in_the_factory_config() {
         c.enter_add_word_mode(&mut st)
     };
 
-    // 出厂加词是 false（见 `CaretPlacementConfig::default`）：加词弹的是预览窗，对坐标精度不敏感，
+    // 默认加词是 false（见 `CaretPlacementConfig::default`）：加词弹的是预览窗，对坐标精度不敏感，
     // 回退链够用，「保住用户选中的字」赢过「坐标最准」。改回 true 会红在本行。
     assert!(
         Config::default().input.caret.add_word_via_composition == cfg!(target_os = "macos"),
-        "出厂加词开关变了，请重新审视 t123 的取舍与本组测试的前提"
+        "默认加词开关变了，请重新审视 t123 的取舍与本组测试的前提"
     );
 
     let (c, _rx) = coord_with_ui(Config::default());
     match enter_add_word(&c) {
-        // 出厂 false ⇒ 完全不碰 composition。不能退而发空组合区：对 composition
+        // 默认 false ⇒ 完全不碰 composition。不能退而发空组合区：对 composition
         // 做任何操作都可能清空选中内容（与宿主有关）。
         KeyAction::Consumed if !cfg!(target_os = "macos") => {}
-        // macOS 出厂为 true：发占位组合（Electron 宿主里确认回车不再发送消息）。
+        // macOS 默认为 true：发占位组合（Electron 宿主里确认回车不再发送消息）。
         KeyAction::UpdateComposition { text, .. } if cfg!(target_os = "macos") => assert_eq!(
             text,
             wind_bridge::handler::COMPOSITION_PLACEHOLDER,
-            "macOS 出厂加词须发占位组合"
+            "macOS 默认加词须发占位组合"
         ),
         other => {
-            panic!("出厂加词的组合区行为与平台默认不符，实际: {other:?}")
+            panic!("默认加词的组合区行为与平台默认不符，实际: {other:?}")
         }
     }
 
@@ -358,7 +358,7 @@ fn overlay_caret_switches_only_gate_the_hotkey_entry() {
                 "{name}: 直达热键进入应发空组合区（占位由 C++ 兜底补），实际 text={text:?}"
             ),
             other => {
-                panic!("{name}: 出厂开关为 true ⇒ 应建 composition 取坐标，实际: {other:?}")
+                panic!("{name}: 默认开关为 true ⇒ 应建 composition 取坐标，实际: {other:?}")
             }
         }
 
@@ -402,7 +402,7 @@ fn overlay_caret_switches_only_gate_the_hotkey_entry() {
         };
         assert!(
             matches!(act_on, KeyAction::UpdateComposition { .. }),
-            "临拼：出厂开关为 true ⇒ 应建 composition 取坐标，实际: {act_on:?}"
+            "临拼：默认开关为 true ⇒ 应建 composition 取坐标，实际: {act_on:?}"
         );
     }
 
@@ -932,7 +932,7 @@ fn tooltip_switch_off_skips_rendering_and_word_code_lookup() {
     assert_eq!(lookups, 0, "悬停关掉 ⇒ 不再调用 word_codes_display");
 }
 
-/// 出厂「释义」段走真实链路：挂两个注释库，经 `notify_ui_update` 下发的气泡
+/// 默认「释义」段走真实链路：挂两个注释库，经 `notify_ui_update` 下发的气泡
 /// 里每个库的释义各占一行；查不到的候选没有这一段。
 #[test]
 fn default_tooltip_dict_all_section_lists_every_library() {

@@ -340,7 +340,7 @@ impl ViterbiDecoder {
 
     /// 同 [`Self::decode`]，但返回至多 `k` 条解（按分数降序、文本互不相同，见 [`push_topk`]）。
     ///
-    /// `k <= 1` 时与单路径 DP 逐位相同，出厂配置走的就是这条（见 `k_of_one_matches_single_path_dp`）。
+    /// `k <= 1` 时与单路径 DP 逐位相同，默认配置走的就是这条（见 `k_of_one_matches_single_path_dp`）。
     ///
     /// 有语法模型时只返回一条：beam 的 `dp[i]` 按末词分组，前 k 条往往只差最后一个词，
     /// 不是另一种解读，拿来当整句备选是误导。
@@ -445,7 +445,7 @@ impl ViterbiDecoder {
 
     /// K-best DP：每个位置保留 top-K 条路径，回溯出至多 `k` 条整句解。
     ///
-    /// `k == 1` 时与单路径 DP 逐位相同（tie-break 见 [`push_topk`]），出厂
+    /// `k == 1` 时与单路径 DP 逐位相同（tie-break 见 [`push_topk`]），默认
     /// `sentence_max_count = 1` 走的就是这条。
     ///
     /// 返回按分数降序、文本互不相同的至多 `k` 条：不同切分拼出同一串字时
@@ -648,7 +648,7 @@ impl ViterbiDecoder {
         let mut boundary = 0u64;
         let expressible = input_len <= 64;
         let mut cursor: Option<&BeamEntry> = dp[pos].first();
-        // beam 本就只回溯一条，片段随路收集（语法模型出厂关闭，这里不追零分配）；
+        // beam 本就只回溯一条，片段随路收集（语法模型默认关闭，这里不追零分配）；
         // 全精确时丢弃，结果与 DP 一侧同形。
         let mut pieces = Vec::new();
         let mut lexical = 0.0;

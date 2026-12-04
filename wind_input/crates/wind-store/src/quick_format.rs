@@ -13,7 +13,7 @@
 //! ## 与格式表文件的关系
 //!
 //! ```text
-//! 出厂 data/system.quick.toml
+//! 默认 data/system.quick.toml
 //!   ↓ 用户整份覆盖（高级用户手写，可选）
 //! 基表
 //!   ↓ 本表的 moved / disabled（普通用户点右键）
@@ -21,11 +21,11 @@
 //! ```
 //!
 //! 两类用户各写各的落点。GUI 调整绝不回写 `system.quick.toml`：那会抢走手写文件的所有权
-//! （重写丢注释），也让普通用户不知情地永久脱离出厂更新。
+//! （重写丢注释），也让普通用户不知情地永久脱离默认更新。
 //!
 //! ## 为什么存稀疏的 (id, position) 而不是完整顺序
 //!
-//! 存完整序列的话，出厂新增的格式不在序列里，还得另定「排哪」的规则。稀疏记录只存被碰过的
+//! 存完整序列的话，默认新增的格式不在序列里，还得另定「排哪」的规则。稀疏记录只存被碰过的
 //! 条目，新增格式自然落在基表位置。
 //!
 //! 规则的应用由调用方完成（`wind_quick_input::FormatAdjust`），本模块只管存取：store 不依赖业务类型。
@@ -42,7 +42,7 @@ pub struct QuickFormatMove {
 
 /// 用户自己加的一条格式。
 ///
-/// 没有 `position` 字段：插入序即顺序（新条目落本类末尾），调序与出厂条目共用
+/// 没有 `position` 字段：插入序即顺序（新条目落本类末尾），调序与默认条目共用
 /// [`QuickFormatRecord::moved`]。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickFormatAdded {
@@ -52,7 +52,7 @@ pub struct QuickFormatAdded {
 
 /// 某一类（`date` / `month_day` / `year_month` / `number` / `calc`）的用户数据。
 ///
-/// 清理时须区别对待：`moved`/`disabled` 是对基表的调整（清掉即回到出厂），`added` 是用户
+/// 清理时须区别对待：`moved`/`disabled` 是对基表的调整（清掉即回到默认），`added` 是用户
 /// 自己的内容（清掉不可逆）。
 /// 见 [`Store::reset_quick_format_kind`] 与 [`Store::clear_quick_format_kind`]。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +69,7 @@ pub struct QuickFormatRecord {
     pub disabled: Vec<String>,
     /// 用户自己加的条目（不在 `system.quick.toml` 里）。
     ///
-    /// 不回写格式表文件的理由见模块头。它是用户的内容而非对出厂的调整，「恢复默认」不得删它。
+    /// 不回写格式表文件的理由见模块头。它是用户的内容而非对默认的调整，「恢复默认」不得删它。
     #[serde(default)]
     pub added: Vec<QuickFormatAdded>,
 }
@@ -89,7 +89,7 @@ impl QuickFormatRecord {
 
     /// 改写用户条目的模板；`false` = 没有这条（不是用户条目，或已被删）。
     ///
-    /// 出厂条目不在 `added` 里，故返回 `false`：「不许编辑出厂模板」由数据结构兜住。
+    /// 默认条目不在 `added` 里，故返回 `false`：「不许编辑默认模板」由数据结构兜住。
     pub fn set_text(&mut self, id: &str, text: &str) -> bool {
         match self.added.iter_mut().find(|a| a.id == id) {
             Some(a) => {
@@ -137,7 +137,7 @@ impl QuickFormatRecord {
         }
     }
 
-    /// 清除某条格式的全部调整（恢复它的出厂位置与启用状态）。
+    /// 清除某条格式的全部调整（恢复它的默认位置与启用状态）。
     pub fn apply_reset(&mut self, id: &str) {
         self.moved.retain(|m| m.id != id);
         self.disabled.retain(|d| d != id);
@@ -158,7 +158,7 @@ pub(crate) struct QuickFile {
 
 /// 说明行之后的语法提示。
 const QUICK_HELP: &str = "# [kinds.<类别>] 下：disabled = 停用的格式 id；[[kinds.<类别>.moved]] id / position = 固定到组内第几位；\n\
-# [[kinds.<类别>.added]] id / text = 自己加的格式。出厂格式表见 system.quick.toml。\n";
+# [[kinds.<类别>.added]] id / text = 自己加的格式。默认格式表见 system.quick.toml。\n";
 
 /// 用户目录里的 `quick_format.toml`（P5 起）。
 fn parse_quick(s: &str) -> anyhow::Result<QuickFile> {
@@ -260,7 +260,7 @@ impl Store {
             items.iter().filter(|k| seen.insert(*k)).cloned().collect();
         self.edit_quick_formats(&items, &mut |rec, id| {
             if !rec.remove_entry(id) {
-                anyhow::bail!("{id} 不是自定义条目，出厂条目只能停用");
+                anyhow::bail!("{id} 不是自定义条目，默认条目只能停用");
             }
             Ok(())
         })
@@ -305,7 +305,7 @@ impl Store {
         self.modify_quick_format(kind, |rec| rec.add_entry(id, text))
     }
 
-    /// 改写用户条目的模板。返回 `false` = 不存在这条用户条目（出厂条目也走这里返回 false）。
+    /// 改写用户条目的模板。返回 `false` = 不存在这条用户条目（默认条目也走这里返回 false）。
     pub fn set_quick_format_text(&self, kind: &str, id: &str, text: &str) -> anyhow::Result<bool> {
         let mut hit = false;
         self.modify_quick_format(kind, |rec| hit = rec.set_text(id, text))?;

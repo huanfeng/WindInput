@@ -179,7 +179,7 @@ pub(crate) type FuzzyShape = (u64, Vec<usize>, usize);
 
 /// 用户词入图时的**对数域加成**（[`LatticeBuilder::add_store_nodes`]）。
 ///
-/// 用户词与词频同轴但语义不同（「我要这个词」）：出厂加词权重恰好翻不过同码中频词，整句
+/// 用户词与词频同轴但语义不同（「我要这个词」）：默认加词权重恰好翻不过同码中频词，整句
 /// 仍不认。不抬 `ADD_WORD_WEIGHT`，那会动候选层的标定。+2.0 ≈ ×7.4，翻得过多数同码竞争者，
 /// 仍输给真正的高频词（数据见 candidate-sorting-rules.md「拼音常量的取值依据」）。
 ///
@@ -649,7 +649,7 @@ impl LatticeBuilder {
     ///
     /// 模糊音另走 [`Self::add_store_fuzzy_nodes`]（记录存规范码，按所打码点查撞不上）。
     ///
-    /// 由 `Config::sentence_uses_user_words` 把关（出厂开），且只在 `use_smart_compose` 开着时调用。
+    /// 由 `Config::sentence_uses_user_words` 把关（默认开），且只在 `use_smart_compose` 开着时调用。
     ///
     /// `require_reachable` 与同一张图的 [`Self::build`] 传同值：不可达起点上的节点 Viterbi
     /// 永远走不到（`build` 在那里一个节点都没建，本方法的节点又只沿图边延伸），跳过它们

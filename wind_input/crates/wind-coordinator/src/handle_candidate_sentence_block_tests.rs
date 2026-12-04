@@ -40,7 +40,7 @@ fn non_sentence_order_is_untouched() {
     assert_eq!(&texts(&v)[2..], &["乙", "甲", "丙"]);
 }
 
-/// 出厂 `show == 1`：什么都不动。整句靠 weight 挣位置那一套逐位不变。
+/// 默认 `show == 1`：什么都不动。整句靠 weight 挣位置那一套逐位不变。
 #[test]
 fn show_one_is_a_no_op() {
     let mut v = vec![c("有", 0), c("有该论吗", 1), c("有概论吗", 2)];

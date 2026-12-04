@@ -1,9 +1,9 @@
 //! 词组补全的召回门槛（`completion_syllable_cap`）：`min_syllables` 决定「谁在场」。
 //!
 //! 「谁在前」由 `pinyin_completion_syllable_tier`（协调器 `cmp_completion_extra`）测，两侧分开
-//! 以免互相牵连。那侧显式把 `min_syllables` 设回 2 制造跨档样本；本文件刻意吃出厂默认值。
+//! 以免互相牵连。那侧显式把 `min_syllables` 设回 2 制造跨档样本；本文件刻意吃默认值。
 //!
-//! 出厂 4 对齐 librime `kNumSyllablesToPredictWord` 与 fcitx5 `LongWordLengthLimit`。它与
+//! 默认 4 对齐 librime `kNumSyllablesToPredictWord` 与 fcitx5 `LongWordLengthLimit`。它与
 //! `max_extra_syllables` 是一对：上限 = `started < min ? started : started + max_extra`，
 //! 4 + 5 = 9 恰好够「冰冻三尺非一日之寒」在打到第 4 个音节时进来。
 
@@ -23,7 +23,7 @@ fn has_pinyin() -> bool {
         .exists()
 }
 
-/// 刻意不改 completion 配置：本文件测的就是出厂默认值的行为。
+/// 刻意不改 completion 配置：本文件测的就是默认值的行为。
 fn config() -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["pinyin".into()];
@@ -50,7 +50,7 @@ fn candidates_for(input: &str) -> Vec<String> {
     coord.debug_all_candidate_texts()
 }
 
-/// 出厂默认必须是 4 / 5：这是行为契约（4 对齐参考实现，5 由「4 + 5 = 9 音节」反推），改动须重审。
+/// 默认必须是 4 / 5：这是行为契约（4 对齐参考实现，5 由「4 + 5 = 9 音节」反推），改动须重审。
 #[test]
 fn factory_defaults_match_reference_implementations() {
     let c = Config::default().schema.pinyin.completion;

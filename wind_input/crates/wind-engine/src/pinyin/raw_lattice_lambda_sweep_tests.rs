@@ -490,8 +490,8 @@ fn sweep_manager(dir: &Path, layout: &str, grammar: Option<f64>) -> EngineManage
 /// cargo test -p wind-engine --release --lib p2_sweep -- --ignored --nocapture --test-threads=1
 /// ```
 ///
-/// `WIND_AUX_SWEEP_MARGINS`：`none` = 出厂两档（模型关 / 开各用各的，默认），数字 = 两档同取该值。
-/// `WIND_AUX_SWEEP_DANGLING`：`default` = 出厂，`none` = 落单一律不放行，数字 = 落单时按该裕度比分。
+/// `WIND_AUX_SWEEP_MARGINS`：`none` = 默认两档（模型关 / 开各用各的，默认），数字 = 两档同取该值。
+/// `WIND_AUX_SWEEP_DANGLING`：`default` = 默认，`none` = 落单一律不放行，数字 = 落单时按该裕度比分。
 /// `WIND_AUX_SWEEP_UI=1`：首选按界面序（协调器同款排序）取。
 /// `WIND_AUX_SWEEP_SE`：末槽辅码整句的闸门裕度（`none` = 不设闸）；
 /// `WIND_AUX_SWEEP_GAPS=<文件>`：逐条写出闸门比分（两侧都写）；
@@ -522,7 +522,7 @@ fn p2_sweep() {
             .collect()
     };
     let margins = opt_list("WIND_AUX_SWEEP_MARGINS");
-    // `default` = 出厂，`none` = 一律不放行，数字 = 按该裕度比分。
+    // `default` = 默认，`none` = 一律不放行，数字 = 按该裕度比分。
     let danglings: Vec<Option<Option<f64>>> = env_list("WIND_AUX_SWEEP_DANGLING", "default")
         .iter()
         .map(|v| match v.as_str() {

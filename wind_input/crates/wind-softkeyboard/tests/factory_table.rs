@@ -1,11 +1,11 @@
-//! 零回归闸门：出厂 `data/system.softkeyboard.toml` 的内容正确性。
+//! 零回归闸门：默认 `data/system.softkeyboard.toml` 的内容正确性。
 //!
 //! 画布按位置对位，「某一行少写一个 token」不会报错，只会让该行之后的符号整体前移一格。
 //! 这是本格式唯一的静默失败模式，必须由测试守。
 
 use wind_softkeyboard::{KEY_ROWS, SoftKeyboardTable};
 
-/// 出厂文件的实际路径（crate → 仓库根 → data/）。
+/// 默认文件的实际路径（crate → 仓库根 → data/）。
 fn factory_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../data/")
@@ -15,14 +15,14 @@ fn factory_path() -> std::path::PathBuf {
 fn factory_text() -> String {
     let path = factory_path();
     std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("读不到出厂软键盘表 {}: {}", path.display(), e))
+        .unwrap_or_else(|e| panic!("读不到默认软键盘表 {}: {}", path.display(), e))
 }
 
 fn factory_table() -> SoftKeyboardTable {
-    SoftKeyboardTable::parse(&factory_text()).expect("出厂软键盘表必须能解析")
+    SoftKeyboardTable::parse(&factory_text()).expect("默认软键盘表必须能解析")
 }
 
-/// 出厂 13 面齐全、id 与顺序都不漂移。
+/// 默认 13 面齐全、id 与顺序都不漂移。
 ///
 /// 顺序有意义：它就是切面顺序，也是标签行的排列。热键 `softkeyboard:<id>` 认的是 id，
 /// 改名会让用户配的直通车静默失效。
@@ -36,7 +36,7 @@ fn factory_pages_are_the_expected_thirteen() {
             "pc", "punct", "num", "math", "unit", "tab", "special", "greek", "russian", "zhuyin",
             "pinyin", "hiragana", "katakana",
         ],
-        "出厂面的集合或顺序变了——id 是用户直通车的匹配依据，改名前先确认没人在用"
+        "默认面的集合或顺序变了——id 是用户直通车的匹配依据，改名前先确认没人在用"
     );
     for p in t.pages() {
         assert!(!p.name.is_empty(), "面 {} 没有显示名", p.id);
@@ -48,7 +48,7 @@ fn factory_pages_are_the_expected_thirteen() {
 #[test]
 fn no_row_overflows_its_key_count() {
     let text = factory_text();
-    let doc: toml::Value = toml::from_str(&text).expect("出厂表必须是合法 TOML");
+    let doc: toml::Value = toml::from_str(&text).expect("默认表必须是合法 TOML");
     let pages = doc["pages"].as_array().expect("pages 必须是数组");
 
     for page in pages {
@@ -165,7 +165,7 @@ fn row_boundaries_land_on_the_right_keys() {
     );
 }
 
-/// 出厂表里不该有全空的面（它会占一个标签位却什么都打不出）。
+/// 默认表里不该有全空的面（它会占一个标签位却什么都打不出）。
 #[test]
 fn no_empty_pages_survive() {
     let t = factory_table();
@@ -175,7 +175,7 @@ fn no_empty_pages_survive() {
     }
 }
 
-/// 只写 `keys` 的用户覆盖不动出厂画布；写了 `rows` 才整面替换（否则改一个键会清空整面）。
+/// 只写 `keys` 的用户覆盖不动默认画布；写了 `rows` 才整面替换（否则改一个键会清空整面）。
 #[test]
 fn user_override_against_the_factory_table() {
     let mut t = factory_table();
@@ -195,7 +195,7 @@ keys = { q = "㊙" }
     assert_eq!(t.len(), 13, "面数不变");
 }
 
-/// 出厂表里只有 PC 键盘面是键盘面：在它上面点 n-i-h-a-o 应出「你好」，靠 `send_keys` 传到
+/// 默认表里只有 PC 键盘面是键盘面：在它上面点 n-i-h-a-o 应出「你好」，靠 `send_keys` 传到
 /// C++ 的吃键判定（`STATUS_SOFT_KEYBOARD_KEYS`），丢了就退化成「打字母上屏字母」。
 /// 符号面不能是键盘面：合成按键只会发出对应键位的原字符。
 #[test]
@@ -211,7 +211,7 @@ fn only_the_pc_page_sends_keys() {
     }
 }
 
-/// 用户覆盖的三态：不写 `send_keys` 时沿用出厂值，写了才改。
+/// 用户覆盖的三态：不写 `send_keys` 时沿用默认值，写了才改。
 ///
 /// 只想换 PC 面画布的用户不该顺带把它降级成符号面（整面会打不出中文）。
 #[test]
@@ -227,7 +227,7 @@ rows = ["` 1 2 3 4 5 6 7 8 9 0 - ="]
     .expect("用户覆盖必须能解析");
     assert!(
         t.page("pc").unwrap().send_keys,
-        "整面替换未写 send_keys ⇒ 沿用出厂的 true"
+        "整面替换未写 send_keys ⇒ 沿用默认的 true"
     );
 
     t.merge_user(

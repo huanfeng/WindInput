@@ -18,7 +18,7 @@ fn data_dir() -> Option<PathBuf> {
         .then_some(p)
 }
 
-/// 出厂 `shuangpin.schema.toml` 即小鹤。
+/// 默认 `shuangpin.schema.toml` 即小鹤。
 fn manager(dir: &Path) -> EngineManager {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["shuangpin".to_string()];

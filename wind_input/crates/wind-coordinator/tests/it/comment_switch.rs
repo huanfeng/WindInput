@@ -5,7 +5,7 @@
 //!   否则平台只送判过单击的松开（`0xA2` / `0xA3`；TSF 带 Ctrl 位，mac / Linux 不带）。
 //!   撞键时中英切换、选词键组、会话绑定优先。
 //!
-//! 期望注释取自出厂分配：码表 默认=`code_hint`、详细=`chaizi_pinyin`，同 `comment_state.rs`。
+//! 期望注释取自默认分配：码表 默认=`code_hint`、详细=`chaizi_pinyin`，同 `comment_state.rs`。
 //!
 //! 词典缺失时自动跳过（判据：耗时 0.0x 秒＝假绿）。
 
@@ -214,7 +214,7 @@ fn alt_tap_rerenders_detail() {
     assert_eq!(c.debug_effective_comment_state(), CommentState::Default);
 }
 
-/// 出厂切换键 F1：有候选时按下即切到详细并当场重绘；再按切回；没有候选时放行（还给宿主的帮助键）。
+/// 默认切换键 F1：有候选时按下即切到详细并当场重绘；再按切回；没有候选时放行（还给宿主的帮助键）。
 #[test]
 fn f1_toggles_session_and_passes_through_without_candidates() {
     if !has_schemas() {

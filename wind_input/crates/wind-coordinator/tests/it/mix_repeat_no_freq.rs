@@ -5,7 +5,7 @@
 //! 往词频库写一条 `code = ""` 的孤儿行（读端按候选码永远查不中）。
 //!
 //! 两处假绿在本文件里显式挡住：
-//! 1. 词频出厂是关的，不打开就是在测一个关着的功能；
+//! 1. 词频默认是关的，不打开就是在测一个关着的功能；
 //! 2. 必须用没有表达式类成员的 mix，否则空缓冲按数字会走数字透镜作表达式输入，到不了选词臂。
 //!
 //! 未覆盖：击键数按 1 封顶（`record_commit_ks(text, 0, 1, 0, …)`，不封则一键几十字会顶穿速度统计）。
@@ -55,7 +55,7 @@ fn config() -> Config {
     cfg.schema.available = vec!["wubi86".into(), "pinyin".into()];
     cfg.schema.active = "wubi86".into();
     cfg.input.default.chinese_mode = true;
-    cfg.schema.codetable.frequency.enabled = true; // 出厂 false，不开等于没测
+    cfg.schema.codetable.frequency.enabled = true; // 默认 false，不开等于没测
     cfg.schema.english.frequency.enabled = true;
     cfg.schema.pinyin.frequency.enabled = true;
     cfg.schema.mix_modes[0]

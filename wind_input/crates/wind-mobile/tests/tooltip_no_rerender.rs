@@ -56,7 +56,7 @@ fn tooltip_does_not_trigger_rerender() {
     if !(data_dir.join("config.toml").exists()
         && data_dir.join("schemas/wubi86.schema.toml").exists())
     {
-        let msg = format!("缺少出厂数据 {}", data_dir.display());
+        let msg = format!("缺少默认数据 {}", data_dir.display());
         if std::env::var_os("CI").is_some() {
             eprintln!("跳过：{msg}（CI 环境）");
             return;

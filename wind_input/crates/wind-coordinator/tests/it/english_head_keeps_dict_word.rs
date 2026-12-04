@@ -126,7 +126,7 @@ fn temp_english_head_keeps_dict_word() {
     assert_eq!(items[0].text, "ABC", "首位仍是所打原文那一格");
     assert_eq!(items[0].code, "abc", "那一格应是词库词 `ABC` 本身");
     assert_eq!(with_text(&items, "ABC").len(), 1);
-    // 小写变形 `abc` 仍只有一条（临英出厂 `case_follow_input` 开着，词库的 `abc` 已被
+    // 小写变形 `abc` 仍只有一条（临英默认 `case_follow_input` 开着，词库的 `abc` 已被
     // 投影成 `ABC`、由上面那一格吸收，变形 `abc` 于是是无来源的那条）。
     assert_eq!(with_text(&items, "abc").len(), 1);
 }

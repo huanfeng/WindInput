@@ -15,7 +15,7 @@ fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data")
 }
 
-/// 出厂 `shuangpin` 方案用小鹤布局、`pinyin` 是全拼、`wubi86` 是码表。
+/// 默认 `shuangpin` 方案用小鹤布局、`pinyin` 是全拼、`wubi86` 是码表。
 fn mgr(active: &str) -> EngineManager {
     let mut cfg = Config::default();
     cfg.schema.available = vec![

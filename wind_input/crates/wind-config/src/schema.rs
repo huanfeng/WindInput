@@ -18,7 +18,7 @@ pub struct Schema {
     #[serde(default)]
     pub dictionaries: Vec<DictSpec>,
     /// 扩展词库的**发现目录**（`[[dictionary_dirs]]`）：目录里的词库文件在读方案时自动登记为
-    /// 扩展库（出厂关，由用户在「方案设置 → 扩展词库」里开），不必改方案文件。
+    /// 扩展库（默认关，由用户在「方案设置 → 扩展词库」里开），不必改方案文件。
     /// 注入发生在 `EngineManager::read_schema`，见 docs/design/schema-dict-discovery.md。
     #[serde(default)]
     pub dictionary_dirs: Vec<DictDirSpec>,
@@ -219,7 +219,7 @@ pub const AUX_SCHEMA_SOURCE_PREFIX: &str = "schema:";
 ///
 /// 与 [`CodeTableSpec`] 同构：`files` 是方案属性；`enabled` / `max_phrase_len` / `direct` 是
 /// 用户可配行为，`None` 回落全局 `[schema.pinyin.aux_code]`。`files` 非空不等于功能开启，
-/// 总闸是 `enabled`（出厂 `false`，见 [`crate::config::AuxCodeGlobal::resolved`]）。
+/// 总闸是 `enabled`（默认 `false`，见 [`crate::config::AuxCodeGlobal::resolved`]）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuxCodeSpec {
     /// 辅助码来源列表，**顺序即优先级**（先出现 = 高优）。两种条目：
@@ -250,7 +250,7 @@ pub struct AuxCodeSpec {
     pub direct: Option<bool>,
     /// 本方案直接辅助码的风格：`Some(true)` 连续（任一音节后可打辅码，适合长句），`Some(false)`
     /// 串尾（只在整串末尾敲 1～2 位、词组任一字命中，适合单次打词组）。`None` = 回落全局
-    /// `[schema.pinyin.aux_code].continuous`（出厂 `true`）。只在 `direct` 生效时起作用。
+    /// `[schema.pinyin.aux_code].continuous`（默认 `true`）。只在 `direct` 生效时起作用。
     /// 见 `docs/design/aux-code-continuous.md` §5.4。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuous: Option<bool>,
@@ -293,14 +293,14 @@ pub struct CodeTableSpec {
     /// 整句输入：超过 `max_code_length` 的串自动切分成多个编码单元并组句。
     /// 设计与判据见 `docs/design/codetable-sentence-input.md`。
     ///
-    /// 引擎固定参数而非行为 tri-state：能不能整句取决于码表的编码结构，由方案作者声明，出厂 `false`。
+    /// 引擎固定参数而非行为 tri-state：能不能整句取决于码表的编码结构，由方案作者声明，默认 `false`。
     ///
     /// 开启后 `top_code_commit` 自动让位（同抢超码长区间，见 `CodeTableEngine::handle_top_code`），
     /// `auto_commit_at_full` / `clear_on_empty_max` 同样让位（见 `CodeTableEngine::new`）。
     #[serde(default)]
     pub sentence_input: bool,
     /// 逆切分：恰好 `max_code_length` 长的串若空码，切成前后两段各查词典并拼成组合候选。
-    /// 设计见 `docs/design/codetable-split-input.md`。引擎固定参数（同 `sentence_input`），出厂
+    /// 设计见 `docs/design/codetable-split-input.md`。引擎固定参数（同 `sentence_input`），默认
     /// `false`，不限定方案类型。
     ///
     /// 与 `sentence_input` 占不同区间（`==` vs `>` 码长），可同开；但同开时顶码让位，逆切分的
@@ -342,7 +342,7 @@ pub struct PinyinSpec {
     /// 本方案的手动音节分隔符策略（`auto` / `quote` / `backtick` / `none`）。
     /// `None`（及空串）= 回落全局 `[schema.pinyin].separator`。
     ///
-    /// 需要方案级覆盖的理由同 [`AuxCodeSpec::enabled`]：双拼出厂把反引号给了辅助码，全局唯一的
+    /// 需要方案级覆盖的理由同 [`AuxCodeSpec::enabled`]：双拼默认把反引号给了辅助码，全局唯一的
     /// `separator` 一改就会静默夺走它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub separator: Option<String>,

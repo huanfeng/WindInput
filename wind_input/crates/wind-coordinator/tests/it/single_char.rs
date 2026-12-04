@@ -80,7 +80,7 @@ const MIXED_CODE: &str = "dddd";
 
 // ─────────────────────── 全局配置层 ───────────────────────
 
-/// 前置对照：关闭（出厂）时字与词都在。没有它，下一条「词不在」可能只是因为这个码本无词。
+/// 前置对照：关闭（默认）时字与词都在。没有它，下一条「词不在」可能只是因为这个码本无词。
 #[test]
 fn off_keeps_both_chars_and_words() {
     if !dict_ready(&data_dir()) {
@@ -290,7 +290,7 @@ fn schema_level_beats_global() {
     let _ = std::fs::remove_dir_all(&ov);
 }
 
-/// 不写这一项（出厂）＝跟随全局，不是「什么都不做」。
+/// 不写这一项（默认）＝跟随全局，不是「什么都不做」。
 ///
 /// 反向对照：少了这条，一个「方案段存在就当开启」的错误实现照样通过上面那条。
 #[test]
@@ -318,7 +318,7 @@ fn schema_level_absent_falls_back_to_global() {
 }
 
 /// 方案级写错类型（`single_char = "yes"`）不得凭空开启：走段级降级，`[engine.codetable]`
-/// 整段回落出厂，本项回到「没表态」、跟随全局。
+/// 整段回落默认，本项回到「没表态」、跟随全局。
 ///
 /// 别挂 `tolerant_de::tolerant` 做字段级容错：它只认字符串枚举，挂上去连正确的
 /// `single_char = true` 都会解析失败。全局取关是刻意的，否则把 `"yes"` 当 true 的实现也绿。

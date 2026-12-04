@@ -52,7 +52,7 @@ fn key_origin_traces_all_four_layers() {
         std::env::set_var("WIND_INSTALL_ROOT", &root);
     }
 
-    // L2：出厂层。`per_page` 三层都写，`flip_when_above` 只有这一层写。
+    // L2：默认层。`per_page` 三层都写，`flip_when_above` 只有这一层写。
     //
     // ⚠️ 这里的键名必须是**注册表里真实存在**的：写一个不存在的键（第一版写了
     // `horizontal`），serde 会静默丢弃它 ⇒ 生效值为 None ⇒ 归属报 None，
@@ -110,7 +110,7 @@ key_actions = "这不是一张表"
     let names: Vec<&str> = o.layers.iter().map(|l| l.layer).collect();
     assert_eq!(names, vec!["default", "data", "custom", "user"]);
 
-    // ── 只有出厂层声明：归属指向 data，而不是「没人声明」──────────
+    // ── 只有默认层声明：归属指向 data，而不是「没人声明」──────────
     let o = Config::key_origin("ui.candidate.flip_when_above", Some(&data)).unwrap();
     assert_eq!(layer_value(&o, "custom"), None, "定制层没写这个键");
     assert_eq!(layer_value(&o, "user"), None, "用户层没写这个键");
@@ -122,7 +122,7 @@ key_actions = "这不是一张表"
     // 报「user 生效」会把人带偏——他照着去改 user 层，改不动来自 data 的那一半。
     let o = Config::key_origin("input.punct.custom_mappings", Some(&data)).unwrap();
     let eff = o.effective.as_ref().unwrap().as_table().unwrap();
-    assert!(eff.contains_key(","), "出厂层的条目应当还在");
+    assert!(eff.contains_key(","), "默认层的条目应当还在");
     assert!(eff.contains_key("."), "用户层的条目应当合进来");
     assert_eq!(
         o.effective_layer, None,

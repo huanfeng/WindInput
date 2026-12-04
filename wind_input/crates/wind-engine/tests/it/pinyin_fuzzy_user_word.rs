@@ -74,7 +74,7 @@ fn rank(mgr: &EngineManager, input: &str, text: &str) -> Option<usize> {
         .position(|c| c.text == text)
 }
 
-/// 用户原话里的那一串：翘舌打法出平舌码的用户词，且在首页（出厂每页 9 条）。
+/// 用户原话里的那一串：翘舌打法出平舌码的用户词，且在首页（默认每页 9 条）。
 #[test]
 fn retroflex_typing_recalls_flat_user_word_on_first_page() {
     let Some(dir) = data_dir() else {

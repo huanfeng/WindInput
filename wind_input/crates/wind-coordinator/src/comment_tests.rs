@@ -15,9 +15,9 @@ fn echo_arg() -> impl Fn(&str, Option<&str>) -> Option<String> {
     |n, arg| Some(format!("{n}<{}>", arg.unwrap_or("∅")))
 }
 
-// ---------------- 出厂零回归 ----------------
+// ---------------- 默认零回归 ----------------
 
-/// 出厂模板 `${code_hint|code}` 必须与模板化前的硬编码行为逐字节一致：引擎产的剩余编码
+/// 默认模板 `${code_hint|code}` 必须与模板化前的硬编码行为逐字节一致：引擎产的剩余编码
 /// 优先，为空则回退到主码表反查码，两者皆空则不显示。存量用户升级后不该看到变化。
 #[test]
 fn default_template_reproduces_legacy_behavior() {

@@ -1,6 +1,6 @@
 //! 辅助码输入模式：拼音候选的字形二次筛选。
 //!
-//! 触发：`[key_actions]` 绑 `"aux_code"`（出厂默认 `` ` ``）。空缓冲时不进（无候选可筛，触发键
+//! 触发：`[key_actions]` 绑 `"aux_code"`（默认 `` ` ``）。空缓冲时不进（无候选可筛，触发键
 //! 落普通标点），组码中按下则进入并原地筛选候选。
 //!
 //! - 只筛选不重排：进入时把原始候选快照进 [`wind_aux_code::AuxCodeSession`]，每次从快照重筛，
@@ -106,7 +106,7 @@ impl Coordinator {
     }
 
     /// 进入辅助码模式。门卫没过返回 `None` 不吞键（与各模式进入门卫同策略）：
-    /// - 功能未启用（`[schema.pinyin.aux_code].enabled` 折叠方案覆盖后为 false，出厂即此）
+    /// - 功能未启用（`[schema.pinyin.aux_code].enabled` 折叠方案覆盖后为 false，默认即此）
     /// - 触发键已被拼音音节分隔符占用（见 [`Self::warn_aux_code_key_taken`]）
     /// - 方案未配 `[engine.aux_code].files` 或码表文件全部缺失
     /// - 引用的码表方案（`schema:<id>`）反查索引未就绪（派后台构建，建好后再按即可）
@@ -128,7 +128,7 @@ impl Coordinator {
             return None;
         }
         // 键位仲裁：分隔符臂在按键分派里位于 `key_actions` 裁决之前，被占用的键在组码中早被
-        // 分隔符吃掉。全拼出厂 `separator = "auto"` + `'` 作选词键时反引号恒为分隔符，不告警则
+        // 分隔符吃掉。全拼默认 `separator = "auto"` + `'` 作选词键时反引号恒为分隔符，不告警则
         // 用户绑了 `backtick = "aux_code"` 完全无反应。同样按来源方案问。
         let separator_taken = match self.overlay_engine_schema(state) {
             Some(s) => self.manual_separator_key_of(key_code, &s),
@@ -379,7 +379,7 @@ impl Coordinator {
         }
         let shift = data.modifiers & MOD_SHIFT != 0;
         // 必须按分派优先级短路，不能「任一表命中即算」：会话表先裁决，它表了态 `key_actions` 就
-        // 没有发言权。否则双拼出厂的 `[key_actions] backtick = "aux_code"` 会把会话表里改配的
+        // 没有发言权。否则双拼默认的 `[key_actions] backtick = "aux_code"` 会把会话表里改配的
         // 共键认成触发键，按一次进、再按一次出。
         if let Some(wind_config::SessionAction::AuxCode(share)) =
             self.session_action_for(data.key_code, shift, true)

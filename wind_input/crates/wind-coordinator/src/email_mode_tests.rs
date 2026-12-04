@@ -110,7 +110,7 @@ fn at_sign_on_empty_buffer_does_not_enter() {
 
 #[test]
 fn disabled_email_mode_never_hijacks() {
-    // 出厂态：邮箱模式关闭 ⇒ @ 照常走标点流水线，一切与加这个功能之前相同。
+    // 默认态：邮箱模式关闭 ⇒ @ 照常走标点流水线，一切与加这个功能之前相同。
     let (c, _s) = coord_with("off", Config::default());
     press_letter(&c, 'a');
     press_at(&c);
@@ -300,7 +300,7 @@ fn url_enter_also_commits_the_raw_buffer() {
     );
 }
 
-/// 无候选时两个键殊途同归（都上屏原文）——出厂态走的就是这条。
+/// 无候选时两个键殊途同归（都上屏原文）——默认态走的就是这条。
 #[test]
 fn without_candidates_both_keys_commit_the_raw_buffer() {
     for vk in [wind_keys::keymap::VK_SPACE, wind_keys::keymap::VK_RETURN] {
@@ -518,7 +518,7 @@ fn enter_url(c: &Coordinator) -> KeyAction {
 
 #[test]
 fn url_history_off_keeps_the_old_behaviour_exactly() {
-    // 出厂态：历史关着 ⇒ 恒无候选 ⇒ 空格上屏缓冲原文，与加补全之前逐字相同。
+    // 默认态：历史关着 ⇒ 恒无候选 ⇒ 空格上屏缓冲原文，与加补全之前逐字相同。
     // 这是「不惊动既有用户」那半条承诺的守护测试。
     let (c, store) = coord_with("url_off", url_cfg(false));
     // 库里先埋一条历史，证明关着时连查都不查，而不是查出来再丢掉。

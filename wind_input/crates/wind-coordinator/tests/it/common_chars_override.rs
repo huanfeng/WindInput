@@ -189,7 +189,7 @@ fn override_applies_across_codes() {
     assert!(cands(&c).contains(&"档".to_string()));
 }
 
-/// 点回出厂方向 = 删掉覆盖，而不是写一条同向记录。库里因此只留「与出厂不同」的字，出厂表升版时
+/// 点回默认方向 = 删掉覆盖，而不是写一条同向记录。库里因此只留「与默认不同」的字，默认表升版时
 /// 没被碰过的字自动跟随。
 #[test]
 fn toggling_back_removes_the_row_instead_of_writing_a_redundant_one() {
@@ -213,7 +213,7 @@ fn toggling_back_removes_the_row_instead_of_writing_a_redundant_one() {
     assert_eq!(
         st.get_common_char_override("档").unwrap(),
         Some(false),
-        "第一次点击应写下一条与出厂相反的覆盖"
+        "第一次点击应写下一条与默认相反的覆盖"
     );
 
     // 再切回来。降级后它已从候选里消失，右键点不到——得先放宽把它调出来，
@@ -225,7 +225,7 @@ fn toggling_back_removes_the_row_instead_of_writing_a_redundant_one() {
     assert_eq!(
         st.get_common_char_override("档").unwrap(),
         None,
-        "点回出厂方向应删掉那条记录，而不是写一条同向的冗余覆盖"
+        "点回默认方向应删掉那条记录，而不是写一条同向的冗余覆盖"
     );
     assert!(
         st.list_common_char_overrides().unwrap().is_empty(),
@@ -236,7 +236,7 @@ fn toggling_back_removes_the_row_instead_of_writing_a_redundant_one() {
     let back = cands_of(&c, "sivg");
     assert!(
         !back.contains(&"桜".to_string()),
-        "恢复出厂后应回到智能档的原始表现，实际 {back:?}"
+        "恢复默认后应回到智能档的原始表现，实际 {back:?}"
     );
 }
 

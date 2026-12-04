@@ -100,7 +100,7 @@ fn schema_none_blocks_global_trigger_key() {
     }
     let ov = make_override("none", "wubi86", "semicolon = \"none\"");
     let mut cfg = cfg_for("wubi86");
-    // 全局把 ; 配成 quick_mix 引导键（出厂即如此，这里显式写清前提）。
+    // 全局把 ; 配成 quick_mix 引导键（默认即如此，这里显式写清前提）。
     cfg.schema.mix_modes[0].trigger_keys = vec!["semicolon".into()];
     let coord = Coordinator::new_headless_with_override(cfg, Some(&data_dir()), Some(ov.clone()));
 
@@ -199,7 +199,7 @@ fn z_repeat_still_wins_for_temp_pinyin() {
 
 /// z 夺取回路推广到 mix：首键让位（保住 `zz*` 系统短语），下一键破前缀时夺取进快捷输入。
 ///
-/// 出厂 `system.phrases.toml` 的 `zz*` 标点短语让 z 恒为活码、首键必然让位；
+/// 默认 `system.phrases.toml` 的 `zz*` 标点短语让 z 恒为活码、首键必然让位；
 /// 不补这条夺取回路，`z = "mix:…"` 配了也永不生效。
 #[test]
 fn z_fallback_hijacks_into_mix() {
@@ -225,7 +225,7 @@ fn z_fallback_hijacks_into_mix() {
     let _ = std::fs::remove_dir_all(&dd);
 }
 
-/// 对照组：`zz` 仍走活码路径、不夺取，出厂 `zz*` 标点短语必须照打。
+/// 对照组：`zz` 仍走活码路径、不夺取，默认 `zz*` 标点短语必须照打。
 /// 没有它，「z 无条件夺取」的错误实现也能让上一条绿。
 #[test]
 fn z_fallback_keeps_zz_system_phrases() {
@@ -408,7 +408,7 @@ fn chinese_mode_still_prefers_schema_layer() {
 
 /// 方案级单向 `switch_schema`：切过去就完事，再按不回程（回程可由别的键负责）。
 ///
-/// 第二次按须断言 `KeyAction::Consumed`：出厂 `toggle_mode_keys` 含 `rshift`，键若落回全局链
+/// 第二次按须断言 `KeyAction::Consumed`：默认 `toggle_mode_keys` 含 `rshift`，键若落回全局链
 /// 会被 `is_toggle_mode_keycode` 接住去切中英文。只断言「仍在 pinyin」测不出这个。
 #[test]
 fn schema_level_switch_schema_is_one_way() {
@@ -423,14 +423,14 @@ fn schema_level_switch_schema_is_one_way() {
         Some(ov.clone()),
     );
     assert_eq!(coord.active_schema_id(), "wubi86");
-    // 前置：出厂 toggle_mode_keys 含 rshift —— 没有这个前提，下面那条吞键断言就失去意义。
+    // 前置：默认 toggle_mode_keys 含 rshift —— 没有这个前提，下面那条吞键断言就失去意义。
     assert!(
         Config::default()
             .keys
             .toggle_mode_keys
             .iter()
             .any(|k| k == "rshift"),
-        "前置：rshift 出厂应是 toggle_mode 键"
+        "前置：rshift 默认应是 toggle_mode 键"
     );
 
     coord.handle_key_event(&key_up(VK_RSHIFT));
@@ -629,7 +629,7 @@ fn return_authorization_is_consumed_once() {
 /// 这把键退回「去目标」重新落地，来源保留，第四次按仍回得去。本例同时压在
 /// `BoundKeyDecision::NotBound` 的临时授权路径上（pinyin 没配 rshift），两条路径须共用判据。
 ///
-/// 扰动用左 Shift：`default_toggle_mode_keys` 出厂即 `["lshift", "rshift"]`，故它落回
+/// 扰动用左 Shift：`default_toggle_mode_keys` 默认即 `["lshift", "rshift"]`，故它落回
 /// 全局链就是中英切换，不需要额外配置。
 #[test]
 fn disturbed_landing_relands_instead_of_returning() {
@@ -934,14 +934,14 @@ fn z_fallback_keeps_punct_top_commit_when_candidates_listed() {
     let dd = make_data_dir_with_zz_group("zzgrouppunct");
     let ov = make_override("zzgrouppunct", "zt", "z = \"mix:quick_mix\"");
     let mut cfg = cfg_for_z_schema();
-    // 出厂 punct_commit 关（有编码时标点吞键），关着就测不出顶屏。
+    // 默认 punct_commit 关（有编码时标点吞键），关着就测不出顶屏。
     cfg.schema.codetable.punct_commit = true;
     let coord = Coordinator::new_headless_with_override(cfg, Some(&dd), Some(ov.clone()));
 
     for vk in [VK_Z, VK_Z, 'B' as u32, 'D' as u32] {
         coord.handle_key_event(&key(vk));
     }
-    // 用 `/` 而不用 `,`：出厂 `,` `.` 是以词定字键，走不到标点顶屏。
+    // 用 `/` 而不用 `,`：默认 `,` `.` 是以词定字键，走不到标点顶屏。
     let act = coord.handle_key_event(&key(0xBF)); // /
     assert_eq!(coord.debug_active_mode(), None, "不该夺取进 mix");
     assert!(
@@ -973,7 +973,7 @@ fn z_fallback_does_not_hijack_digits_for_temp_pinyin() {
     let _ = std::fs::remove_dir_all(&dd);
 }
 
-/// 出厂 `system.phrases.toml` 那批 `zz*` 标点短语的最小复刻（码长均 ≥2）。
+/// 默认 `system.phrases.toml` 那批 `zz*` 标点短语的最小复刻（码长均 ≥2）。
 ///
 /// 真机上正是它们让 z 成活码；headless 的 `store` 是 `None`、短语层恒空，不显式装载就只测到
 /// 「z 是死码」那条分支。

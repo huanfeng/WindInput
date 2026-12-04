@@ -1,8 +1,8 @@
 //! 降级写盘闸的端到端验证：`config.applyPatch` 与 `config.setItems` 在段级降级时
-//! 不得拿出厂残表覆盖用户的 Map 键。
+//! 不得拿默认残表覆盖用户的 Map 键。
 //!
 //! 两条路都以「当前生效配置」为 Map 键的合并/整表种子（`applyPatch` 并进当前表再整表写回；
-//! `setItems` 由设置端整表发送 base ⊕ 本次编辑）。降级后坏段处是出厂值，「加一条自定义标点」
+//! `setItems` 由设置端整表发送 base ⊕ 本次编辑）。降级后坏段处是默认值，「加一条自定义标点」
 //! 就会抹掉用户整张映射表。定制者在 `data_custom/config.toml` 写错类型也会触发。
 //!
 //! 必须是独立进程的集成测试：要重定向 `WIND_DATADIR_CONF` 与 `WIND_INSTALL_ROOT`，两者经
@@ -101,7 +101,7 @@ fn degraded_section_blocks_map_write_back() {
     );
     assert!(
         cfg.input.punct.custom_mappings.is_empty(),
-        "前置条件：降级后生效表应为出厂空表——这正是不能拿它当种子的原因"
+        "前置条件：降级后生效表应为默认空表——这正是不能拿它当种子的原因"
     );
 
     // ── applyPatch：预览就该报错，应用整体拒绝 ───────────────────────────────

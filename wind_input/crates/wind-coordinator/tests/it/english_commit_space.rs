@@ -124,7 +124,7 @@ fn space_select_appends_space_when_capitalized() {
 
 /// 选中大小写变形候选上屏，同样要补空格。
 ///
-/// 变形（`case_variants`，英文方案出厂关）与原文同属 `english_head_candidates` 构造的头部
+/// 变形（`case_variants`，英文方案默认关）与原文同属 `english_head_candidates` 构造的头部
 /// 候选，`source` 为 `None`；判据第二分支只认「与原码逐字节相等」，于是原文补、变形不补。
 /// 用词库里没有的串，头部三条的位次就是确定的：`[原文, 首字母大写, 全大写]`。
 #[test]

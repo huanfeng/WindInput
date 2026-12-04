@@ -114,7 +114,7 @@ fn codetable_sentence_block_follows_schema_count() {
     }
     let one = coord("nb_one", "sentence_input = true\n");
     press(&one, CODE);
-    assert_eq!(sentences(&one).len(), 1, "出厂 1 条：{:?}", sentences(&one));
+    assert_eq!(sentences(&one).len(), 1, "默认 1 条：{:?}", sentences(&one));
 
     let two = coord("nb_two", NBEST);
     press(&two, CODE);

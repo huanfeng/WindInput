@@ -551,7 +551,7 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
 
         // ── dict.*（用户词库）────────────────────
         "comment.sources" => h.web_comment_sources(),
-        // 设置端注释总表：模板表（带来源）、出厂分配、每格实际生效的模板与所在层。
+        // 设置端注释总表：模板表（带来源）、默认分配、每格实际生效的模板与所在层。
         // 带 `comment`（未保存的 `[ui.comment]` 草稿）时按草稿算。
         "comment.library" => h.web_comment_library(params),
         "emoji.modules" => h.web_emoji_modules(),
@@ -701,7 +701,7 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "phrase.resetSystem" => h.web_phrase_reset_system(),
 
         // ── quick.*（快捷输入格式表的用户调整，全局）──
-        // 基表（模板与出厂顺序）在 system.quick.toml，RPC 一律不写它（会抢走手写文件的所有权，
+        // 基表（模板与默认顺序）在 system.quick.toml，RPC 一律不写它（会抢走手写文件的所有权，
         // 见 handle_quick_format 模块文档）。
         "charset.list" => h.web_charset_list(),
         "charset.set" => h.web_charset_set(params),
@@ -1103,7 +1103,7 @@ pub trait WebDataRpc: WebDataHost {
 
     /// emoji 附加模块清单（内置 + 用户放进 `emoji/` 的 OpenCC 表），供设置页对话框列出。
     ///
-    /// 只给清单与出厂值，不给开关状态：设置端按 `input.emoji.modules ?? defaultOn` 自己算，
+    /// 只给清单与默认值，不给开关状态：设置端按 `input.emoji.modules ?? defaultOn` 自己算，
     /// 否则未保存的勾选会被这里的旧值盖掉。
     fn web_emoji_modules(&self) -> anyhow::Result<Value> {
         let items: Vec<Value> =
@@ -1312,7 +1312,7 @@ pub trait WebDataRpc: WebDataHost {
         }))
     }
 
-    /// 按 key 编辑字符分类：出厂没有、用户层也没有的 key 拒绝；用户层还没有这个类的文件 ⇒ 先写一份
+    /// 按 key 编辑字符分类：默认没有、用户层也没有的 key 拒绝；用户层还没有这个类的文件 ⇒ 先写一份
     /// 只带 key 的（说明行 + 头部），编辑器里打开就是可改的样子。
     fn prepare_charset_edit(&self, store: &wind_store::Store, key: &str) -> anyhow::Result<()> {
         if store.get_charset_doc(key)?.is_some() {
@@ -1729,7 +1729,7 @@ pub trait WebDataRpc: WebDataHost {
     /// `getConfig.followedBehavior` 的组装：读盘上的全局配置（与 [`keys_overview`] 同一取法）
     /// + 当前主题的字体。
     fn followed_behavior(&self) -> Value {
-        // 读不到全局配置时按出厂值给：这里只是「跟随时显示什么」的提示值，不参与写盘。
+        // 读不到全局配置时按默认值给：这里只是「跟随时显示什么」的提示值，不参与写盘。
         let cfg = wind_config::Config::load(wind_config::Config::data_dir().as_deref())
             .unwrap_or_default();
         let theme_font = self.theme_follow_values().and_then(|t| t.font_family);
@@ -1966,7 +1966,7 @@ pub trait WebDataRpc: WebDataHost {
     /// `schemas/`，只保留真实存在的（测试环境可能一个都没有）。
     ///
     /// 必须含 `data_custom`：否则只存在于定制层的方案会被 `wind_transfer::scheme::locate` 判成
-    /// `Missing`，导出空包、删除记不上 `system_refs`。定制层与出厂层同类：导出一并打包，删除永不触碰。
+    /// `Missing`，导出空包、删除记不上 `system_refs`。定制层与默认层同类：导出一并打包，删除永不触碰。
     fn system_schemas_dirs() -> Vec<std::path::PathBuf> {
         wind_config::Config::resource_layers_named()
             .into_iter()
@@ -2117,7 +2117,7 @@ pub trait WebDataRpc: WebDataHost {
         let current = cfg.to_toml_value()?;
         let mut entries = wind_config::patch::preview(&fragment, &current);
         // 与 `config.previewPatch` 同判据（落盘闸在 `config.applyPatch`，两处须一致）：降级时
-        // Map 键的当前表是出厂值，不标出来用户看到的 diff 就是假的。
+        // Map 键的当前表是默认值，不标出来用户看到的 diff 就是假的。
         wind_config::patch::mark_degraded_seeds(&mut entries, &degradation);
         let ok = entries.iter().all(|e| e.error.is_none());
         let mut out = json!({ "text": text, "ok": ok, "entries": entries });
@@ -3353,7 +3353,7 @@ pub trait WebDataRpc: WebDataHost {
 
     // ── 常用字表（右键「设为生僻字/常用字」的设置页一侧）────────────────────
     //
-    // 列表是全表（出厂字 + 用户加的），用来回答「这个字现在算不算常用」；改过的行带 `adjusted`，
+    // 列表是全表（默认字 + 用户加的），用来回答「这个字现在算不算常用」；改过的行带 `adjusted`，
     // 「恢复默认」据此只对它们放行。
 
     /// 全表 + 搜索 + 分页。
@@ -3477,7 +3477,7 @@ pub trait WebDataRpc: WebDataHost {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("缺少参数 key"))?;
         let edit = wind_coordinator::handle_charset::CharsetEdit {
-            // "common" / "rare" / "inherit"；inherit 是本层不表态、跟随出厂更新，与显式常用不同。
+            // "common" / "rare" / "inherit"；inherit 是本层不表态、跟随默认更新，与显式常用不同。
             default_common: params
                 .get("default")
                 .and_then(|v| v.as_str())
@@ -3515,7 +3515,7 @@ pub trait WebDataRpc: WebDataHost {
     }
 
     /// `charset.create {key, name, default?, order?}` —— 新建一个空的自建分类。`default` 同
-    /// `charset.set`（`common` / `rare` / `inherit`）；不给 `order` 排在出厂常用汉字表之前。
+    /// `charset.set`（`common` / `rare` / `inherit`）；不给 `order` 排在默认常用汉字表之前。
     fn web_charset_create(&self, params: &Value) -> anyhow::Result<Value> {
         let key = str_param(params, "key")?;
         let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -3534,7 +3534,7 @@ pub trait WebDataRpc: WebDataHost {
         Ok(json!({ "ok": true, "key": key }))
     }
 
-    /// `charset.delete` —— 删一个自建类。出厂类会被拒绝。
+    /// `charset.delete` —— 删一个自建类。默认类会被拒绝。
     fn web_charset_delete(&self, params: &Value) -> anyhow::Result<Value> {
         let key = str_param(params, "key")?;
         self.charset_delete(key)?;
@@ -3676,7 +3676,7 @@ pub trait WebDataRpc: WebDataHost {
 
     /// 新增用户自定义条目。返回分配到的 id，好让设置页立刻高亮/滚到那一行。
     ///
-    /// 没有对应的「改出厂条目模板」RPC：那条路径被刻意否决，出厂条目只能停用与调序
+    /// 没有对应的「改默认条目模板」RPC：那条路径被刻意否决，默认条目只能停用与调序
     /// （见 `docs/design/quick-input-format-table.md` §11.1）。
     fn web_quick_add(&self, params: &Value) -> anyhow::Result<Value> {
         let (kind, text) = (str_param(params, "kind")?, str_param(params, "text")?);

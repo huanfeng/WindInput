@@ -107,7 +107,7 @@ fn user_long_word_still_sinks_when_max_extra_too_small() {
     );
 }
 
-/// `beijingd` = bei jing + 残码 d ⇒ started 3。出厂 `min_syllables = 4` 未达门槛，
+/// `beijingd` = bei jing + 残码 d ⇒ started 3。默认 `min_syllables = 4` 未达门槛，
 /// 上限收紧到 started 本身 ⇒ 降级支路也不得给出 4 音节及以上的补全。
 #[test]
 fn fallback_respects_min_syllables_gate() {

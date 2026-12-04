@@ -258,7 +258,7 @@ fn freq_records_dict_original_not_projected_text() {
         return;
     }
     let mut cfg = english_config();
-    cfg.schema.english.frequency.enabled = true; // 出厂是 false，不开就是在测一个关着的功能
+    cfg.schema.english.frequency.enabled = true; // 默认是 false，不开就是在测一个关着的功能
     let store = store_at("freq_orig");
     let coord =
         Coordinator::new_headless_with_store(cfg, Some(&data_dir()), std::sync::Arc::clone(&store));
@@ -410,7 +410,7 @@ fn capslock_cycles_three_variants() {
     );
 }
 
-/// 开关关闭时不夺取（出厂即此状态）。
+/// 开关关闭时不夺取（默认即此状态）。
 #[test]
 fn capslock_not_hijacked_when_disabled() {
     if !has_english_schema() {
@@ -421,7 +421,7 @@ fn capslock_not_hijacked_when_disabled() {
     type_word_cased(&coord, "Hib");
     assert!(
         !coord.debug_cycle_english_case(),
-        "出厂关 ⇒ CapsLock 保持系统原生语义"
+        "默认关 ⇒ CapsLock 保持系统原生语义"
     );
 }
 

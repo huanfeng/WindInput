@@ -171,7 +171,7 @@ fn above_line_starts_at_text_origin() {
 }
 
 /// 整页无上段：item 保持原来的 Row[序号, 文字, 注释]，没有任何 Column / 占位叶子。
-/// （逐字节不变由 `render_golden` 的出厂对拍钉死，这条是本模块内的结构兜底。）
+/// （逐字节不变由 `render_golden` 的默认对拍钉死，这条是本模块内的结构兜底。）
 #[test]
 fn no_above_keeps_tree_identical() {
     for vertical in [true, false] {

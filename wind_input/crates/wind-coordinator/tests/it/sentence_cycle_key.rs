@@ -1,7 +1,7 @@
 //! 整句切换键（`schema.pinyin.sentence_cycle_key`）端到端：按键真的走 `handle_key_event`。
 //!
 //! 纯窗口逻辑（`cycle_sentence_window`）在 `handle_candidate.rs` 的单测里；本文件钉的是
-//! **接线与守卫**——尤其是「不该吃键时一定不吃」：Tab 出厂在高亮组里（移高亮），被错吃
+//! **接线与守卫**——尤其是「不该吃键时一定不吃」：Tab 默认在高亮组里（移高亮），被错吃
 //! 一次，用户看到的就是「Tab 有时好用有时没反应」。
 //!
 //! 依赖 `build_dev/data`（真实拼音词库）；缺失时跳过。
@@ -66,9 +66,9 @@ fn type_pinyin(c: &Coordinator, s: &str) {
     }
 }
 
-/// 出厂 `sentence_max_count = 1`：配了切换键也**不吃** —— 池子恒空。
+/// 默认 `sentence_max_count = 1`：配了切换键也**不吃** —— 池子恒空。
 ///
-/// Tab 出厂在高亮组里，落回原义的可观测结局是「候选不变、高亮下移」。
+/// Tab 默认在高亮组里，落回原义的可观测结局是「候选不变、高亮下移」。
 #[test]
 fn factory_pool_never_takes_the_key() {
     if !has_pinyin() {
@@ -84,7 +84,7 @@ fn factory_pool_never_takes_the_key() {
     assert_ne!(
         c.debug_page_info().1,
         sel_before,
-        "Tab 必须落回原义（出厂 = 高亮下移），没动说明被错吃了"
+        "Tab 必须落回原义（默认 = 高亮下移），没动说明被错吃了"
     );
 }
 
@@ -155,7 +155,7 @@ fn empty_key_means_off_even_with_nbest() {
 
 /// 切换键若恰是当前方案的**音节分隔符**，一律让位（审查查出）。
 ///
-/// 全拼出厂 `separator = "auto"`：`'` 被选词键占着时反引号就是分隔符。用户把切换键选成反引号、
+/// 全拼默认 `separator = "auto"`：`'` 被选词键占着时反引号就是分隔符。用户把切换键选成反引号、
 /// 开了 N-best，打到 2 个音节以上（池子才非空）分隔符就按不进去了。
 #[test]
 fn separator_key_is_never_taken() {

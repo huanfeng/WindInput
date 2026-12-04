@@ -32,7 +32,7 @@ fn config(schema: &str) -> Config {
     cfg.schema.available = vec![schema.into()];
     cfg.schema.active = schema.into();
     cfg.input.default.chinese_mode = true;
-    // `Config::default()` 的词频开关是 false，与出厂不一致；词频用例要显式打开。
+    // `Config::default()` 的词频开关是 false，与默认不一致；词频用例要显式打开。
     cfg.schema.pinyin.frequency.enabled = true;
     cfg
 }
@@ -108,7 +108,7 @@ fn zero_weight_reading_survives_truncation() {
         eprintln!("跳过：拼音词库不存在");
         return;
     }
-    // 检索范围放到全字集：出厂 smart 档本就滤掉「夾」，看不出截断丢没丢它。
+    // 检索范围放到全字集：默认 smart 档本就滤掉「夾」，看不出截断丢没丢它。
     let mut cfg = config("shuangpin");
     cfg.input.filter_mode = "gb18030".into();
     let coord = Coordinator::new_headless(cfg, Some(&data_dir()));

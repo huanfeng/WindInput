@@ -17,7 +17,7 @@ fn phrase_cand(text: &str) -> Candidate {
 
 /// `InDict` 只认英文词库来源：文本相同但来源是短语的那条不得让判据成立。
 ///
-/// 出厂英文方案不加载短语（`[phrases] enabled = false`），端到端测不出，只能直接喂判据
+/// 默认英文方案不加载短语（`[phrases] enabled = false`），端到端测不出，只能直接喂判据
 /// 含短语的表；定制层或第三方方案打开 `[phrases]` 后才会走到。
 #[test]
 fn in_dict_ignores_non_dictionary_sources() {

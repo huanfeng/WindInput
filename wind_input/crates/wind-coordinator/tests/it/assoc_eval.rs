@@ -349,7 +349,7 @@ fn assoc_key_path_latency_heavy_user() {
 ///   cargo test -p wind-coordinator --test it assoc_eval::assoc_next_eval -- --ignored --nocapture
 /// ```
 ///
-/// 配置同手机出厂（智能联想、带标点、9 格），拼音方案（前缀词按拼音词库），空用户库。
+/// 配置同手机默认（智能联想、带标点、9 格），拼音方案（前缀词按拼音词库），空用户库。
 /// 每个文件跑两遍：带前文（宿主报了光标前文）与不带（只看刚上屏的）。文件名含 `char`
 /// 的按逐字上屏的用户算（运行时是形码方案，见 `Coordinator::assoc_char_wise`）。
 #[test]

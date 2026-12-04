@@ -44,7 +44,7 @@ pub trait WebDataHost {
     fn auto_comment_sources(&self) -> Vec<crate::coordinator::AutoCommentSource>;
     /// 随包内置注释词库清单（`system.comments.toml` 的 `[[dicts]]`）。
     fn system_comment_dicts(&self) -> Vec<wind_config::comment_lib::BuiltinCommentDict>;
-    /// 出厂注释模板与分配（`system.comments.toml`）。
+    /// 默认注释模板与分配（`system.comments.toml`）。
     fn system_comments(&self) -> &wind_config::comment_lib::SystemComments;
     /// 按当前配置合并好的注释模板库快照。
     fn comment_library(&self) -> Arc<wind_config::comment_lib::CommentLibrary>;
@@ -147,7 +147,7 @@ pub trait WebDataHost {
     /// 撤掉用户层对某个类的全部调整。
     fn charset_reset(&self, key: &str) -> anyhow::Result<()>;
 
-    /// 删一个**自建**类；出厂类会被拒绝（它们只能停用或恢复默认）。
+    /// 删一个**自建**类；默认类会被拒绝（它们只能停用或恢复默认）。
     fn charset_delete(&self, key: &str) -> anyhow::Result<()>;
 
     /// 重新装配字符类 registry。备份还原写了库之后必须调，否则运行时还是旧的。
@@ -181,7 +181,7 @@ pub trait WebDataHost {
         only_modified: bool,
     ) -> Vec<crate::handle_common_chars::CommonCharRow>;
 
-    /// 某个字的当前状态：出厂判定 / 覆盖 / 是否受管辖。设置页「添加」时预览与校验用。
+    /// 某个字的当前状态：默认判定 / 覆盖 / 是否受管辖。设置页「添加」时预览与校验用。
     fn common_char_state(&self, ch: &str) -> crate::handle_common_chars::CommonCharState;
 
     /// 设置页对一个字的编辑：**写库 + 回灌运行时镜像**一并完成（同 `quick_format_edit`）。
@@ -243,7 +243,7 @@ pub trait WebDataHost {
         edit: crate::handle_quick_format::QuickFormatEdit,
     ) -> anyhow::Result<()>;
 
-    /// 一批 [`Self::quick_format_delete`]：任一条未知类别或是出厂条目 ⇒ 整批不删。
+    /// 一批 [`Self::quick_format_delete`]：任一条未知类别或是默认条目 ⇒ 整批不删。
     fn quick_format_delete_batch(&self, items: &[(String, String)]) -> anyhow::Result<()>;
 
     /// 每个类别可用的模板变量清单：`[(kind, [(变量名, 说明)])]`。
@@ -265,14 +265,14 @@ pub trait WebDataHost {
 
     /// 新增一条用户自定义格式，返回分配到的 id。
     ///
-    /// 没有「改出厂条目模板」的对应方法：那条路径被刻意否决（见
-    /// `Coordinator::add_quick_format` 的 doc），出厂条目只能停用与调序。
+    /// 没有「改默认条目模板」的对应方法：那条路径被刻意否决（见
+    /// `Coordinator::add_quick_format` 的 doc），默认条目只能停用与调序。
     fn quick_format_add(&self, kind: &str, text: &str) -> anyhow::Result<String>;
 
-    /// 改写**用户条目**的模板。出厂条目会被拒绝。
+    /// 改写**用户条目**的模板。默认条目会被拒绝。
     fn quick_format_set_text(&self, kind: &str, id: &str, text: &str) -> anyhow::Result<()>;
 
-    /// 删除**用户条目**（连带它的调序/停用规则）。出厂条目会被拒绝——它们只能停用。
+    /// 删除**用户条目**（连带它的调序/停用规则）。默认条目会被拒绝——它们只能停用。
     fn quick_format_delete(&self, kind: &str, id: &str) -> anyhow::Result<()>;
 
     /// 导出用户改动（调序 / 停用 / 自定义条目）为 TOML 文本。

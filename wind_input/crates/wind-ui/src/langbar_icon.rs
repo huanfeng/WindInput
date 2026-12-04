@@ -137,9 +137,9 @@ impl BadgeState {
 pub enum Corner {
     /// 左上角。
     TopLeft,
-    /// 右上角（出厂全角规则的落点）。
+    /// 右上角（默认全角规则的落点）。
     TopRight,
-    /// 右下角（出厂两条标点规则的落点，也是未知值的回落目标）。
+    /// 右下角（默认两条标点规则的落点，也是未知值的回落目标）。
     #[default]
     BottomRight,
     /// 左下角。
@@ -175,7 +175,7 @@ impl Corner {
         }
     }
 
-    /// 由稳定 id 还原；未知回落右下角（最不挡主字、也是出厂标点规则的落点），写错一个词不至于丢整条规则。
+    /// 由稳定 id 还原；未知回落右下角（最不挡主字、也是默认标点规则的落点），写错一个词不至于丢整条规则。
     pub fn from_id(id: &str) -> Corner {
         Self::ALL
             .iter()
@@ -240,7 +240,7 @@ pub struct BadgeRule {
 }
 
 impl BadgeRule {
-    /// 亮暗同色、不透明度跟随全局的规则（出厂三条都是这个形态）。
+    /// 亮暗同色、不透明度跟随全局的规则（默认三条都是这个形态）。
     pub fn solid(state: BadgeState, corner: Corner, color: [u8; 3], scale: f32) -> Self {
         Self {
             state,
@@ -259,7 +259,7 @@ pub struct IconSpec {
     pub label: String,
     /// 标点角标状态。
     pub punct: PunctBadge,
-    /// 是否全角。命中 [`BadgeState::FullWidth`] 规则时画角标（出厂在右上角）；半角不画。
+    /// 是否全角。命中 [`BadgeState::FullWidth`] 规则时画角标（默认在右上角）；半角不画。
     pub full_width: bool,
     /// 整体变淡：只给线程级 KEYBOARD_DISABLED（输入法整个被禁用）。
     /// 别把「焦点不在可编辑控件里」并进来：那是日常状态，并入会让图标频繁变灰，该情形与密码框一样显「英」。
@@ -595,7 +595,7 @@ impl IconRenderer {
         })
     }
 
-    /// 出厂规则表：中文标点右下蓝、英文标点右下橙、全角右上玫红，亮暗同色、倍率都是 1.0。
+    /// 默认规则表：中文标点右下蓝、英文标点右下橙、全角右上玫红，亮暗同色、倍率都是 1.0。
     /// 两条标点规则同占右下角不冲突：状态互斥，同一时刻只会命中一条。
     pub fn default_rules() -> Vec<BadgeRule> {
         vec![

@@ -126,14 +126,14 @@ hide = ["msime"]
     assert_eq!(
         preset["schema"]["active"].as_str(),
         Some("tigercode"),
-        "出厂默认须含定制层的值"
+        "默认须含定制层的值"
     );
     assert_eq!(preset["ui"]["candidate"]["per_page"].as_integer(), Some(7));
     assert_eq!(preset["debug"]["log_max_files"].as_integer(), Some(3));
     assert_ne!(
         preset["schema"]["active"].as_str(),
         Some("pinyin"),
-        "出厂默认绝不能含用户层的值"
+        "默认绝不能含用户层的值"
     );
 
     // ── 单文件解析的三层优先级（resolve_data_file / resolve_schema_resource）──

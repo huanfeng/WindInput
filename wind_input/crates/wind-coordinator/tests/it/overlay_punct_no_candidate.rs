@@ -3,7 +3,7 @@
 //!
 //! - `commit`：上屏「引导字母 + 已选段 + 剩余原码」再接标点；原码按本模式来源记统计、
 //!   进上屏历史（转换前形态、不含标点），标点按 `Punctuation` 记。
-//! - `clear`（出厂）：已选段与剩余原码都丢，只出标点。
+//! - `clear`（默认）：已选段与剩余原码都丢，只出标点。
 //! - `clear_no_input`：连标点也不出，整键当没按过（退出模式、清组合）。
 //!
 //! 依赖 `build_dev/data` 真实词库；缺失时静默跳过（判据是耗时 0.00s）。
@@ -76,7 +76,7 @@ fn open(policy: &str, edit: impl FnOnce(&mut Config)) -> Arc<Coordinator> {
     Coordinator::new_headless(c, Some(&data_dir()))
 }
 
-/// 真机出厂 `zz*` 短语的最小替身：装上后首键 z 是活码前缀、让位，第二键破前缀才夺取。
+/// 真机默认 `zz*` 短语的最小替身：装上后首键 z 是活码前缀、让位，第二键破前缀才夺取。
 fn install_zz(coord: &Coordinator) {
     coord.debug_install_phrases(vec![wind_phrase::PhraseSeed {
         code: "zzbd".into(),
@@ -436,7 +436,7 @@ fn quick_input_letter_guide_counts_as_code() {
 #[test]
 fn temp_pinyin_select_key_without_candidate_follows_overflow_policy() {
     skip_without_data!();
-    // 出厂 `ignore`：吞键，组合留着继续打，不退出清空。
+    // 默认 `ignore`：吞键，组合留着继续打，不退出清空。
     let coord = open("clear", |_| {});
     temp_pinyin_ni_vvv(&coord);
     assert!(matches!(

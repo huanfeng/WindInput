@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn flat_layout_keeps_legacy_path() {
-    // 出厂扁平结构：与旧的「父目录名」实现逐字节一致，存量缓存不失效。
+    // 默认扁平结构：与旧的「父目录名」实现逐字节一致，存量缓存不失效。
     assert_eq!(
         schema_namespace(Path::new("d/data/schemas/wubi86/wubi86_jidian.dict.yaml")),
         PathBuf::from("wubi86")

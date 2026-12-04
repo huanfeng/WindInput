@@ -76,7 +76,7 @@ fn disabled_still_honours_host_and_menu() {
     assert!(!c.is_chinese_mode(), "菜单照办");
 }
 
-/// 出厂（开）：行为与以前一致，Ctrl+空格 照常切换。
+/// 默认（开）：行为与以前一致，Ctrl+空格 照常切换。
 #[test]
 fn enabled_keeps_toggling() {
     let c = coord(true, false);

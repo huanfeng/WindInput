@@ -442,7 +442,7 @@ const CONTRACT: &[(&str, &str, &str)] = &[
 /// 候选窗用的契约名（已有 + 新增）；每个在气泡里都有 `tooltip_<名>`。
 const NAMES: &[&str] = &crate::contract::NAMES;
 
-/// 全部出厂主题 × 亮暗：契约名与其 `tooltip_*` 都能解析。
+/// 全部默认主题 × 亮暗：契约名与其 `tooltip_*` 都能解析。
 #[test]
 fn every_factory_theme_resolves_the_contract() {
     for name in FACTORY {
@@ -459,7 +459,7 @@ fn every_factory_theme_resolves_the_contract() {
 
 use crate::palette::{composite_over as over, contrast_ratio as contrast};
 
-/// `_base` 的出厂角色色（§18），按与渲染同一口径的 `span_color` 在全部出厂主题 × 亮暗下逐格求色：
+/// `_base` 的默认角色色（§18），按与渲染同一口径的 `span_color` 在全部默认主题 × 亮暗下逐格求色：
 /// - 注释**不上色**（用户要求保持原外观）：各变量角色在常态 / 选中 / 悬停都等于注释正文色；
 /// - 气泡各角色真的着了色（≠ 正文色），且按不透明底 ≥ 4.5（同 §5.4 的对比度表）、半透明底叠在
 ///   纯白桌面上的最坏情况 ≥ 3.5；段名里的变量另算一遍。
@@ -497,7 +497,7 @@ fn factory_role_colors_are_readable() {
     for must in FACTORY {
         assert!(
             ids.iter().any(|i| i == must),
-            "出厂主题枚举漏了 {must}：{ids:?}"
+            "默认主题枚举漏了 {must}：{ids:?}"
         );
     }
     for name in &ids {
@@ -521,11 +521,11 @@ fn factory_role_colors_are_readable() {
                     );
                     assert_eq!(
                         got, body,
-                        "{name} dark={dark} {state:?}: 注释 {role} 出厂不该上色"
+                        "{name} dark={dark} {state:?}: 注释 {role} 默认不该上色"
                     );
                 }
             }
-            let tip = v.tooltip.as_ref().expect("出厂主题都有 [tooltip]");
+            let tip = v.tooltip.as_ref().expect("默认主题都有 [tooltip]");
             let raw_bg = tip.bg_color.unwrap_or(crate::fallback::TOOLTIP_BG);
             let bg = [raw_bg[0], raw_bg[1], raw_bg[2], 255];
             let white = over(raw_bg, [255, 255, 255, 255]);
@@ -597,7 +597,7 @@ fn tooltip_accent_follows_each_theme() {
     }
 }
 
-/// 出厂主题都继承 `_base`、契约名本来就全：兜底必须是空操作，调色板逐项不变。
+/// 默认主题都继承 `_base`、契约名本来就全：兜底必须是空操作，调色板逐项不变。
 #[test]
 fn contract_fallback_is_a_no_op_for_factory_themes() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/themes");

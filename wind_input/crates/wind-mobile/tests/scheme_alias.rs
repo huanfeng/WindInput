@@ -31,11 +31,11 @@ fn alias_keys_write_to_and_read_from_the_active_scheme() {
     let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data");
     if !data_dir.join("config.toml").exists() {
         if std::env::var_os("CI").is_some() {
-            eprintln!("跳过：缺少出厂数据 {}（CI 环境）", data_dir.display());
+            eprintln!("跳过：缺少默认数据 {}（CI 环境）", data_dir.display());
             return;
         }
         panic!(
-            "缺少出厂数据 {}，本地不允许跳过（设 CI 环境变量可跳过）",
+            "缺少默认数据 {}，本地不允许跳过（设 CI 环境变量可跳过）",
             data_dir.display()
         );
     }

@@ -741,15 +741,15 @@ fn default_mode_is_fast() {
     assert_eq!(FirstShowMode::default(), FirstShowMode::Fast);
 }
 
-/// 枚举 `#[default]`（认不出的值回落到它）与出厂 `ui.candidate.first_show_mode` 必须一致，
-/// 分叉没有编译信号。顺带验出厂串是合法档位名。
+/// 枚举 `#[default]`（认不出的值回落到它）与默认 `ui.candidate.first_show_mode` 必须一致，
+/// 分叉没有编译信号。顺带验默认串是合法档位名。
 #[test]
 fn global_default_config_value_matches_enum_default() {
     let factory = crate::config::UiCandidateConfig::default().first_show_mode;
     assert_eq!(
         FirstShowMode::from_config(&factory),
         Some(FirstShowMode::default()),
-        "config.toml 出厂档 {factory:?} 与枚举 #[default] 不一致"
+        "config.toml 默认档 {factory:?} 与枚举 #[default] 不一致"
     );
 }
 

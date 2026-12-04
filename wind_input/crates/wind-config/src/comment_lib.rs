@@ -1,4 +1,4 @@
-//! 候选注释的命名模板与默认 / 详细两态：配置类型与出厂数据文件（`system.comments.toml`）。
+//! 候选注释的命名模板与默认 / 详细两态：配置类型与默认数据文件（`system.comments.toml`）。
 //!
 //! 设计见 `docs/design/candidate-comment-templates.md`。
 
@@ -21,7 +21,7 @@ pub enum CommentState {
 pub enum SwitchKey {
     /// 不用切换键（只靠按键绑定、命令栏切换）。
     None,
-    /// 功能键 F1（出厂）–F12。不走修饰键单击判定：生效时补进会话按键表（见
+    /// 功能键 F1（默认）–F12。不走修饰键单击判定：生效时补进会话按键表（见
     /// [`crate::Config::effective_session_actions`]），有候选时按下即切换。
     #[default]
     #[serde(rename = "f1")]
@@ -119,7 +119,7 @@ impl SwitchKey {
 #[serde(rename_all = "snake_case")]
 pub enum SwitchMode {
     /// 只在内部用：注释关着、或切换键是「无」时的生效档。不是配置值（不用切换键就把
-    /// `switch_key` 设成 `none`），配置里写了也解析不出、按出厂处理。
+    /// `switch_key` 设成 `none`），配置里写了也解析不出、按默认处理。
     #[serde(skip)]
     Off,
     #[default]
@@ -181,7 +181,7 @@ pub struct UiCommentConfig {
     pub switch_mode: SwitchMode,
     /// 用户模板，同 id 覆盖内置。
     pub templates: Vec<CommentTemplateDef>,
-    /// 用户分配，优先于出厂分配。
+    /// 用户分配，优先于默认分配。
     pub assign: CommentAssign,
 }
 
@@ -208,7 +208,7 @@ pub struct BuiltinCommentDict {
     pub path: String,
 }
 
-/// `data/system.comments.toml`：内置模板、出厂分配、内置注释词库。
+/// `data/system.comments.toml`：内置模板、默认分配、内置注释词库。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SystemComments {
@@ -222,7 +222,7 @@ impl SystemComments {
         toml::from_str(text).map_err(|e| anyhow::anyhow!("解析 system.comments.toml 失败: {e}"))
     }
 
-    /// 编译期内置的出厂副本，盘上文件缺失或解析失败时兜底（Android 等不带该文件的包也靠它）。
+    /// 编译期内置的默认副本，盘上文件缺失或解析失败时兜底（Android 等不带该文件的包也靠它）。
     pub fn embedded() -> Self {
         Self::parse(include_str!("../../../../data/system.comments.toml"))
             .expect("内置 system.comments.toml 应能解析")
@@ -420,7 +420,7 @@ fn merge_maps(
 }
 
 impl CommentLibrary {
-    /// 合并出厂与用户配置；返回值的第二项是需要提示用户的问题（每条一次）。
+    /// 合并默认与用户配置；返回值的第二项是需要提示用户的问题（每条一次）。
     pub fn build(system: &SystemComments, user: &UiCommentConfig) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
 
@@ -622,7 +622,7 @@ impl CommentLibrary {
         }
     }
 
-    /// 设置端总表每格的实际结果：全局、五个类型常驻，加上出厂与用户分配里出现过的方案行、
+    /// 设置端总表每格的实际结果：全局、五个类型常驻，加上默认与用户分配里出现过的方案行、
     /// 模式行。方案行的类型由 `type_of` 给；模式行的下层取 `active_schema`（用户此刻看到的）。
     pub fn effective_table(
         &self,

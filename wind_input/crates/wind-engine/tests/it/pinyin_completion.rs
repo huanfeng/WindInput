@@ -31,9 +31,9 @@ fn manager(dir: &std::path::Path) -> EngineManager {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["pinyin".to_string(), "shuangpin".to_string()];
     cfg.schema.active = "pinyin".to_string();
-    // 必须显式设回 2 / 3，不能吃出厂默认（4 / 5）：本文件测上浮与降级，前提是候选已被召回，
-    // 而出厂 `min_syllables` 会让 2~3 音节样本在召回层就空掉，断言以「候选缺失」失败、
-    // 被测逻辑一次都没执行。召回门槛的出厂行为由 `pinyin_completion_recall_gate` 守。
+    // 必须显式设回 2 / 3，不能吃默认（4 / 5）：本文件测上浮与降级，前提是候选已被召回，
+    // 而默认 `min_syllables` 会让 2~3 音节样本在召回层就空掉，断言以「候选缺失」失败、
+    // 被测逻辑一次都没执行。召回门槛的默认行为由 `pinyin_completion_recall_gate` 守。
     cfg.schema.pinyin.completion.min_syllables = 2;
     cfg.schema.pinyin.completion.max_extra_syllables = 3;
     EngineManager::new(&cfg, Some(dir))
@@ -66,12 +66,12 @@ fn test_useful_completions_still_float() {
         ("beijingd", "北京大学", "距离+2 w=2010，靠 FLOOR 放行"),
         ("jisuanjik", "计算机科学", "距离+2 w=1609，靠 FLOOR 放行"),
         // `zhonghuar`→「中华人民共和国」不在此列：音节 extra=4 超出 `max_extra_syllables`
-        // 出厂值 3，默认不产出（与 `nih`→「你会怎么做」同形，weight 分不开，只能靠旋钮取舍）。
+        // 默认值 3，默认不产出（与 `nih`→「你会怎么做」同形，weight 分不开，只能靠旋钮取舍）。
         // 调到 4 即恢复，由 `far_completion_returns_when_max_extra_raised` 守。
         (
             "zhongguorenm",
             "中国人民解放军",
-            "距离+4 w=252，extra=3 恰好卡在出厂值上，是本档的下边界",
+            "距离+4 w=252，extra=3 恰好卡在默认值上，是本档的下边界",
         ),
         ("zhonghuarenmingongheg", "中华人民共和国", "距离+1 w=3113"),
     ] {
@@ -100,7 +100,7 @@ fn far_completion_returns_when_max_extra_raised() {
         let mut cfg = Config::default();
         cfg.schema.available = vec!["pinyin".to_string()];
         cfg.schema.active = "pinyin".to_string();
-        // `zhonghuar` 的 started = 3，出厂 `min_syllables` 会先把上限收紧到 started，
+        // `zhonghuar` 的 started = 3，默认 `min_syllables` 会先把上限收紧到 started，
         // `max_extra` 不参与运算；要单独观察 `max_extra` 须把 min 降到不挡路。
         cfg.schema.pinyin.completion.min_syllables = 2;
         cfg.schema.pinyin.completion.max_extra_syllables = max_extra;

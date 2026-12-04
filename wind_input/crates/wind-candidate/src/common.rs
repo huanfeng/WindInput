@@ -9,16 +9,16 @@ use std::path::Path;
 /// 用户覆盖层，叠加在字符类 registry 的默认判定之上。
 ///
 /// 默认判定归 [`crate::CharsetRegistry`]（`charsets/*.yaml`），用户覆盖（候选右键 / 词库管理）
-/// 存在本结构。两者只在查询时合成（覆盖优先），不预先 merge：界面要显示「出厂：生僻 → 现在：常用」，
-/// 「恢复出厂」也要知道回退到哪边。
+/// 存在本结构。两者只在查询时合成（覆盖优先），不预先 merge：界面要显示「默认：生僻 → 现在：常用」，
+/// 「恢复默认」也要知道回退到哪边。
 ///
 /// registry 按参数传入而不持有：它由配置派生，持有拷贝就多一处要记得同步的地方
 /// （同 [`crate::rare_admits`]）。
 pub struct CommonChars {
-    /// 出厂字表的成员集。不参与判定（那归 registry），只服务 [`Self::is_empty`] 与
-    /// [`Self::list_all`] 里「覆盖键在不在出厂表内」的分类。
+    /// 默认字表的成员集。不参与判定（那归 registry），只服务 [`Self::is_empty`] 与
+    /// [`Self::list_all`] 里「覆盖键在不在默认表内」的分类。
     base: HashSet<char>,
-    /// 出厂基表的原始顺序（按级别拼接）。设置页按原序分页列举，`HashSet` 迭代序不稳定。
+    /// 默认基表的原始顺序（按级别拼接）。设置页按原序分页列举，`HashSet` 迭代序不稳定。
     base_order: Vec<char>,
     /// 用户覆盖：`true` = 强制判为常用，`false` = 强制判为生僻。只含被碰过的字。
     ///
@@ -30,7 +30,7 @@ pub struct CommonChars {
 }
 
 impl CommonChars {
-    /// 从字符类 registry 建：全表 = 那些表态类的成员，顺序取自配置。出厂走这条路，判定与列表同源。
+    /// 从字符类 registry 建：全表 = 那些表态类的成员，顺序取自配置。默认走这条路，判定与列表同源。
     ///
     /// 多码位簇会被跳过：`base` 是 `char` 集合，而表态类的成员本就全是单字符。
     pub fn from_registry(cs: &crate::CharsetRegistry) -> Self {
@@ -45,7 +45,7 @@ impl CommonChars {
     ///
     /// 入口过一道 [`wind_utils::text::normalize_input`]：剥 BOM、抹平行尾。
     ///
-    /// 出厂不走这条路（常用字表在 `charsets/common_han.yaml`），保留给用户类引用外部字表与测试。
+    /// 默认不走这条路（常用字表在 `charsets/common_han.yaml`），保留给用户类引用外部字表与测试。
     /// 失败（文件缺失）返回空集；上层应在空集时退化为"不过滤"。
     pub fn load(path: &Path) -> Self {
         let mut base = HashSet::new();
@@ -92,9 +92,9 @@ impl CommonChars {
         }
     }
 
-    /// 全表列举：出厂字（按字表原序）+ 用户加的、不在出厂表里的字（追加在后）。
+    /// 全表列举：默认字（按字表原序）+ 用户加的、不在默认表里的字（追加在后）。
     ///
-    /// 返回 `(字素簇, 出厂是否常用, 现在是否常用)`，设置页靠它列全表并搜索。追加那批的默认判定
+    /// 返回 `(字素簇, 默认是否常用, 现在是否常用)`，设置页靠它列全表并搜索。追加那批的默认判定
     /// 走真实判据而非写死：默认字表管不着的字符（`、` `ㄅ` `⿰`）事实上被放行，默认就是「常用」，
     /// 否则界面与写端「与默认同向就删覆盖」的判断会对同一条记录说法相反。
     pub fn list_all(&self, cs: &crate::CharsetRegistry) -> Vec<(String, bool, bool)> {
@@ -109,7 +109,7 @@ impl CommonChars {
                 )
             })
             .collect();
-        // 覆盖里那些不在出厂表的：排序后追加，保证顺序稳定。
+        // 覆盖里那些不在默认表的：排序后追加，保证顺序稳定。
         let mut extra: Vec<&String> = self
             .overrides
             .keys()
@@ -145,10 +145,10 @@ impl CommonChars {
         self.has_multi_char_keys = self.overrides.keys().any(|k| k.chars().count() > 1);
     }
 
-    /// 是否未加载到任何出厂字（数据缺失），上层据此退化为不过滤（同 registry 的
+    /// 是否未加载到任何默认字（数据缺失），上层据此退化为不过滤（同 registry 的
     /// `disarm_empty_scoped_classes`）。
     ///
-    /// 只看 `base`、不看覆盖：否则出厂表缺失而用户设过一两个字时会照常过滤，几乎全部候选被滤掉。
+    /// 只看 `base`、不看覆盖：否则默认表缺失而用户设过一两个字时会照常过滤，几乎全部候选被滤掉。
     pub fn is_empty(&self) -> bool {
         self.base.is_empty()
     }
@@ -183,7 +183,7 @@ impl CommonChars {
     fn char_verdict(&self, ch: char, cs: &crate::CharsetRegistry) -> bool {
         match self.overrides.get(ch.encode_utf8(&mut [0u8; 4])) {
             Some(&v) => v,
-            // 无类表态即域外，一律放行（出厂 `common_han` 类的 scope 就是 `is_common_scope`）。
+            // 无类表态即域外，一律放行（默认 `common_han` 类的 scope 就是 `is_common_scope`）。
             None => cs.verdict_of_char(ch).unwrap_or(true),
         }
     }
@@ -223,7 +223,7 @@ impl CommonChars {
 
     /// 这串文本里有没有用户亲手标成生僻的字（见 [`crate::Candidate::user_rare`]）。
     ///
-    /// 存在性语义：词组里有一个字被降级就算，与 `is_string_common` 的全称语义相反。出厂
+    /// 存在性语义：词组里有一个字被降级就算，与 `is_string_common` 的全称语义相反。默认
     /// `input.rare_phrase = "keep"` 下多字候选先被放行，实际只管得着单字。
     pub fn has_user_rare(&self, text: &str) -> bool {
         self.units_of(text)

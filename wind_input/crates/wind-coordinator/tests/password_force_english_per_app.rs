@@ -87,7 +87,7 @@ fn per_app_password_force_english_menu_writes_and_applies() {
     assert_eq!(
         coord.debug_password_suppress(),
         (true, true),
-        "前置条件：出厂全局开、无规则 → 密码位强制英文"
+        "前置条件：默认全局开、无规则 → 密码位强制英文"
     );
 
     // ── 本应用「关」：写盘 false，当前抑制立即解除；全局开关不动 ──

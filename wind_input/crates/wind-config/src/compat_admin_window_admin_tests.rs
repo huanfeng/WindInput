@@ -168,12 +168,12 @@ fn rename_refuses_factory_rules_collisions_and_bad_targets() {
         .unwrap_err();
     assert!(
         err.contains("复制为新规则"),
-        "出厂规则（含被改过的）: {err}"
+        "默认规则（含被改过的）: {err}"
     );
     let err = l
         .rename(Section::Apps, "x.exe", k("ahk.exe", "", ""))
         .unwrap_err();
-    assert!(err.contains("已有"), "撞上出厂规则: {err}");
+    assert!(err.contains("已有"), "撞上默认规则: {err}");
     assert!(
         l.rename(Section::Apps, "x.exe", k("", "", "")).is_err(),
         "三者全空"
@@ -210,7 +210,7 @@ fn copy_turns_the_effective_content_into_a_new_user_rule() {
         json!("instant"),
         "带上用户差异"
     );
-    assert_eq!(v.effective["caret_use_top"], json!(true), "带上出厂字段");
+    assert_eq!(v.effective["caret_use_top"], json!(true), "带上默认字段");
     assert_eq!(
         l.view_of(Section::Apps, k("ahk.exe", "AutoHotkeyGUI", ""))
             .unwrap()
@@ -337,7 +337,7 @@ fn rpc_round_trip_with_window_conditions() {
         "compat.rename",
         json!({"section": "apps", "process": "ahk.exe", "to": {"process": "q.exe"}}),
     ) else {
-        panic!("出厂规则不能改条件");
+        panic!("默认规则不能改条件");
     };
     assert!(err.contains("复制为新规则"), "{err}");
 

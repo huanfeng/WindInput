@@ -43,7 +43,7 @@ fn data_dir() -> Option<std::path::PathBuf> {
 #[test]
 #[ignore = "依赖 build_dev/data，且是计时用例"]
 fn abbrev_recall_latency_on_real_dict() {
-    run("出厂配置（模糊音全关）", false);
+    run("默认配置（模糊音全关）", false);
     // 最坏形状：`l` 的等价集 `{l,n,r}` 要靠 n_l + r_l 同时开才出现。
     run("开满声母模糊音（zh_z/ch_c/sh_s/n_l/f_h/r_l）", true);
 }

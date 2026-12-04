@@ -333,7 +333,7 @@ fn switches_default_on_and_persist_per_schema() {
             .map(|l| l.enabled)
             .collect()
     };
-    assert_eq!(on("pinyin"), [true, true], "出厂全开");
+    assert_eq!(on("pinyin"), [true, true], "默认全开");
     s.set_user_dict_enabled("pinyin", "shuangpin", "b", false)
         .unwrap();
     assert_eq!(on("pinyin"), [true, true], "开关按方案");

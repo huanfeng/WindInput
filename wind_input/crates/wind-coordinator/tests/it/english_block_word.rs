@@ -276,7 +276,7 @@ fn block_is_case_sensitive() {
     );
 }
 
-/// 单字母不按文字屏蔽：单字母用户词只按编码真删（出厂词库没有单字母词条）。
+/// 单字母不按文字屏蔽：单字母用户词只按编码真删（默认词库没有单字母词条）。
 #[test]
 fn single_letter_not_blocked() {
     skip_without_data!();

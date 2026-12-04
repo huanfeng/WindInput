@@ -34,7 +34,7 @@ fn degraded_keys_section_blocks_materialization() {
     std::fs::create_dir_all(&tmp).unwrap();
     std::fs::write(&conf, user.to_string_lossy().as_bytes()).unwrap();
 
-    // 闸二要求 L2 在场（出厂绑定只在 L2 看得见）。
+    // 闸二要求 L2 在场（默认绑定只在 L2 看得见）。
     write_at(&data, "config.toml", "[schema]\nactive = \"wubi86\"\n");
 
     // SAFETY: 本文件仅此一个测试，env 在任何 OnceLock 初始化之前设置，无并发读者。

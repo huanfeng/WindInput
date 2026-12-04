@@ -279,7 +279,7 @@ fn test_candidate_action_hotkey_modifier_exact_match() {
         return;
     }
     use wind_ipc::protocol::{MOD_ALT, MOD_CTRL, MOD_LCTRL, MOD_SHIFT};
-    // 候选热键的修饰位按相等判，不按包含判：否则出厂（pin=ctrl+number）下 Ctrl+Alt+2
+    // 候选热键的修饰位按相等判，不按包含判：否则默认（pin=ctrl+number）下 Ctrl+Alt+2
     // 会把第 2 个候选静默置顶，同时 TSF 把键交还宿主，两件事一起发生。
     // 每条用例重新起一段组合：未命中候选热键的 Ctrl/Alt 组合会落到
     // `ClearCompositionThenPassThrough`，把缓冲清空。
@@ -299,7 +299,7 @@ fn test_candidate_action_hotkey_modifier_exact_match() {
         coord.handle_key_event(&key_event_mods(0x32, EVENT_KEY_DOWN, MOD_CTRL | MOD_ALT));
     assert!(
         matches!(ctrl_alt, KeyAction::ClearCompositionThenPassThrough),
-        "出厂配置下 Ctrl+Alt+2 不该被候选热键认领（旧实现会误置顶），实际: {:?}",
+        "默认配置下 Ctrl+Alt+2 不该被候选热键认领（旧实现会误置顶），实际: {:?}",
         ctrl_alt
     );
 
@@ -337,7 +337,7 @@ fn test_candidate_action_hotkey_ctrl_alt_number() {
     use wind_ipc::protocol::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
     // 值域第三项 `ctrl+alt+number`。两个方向都要测：配了要命中，没配要放过。
     let mut cfg = config_with("wubi86");
-    cfg.keys.delete_candidate = "ctrl+alt+number".into(); // pin 留出厂 ctrl+number
+    cfg.keys.delete_candidate = "ctrl+alt+number".into(); // pin 留默认 ctrl+number
     let fresh = || {
         let c = Coordinator::new_headless(cfg.clone(), Some(&data_dir()));
         for ch in ['a', 'a', 'a', 'a'] {
@@ -353,7 +353,7 @@ fn test_candidate_action_hotkey_ctrl_alt_number() {
         hit
     );
 
-    // 出厂的 pin=ctrl+number 仍各行其是，没有被 Ctrl+Alt 那条抢走。
+    // 默认的 pin=ctrl+number 仍各行其是，没有被 Ctrl+Alt 那条抢走。
     let pin = fresh().handle_key_event(&key_event_mods(0x32, EVENT_KEY_DOWN, MOD_CTRL));
     assert!(
         matches!(pin, KeyAction::Consumed),
@@ -619,7 +619,7 @@ fn test_numpad_half_width_direct() {
     if !has_schemas() {
         return;
     }
-    // direct 档、空缓冲：出厂（开关关）走 commit_highlight_then_char 的 to_full_width。
+    // direct 档、空缓冲：默认（开关关）走 commit_highlight_then_char 的 to_full_width。
     let off = coord_full_width("direct", false, true);
     assert_eq!(
         action_text(&off.handle_key_event(&key_event(0x65, EVENT_KEY_DOWN))).unwrap_or_default(),
@@ -778,7 +778,7 @@ fn test_z_not_trigger_stays_normal() {
     if !has_schemas() {
         return;
     }
-    // 出厂 z_key_action 为空。
+    // 默认 z_key_action 为空。
     let coord = Coordinator::new_headless(config_with("wubi86"), Some(&data_dir()));
     let a = press_letter(&coord, 'z');
     // 正常五笔：z 进缓冲（组合区含 z）或作码，绝不进临拼前缀语义。
@@ -948,7 +948,7 @@ fn test_z_key_action_rare_char_backspace_rewinds() {
     );
 }
 
-/// 出厂 `system.phrases.toml` 的 `zz*` 标点短语的最小替身（见上方两条测试）。
+/// 默认 `system.phrases.toml` 的 `zz*` 标点短语的最小替身（见上方两条测试）。
 fn zz_system_phrases() -> Vec<wind_phrase::PhraseSeed> {
     let seed = |code: &str, text: &str| wind_phrase::PhraseSeed {
         code: code.into(),
@@ -1442,7 +1442,7 @@ fn separator_char_is_none_when_disabled() {
 /// 双拼显式配 `separator = "quote"` 后，`'` 作分隔符压入缓冲。
 ///
 /// 与上一条互为正反：只留上一条，把 `pinyin_ok` 改回对双拼早退照样绿。
-/// 必须覆盖在方案层：`separator` 方案级优先，而 `shuangpin.schema.toml` 出厂写了 `none`，
+/// 必须覆盖在方案层：`separator` 方案级优先，而 `shuangpin.schema.toml` 默认写了 `none`，
 /// 改 `cfg.schema.pinyin.separator` 会被盖掉，测试恒绿。
 #[test]
 fn separator_works_for_shuangpin_when_explicitly_enabled() {
@@ -1493,7 +1493,7 @@ fn separator_works_in_temp_pinyin_over_codetable_schema() {
         press_letter(&coord, c);
     }
     assert!(coord.debug_in_temp_pinyin(), "前置条件：z 引导应已进入临拼");
-    // 反引号(0xC0)：出厂 auto + 选键组含 `'` ⇒ 反引号作分隔符（与主路径同一套键位判定）。
+    // 反引号(0xC0)：默认 auto + 选键组含 `'` ⇒ 反引号作分隔符（与主路径同一套键位判定）。
     let b = coord.handle_key_event(&key_event(0xC0, EVENT_KEY_DOWN));
     let pre = action_text(&b).expect("临拼下反引号应作分隔符并返回组合区");
     assert!(
@@ -1545,7 +1545,7 @@ fn separator_in_temp_pinyin_does_not_commit_candidate() {
 
 /// 造一个「临拼目标 = 微软双拼（`;` 是韵母 ing）」的环境：wubi86 主方案 + z 引导，
 /// primary_pinyin 指向 shuangpin，并用 override 把布局换成 mspy。
-/// 出厂 shuangpin 是小鹤（韵母全在字母键上），测不出符号韵母键这条路。
+/// 默认 shuangpin 是小鹤（韵母全在字母键上），测不出符号韵母键这条路。
 fn coord_with_mspy_temp_pinyin(tag: &str) -> Option<std::sync::Arc<Coordinator>> {
     let d = data_dir();
     if !has_schemas() || !d.join("schemas/shuangpin/mspy.toml").exists() {
@@ -1676,7 +1676,7 @@ fn separator_schema_override_none_disables_it() {
 /// 方案级 `separator = "quote"` 把分隔符改到 `'` 上（全局仍是 auto）。
 ///
 /// 与上一条互补：上一条可能被「读不到就当 none」的实现假绿；这条要求方案值真被读出并据此选键
-/// （`'` 出厂是三选键，只有显式模式才夺得走）。
+/// （`'` 默认是三选键，只有显式模式才夺得走）。
 #[test]
 fn separator_schema_override_selects_quote_key() {
     if !has_schemas() {
@@ -2350,7 +2350,7 @@ fn test_temp_pinyin_other_trigger_key_letter_accumulates_pinyin() {
     }
     let mut cfg = config_with("wubi86");
     cfg.input.temp_pinyin.enabled = true;
-    // z 也绑临拼——与出厂已绑 backtick 的全局配置构成「两个键同绑同一动作」。
+    // z 也绑临拼——与默认已绑 backtick 的全局配置构成「两个键同绑同一动作」。
     cfg.schema.codetable.z_key_action = "temp_pinyin".into();
     let coord = Coordinator::new_headless(cfg, Some(&data_dir()));
 
@@ -3286,7 +3286,7 @@ fn quick_input_free_comma_literal_vs_off_top_commits() {
     if !has_schemas() {
         return;
     }
-    // auto（出厂默认）：逗号字面入缓冲，组合区继续存在。
+    // auto（默认）：逗号字面入缓冲，组合区继续存在。
     let coord = Coordinator::new_headless(config_with("wubi86"), Some(&data_dir()));
     coord.handle_key_event(&key_event(0xBA, EVENT_KEY_DOWN)); // ;
     let last = press_str(&coord, "nihao,");
@@ -3591,7 +3591,7 @@ fn quick_input_numeric_lens_off_keeps_quote_as_third_select_key() {
     );
 }
 
-/// 反向对照：出厂默认（`auto` + `takes = true`）下，数字透镜的 `;` 仍必须字面入缓冲。
+/// 反向对照：默认（`auto` + `takes = true`）下，数字透镜的 `;` 仍必须字面入缓冲。
 ///
 /// ①只在夺取不生效时让开；缺了这条，改成「无条件让开」无人察觉。
 #[test]
@@ -3606,7 +3606,7 @@ fn quick_input_numeric_lens_auto_still_takes_select_keys() {
     assert_eq!(
         action_text(&act).as_deref(),
         Some(";123;"),
-        "出厂默认（auto + 夺取）下数字透镜的 `;` 应字面入缓冲，实际: {:?}",
+        "默认（auto + 夺取）下数字透镜的 `;` 应字面入缓冲，实际: {:?}",
         act
     );
 }
@@ -3756,7 +3756,7 @@ fn quick_input_free_always_allows_trigger_key_as_literal() {
     );
 }
 
-/// 格式表必须随 `data/` 部署，且部署的就是出厂表。
+/// 格式表必须随 `data/` 部署，且部署的就是默认表。
 ///
 /// 缺文件时 `FormatTable::load` 静默回落内置默认表（只有一条 warn），用户拿不到可拷贝的样板，
 /// 「自定义」等于不存在。
@@ -3819,7 +3819,7 @@ fn test_quick_format_move_top_applies_to_other_inputs() {
         .iter()
         .position(|t| t.starts_with("农历"))
         .unwrap_or_else(|| panic!("日期候选应含农历，实际: {before:?}"));
-    assert!(lunar_idx > 0, "农历出厂不在首位，实际: {before:?}");
+    assert!(lunar_idx > 0, "农历默认不在首位，实际: {before:?}");
 
     // 右键「这种格式排最前」
     coord.debug_candidate_op(CandidateOp::MoveTop, lunar_idx);
@@ -3866,7 +3866,7 @@ fn test_quick_format_disable_and_reset() {
     // 恢复本类默认：停用的格式点不到了，只能整类重置——这正是它必须存在的理由
     coord.debug_candidate_op(CandidateOp::Reset, 0);
     let back = coord.debug_page_texts();
-    assert_eq!(back, before, "恢复后应与出厂逐条逐序相同");
+    assert_eq!(back, before, "恢复后应与默认逐条逐序相同");
     let _ = std::fs::remove_file(&p);
 }
 
@@ -5400,7 +5400,7 @@ fn mixed_xu_pinyin_exact_reaches_first_page() {
         eprintln!("跳过：缺少 schema");
         return;
     }
-    // 贴合出厂常见配置：filter_mode=general（只保留常用字）——提档判据 is_common 与该模式同口径。
+    // 贴合默认常见配置：filter_mode=general（只保留常用字）——提档判据 is_common 与该模式同口径。
     let mut cfg = config_mixed();
     cfg.input.filter_mode = "general".into();
     let coord = Coordinator::new_headless(cfg, Some(&data_dir()));
@@ -5597,7 +5597,7 @@ fn test_mixed_english_word_keeps_overflow_ownership() {
     );
 }
 
-/// 英文词库关着（出厂默认）时打 `github`：不得首选「不算」并吃掉整个缓冲。
+/// 英文词库关着（默认）时打 `github`：不得首选「不算」并吃掉整个缓冲。
 ///
 /// 前三条归属判据全放行，靠第四条「拼音须交得出候选」兜住：拼音一条都出不来，码表没有依据主张它，
 /// 候选保持为空，空格上屏原码。对照 `test_mixed_overflow_prefix_candidate_consumes_only_prefix`：
@@ -5607,7 +5607,7 @@ fn test_mixed_non_chinese_overflow_falls_back_to_raw_code() {
     if !has_schemas() {
         return;
     }
-    // 出厂默认即 enable_english=false，此处不额外开启，就是用户的配置。
+    // 默认即 enable_english=false，此处不额外开启，就是用户的配置。
     let coord = Coordinator::new_headless(config_mixed(), Some(&data_dir()));
     for c in "github".chars() {
         press_letter(&coord, c);
@@ -5857,7 +5857,7 @@ fn test_web_theme_resolved_falls_back_to_default_theme() {
     assert!(v["fontSize"].as_i64().unwrap() > 0, "{v}");
 }
 
-/// 设置窗跟随输入法主题色的取色源：出厂主题两档都要有可解析的 accent / accentText。
+/// 设置窗跟随输入法主题色的取色源：默认主题两档都要有可解析的 accent / accentText。
 #[test]
 fn test_web_theme_accent_all_builtin_themes_have_both_bands() {
     if !has_schemas() {
@@ -6934,8 +6934,8 @@ fn phrase_auto_commit_unique_exact_no_longer() {
 
 /// 码长超过方案满码长的短语不得被顶码劫走（5 码短语落在 4 码五笔方案里）。
 ///
-/// 上一个测试用 `Config::default()`，其 `top_code_commit` 零值是 `false`，而出厂 toml 是 `true`；
-/// 顶码排在 `update_candidates` 之前且命中即 return，故须拨到出厂值才覆盖默认路径。
+/// 上一个测试用 `Config::default()`，其 `top_code_commit` 零值是 `false`，而默认 toml 是 `true`；
+/// 顶码排在 `update_candidates` 之前且命中即 return，故须拨到默认值才覆盖默认路径。
 /// 不过闸时 `kkkk` 的码表首选被顶上屏、余码 `x` 落回缓冲，`kkkkx` 永远打不出来。
 #[test]
 fn top_code_yields_to_overlong_phrase() {
@@ -6948,7 +6948,7 @@ fn top_code_yields_to_overlong_phrase() {
     store.add_phrase("kkkkx", "唯一测试短语", 0, 100).unwrap();
     let mut cfg = config_with("wubi86");
     cfg.schema.codetable.auto_commit_at_full = true;
-    cfg.schema.codetable.top_code_commit = true; // 出厂即开，正是真机默认
+    cfg.schema.codetable.top_code_commit = true; // 默认即开，正是真机默认
     let coord = Coordinator::new_headless_with_store(cfg, Some(&data_dir()), store);
     for ch in ['k', 'k', 'k', 'k'] {
         press_letter(&coord, ch);
@@ -9515,7 +9515,7 @@ fn test_temp_english_page_keys_yield_to_input_when_listed() {
 
 /// 对照组之反向：白名单只含 `-` 时，同一键组的另一半 `=` 仍翻页。
 ///
-/// 锁住「按字符而非按键组让位」；也是出厂白名单含 `-` 的已知代价（上一页只剩 ↑ 与 PgUp）的快照。
+/// 锁住「按字符而非按键组让位」；也是默认白名单含 `-` 的已知代价（上一页只剩 ↑ 与 PgUp）的快照。
 #[test]
 fn test_temp_english_page_key_group_split_by_whitelist() {
     if !has_schemas() {
@@ -10442,7 +10442,7 @@ fn test_s2t_converts_top_code_commit() {
         "探针失效：jfuj 的首选须简繁不同才验得出漏转（码表数据变动？换一个探针）"
     );
     // 第 5 码触发顶码：顶出前 4 码的显示首选，余码 j 续打。
-    // 出厂 top_commit_mode=direct_commit → CommitThenDeferComposition；pre_confirm → InsertText。
+    // 默认 top_commit_mode=direct_commit → CommitThenDeferComposition；pre_confirm → InsertText。
     let commit = match press_letter(&coord, 'j') {
         KeyAction::CommitThenDeferComposition { commit_text, .. } => commit_text,
         KeyAction::InsertText { text, .. } => text,
@@ -10569,7 +10569,7 @@ fn top_code_rejects_prefix_only_phrase_hit() {
 ///
 /// 混输的 `handle_top_code` 在委托 primary 之前另有拼音/英文否决链（`pinyin_only_overflow` 等），
 /// 走的不是同一段代码。任何顶码测试都必须显式打开 `top_code_commit`（`Config::default()` 里是
-/// `false`，出厂 toml 是 `true`），否则测的是一个关着的功能。
+/// `false`，默认 toml 是 `true`），否则测的是一个关着的功能。
 #[test]
 fn top_code_overlong_phrase_in_mixed_schema() {
     if !has_schemas() {
@@ -10612,7 +10612,7 @@ fn top_code_overlong_phrase_in_mixed_schema() {
 // 各写一对测试，只接一个会让开了智能符号的宿主上开关不生效。
 //
 // 每个测试都先断言「候选确实为空」：`bbqq` 若进了词库，测试会退化成验「有候选时顶屏首选」。
-// 必须显式开 `punct_commit`（结构体零值 `false`、出厂 toml `true`），否则标点在 `has_input`
+// 必须显式开 `punct_commit`（结构体零值 `false`、默认 toml `true`），否则标点在 `has_input`
 // 守卫处就被吞掉，走不到被测代码。
 
 /// 构造 wubi86 + 标点顶屏已开的配置。`clear` 决定空码时是否丢弃废码。
@@ -10623,10 +10623,10 @@ fn config_punct_on_empty(clear: bool) -> Config {
 /// 同上，但直取三态之一（`commit` / `clear` / `clear_no_input`）。
 fn config_punct_on_empty_value(value: &str) -> Config {
     let mut cfg = config_with("wubi86");
-    // 出厂即开，测试须显式打开——零值 false 会让标点在 has_input 分支被吞掉。
+    // 默认即开，测试须显式打开——零值 false 会让标点在 has_input 分支被吞掉。
     cfg.schema.codetable.punct_commit = true;
-    // 每个分支都显式写，不靠「不设＝commit」：出厂默认已经是 clear，靠缺省表达
-    // commit 的话对照组会跟着默认值漂移。出厂默认本身由
+    // 每个分支都显式写，不靠「不设＝commit」：默认已经是 clear，靠缺省表达
+    // commit 的话对照组会跟着默认值漂移。默认本身由
     // `punct_on_empty_default_discards_without_any_config` 单独守。
     cfg.input.punct_on_empty_behavior = value.into();
     cfg
@@ -10732,10 +10732,10 @@ fn test_punct_on_empty_commit_outputs_raw_code_in_hold_composition() {
     }
 }
 
-/// 行为层守门：一个相关开关都不设，只靠出厂默认，空码按标点就应丢弃废码。
+/// 行为层守门：一个相关开关都不设，只靠默认，空码按标点就应丢弃废码。
 ///
-/// 上面那族测试都显式写了 `punct_on_empty_behavior`，把出厂默认改回 `commit` 它们不会红；这条
-/// 不写该键，测的是用户装完就用的行为。`punct_commit` 仍要显式对齐出厂值（零值 false、toml true），
+/// 上面那族测试都显式写了 `punct_on_empty_behavior`，把默认改回 `commit` 它们不会红；这条
+/// 不写该键，测的是用户装完就用的行为。`punct_commit` 仍要显式对齐默认值（零值 false、toml true），
 /// 否则标点被 `has_input` 守卫吞掉，断言以「没上屏废码」的形态假绿。
 #[test]
 fn punct_on_empty_default_discards_without_any_config() {
@@ -10746,7 +10746,7 @@ fn punct_on_empty_default_discards_without_any_config() {
     cfg.schema.codetable.punct_commit = true; // 对齐 L2，非本测试的被测项
     assert_eq!(
         cfg.input.punct_on_empty_behavior, "clear",
-        "出厂默认应为 clear；这行读的就是 L1，改它等于改产品决策"
+        "默认应为 clear；这行读的就是 L1，改它等于改产品决策"
     );
     let coord = Coordinator::new_headless(cfg, Some(&data_dir()));
     type_empty_code(&coord);
@@ -10758,7 +10758,7 @@ fn punct_on_empty_default_discards_without_any_config() {
     }
 }
 
-/// 反向对照：同一条路径下，回车与空格的出厂默认仍然上屏原码。
+/// 反向对照：同一条路径下，回车与空格的默认仍然上屏原码。
 ///
 /// 这组不一致是产品决策；没有这条，有人「顺手把三个统一成 clear」时上面那条照样绿。
 #[test]
@@ -10773,7 +10773,7 @@ fn enter_and_space_on_empty_still_commit_by_default() {
             KeyAction::InsertText { text, .. } => {
                 assert!(
                     text.starts_with("bbqq"),
-                    "{name}的出厂默认仍应上屏原码（保住「我就要这串原码」的出口），实际: {text:?}"
+                    "{name}的默认仍应上屏原码（保住「我就要这串原码」的出口），实际: {text:?}"
                 );
             }
             other => panic!("{name}空码应上屏原码，实际: {other:?}"),
@@ -10863,7 +10863,7 @@ fn test_punct_on_empty_clear_no_input_does_not_affect_nonempty_candidates() {
 /// 第三条通路：以词定字（`select_char_keys`）会在标点臂之前劫走这几个键。
 ///
 /// 空码时 `handle_select_char` 拿不到字源，若仍拦截就退到 `keys.overflow.select_char_key`
-/// （出厂 `ignore` = 吞键并保留编码），`punct_on_empty_behavior` 够不着。故空码时一律放行。
+/// （默认 `ignore` = 吞键并保留编码），`punct_on_empty_behavior` 够不着。故空码时一律放行。
 /// 三档必须一起断言（只测 `clear` 照不到 `commit` 档漏放行）；每档期望值取「没开以词定字时
 /// 该键本来的行为」：开不开以词定字，结果须一模一样。
 #[test]
@@ -10927,15 +10927,15 @@ fn test_select_char_still_works_with_punct_on_empty_clear() {
     }
 }
 
-/// 出厂零回归：`clear_no_input` 不得成为默认。
+/// 默认零回归：`clear_no_input` 不得成为默认。
 ///
-/// 出厂仍是 `clear`（标点照常上屏）；`clear_no_input` 是给「拿标点当取消键」的人准备的。
+/// 默认仍是 `clear`（标点照常上屏）；`clear_no_input` 是给「拿标点当取消键」的人准备的。
 #[test]
 fn punct_on_empty_clear_no_input_is_not_the_default() {
     let cfg = Config::default();
     assert_eq!(
         cfg.input.punct_on_empty_behavior, "clear",
-        "出厂须为 clear；clear_no_input 只能是用户显式选择"
+        "默认须为 clear；clear_no_input 只能是用户显式选择"
     );
 }
 
@@ -10970,7 +10970,7 @@ fn test_punct_on_empty_clear_does_not_affect_nonempty_candidates() {
 
 /// 繁入简出用例专用的配置：检索范围放到「全部字符」。
 ///
-/// 探针字「漢」不在通用规范汉字表里，出厂 `smart` / `general` 档会把它过滤掉，用例会以「候选里
+/// 探针字「漢」不在通用规范汉字表里，默认 `smart` / `general` 档会把它过滤掉，用例会以「候选里
 /// 找不到漢」失败，像是转换器没工作。
 fn config_t2s(active: &str) -> Config {
     let mut cfg = config_with(active);
@@ -11293,7 +11293,7 @@ fn unicode_invalid_code_point_commits_raw_text() {
     }
 }
 
-/// 关着的时候 `u+` 必须仍是普通编码（出厂态不变）。
+/// 关着的时候 `u+` 必须仍是普通编码（默认态不变）。
 #[test]
 fn unicode_disabled_leaves_input_untouched() {
     if !has_schemas() {

@@ -76,7 +76,7 @@ fn sentence(e: &PinyinEngine, input: &str) -> Option<String> {
 #[test]
 fn temp_word_joins_abbrev_sentence() {
     let s = store("temp");
-    // 出厂自动学词权重（coordinator `LEARN_ADD_WEIGHT`）。
+    // 默认自动学词权重（coordinator `LEARN_ADD_WEIGHT`）。
     s.learn_temp_word("pinyin", "baichengxian", "拜城县", 800, BCX_BOUNDARY)
         .unwrap();
 

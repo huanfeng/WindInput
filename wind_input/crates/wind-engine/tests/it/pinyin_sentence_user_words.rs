@@ -3,7 +3,7 @@
 //! 整句词图从系统词库建，用户词挂在 `PinyinEngine::store_layers` 上，需由 `add_store_nodes`
 //! 并进图，否则「盖伦」单独打得出、「有盖伦吗」被打散，调过权重的词在整句里也不认。
 //!
-//! 出厂只出一条整句，用户词进图是赢者通吃，故断言都落在「整句那一条」上，而不是「候选列表
+//! 默认只出一条整句，用户词进图是赢者通吃，故断言都落在「整句那一条」上，而不是「候选列表
 //! 里有没有」（那由 step 6 的 store 层召回负责）。
 //!
 //! 自带 wdat 夹具 + 真 redb store，不依赖 `build_dev/data`。
@@ -43,7 +43,7 @@ fn sys_dict(tag: &str) -> CachedDict {
                 .collect(),
         );
     }
-    // `gailun` 下取真实词库的数值：「概论」w=1217，比手动加词出厂权重 1200
+    // `gailun` 下取真实词库的数值：「概论」w=1217，比手动加词默认权重 1200
     // （`handle_addword.rs::ADD_WORD_WEIGHT`）高，靠 `USER_NODE_BONUS` 才翻得过。
     // gai|lun → 位 0/3
     w.add_with_boundary("gailun".into(), vec![("概论".into(), 1217, 0, 0b1001)]);
@@ -85,7 +85,7 @@ fn sentence(e: &PinyinEngine, input: &str) -> Option<String> {
 
 /// 造过「盖伦」之后，整句里也要认它。
 ///
-/// 同时钉住 [`USER_NODE_BONUS`] 的存在意义：用户词取手动加词出厂值 1200，低于同码「概论」
+/// 同时钉住 [`USER_NODE_BONUS`] 的存在意义：用户词取手动加词默认值 1200，低于同码「概论」
 /// 1217；没有加成时按设计流程走完（造词 + 开开关）整句仍不认。
 #[test]
 fn promoted_user_word_joins_the_sentence() {
@@ -135,18 +135,18 @@ fn user_weight_overrides_the_same_word_from_system_dict() {
 
 /// 加成是「势均力敌时胜出」，不是碾压：用户词不该压过真正的高频词。
 ///
-/// `USER_NODE_BONUS` = +2.0 ≈ weight ×7.4：出厂 1200 等效约 8900，翻得过概论 1217，
+/// `USER_NODE_BONUS` = +2.0 ≈ weight ×7.4：默认 1200 等效约 8900，翻得过概论 1217，
 /// 仍输给 90000 那一档；用户没明确表态时不该掀翻真正常用得多的词。
 #[test]
 fn bonus_wins_close_calls_but_does_not_crush_high_frequency_words() {
     let s = store("notcrush");
-    // 与上一条同样的出厂权重，但这次对手是 w=90000 的「狗论」。
+    // 与上一条同样的默认权重，但这次对手是 w=90000 的「狗论」。
     s.add_user_word("pinyin", "goulun", "狗轮", 1200, 0b1001)
         .unwrap();
     assert_eq!(
         sentence(&engine("notcrush_on", s, true), "yougoulunma").as_deref(),
         Some("有狗论吗"),
-        "加成不该让出厂权重的用户词压过高频系统词"
+        "加成不该让默认权重的用户词压过高频系统词"
     );
 }
 
@@ -168,7 +168,7 @@ fn partial_final_sentence_also_uses_user_words() {
 
 /// 临时词也进图：它是用户上屏过的词，「用过即转正」这道闸在草稿 → 临时那一跳；
 /// 否则系统库没有的词要用够晋升次数才进得了整句（见 `pinyin_sentence_user_words_abbrev.rs`）。
-/// 权重取出厂自动学词值 800（coordinator `LEARN_ADD_WEIGHT`），同样要赢过「概论」1217。
+/// 权重取默认自动学词值 800（coordinator `LEARN_ADD_WEIGHT`），同样要赢过「概论」1217。
 #[test]
 fn temp_words_enter_the_lattice() {
     let s = store("temp");
@@ -209,7 +209,7 @@ fn user_words_with_incompatible_boundary_are_rejected() {
     );
 }
 
-/// 开关关闭时，整句结果与「根本没有 store 层」逐位相同：出厂默认路径上老用户不该看到变化。
+/// 开关关闭时，整句结果与「根本没有 store 层」逐位相同：默认路径上老用户不该看到变化。
 #[test]
 fn disabled_switch_is_bit_identical_to_no_store_layer() {
     let s = store("identical");
@@ -542,7 +542,7 @@ fn mixed_abbrev_sentence_learn_code() {
     );
 }
 
-/// 出厂配置（模糊关）下混合整句同样带完整全拼造词码：只要有简拼段就带，
+/// 默认配置（模糊关）下混合整句同样带完整全拼造词码：只要有简拼段就带，
 /// 不退回整句 `code`（击键串 `bzdgailun`）。
 #[test]
 fn mixed_abbrev_sentence_learn_code_without_fuzzy() {

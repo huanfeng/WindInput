@@ -28,7 +28,7 @@ shadow = { light = "#0000000F", dark = "#0000001A" }
 
 # 标准色契约：候选注释 / 悬停提示模板的内联色 `$[名]{…}` 写这些名字即跟随主题与明暗，
 # 所有继承 _base 的主题都保证能解析（设计 text-span-colors.md §5.4，含取值依据与对比度）。
-# 出厂视图节点只在下方的 [tooltip.roles] 里引用它们（气泡角色色）。
+# 默认视图节点只在下方的 [tooltip.roles] 里引用它们（气泡角色色）。
 # accent_text 两档都等于 accent：_base 没有「强调色不可读」要另调，只为让名字在所有主题里存在；
 # 清风系自带调好的值，照旧覆盖。
 accent_text = "${accent}"
@@ -133,11 +133,11 @@ pinyin_hint = { light = "#C2410C", dark = "#FDBA74" }
 margin = { left = 6 }
 color = "${text_hint}"
 font_size = -4
-# 注释刻意不配角色色（设计 text-span-colors.md §18）：出厂注释保持 text_hint 的原外观（用户验收时
+# 注释刻意不配角色色（设计 text-span-colors.md §18）：默认注释保持 text_hint 的原外观（用户验收时
 # 要求）。想分色的主题自己写 [comment.roles]，用户也可在模板里写 $[颜色]{…}。
 # 角色名即变量名，另有结构角色 literal（模板字面文字）、title（段名）、separator（${chaizi_all:／}
 # 一类变量的分隔符；不配时随所在变量同色）。
-# 唯一例外是 ${correct_pinyin}（正确拼音提示，出厂模板不含它）：与上面的 pinyin_hint 同色。
+# 唯一例外是 ${correct_pinyin}（正确拼音提示，默认模板不含它）：与上面的 pinyin_hint 同色。
 
 [comment.roles]
 correct_pinyin = { light = "#C2410C", dark = "#FDBA74" }

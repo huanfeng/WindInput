@@ -833,7 +833,7 @@ fn comment_above_own_values_win_and_empty_role_revokes() {
     }
 }
 
-/// 出厂角色色表（设计 §18）：`_base` 配、全部出厂主题继承且不改——只有气泡配，取本主题的
+/// 默认角色色表（设计 §18）：`_base` 配、全部默认主题继承且不改——只有气泡配，取本主题的
 /// `tooltip_*`（主题 roles 里的 `${token}` 按字面解析，不做 `tooltip_` 作用域查找，§6.2，
 /// 故必须显式写 `tooltip_*`）。注释不配（用户要求保持原外观），状态 patch 与其余节点也一律不配。
 #[test]
@@ -915,7 +915,7 @@ fn factory_theme_roles_are_the_base_table() {
                         _ => {
                             assert!(
                                 st.roles.is_empty(),
-                                "{name} dark={dark} {k}[{i}]：出厂只在注释 / 气泡常态配 roles"
+                                "{name} dark={dark} {k}[{i}]：默认只在注释 / 气泡常态配 roles"
                             );
                             continue;
                         }
@@ -927,7 +927,7 @@ fn factory_theme_roles_are_the_base_table() {
     }
 }
 
-/// 出厂主题的 `pinyin_hint` 与窗口底色对比度 >= 3:1，且不与候选正文色 / 注释色相同。
+/// 默认主题的 `pinyin_hint` 与窗口底色对比度 >= 3:1，且不与候选正文色 / 注释色相同。
 #[test]
 fn factory_pinyin_hint_is_readable_and_distinct() {
     use crate::palette::contrast_ratio as contrast;

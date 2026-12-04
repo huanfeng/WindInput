@@ -11,7 +11,7 @@ use tracing::{debug, warn};
 /// 设置页列表的一行。
 /// 设置页列表的一行。
 ///
-/// 列的是全表（出厂字 + 用户加的），用户最常问「这个字现在算不算常用」；改过的那些靠
+/// 列的是全表（默认字 + 用户加的），用户最常问「这个字现在算不算常用」；改过的那些靠
 /// [`Self::overridden`] 标出来。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommonCharRow {
@@ -20,7 +20,7 @@ pub struct CommonCharRow {
     pub text: String,
     /// 当前生效的判定（用户改过就是用户设的，否则跟随默认）。
     pub common: bool,
-    /// 默认判定（出厂字表说了算）。界面靠它显示「默认 → 现在」的对照。
+    /// 默认判定（默认字表说了算）。界面靠它显示「默认 → 现在」的对照。
     pub base_common: bool,
     /// 这一行被用户改过。决定「恢复默认」能不能点。
     pub overridden: bool,
@@ -47,9 +47,9 @@ pub struct CommonCharState {
     /// 纯提示，界面不得据此拒绝添加：任何字符都可登记，`false` 只表示「这条是纯用户规则」
     /// （注音、假名、结构描述符设生僻正是这种情况）。
     pub governed: bool,
-    /// 出厂判定。
+    /// 默认判定。
     pub base_common: bool,
-    /// 用户覆盖方向；`None` = 跟随出厂。
+    /// 用户覆盖方向；`None` = 跟随默认。
     pub over: Option<bool>,
 }
 
@@ -73,17 +73,17 @@ pub struct CommonCharBulkOutcome {
 /// 设置页对一个字的编辑。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommonCharEdit {
-    /// 设为常用（`true`）/ 生僻（`false`）。与出厂同向时等价于 [`Self::Reset`]。
+    /// 设为常用（`true`）/ 生僻（`false`）。与默认同向时等价于 [`Self::Reset`]。
     Set(bool),
-    /// 撤销覆盖，回到出厂判定。
+    /// 撤销覆盖，回到默认判定。
     Reset,
-    /// 清空全部覆盖（整表恢复出厂）。此时 `ch` 参数被忽略。
+    /// 清空全部覆盖（整表恢复默认）。此时 `ch` 参数被忽略。
     ClearAll,
 }
 
 /// 候选文本作为「常用字标记」对象时的状态。
 ///
-/// 刻意不带「是否已有覆盖」：菜单只有一项，点回出厂方向即等于恢复
+/// 刻意不带「是否已有覆盖」：菜单只有一项，点回默认方向即等于恢复
 /// （见 [`crate::Coordinator::toggle_common_char`]），没有第二个菜单项需要靠它灰显。
 pub(crate) struct CommonCharMark {
     /// 目标字素簇（用户眼里的一个字符，可能由多个码位组成）。
@@ -104,7 +104,7 @@ pub(crate) fn common_char_of(text: &str) -> Option<&str> {
 impl crate::Coordinator {
     /// 从 store 装载用户覆盖到运行时镜像。启动时一次；每次写库后也走它。
     ///
-    /// headless（无 store）时保持空覆盖 = 纯出厂判定。
+    /// headless（无 store）时保持空覆盖 = 纯默认判定。
     pub(crate) fn reload_common_chars(&self) {
         let Some(store) = self.store.as_ref() else {
             return;
@@ -112,7 +112,7 @@ impl crate::Coordinator {
         let rows = match store.list_common_char_overrides() {
             Ok(v) => v,
             Err(e) => {
-                warn!("常用字覆盖: 读取失败，本次按出厂判定: {e}");
+                warn!("常用字覆盖: 读取失败，本次按默认判定: {e}");
                 return;
             }
         };
@@ -136,7 +136,7 @@ impl crate::Coordinator {
         })
     }
 
-    /// 设置页列表：全表（出厂字按字表原序 + 用户加的追加在后），可按 `query` 过滤。
+    /// 设置页列表：全表（默认字按字表原序 + 用户加的追加在后），可按 `query` 过滤。
     ///
     /// 数据全部取自内存镜像而不另读 store：镜像与过滤层用同一份数据，界面显示的判定才与
     /// 实际生效的一致。`query` 非空时只保留出现在查询串里的字（打一个字或粘一整句都行）；
@@ -274,7 +274,7 @@ impl crate::Coordinator {
     }
 
     /// 一批 [`Self::common_char_edit`]（`Set` / `Reset`）：先校验整批（任一个字不合法整批不写），
-    /// 一次提交、镜像只回灌一次，「设回出厂方向即删覆盖」判据同 [`Self::apply_common_target`]。
+    /// 一次提交、镜像只回灌一次，「设回默认方向即删覆盖」判据同 [`Self::apply_common_target`]。
     /// 与单字不同，写库失败报错：整批要么全成要么不动。
     pub(crate) fn common_char_edit_batch(
         &self,
@@ -351,9 +351,9 @@ impl crate::Coordinator {
         true
     }
 
-    /// 撤销某字的覆盖，回到出厂判定。
+    /// 撤销某字的覆盖，回到默认判定。
     ///
-    /// 与「设为常用字」不是一回事：出厂判生僻的字撤销后仍是生僻。
+    /// 与「设为常用字」不是一回事：默认判生僻的字撤销后仍是生僻。
     pub(crate) fn clear_common_char(&self, ch: &str) -> bool {
         let Some(store) = self.store.as_ref() else {
             return false;
@@ -373,8 +373,8 @@ impl crate::Coordinator {
 
     /// 把某个字的判定设成 `common`，返回是否真的有变化。
     ///
-    /// 目标方向等于出厂判定时删覆盖而不是写同向记录：库里只留「与出厂不同」的字，出厂表
-    /// 升版时自动跟随；也因此不需要单独的「恢复出厂」菜单项，点回去就是恢复。
+    /// 目标方向等于默认判定时删覆盖而不是写同向记录：库里只留「与默认不同」的字，默认表
+    /// 升版时自动跟随；也因此不需要单独的「恢复默认」菜单项，点回去就是恢复。
     ///
     /// 右键与设置页共用本函数，别各写一份「要不要删」的判断。
     pub(crate) fn apply_common_target(&self, ch: &str, common: bool) -> bool {

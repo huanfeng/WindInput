@@ -1,4 +1,4 @@
-# 测试主题（非出厂）：comment_above 自己写了的字段不回退；roles 里 "" 撤销继承。
+# 测试主题（非默认）：comment_above 自己写了的字段不回退；roles 里 "" 撤销继承。
 base = "_base"
 
 [meta]

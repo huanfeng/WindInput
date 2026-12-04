@@ -18,7 +18,7 @@ pub enum FormatKind {
     /// 月日 `12.25`（年由代码补当年）
     ///
     /// 与 [`Self::Date`] 分开：只打两段时想要的多半是不带年的短写法。变量集与 `Date` 相同
-    /// （年取当前年），差别只在出厂条目与用户调整各自记账。
+    /// （年取当前年），差别只在默认条目与用户调整各自记账。
     MonthDay,
     /// 年月 `2025.12`
     YearMonth,
@@ -52,7 +52,7 @@ impl FormatKind {
     }
 
     /// 表内分组顺序。不是候选的呈现顺序（那由 `mix_modes.members` 决定），
-    /// 只用来让 `entries()` 有个稳定的规范表示，好让「出厂文件 == 内置表」可比。
+    /// 只用来让 `entries()` 有个稳定的规范表示，好让「默认文件 == 内置表」可比。
     fn group_order(self) -> u8 {
         match self {
             Self::Date => 0,
@@ -82,7 +82,7 @@ impl FormatKind {
         let common_year = matches!(name, "Y" | "YYYY" | "YY" | "YC");
         match self {
             // 月日与完整日期同一套变量：年份取当前年，故 `$Y`/农历照样可用
-            // （出厂表借此把「2026年12月25日」留作月日组的次选）。
+            // （默认表借此把「2026年12月25日」留作月日组的次选）。
             Self::Date | Self::MonthDay => {
                 common_year
                     || matches!(name, "M" | "MM" | "MC" | "D" | "DD" | "DC")
@@ -175,7 +175,7 @@ impl FormatEntry {
     }
 }
 
-/// 内置默认表。必须与出厂 `data/system.quick.toml` 逐条一致（有测试钉住），是文件缺失/损坏
+/// 内置默认表。必须与默认 `data/system.quick.toml` 逐条一致（有测试钉住），是文件缺失/损坏
 /// 时的兜底。顺序不要随手调整，首选变了就是用户可感的行为变更。
 const BUILTIN: &[(&str, FormatKind, &str)] = &[
     // 日期：中文 → 全汉字 → ISO 扩展 → ISO 基本 → 斜杠
@@ -189,7 +189,7 @@ const BUILTIN: &[(&str, FormatKind, &str)] = &[
     ("date.lunar", FormatKind::Date, "农历$LMD"),
     ("date.lunar_ganzhi", FormatKind::Date, "$LY年$LMD"),
     // 月日（只打两段）：不带年的短写法在前，农历其次，补年的两条垫底。
-    // 改这里必须同步出厂 `data/system.quick.toml`（`factory_file_matches_builtin_table`）。
+    // 改这里必须同步默认 `data/system.quick.toml`（`factory_file_matches_builtin_table`）。
     ("month_day.cn", FormatKind::MonthDay, "$M月$D日"),
     ("month_day.cn_hans", FormatKind::MonthDay, "$MC月$DC日"),
     ("month_day.iso", FormatKind::MonthDay, "$MM-$DD"),
@@ -234,9 +234,9 @@ pub struct FormatAdjust {
     /// 被停用的格式 id。
     pub disabled: Vec<String>,
     /// 用户自己加的条目，排在基表条目之后（组内按 `position` 稳定排序）。调序、停用与
-    /// 出厂条目共用 `moved` / `disabled`。
+    /// 默认条目共用 `moved` / `disabled`。
     ///
-    /// 它是用户的内容而不是对出厂的调整：[`Self::is_empty`] 要算上它，「恢复默认」不得清它。
+    /// 它是用户的内容而不是对默认的调整：[`Self::is_empty`] 要算上它，「恢复默认」不得清它。
     pub added: Vec<FormatEntry>,
 }
 
@@ -252,7 +252,7 @@ impl FormatAdjust {
 
     /// 这条格式是否被用户调整过（移动或停用）。
     ///
-    /// 语义是「有没有用户规则」，不是「位置是否与出厂不同」：移回原位也算调整过（规则仍在库里）。
+    /// 语义是「有没有用户规则」，不是「位置是否与默认不同」：移回原位也算调整过（规则仍在库里）。
     /// 设置页据此决定「恢复此条」能不能点，与 `wind_store::QuickFormatRecord::has_rule` 同口径。
     pub fn has_rule(&self, id: &str) -> bool {
         self.moved.iter().any(|(i, _)| i == id) || self.disabled.iter().any(|d| d == id)
@@ -270,9 +270,9 @@ pub struct FormatEntryView<'a> {
     pub enabled: bool,
     /// 用户是否调整过它（见 [`FormatAdjust::has_rule`]）。
     pub adjusted: bool,
-    /// 是不是用户自己加的条目（而非出厂表里的）。
+    /// 是不是用户自己加的条目（而非默认表里的）。
     ///
-    /// 别拿 `adjusted` 当它用：出厂条目不能删、能恢复默认；用户条目能删、能改模板，没有默认可回。
+    /// 别拿 `adjusted` 当它用：默认条目不能删、能恢复默认；用户条目能删、能改模板，没有默认可回。
     pub user: bool,
 }
 
@@ -289,9 +289,9 @@ impl Default for FormatTable {
 }
 
 impl FormatTable {
-    /// 代码内置的出厂表（兜底路径）。
+    /// 代码内置的默认表（兜底路径）。
     ///
-    /// `position` 按组内 1-based 计数，与出厂 TOML 一致，两者要能直接比相等
+    /// `position` 按组内 1-based 计数，与默认 TOML 一致，两者要能直接比相等
     /// （见 `tests/factory_table.rs`）。
     pub fn builtin() -> Self {
         let mut entries: Vec<FormatEntry> = Vec::with_capacity(BUILTIN.len());
@@ -309,7 +309,7 @@ impl FormatTable {
     }
 
     /// 解析 TOML 文本。整份语法错误返回 `Err`（调用方回落 [`Self::builtin`]）；
-    /// 单条非法只剔除该条并告警，其余照常——一条写错不该让整个快捷输入退回出厂。
+    /// 单条非法只剔除该条并告警，其余照常——一条写错不该让整个快捷输入退回默认。
     pub fn parse(toml_text: &str) -> Result<Self, toml::de::Error> {
         let raw: RawFile = toml::from_str(toml_text)?;
         let mut entries: Vec<FormatEntry> = Vec::with_capacity(raw.formats.len());
@@ -352,7 +352,7 @@ impl FormatTable {
             });
         }
         // 先按 kind 分组、组内按 position。稳定排序，故同 position 保持文件出现序。
-        // position 是组内序号（出厂文件里每类都从 1 起），跨类比较没有意义，
+        // position 是组内序号（默认文件里每类都从 1 起），跨类比较没有意义，
         // 分组是为了让 `entries()` 有个规范表示。
         entries.sort_by_key(|e| (e.kind.group_order(), e.position));
         Ok(Self { entries })
@@ -404,8 +404,8 @@ impl FormatTable {
     }
 
     /// 某类的条目，已应用用户调整：取基表该类条目 → 剔除 `disabled` → 逆序（LIFO）遍历
-    /// `moved`，把该 id 插到目标下标。没被碰过的条目保持基表顺序，出厂新增的格式自然落在
-    /// 出厂位置；找不到的 id 静默忽略。见 docs/design/quick-input-format-table.md §11。
+    /// `moved`，把该 id 插到目标下标。没被碰过的条目保持基表顺序，默认新增的格式自然落在
+    /// 默认位置；找不到的 id 静默忽略。见 docs/design/quick-input-format-table.md §11。
     ///
     /// `adjust.added` 也在结果中（接在基表之后，再由 `moved` 定位），故返回的引用可能指向
     /// 表也可能指向调整，两个入参共用生命周期 `'a`。
@@ -430,7 +430,7 @@ impl FormatTable {
         let alive = |e: &FormatEntry| !disabled.iter().any(|d| d == &e.id);
         let mut list: Vec<&FormatEntry> = self.entries_of(kind).filter(|e| alive(e)).collect();
         // 用户条目接在基表之后（组内按 position 稳定排序），于是「新加的排末尾」，
-        // 而出厂日后新增的条目仍落在它的出厂位置——两类互不挤位。
+        // 而默认日后新增的条目仍落在它的默认位置——两类互不挤位。
         let mut mine: Vec<&FormatEntry> = added
             .iter()
             .filter(|e| e.kind == kind && alive(e))
@@ -466,7 +466,7 @@ impl FormatTable {
     /// `moved`」：`moved` 的下标是剔除停用项之后的位置。推导与反例见
     /// docs/design/quick-input-format-table.md §11.1。
     ///
-    /// 用户条目与出厂条目同等对待，只由 [`FormatEntryView::user`] 标记出身。
+    /// 用户条目与默认条目同等对待，只由 [`FormatEntryView::user`] 标记出身。
     pub fn entries_of_view<'a>(
         &'a self,
         kind: FormatKind,
@@ -549,8 +549,8 @@ impl FormatTable {
 
 /// 用户条目 id 的保留形态：`{kind}.u{序号}`（如 `date.u1`）。
 ///
-/// 命名空间靠加载期检查守住：[`FormatTable::parse`] 拒绝匹配本形态的出厂 id，
-/// 否则出厂条目会与用户条目静默撞 id。
+/// 命名空间靠加载期检查守住：[`FormatTable::parse`] 拒绝匹配本形态的默认 id，
+/// 否则默认条目会与用户条目静默撞 id。
 pub fn is_user_format_id(id: &str) -> bool {
     match id.rsplit_once(".u") {
         Some((head, n)) => {

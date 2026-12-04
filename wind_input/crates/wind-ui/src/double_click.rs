@@ -27,7 +27,7 @@ pub fn system_thresholds() -> (Duration, (i32, i32)) {
     }
     #[cfg(not(windows))]
     {
-        // Windows 出厂值，非 Windows 上只有测试会走到。
+        // Windows 默认值，非 Windows 上只有测试会走到。
         (Duration::from_millis(500), (4, 4))
     }
 }
@@ -41,7 +41,7 @@ pub fn drag_threshold() -> (i32, i32) {
     }
     #[cfg(not(windows))]
     {
-        // Windows 出厂值，非 Windows 上只有测试会走到。
+        // Windows 默认值，非 Windows 上只有测试会走到。
         (4, 4)
     }
 }

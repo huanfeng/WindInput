@@ -35,9 +35,9 @@ fn manager(dir: &Path, tag: &str, words: &[(&str, &str, i32, u64)]) -> EngineMan
     let mut cfg = Config::default();
     cfg.schema.available = vec!["pinyin".to_string()];
     cfg.schema.active = "pinyin".to_string();
-    // 必须显式设回 2 / 3，不能吃出厂默认（4 / 5）：本文件的 2~3 音节样本在出厂门槛下
+    // 必须显式设回 2 / 3，不能吃默认（4 / 5）：本文件的 2~3 音节样本在默认门槛下
     // 召回层就没了，而要验的 boundary 抵达与长词上浮都以候选在场为前提。
-    // 召回门槛的出厂行为由 `pinyin_completion_recall_gate` 守。
+    // 召回门槛的默认行为由 `pinyin_completion_recall_gate` 守。
     cfg.schema.pinyin.completion.min_syllables = 2;
     cfg.schema.pinyin.completion.max_extra_syllables = 3;
     EngineManager::with_store_override(&cfg, Some(dir), Some(store), Some(root.join("ov")))
@@ -57,7 +57,7 @@ fn manager_shuangpin(dir: &Path, tag: &str, words: &[(&str, &str, i32, u64)]) ->
     let mut cfg = Config::default();
     cfg.schema.available = vec!["shuangpin".to_string()];
     cfg.schema.active = "shuangpin".to_string();
-    // 同 [`manager`]：召回门槛设回旧出厂值，让样本进得来。
+    // 同 [`manager`]：召回门槛设回旧默认值，让样本进得来。
     cfg.schema.pinyin.completion.min_syllables = 2;
     cfg.schema.pinyin.completion.max_extra_syllables = 3;
     EngineManager::with_store_override(&cfg, Some(dir), Some(store), Some(root.join("ov")))

@@ -408,7 +408,7 @@ impl Coordinator {
     /// 右键菜单为焦点应用写回 `fields` 时的目标规则身份（设计稿 P4）。
     ///
     /// 菜单显示的是焦点窗口的生效值；它来自「进程名 + 窗口条件」的规则时，写那条的身份
-    /// （出厂规则则在用户层写同身份的覆盖），否则写纯进程键（进程名原样）。判据在
+    /// （默认规则则在用户层写同身份的覆盖），否则写纯进程键（进程名原样）。判据在
     /// `AppCompat::menu_writeback_target`。日志不含标题文本（标题按用户数据处理）。
     pub(crate) fn menu_writeback_target(&self, name: &str, fields: &[&str]) -> RuleKey {
         let win = self.active_focus_window();

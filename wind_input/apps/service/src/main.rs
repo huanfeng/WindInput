@@ -256,7 +256,7 @@ fn main() {
     startup_trace::stage("logger-ready");
 
     // 词库缓存策略（`schema.dict_cache_policy`）须在加载任何词库之前设定；运行期改键不生效
-    // （设置页提示需重启）。读不到配置时取出厂值。
+    // （设置页提示需重启）。读不到配置时取默认值。
     let policy_name = startup_cfg.as_ref().map_or_else(
         || wind_config::Config::default().schema.dict_cache_policy,
         |c| c.schema.dict_cache_policy.clone(),
@@ -307,14 +307,14 @@ fn main() {
     // 「默认用户（不等）」与「定制用户但漫游未挂载（要等）」。只在服务启动路径写，不进 load()。
     wind_config::Config::mark_user_config_seen_if_present();
 
-    // 清理用户层里的陈旧键（幂等）：与出厂默认相同的冗余键（否则日后默认改了用户仍停在旧值）
+    // 清理用户层里的陈旧键（幂等）：与默认相同的冗余键（否则日后默认改了用户仍停在旧值）
     // 与 `RETIRED_KEYS` 退役键。须在 wait_user_config_ready 之后。
     if let Err(e) = wind_config::Config::prune_user_config() {
         warn!("Prune user config failed: {e}");
     }
 
     // 把引导键绑定物化进用户层 `keys.key_actions`（一次性，靠版本号幂等），此后它是唯一真相源，
-    // 用户删掉的出厂绑定不会被折算灌回。排在 prune 之后：物化是终态写入。
+    // 用户删掉的默认绑定不会被折算灌回。排在 prune 之后：物化是终态写入。
     if let Err(e) = wind_config::Config::materialize_key_actions() {
         warn!("Materialize key_actions failed: {e}");
     }
@@ -579,7 +579,7 @@ fn main() {
     // 这里负责让用户知道。
     coord_for_restart_toast.notify_config_syntax_error();
 
-    // 当前方案有段被降级（值不在取值范围内，静默回落出厂值）⇒ 同样提示一次。
+    // 当前方案有段被降级（值不在取值范围内，静默回落默认值）⇒ 同样提示一次。
     {
         let active = coord_for_restart_toast.active_schema_id();
         coord_for_restart_toast.notify_schema_degradation(&active);

@@ -3,7 +3,7 @@
 //! `commit_and_input` 档：主路上可打印的翻页键（`-` `=` `,` `.` `[` `]`）翻不动、且这批
 //! 候选从未翻过页时，不再空转吞键，而是落到标点臂——顶高亮候选 + 输出该键的符号。
 //!
-//! 每条正向用例都配一条 `ignore`（出厂）的对照：同一操作在出厂档下必须仍是吞键，
+//! 每条正向用例都配一条 `ignore`（默认）的对照：同一操作在默认档下必须仍是吞键，
 //! 否则开关整个没接线时正向用例也会绿。
 //!
 //! `build_dev/data` 不存在时整族静默跳过而计数照绿，确认真的跑了看 `--nocapture` 里的「跳过：」。
@@ -70,7 +70,7 @@ fn composing(action: &KeyAction) -> Option<&str> {
     }
 }
 
-/// 拼音主方案。`buffer_symbol_chars` 出厂是 `"-"`，传 `""` 让 `-` 不被缓冲闸门截走。
+/// 拼音主方案。`buffer_symbol_chars` 默认是 `"-"`，传 `""` 让 `-` 不被缓冲闸门截走。
 fn pinyin_config(page_key: &str, buffer_symbol_chars: &str) -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["pinyin".into()];
@@ -83,7 +83,7 @@ fn pinyin_config(page_key: &str, buffer_symbol_chars: &str) -> Config {
 
 /// 五笔主方案（拼音在 available 里，供临拼取用）。
 ///
-/// `punct_commit` 显式打开：L1 默认是 `false`（L2 出厂 `true`），关着时标点臂对有编码的
+/// `punct_commit` 显式打开：L1 默认是 `false`（L2 默认 `true`），关着时标点臂对有编码的
 /// 按键一律吞掉，测不到顶屏。
 fn wubi_config(page_key: &str) -> Config {
     let mut cfg = Config::default();
@@ -139,7 +139,7 @@ fn minus_unpaged_first_page_commits_highlight_and_symbol() {
     let act = press_vk(&c, VK_MINUS);
     assert_eq!(committed(&act), Some("共-"), "实际: {act:?}");
 
-    // 反向对照：出厂 ignore 下同一操作仍是空转吞键，组合与候选原样。
+    // 反向对照：默认 ignore 下同一操作仍是空转吞键，组合与候选原样。
     let c = coord(pinyin_config("ignore", ""));
     type_gong(&c);
     let act = press_vk(&c, VK_MINUS);

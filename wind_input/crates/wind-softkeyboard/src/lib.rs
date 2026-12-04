@@ -31,5 +31,5 @@ mod table;
 pub use layout::{KEY_ROWS, SLOT_COUNT, all_slots, normalize_slot, parse_patch_key};
 pub use table::{HOLE, Page, SoftKeyboardTable};
 
-/// 出厂文件名（相对 `data/`）。
+/// 默认文件名（相对 `data/`）。
 pub const FILE_NAME: &str = "system.softkeyboard.toml";

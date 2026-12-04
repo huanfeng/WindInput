@@ -10,7 +10,7 @@ use wind_config::Config;
 use wind_ipc::protocol::EVENT_KEY_DOWN;
 
 const VK_A: u32 = 0x41;
-const VK_NEXT: u32 = 0x22; // PageDown，出厂翻页键组 "pageupdown"
+const VK_NEXT: u32 = 0x22; // PageDown，默认翻页键组 "pageupdown"
 const VK_Z: u32 = 0x5A;
 
 /// 清掉夹具目录与码表方案在共享缓存根下的产物（同 `handle_aux_code` 的 `Cleanup`）。
@@ -28,7 +28,7 @@ impl Drop for Cleanup {
     }
 }
 
-/// 常用 / 生僻各取 `n` 个真实汉字：常用取出厂 `common_han.yaml` 名单里 CJK 基本区的头部，
+/// 常用 / 生僻各取 `n` 个真实汉字：常用取默认 `common_han.yaml` 名单里 CJK 基本区的头部，
 /// 生僻取 U+4E00 起**不在名单里**的字（该类 `outside: rare`：汉字域内名单外即生僻）。
 fn common_and_rare(dir: &Path, n: usize) -> (Vec<char>, Vec<char>) {
     let yaml = std::fs::read_to_string(dir.join("charsets/common_han.yaml")).unwrap();

@@ -109,7 +109,7 @@ key_actions = { \"F2\" = \"toggle_schema\" }
 
     // ── 三、set_user_value：允许写，但必须先备份 ──────────────────────────────
 
-    // 值必须不等于出厂默认（L2 是 wubi86）：等于默认时 `set_user_value` 会剪掉该键而非写入。
+    // 值必须不等于默认（L2 是 wubi86）：等于默认时 `set_user_value` 会剪掉该键而非写入。
     Config::set_user_value(&["schema", "active"], toml::Value::String("wubi98".into()))
         .expect("用户主动保存不该因为语法错而失败——那会变成「点了没反应」");
 

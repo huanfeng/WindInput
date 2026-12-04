@@ -1,7 +1,7 @@
 use super::*;
 
-/// 语法模型的平台覆盖只在取用时挑：桌面看基线（出厂关），移动端看 [mobile.grammar]
-/// （出厂开随包小模型），且挑的时候不改动 Config 本身。
+/// 语法模型的平台覆盖只在取用时挑：桌面看基线（默认关），移动端看 [mobile.grammar]
+/// （默认开随包小模型），且挑的时候不改动 Config 本身。
 #[test]
 fn pinyin_grammar_follows_platform_override() {
     let mut cfg = Config::default();
@@ -52,11 +52,11 @@ fn pinyin_grammar_enabled_follows_platform_override() {
     assert!(cfg.schema.pinyin.grammar.enabled, "基线不被覆盖值写穿");
 }
 
-/// 真实分层：L1 默认 ⊕ L2 出厂 `data/config.toml` ⊕ 用户层，返回桌面生效的语法模型配置。
+/// 真实分层：L1 默认 ⊕ L2 默认 `data/config.toml` ⊕ 用户层，返回桌面生效的语法模型配置。
 fn desktop_grammar_with_user_layer(user_toml: &str) -> PinyinGrammar {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data/config.toml");
     let factory: toml::Value =
-        toml::from_str(&std::fs::read_to_string(data).expect("读出厂 config.toml")).unwrap();
+        toml::from_str(&std::fs::read_to_string(data).expect("读默认 config.toml")).unwrap();
     let mut user: toml::Value = toml::from_str(user_toml).unwrap();
     Config::migrate_user_layer_value(&mut user);
     let mut merged = toml::Value::try_from(Config::default()).unwrap();
@@ -66,7 +66,7 @@ fn desktop_grammar_with_user_layer(user_toml: &str) -> PinyinGrammar {
     cfg.pinyin_effective(ConfigOverlay::Base).grammar
 }
 
-/// 桌面出厂：开关关，模型不加载，但 weight / model 已备好。
+/// 桌面默认：开关关，模型不加载，但 weight / model 已备好。
 #[test]
 fn desktop_factory_grammar_is_off_but_ready() {
     let g = desktop_grammar_with_user_layer("");
@@ -81,14 +81,14 @@ fn desktop_toggle_alone_activates_factory_model() {
     assert!(g.active());
 }
 
-/// 老配置：只手写了 weight + model（没有 enabled）的桌面用户，叠在出厂 enabled=false 上
+/// 老配置：只手写了 weight + model（没有 enabled）的桌面用户，叠在默认 enabled=false 上
 /// 也必须照旧生效——否则升级后模型被悄悄关掉。
 #[test]
 fn desktop_legacy_weight_and_model_stay_active_over_factory_false() {
     let g = desktop_grammar_with_user_layer(
         "[schema.pinyin.grammar]\nweight = 0.4\nmodel = \"wanxiang-lts-zh-hans.gram\"",
     );
-    assert!(g.active(), "老配置被出厂 enabled=false 盖住了");
+    assert!(g.active(), "老配置被默认 enabled=false 盖住了");
     assert_eq!(g.model, "wanxiang-lts-zh-hans.gram");
 }
 
@@ -111,7 +111,7 @@ fn codetable_spec(text: &str) -> crate::schema::CodeTableSpec {
 #[test]
 fn codetable_wildcard_folds_from_schema_and_validates_key() {
     let g = CodetableGlobal::default();
-    assert!(!g.wildcard, "出厂关闭");
+    assert!(!g.wildcard, "默认关闭");
     assert_eq!(g.wildcard_key, "z");
     assert_eq!(g.wildcard_char("t"), None, "关闭时恒 None，不看键");
 
@@ -150,7 +150,7 @@ fn codetable_wildcard_folds_from_schema_and_validates_key() {
 #[test]
 fn codetable_wildcard_single_only_folds_from_schema() {
     let g = CodetableGlobal::default();
-    assert!(!g.wildcard_single_only, "出厂关闭");
+    assert!(!g.wildcard_single_only, "默认关闭");
     let on = codetable_spec("wildcard_single_only = true");
     assert!(g.for_scheme(&on).0.wildcard_single_only, "方案写了 ⇒ 覆盖");
     let global_on = CodetableGlobal {
@@ -173,7 +173,7 @@ fn codetable_wildcard_single_only_folds_from_schema() {
 /// 便携闸门只许挡便携这一侧：非便携下 `user_config_marker_path()` 必须仍给出路径。
 ///
 /// 闸门误伤安装版时 `user_config_seen()` 恒 false，`probe_user_config` 会把「漫游还没挂上」
-/// 当成默认用户直接按出厂配置起来；`tests/portable_no_seen_marker.rs` 只钉另一侧，拦不住它。
+/// 当成默认用户直接按默认配置起来；`tests/portable_no_seen_marker.rs` 只钉另一侧，拦不住它。
 /// 本测试二进制不设 `WIND_INSTALL_ROOT`，`is_portable()` 恒 false，断言是确定性的。
 #[test]
 fn install_build_still_gets_a_marker_path() {
@@ -199,14 +199,14 @@ fn emoji_config_default_matches_empty_toml() {
     );
 }
 
-/// 出厂必须是「什么都不发生」：功能关、分类表不加载、不学词频。
+/// 默认必须是「什么都不发生」：功能关、分类表不加载、不学词频。
 ///
 /// 与上一条互补——上一条只保证两条路径一致，一致地错了它也发现不了。
 #[test]
 fn emoji_config_ships_disabled() {
     let d = EmojiConfig::default();
-    assert!(!d.enabled, "出厂必须关闭");
-    assert!(!d.categories, "分类表干扰最大，出厂不加载");
+    assert!(!d.enabled, "默认必须关闭");
+    assert!(!d.categories, "分类表干扰最大，默认不加载");
     assert_eq!(d.max_hosts, 1, "只扩首选是控制候选序号漂移的主要手段");
 }
 
@@ -300,7 +300,7 @@ fn z_key_action_parses_value_domain() {
     );
 }
 
-/// 出厂默认（`page_keys = [pageupdown, minus_equal]` / `highlight_keys = [arrows, tab]`）
+/// 默认（`page_keys = [pageupdown, minus_equal]` / `highlight_keys = [arrows, tab]`）
 /// 折算后必须逐键等价于旧 `NavKeys::from_config` 的产物——否则升级即回归。
 #[test]
 fn nav_keys_fold_into_session_actions_preserving_defaults() {
@@ -323,7 +323,7 @@ fn nav_keys_fold_into_session_actions_preserving_defaults() {
             sa.get(key)
         );
     }
-    // 存储层必须保持原样：设置页的四个勾选框读的正是它，在 normalize 里清掉会让出厂默认
+    // 存储层必须保持原样：设置页的四个勾选框读的正是它，在 normalize 里清掉会让默认
     // 在界面上全显示为未勾选。
     assert_eq!(
         c.keys.page_keys,
@@ -333,7 +333,7 @@ fn nav_keys_fold_into_session_actions_preserving_defaults() {
     assert_eq!(c.keys.highlight_keys, default_highlight_keys());
 }
 
-/// 出厂默认的 `select_key_groups = ["semicolon_quote"]` 折算成两条选词绑定。
+/// 默认的 `select_key_groups = ["semicolon_quote"]` 折算成两条选词绑定。
 #[test]
 fn default_select_key_group_folds_into_session_actions() {
     let c = Config::default();
@@ -496,7 +496,7 @@ fn explicit_session_action_survives_nav_fold() {
 
 /// 用户把 `page_keys` 清成 `[]` 的意图不能丢。
 ///
-/// 这正是默认值必须留在被折算一侧的理由：出厂绑定若直接写进 `session_actions`，空数组就与
+/// 这正是默认值必须留在被折算一侧的理由：默认绑定若直接写进 `session_actions`，空数组就与
 /// 「从没配过」同形，用户关掉的翻页键重启后又回来。
 #[test]
 fn cleared_page_keys_yield_no_paging_binds() {
@@ -1058,7 +1058,7 @@ fn force_vertical_migrates_into_quick_mix_candidate_layout() {
     }
 }
 
-/// 旧键缺席（全新安装 / 新版预置文件已删该行）时不动，保留出厂竖排。
+/// 旧键缺席（全新安装 / 新版预置文件已删该行）时不动，保留默认竖排。
 /// 守的是「未改过配置的用户升级后行为不变」。
 #[test]
 fn absent_force_vertical_keeps_factory_vertical() {
@@ -1067,7 +1067,7 @@ fn absent_force_vertical_keeps_factory_vertical() {
     assert_eq!(
         quick_mix_layout(merged),
         LayoutIntent::Vertical,
-        "无旧键时应保留 default_mix_modes() 的出厂竖排"
+        "无旧键时应保留 default_mix_modes() 的默认竖排"
     );
 }
 
@@ -1307,7 +1307,7 @@ fn tv(s: &str) -> toml::Value {
     toml::from_str::<toml::Value>(s).expect("测试 TOML 应可解析")
 }
 
-/// 出厂默认（L1⊕L2⊕L2.5）样本：覆盖标量 / 数组 / 多级嵌套。
+/// 默认（L1⊕L2⊕L2.5）样本：覆盖标量 / 数组 / 多级嵌套。
 fn preset_sample() -> toml::Value {
     tv(r#"
 [schema]
@@ -1411,7 +1411,7 @@ show_source_hint = false
 
 #[test]
 fn prune_keeps_keys_absent_from_preset() {
-    // 出厂默认里没有的键一律保留：用户自定义标点映射这类动态键（键名由用户输入决定，
+    // 默认里没有的键一律保留：用户自定义标点映射这类动态键（键名由用户输入决定，
     // 不可能出现在 preset 里）若被当成冗余删掉就是丢用户数据。废弃键的清理是另一件事，
     // 必须走显式名单，绝不能靠「preset 里没有」来推断。
     let preset = preset_sample();
@@ -1497,7 +1497,7 @@ trigger_keys = ["backslash"]
 #[test]
 fn already_materialized_only_trusts_explicit_version() {
     // 「key_actions 非空」不等于「迁移过」——用户手工配过但从没迁移时会猜错，
-    // 一猜错就是出厂绑定永久丢失，故判据只认显式版本号。
+    // 一猜错就是默认绑定永久丢失，故判据只认显式版本号。
     let hand_written = tv("[keys.key_actions]\nbacktick = \"temp_pinyin\"\n");
     assert!(!already_materialized(&hand_written));
     assert!(!already_materialized(&tv("")));
@@ -1507,7 +1507,7 @@ fn already_materialized_only_trusts_explicit_version() {
 }
 
 /// 回归闸：物化标记绝不能被 `prune_user_config` 清掉，否则下次加载重新折算，
-/// 用户删掉的出厂绑定又被灌回去。
+/// 用户删掉的默认绑定又被灌回去。
 #[test]
 fn prune_keeps_materialize_marker() {
     let preset = toml::Value::try_from(Config::default()).unwrap();
@@ -1532,7 +1532,7 @@ fn prune_keeps_materialize_marker() {
 #[test]
 fn materialized_config_stops_reviving_deleted_binding() {
     let mut c = Config::default();
-    // L2 出厂声明仍在（磁盘上那份我们不删），而用户已把绑定删光。
+    // L2 默认声明仍在（磁盘上那份我们不删），而用户已把绑定删光。
     c.input.temp_pinyin.trigger_keys = vec!["backtick".into()];
     c.keys.key_actions.clear();
     c.keys.key_actions_materialized = KEY_ACTIONS_MATERIALIZE_VERSION;
@@ -2012,11 +2012,11 @@ fn test_tooltip_defaults() {
     assert_eq!(
         on,
         ["完整原文", "编码{(${code_source})}", "拼音", "释义"],
-        "出厂开完整原文、编码、拼音、释义"
+        "默认开完整原文、编码、拼音、释义"
     );
     assert_eq!(t.max_chars, 200, "单行显示上限默认 200 字");
     assert_eq!(t.wrap_width, 40, "折行宽度默认 40 列");
-    // 旧出厂开关（全缺省）迁出来必须恰是出厂段列表：否则从没碰过气泡设置、却在用户层
+    // 旧默认开关（全缺省）迁出来必须恰是默认段列表：否则从没碰过气泡设置、却在用户层
     // 留着旧键的老用户，升级后会拿到一份与新装用户不同的段列表。
     assert_eq!(
         tooltip_sections_from_legacy(LegacyTooltipFlags::default()),
@@ -2024,7 +2024,7 @@ fn test_tooltip_defaults() {
     );
 }
 
-/// 只写过「与旧出厂相同」的旧开关的老用户：迁移不给本层写段列表，这批用户继续跟随出厂，
+/// 只写过「与旧默认相同」的旧开关的老用户：迁移不给本层写段列表，这批用户继续跟随默认，
 /// 而不是被钉在一份自定义段列表上。反向：真改过开关的用户，迁出的段列表留在用户层。
 #[test]
 fn default_legacy_switches_leave_no_sections_custom_ones_kept() {
@@ -2032,7 +2032,7 @@ fn default_legacy_switches_leave_no_sections_custom_ones_kept() {
                            pinyin_heteronyms = true\npinyin_max_readings = 0\n\
                            chaizi_enabled = false\ndebug_enabled = false\n";
     // 迁移本身（三条写盘 / 加载路径共用）就不写段列表：set_user_value 只剪本次那个键，
-    // 迁移若写了，整份出厂段列表会原样落盘。
+    // 迁移若写了，整份默认段列表会原样落盘。
     let mut root: toml::Value = toml::from_str(all_default).unwrap();
     Config::migrate_tooltip_sections_value(&mut root);
     assert!(
@@ -2043,7 +2043,7 @@ fn default_legacy_switches_leave_no_sections_custom_ones_kept() {
         get_nested(&root, &["ui", "tooltip", "code_enabled"]).is_none(),
         "旧键照样摘掉"
     );
-    // 真改过开关的用户，迁出的段列表留在本层，prune 也不删（与出厂不等）。
+    // 真改过开关的用户，迁出的段列表留在本层，prune 也不删（与默认不等）。
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../data");
     let preset = Config::system_preset_value(Some(&data)).unwrap();
     let mut root: toml::Value = toml::from_str("[ui.tooltip]\nchaizi_enabled = true\n").unwrap();
@@ -2053,7 +2053,7 @@ fn default_legacy_switches_leave_no_sections_custom_ones_kept() {
         get_nested(&root, &["ui", "tooltip", "sections"]).is_some(),
         "开过拆字的用户，合并段必须留在用户层"
     );
-    // 用户层里原样躺着一份出厂段列表的，按冗余删——preset 取真实的 L1⊕L2（Value 层合并），
+    // 用户层里原样躺着一份默认段列表的，按冗余删——preset 取真实的 L1⊕L2（Value 层合并），
     // 不只是 L1：L2 少写一个字段（如 `promote = ""`）会让两边在 Value 层对不上。
     let mut user = toml::Value::Table(Default::default());
     if let toml::Value::Table(t) = &mut user {
@@ -2150,7 +2150,7 @@ fn migrate_tooltip_code_and_debug_switches() {
     assert_eq!(enabled_labels(&secs), ["完整原文", "拼音", "释义", "调试"]);
 }
 
-/// 旧出厂 6 段（加「释义」之前）原样躺在用户层的：视为冗余剪掉，跟随新出厂；否则出厂一变它
+/// 旧默认 6 段（加「释义」之前）原样躺在用户层的：视为冗余剪掉，跟随新默认；否则默认一变它
 /// 就成了删不掉的「自定义」。
 /// 字段写得不全（serde 缺省补齐后相等）同样认；改过任何一处的不动。
 #[test]
@@ -2182,10 +2182,10 @@ label = "调试"
 template = "${debug}"
 "#;
     let (secs, user) = tooltip_after_migration(old6);
-    assert_eq!(secs, default_tooltip_sections(), "跟随新出厂（含「释义」）");
+    assert_eq!(secs, default_tooltip_sections(), "跟随新默认（含「释义」）");
     assert!(
         get_nested(&user, &["ui", "tooltip", "sections"]).is_none(),
-        "本层的旧出厂副本被剪掉：{user:?}"
+        "本层的旧默认副本被剪掉：{user:?}"
     );
     // 落盘那条路（prune_user_config 用的同一个迁移函数）同样剪。
     let mut root: toml::Value = toml::from_str(old6).unwrap();
@@ -2210,7 +2210,7 @@ fn migrate_tooltip_existing_sections_win_over_legacy_switches() {
     assert!(get_nested(&user, &["ui", "tooltip", "chaizi_enabled"]).is_none());
 }
 
-/// 没写旧键的层原样不动（不凭空写出一份 `sections`，否则出厂段列表再也送达不了该用户）。
+/// 没写旧键的层原样不动（不凭空写出一份 `sections`，否则默认段列表再也送达不了该用户）。
 #[test]
 fn migrate_tooltip_leaves_untouched_layer_alone() {
     let (_, user) = tooltip_after_migration("[ui.tooltip]\ndelay = 300\n");
@@ -2436,7 +2436,7 @@ fn test_empty_code_behavior_registry_values_match_impl() {
 #[test]
 fn test_migrate_index_labels_string_to_array() {
     // 存量迁移：旧的字符串形态按 char 拆成数组。不迁移的话 `try_into` 整体失败，
-    // 调用方 `unwrap_or_default()` 会把全部配置回落出厂值。
+    // 调用方 `unwrap_or_default()` 会把全部配置回落默认值。
     let mut v: toml::Value = toml::from_str("[ui.candidate]\nindex_labels = \"asdf\"\n").unwrap();
     Config::migrate_index_labels_value(&mut v);
     assert_eq!(
@@ -2456,7 +2456,7 @@ fn test_migrate_index_labels_string_to_array() {
 fn test_load_survives_legacy_string_index_labels() {
     // 迁移的真正把关点在 `Config::load` 的 `merged.try_into()?` 上：
     // 这里复刻那条链路（默认值 ⊕ 旧格式用户层 → 迁移 → 反序列化）。
-    // 没有迁移这一步，try_into 会 Err，整个配置无声回落出厂值。
+    // 没有迁移这一步，try_into 会 Err，整个配置无声回落默认值。
     let mut merged = toml::Value::try_from(Config::default()).unwrap();
     let legacy: toml::Value = toml::from_str("[ui.candidate]\nindex_labels = \"asdf\"\n").unwrap();
     merge_value(&mut merged, legacy);
@@ -2558,12 +2558,12 @@ fn section_fallback_keeps_healthy_sections() {
     // 坏段回落 L1 默认（不是「保留了半截毒值」，也不是「整份归零」）
     assert!(
         cfg.ui.font.scripts.is_empty(),
-        "有毒的 ui.font 子表须回落出厂默认"
+        "有毒的 ui.font 子表须回落默认"
     );
 }
 
 /// 降级粒度收到子表这一层：`ui.font.scripts` 有毒时只降 `ui.font`，`ui` 段其余子表的
-/// 用户值一个不少。只降到段一级的话，一个坏字体映射就会把候选窗、主题等一起打回出厂。
+/// 用户值一个不少。只降到段一级的话，一个坏字体映射就会把候选窗、主题等一起打回默认。
 #[test]
 fn section_fallback_narrows_to_subtable_within_section() {
     // 同一个 `ui` 段里铺开 4 个子表的用户值，只有 `ui.font` 那个有毒。
@@ -2628,7 +2628,7 @@ fn section_fallback_falls_back_to_whole_section_when_not_narrowable() {
     assert_eq!(cfg.ui.candidate.per_page, 9);
     assert!(
         cfg.input.default.chinese_mode,
-        "input 整段回落出厂默认（默认为 true）"
+        "input 整段回落默认（默认为 true）"
     );
 }
 
@@ -2996,7 +2996,7 @@ fn section_fallback_is_idempotent() {
     let first = Config::deserialize_with_section_fallback(input.clone());
     let second = Config::deserialize_with_section_fallback(input);
     // 先钉住「第一轮确实降了级、且好段还在」——否则本用例在「压根没有降级逻辑」的
-    // 世界里也是绿的（两轮都得到出厂默认，当然一致），成为一个恒绿的假守门。
+    // 世界里也是绿的（两轮都得到默认，当然一致），成为一个恒绿的假守门。
     assert_eq!(first.schema.active, "section_fallback_probe");
     assert_eq!(first.degradation.sections, vec!["ui.font".to_string()]);
     assert_eq!(first.degradation, second.degradation);
@@ -3109,8 +3109,8 @@ fn migrate_font_size_follow_false_keeps_user_size() {
     assert_eq!(fs, 22.0);
 }
 
-/// 旧版写回会剪掉等于出厂值的键：「关跟随、字号保持 18」的文件里只剩 follow=false。
-/// 不补 18 的话会落到新出厂值 0，用户被悄悄切回跟随主题。
+/// 旧版写回会剪掉等于默认值的键：「关跟随、字号保持 18」的文件里只剩 follow=false。
+/// 不补 18 的话会落到新默认值 0，用户被悄悄切回跟随主题。
 #[test]
 fn migrate_font_size_follow_false_without_size_restores_legacy_default() {
     let (fs, _) = font_size_after_migration("[ui.candidate]\nfont_size_follow_theme = false\n");
@@ -3208,7 +3208,7 @@ fn grid_expand_defaults_off_and_cell_truncation_takes_the_tighter_limit() {
     let cfg = Config::default();
     assert!(
         !cfg.ui.candidate.grid_expand,
-        "出厂关：只有设置里打开的用户才会展开"
+        "默认关：只有设置里打开的用户才会展开"
     );
     assert_eq!(cfg.ui.candidate.grid_rows(), 5);
     assert!(cfg.ui.candidate.grid_pageupdown_screen);
@@ -3228,7 +3228,7 @@ fn grid_expand_defaults_off_and_cell_truncation_takes_the_tighter_limit() {
     assert_eq!(c.grid_rows(), 10, "可见行数夹进合法范围");
 }
 
-/// 首次翻页展开时高亮下移一行：出厂开。
+/// 首次翻页展开时高亮下移一行：默认开。
 #[test]
 fn grid_expand_advance_defaults_on() {
     assert!(Config::default().ui.candidate.grid_expand_advance);
@@ -3290,11 +3290,11 @@ fn migrate_comment_max_chars_keeps_explicit_new_keys() {
     );
 }
 
-/// 迁移摘掉旧键：写盘路径先迁再写，把一侧改回 0（出厂值 ⇒ 新键被删）后旧键不会再把它补回。
+/// 迁移摘掉旧键：写盘路径先迁再写，把一侧改回 0（默认值 ⇒ 新键被删）后旧键不会再把它补回。
 #[test]
 fn migrate_comment_max_chars_drops_old_key_so_reset_to_zero_sticks() {
     let mut root: toml::Value = toml::from_str("[ui.candidate]\ncomment_max_chars = 12\n").unwrap();
-    // set_user_value 的顺序：先迁移，再按「等于出厂即删」写入竖排 0。
+    // set_user_value 的顺序：先迁移，再按「等于默认即删」写入竖排 0。
     Config::migrate_comment_max_chars_value(&mut root);
     assert_eq!(prune_retired(&mut root), 0, "迁移已摘掉旧键，清单无事可做");
     let toml::Value::Table(t) = &mut root else {
@@ -3321,9 +3321,9 @@ fn pinyin_global_config_defaults() {
     assert_eq!(c.schema.pinyin.separator, "auto");
     assert!(!c.input.fuzzy.enabled);
     assert!(!c.input.fuzzy.zh_z);
-    assert!(!c.input.fuzzy.un_ong, "un_ong 出厂关");
-    assert!(!c.input.fuzzy.eng_ong, "eng_ong 出厂关");
-    // 单写一项只开那一项，另一项保持出厂关。
+    assert!(!c.input.fuzzy.un_ong, "un_ong 默认关");
+    assert!(!c.input.fuzzy.eng_ong, "eng_ong 默认关");
+    // 单写一项只开那一项，另一项保持默认关。
     let c = merged_with("[input.fuzzy]\nun_ong = true\n");
     assert!(c.input.fuzzy.un_ong);
     assert!(!c.input.fuzzy.eng_ong);
@@ -3361,7 +3361,7 @@ fn correction_hint_parses_scope_and_tone() {
     let h = c.input.correction.hint;
     assert!(h.enabled && h.tone);
     assert_eq!(h.scope, HintScope::All);
-    assert!(h.fuzzy, "未写的键保持出厂值");
+    assert!(h.fuzzy, "未写的键保持默认值");
 }
 
 /// `auto_learn.max_word_length` 的默认值两条路（`AutoLearnConfig::default()` 与 serde 缺键）
@@ -3441,12 +3441,12 @@ fn test_schema_modes_and_input_groups() {
     assert_eq!(c.input.symbol.smart_timeout_ms, 500);
     assert!(c.input.temp_english.enabled && c.input.temp_english.show_candidates);
     assert_eq!(c.input.url.prefixes.len(), 5);
-    // 网址历史是独立于 url.enabled 的第二道开关，且出厂关闭：网址模式本身不落盘，
+    // 网址历史是独立于 url.enabled 的第二道开关，且默认关闭：网址模式本身不落盘，
     // 开了历史才开始记用户打过的网址原文。
-    assert!(!c.input.url.history_enabled, "网址历史出厂关闭");
+    assert!(!c.input.url.history_enabled, "网址历史默认关闭");
     assert_eq!(c.input.url.history_max, 200);
-    assert!(!c.input.email.enabled, "邮箱模式出厂关闭");
-    assert!(!c.input.unicode.enabled, "Unicode 码点输入出厂关闭");
+    assert!(!c.input.email.enabled, "邮箱模式默认关闭");
+    assert!(!c.input.unicode.enabled, "Unicode 码点输入默认关闭");
     assert_eq!(
         c.input.unicode.prefixes,
         vec!["u+".to_string(), "U+".to_string()],
@@ -3496,13 +3496,13 @@ fn test_smart_method_default_when_absent() {
     assert_eq!(cfg.smart_method, SmartMethod::DeleteReplace);
 }
 
-/// 混输简拼出厂关。这是产品决策：简拼候选「消费整串」会让归属恒判给拼音，
+/// 混输简拼默认关。这是产品决策：简拼候选「消费整串」会让归属恒判给拼音，
 /// `pinyin_only_overflow` 随即拦下超码长顶码。本条是它唯一的钉子。
 #[test]
 fn mix_pinyin_abbrev_defaults_off() {
     assert!(
         !MixGlobal::default().enable_pinyin_abbrev,
-        "简拼出厂应为关；改它前先读 data/config.toml 同名项的注释"
+        "简拼默认应为关；改它前先读 data/config.toml 同名项的注释"
     );
 }
 
@@ -3546,7 +3546,7 @@ fn mix_pinyin_abbrev_l1_and_l2_agree() {
     );
 }
 
-/// 取值守门：出简让全的全局出厂值是关。
+/// 取值守门：出简让全的全局默认值是关。
 ///
 /// 全局基线是所有码表方案共用的，而「短码首选 = 简码」只对五笔这类前缀式简码成立；
 /// 由方案在 `[engine.codetable]` 里自己声明。本条是这项产品决策唯一的钉子。
@@ -3555,7 +3555,7 @@ fn short_code_yield_defaults_off_globally() {
     assert_eq!(
         CodetableGlobal::default().short_code_yield_level,
         0,
-        "出简让全的全局出厂应为关；要改先读 default_short_code_yield_level 的注释"
+        "出简让全的全局默认应为关；要改先读 default_short_code_yield_level 的注释"
     );
 }
 
@@ -3587,7 +3587,7 @@ fn short_code_yield_l1_and_l2_agree() {
     );
 }
 
-/// 出厂方案守门：wubi86 不声明出简让全，与第三方码表一样跟随全局。
+/// 默认方案守门：wubi86 不声明出简让全，与第三方码表一样跟随全局。
 ///
 /// 方案级 `Some(_)` 恒覆盖全局，内置方案自带特例会让全局页那一项对它变成摆设，用户却不知道。
 /// 论证见 `docs/design/codetable-short-code-yields-full.md` §6.3；方案文件里刻意不留说明。
@@ -3615,23 +3615,23 @@ fn wubi86_schema_does_not_declare_short_code_yield() {
         .get("short_code_yield_level");
     assert!(
         declared.is_none(),
-        "出厂方案不该自带出简让全档位（实际 {declared:?}）。\
+        "默认方案不该自带出简让全档位（实际 {declared:?}）。\
              理由见 docs/design/codetable-short-code-yields-full.md §6.3",
     );
 }
 
-/// 取值守门：单字输入的全局出厂值是关。
+/// 取值守门：单字输入的全局默认值是关。
 ///
 /// 翻这个值不会有任何别的测试变红——它是产品决策，本条是它唯一的钉子。
 #[test]
 fn single_char_defaults_off_globally() {
     assert!(
         !CodetableGlobal::default().single_char,
-        "码表侧单字输入出厂应为关；要改先读 CodetableGlobal::single_char 的「出厂关」一节"
+        "码表侧单字输入默认应为关；要改先读 CodetableGlobal::single_char 的「默认关」一节"
     );
     assert!(
         !PinyinGlobalConfig::default().single_char,
-        "拼音侧同上。★ 两侧刻意是两个字段，但出厂关是同一条产品决策"
+        "拼音侧同上。★ 两侧刻意是两个字段，但默认关是同一条产品决策"
     );
 }
 
@@ -3675,7 +3675,7 @@ fn single_char_l1_and_l2_agree() {
     );
 }
 
-/// 取值守门：空码时按标点出厂即丢弃废码，而同族的回车/空格仍是 `commit`。
+/// 取值守门：空码时按标点默认即丢弃废码，而同族的回车/空格仍是 `commit`。
 ///
 /// 这组不一致是产品决策（见 `default_punct_on_empty_behavior`）。三值一起断言是为了拦
 /// 「顺手把三个统一了」，分开写三条的话那种改动只会红一条，看起来像只动了一个值。
@@ -3684,7 +3684,7 @@ fn empty_code_behavior_defaults_are_intentionally_asymmetric() {
     let c = InputConfig::default();
     assert_eq!(
         c.punct_on_empty_behavior, "clear",
-        "标点出厂应丢弃废码；要改先读 default_punct_on_empty_behavior 的注释"
+        "标点默认应丢弃废码；要改先读 default_punct_on_empty_behavior 的注释"
     );
     assert_eq!(
         c.enter_behavior, "commit",
@@ -3751,7 +3751,7 @@ fn top_commit_mode_absent_defaults_direct_commit() {
     assert_eq!(cfg.top_commit_mode, TopCommitMode::DirectCommit);
 }
 
-/// 双击候选窗截图：出厂关，空表反序列化与 Default 一致。
+/// 双击候选窗截图：默认关，空表反序列化与 Default 一致。
 #[test]
 fn candidate_double_click_screenshot_defaults_off() {
     let c: UiCandidateConfig = toml::from_str("").unwrap();
@@ -3770,7 +3770,7 @@ fn toolbar_auto_hide_defaults() {
     assert_eq!(d.auto_hide_delay, 5);
 }
 
-/// 「英文状态隐藏工具栏」出厂关、「悬停唤回」出厂关（自动隐藏的附加选项）；空表反序列化与 Default 一致。
+/// 「英文状态隐藏工具栏」默认关、「悬停唤回」默认关（自动隐藏的附加选项）；空表反序列化与 Default 一致。
 #[test]
 fn toolbar_english_and_hover_reveal_defaults() {
     let tb: ToolbarConfig = toml::from_str("").unwrap();

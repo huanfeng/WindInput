@@ -150,7 +150,7 @@ fn main_pinyin_punct_top_commit_learns() {
     let _ = std::fs::remove_file(&db);
 }
 
-/// 混输（五笔+拼音）方案的拼音分步：码表侧的 `punct_commit` 出厂关，须拨开才顶屏。
+/// 混输（五笔+拼音）方案的拼音分步：码表侧的 `punct_commit` 默认关，须拨开才顶屏。
 #[test]
 fn main_wubi_pinyin_punct_top_commit_learns() {
     skip_without_data!();

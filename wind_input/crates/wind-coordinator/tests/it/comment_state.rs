@@ -1,6 +1,6 @@
 //! 注释「默认 / 详细」两态：持久态与「仅本次候选窗」翻转。
 //!
-//! 期望值取自出厂 `system.comments.toml` 的分配：码表方案 默认=`code_hint`、
+//! 期望值取自默认 `system.comments.toml` 的分配：码表方案 默认=`code_hint`、
 //! 详细=`chaizi_pinyin`（`${chaizi}{ · ${pinyin}}`）；临时拼音 详细=`chaizi_code`
 //! （`${chaizi} ${chaizi_code}`）。拆字取自 `wubi86_chaizi.txt`（字根是 PUA 字符）。
 //!
@@ -200,7 +200,7 @@ fn session_flip_survives_entering_aux_code() {
         .insert("backslash".into(), "aux_code".into());
     let (c, rx) = open(cfg);
     type_str(&c, "shi");
-    // 拼音方案 默认=none（拼音出厂不出编码）、详细=pinyin_en（无汉英词库时只剩拼音）。
+    // 拼音方案 默认=none（拼音默认不出编码）、详细=pinyin_en（无汉英词库时只剩拼音）。
     assert_eq!(first_comments(&shown(&c, &rx), 3), ["", "", ""]);
     c.debug_toggle_comment_session();
     c.handle_key_event(&key(0xDC));

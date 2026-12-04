@@ -285,7 +285,7 @@ fn full_width_enter_keeps_numeric_raw() {
 }
 
 /// ⑥ 标点顶屏：英文候选随临英转全角，但不补空格（补了会得到 `ｖｅｒｙ　，`）。
-/// 取 `free_input = off`：出厂 `auto` 下标点会作字面输入进缓冲，走不到顶屏臂。
+/// 取 `free_input = off`：默认 `auto` 下标点会作字面输入进缓冲，走不到顶屏臂。
 #[test]
 fn full_width_punct_commit_converts_without_space() {
     if !has_english_schema() {
@@ -304,7 +304,7 @@ fn full_width_punct_commit_converts_without_space() {
     );
 }
 
-/// 切中英文（`commit_on_switch` 出厂开）上屏缓冲原文：全角态随临英转全角。
+/// 切中英文（`commit_on_switch` 默认开）上屏缓冲原文：全角态随临英转全角。
 #[test]
 fn full_width_mode_switch_converts_raw() {
     if !has_english_schema() {

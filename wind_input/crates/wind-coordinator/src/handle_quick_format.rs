@@ -4,12 +4,12 @@
 //!
 //! | 落点 | 内容 | 谁写 |
 //! |---|---|---|
-//! | `data/system.quick.toml` | 格式模板与出厂顺序 | 出厂 / 高级用户手写 |
+//! | `data/system.quick.toml` | 格式模板与默认顺序 | 默认 / 高级用户手写 |
 //! | `<userdata>/data/quick_format.toml` | 用户的调序与停用 | 本模块（右键） |
 //! | [`Coordinator::quick_adjust`] | 上一行的运行时镜像 | 本模块（写入时同步） |
 //!
 //! GUI 调整绝不回写 `system.quick.toml`：重写会丢手写文件的注释排版，且让用户点两下右键
-//! 就永久脱离出厂更新。
+//! 就永久脱离默认更新。
 //!
 //! 不复用候选调整（shadow）：shadow 按 `(方案, 输入码)` 索引，而快捷输入的输入码是
 //! `2026.6.19` 这种具体值，次日就失效；故另用一张按类别索引的表。也不复用
@@ -94,12 +94,12 @@ impl Coordinator {
     /// 从 store 装载用户调整到运行时镜像。启动时调用一次；写库后也走它保持一致。
     pub(crate) fn reload_quick_adjust(&self) {
         let Some(store) = self.store.as_ref() else {
-            return; // headless：无 store = 无调整 = 出厂顺序
+            return; // headless：无 store = 无调整 = 默认顺序
         };
         let rows = match store.list_quick_format() {
             Ok(v) => v,
             Err(e) => {
-                tracing::warn!("快捷输入格式调整: 读取失败，本次按出厂顺序: {e}");
+                tracing::warn!("快捷输入格式调整: 读取失败，本次按默认顺序: {e}");
                 return;
             }
         };
@@ -153,7 +153,7 @@ impl Coordinator {
             .unwrap_or_default()
     }
 
-    /// 取某类的用户调整副本（无则空调整 = 出厂顺序）。
+    /// 取某类的用户调整副本（无则空调整 = 默认顺序）。
     pub(crate) fn quick_adjust_of(&self, kind: FormatKind) -> FormatAdjust {
         self.quick_adjust
             .read()
@@ -322,7 +322,7 @@ pub struct QuickFormatRow {
     pub adjusted: bool,
     /// 是不是用户自己加的条目。
     ///
-    /// 别拿 [`Self::adjusted`] 当它用：出厂条目只能停用、能恢复默认；用户条目能删、能改模板，
+    /// 别拿 [`Self::adjusted`] 当它用：默认条目只能停用、能恢复默认；用户条目能删、能改模板，
     /// 没有默认可回。
     pub user: bool,
     /// 示例效果。渲染不出时为空串（见 [`Coordinator::quick_format_samples`]）。
@@ -492,7 +492,7 @@ impl Coordinator {
         Ok(())
     }
 
-    /// 一批 [`Self::delete_quick_format`]：任一条是出厂条目 ⇒ 整批不删。
+    /// 一批 [`Self::delete_quick_format`]：任一条是默认条目 ⇒ 整批不删。
     pub fn delete_quick_formats(&self, items: &[(FormatKind, String)]) -> anyhow::Result<()> {
         let store = self
             .store
@@ -512,8 +512,8 @@ impl Coordinator {
 
     /// 新增一条用户自定义格式，返回分配到的 id。
     ///
-    /// 出厂条目的模板不可改（见 `docs/design/quick-input-format-table.md` §11.1）：「停用 + 自加 +
-    /// 调序」已覆盖这个需求，开 `overrides` 就得处理出厂表升级时的三方合并。模板只存在 `added` 里。
+    /// 默认条目的模板不可改（见 `docs/design/quick-input-format-table.md` §11.1）：「停用 + 自加 +
+    /// 调序」已覆盖这个需求，开 `overrides` 就得处理默认表升级时的三方合并。模板只存在 `added` 里。
     pub fn add_quick_format(&self, kind: FormatKind, text: &str) -> anyhow::Result<String> {
         let store = self
             .store
@@ -534,7 +534,7 @@ impl Coordinator {
         Ok(id)
     }
 
-    /// 改写用户条目的模板。出厂条目会被拒绝（它们不在 `added` 里）。
+    /// 改写用户条目的模板。默认条目会被拒绝（它们不在 `added` 里）。
     pub fn set_quick_format_text(
         &self,
         kind: FormatKind,
@@ -555,20 +555,20 @@ impl Coordinator {
             anyhow::bail!("已有一条相同的格式（{dup}）");
         }
         if !store.set_quick_format_text(kind.as_str(), id, text)? {
-            anyhow::bail!("{id} 不是自定义条目，出厂条目的模板不可修改");
+            anyhow::bail!("{id} 不是自定义条目，默认条目的模板不可修改");
         }
         self.reload_quick_adjust();
         Ok(())
     }
 
-    /// 删除用户条目（连带它的调序/停用规则）。出厂条目会被拒绝——它们只能停用。
+    /// 删除用户条目（连带它的调序/停用规则）。默认条目会被拒绝——它们只能停用。
     pub fn delete_quick_format(&self, kind: FormatKind, id: &str) -> anyhow::Result<()> {
         let store = self
             .store
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("无持久化存储"))?;
         if !store.delete_quick_format(kind.as_str(), id)? {
-            anyhow::bail!("{id} 不是自定义条目，出厂条目只能停用");
+            anyhow::bail!("{id} 不是自定义条目，默认条目只能停用");
         }
         self.reload_quick_adjust();
         Ok(())
@@ -747,7 +747,7 @@ impl Coordinator {
                 outcome.skipped.push(format!("条目 {}：{}", e.id, err));
                 continue;
             }
-            // 模板与出厂或已有条目逐字相同：跳过并报告。
+            // 模板与默认或已有条目逐字相同：跳过并报告。
             if let Some(dup) = self
                 .quick_formats
                 .duplicate_text_of(e.kind, &e.text, cur, None)

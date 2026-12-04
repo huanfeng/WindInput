@@ -1,6 +1,6 @@
 use super::legacy_ref;
 
-/// 出厂注释 / 气泡模板、文档与既有用例里出现过的写法，外加宽容解析的退化形态。
+/// 默认注释 / 气泡模板、文档与既有用例里出现过的写法，外加宽容解析的退化形态。
 const TEMPLATES: &[&str] = &[
     "${code_hint|code_rev|shuangpin}",
     "编码{(${code_source})}",

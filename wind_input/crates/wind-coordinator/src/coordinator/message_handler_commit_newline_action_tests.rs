@@ -31,7 +31,7 @@ fn text_of(a: &KeyAction) -> String {
     }
 }
 
-/// `Keep` 必须是彻底的 no-op——这是出厂档，绝大多数用户走这条路。
+/// `Keep` 必须是彻底的 no-op——这是默认档，绝大多数用户走这条路。
 #[test]
 fn keep_is_a_noop() {
     let src = format!("一{}二", lf());

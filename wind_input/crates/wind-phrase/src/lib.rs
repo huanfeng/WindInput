@@ -179,7 +179,7 @@ pub struct SystemPhraseEntry {
     pub position: i32,
     /// 分类（`""` = 未分类），来自 TOML 的 `category` 键。
     pub category: String,
-    /// 出厂是否启用（TOML 的 `enabled`，缺省 = 开）。关着的照样入库，用户能在短语管理里打开；
+    /// 默认是否启用（TOML 的 `enabled`，缺省 = 开）。关着的照样入库，用户能在短语管理里打开；
     /// 用于「少数人用、编码又和码表撞」的条目，如时间戳。
     pub enabled: bool,
 }
@@ -261,7 +261,7 @@ struct RawPhrase {
     /// 分类（缺省 = 未分类）。方案级 `[phrases] categories` 按它过滤。
     #[serde(default)]
     category: Option<String>,
-    /// 出厂启用（缺省 = 开），见 [`SystemPhraseEntry::enabled`]。
+    /// 默认启用（缺省 = 开），见 [`SystemPhraseEntry::enabled`]。
     #[serde(default)]
     enabled: Option<bool>,
 }

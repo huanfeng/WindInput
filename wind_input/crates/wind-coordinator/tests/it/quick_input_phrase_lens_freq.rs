@@ -57,7 +57,7 @@ fn open_with(tag: &str, edit: impl FnOnce(&mut Config)) -> (Arc<Coordinator>, Ar
     c.input.default.chinese_mode = true;
     c.input.temp_english.enabled = true;
     c.input.temp_english.phrase_seg = true;
-    // 英文词频出厂关闭（`Config::default()` 同），不开则两边都不记、对照失去意义。
+    // 英文词频默认关闭（`Config::default()` 同），不开则两边都不记、对照失去意义。
     c.schema.english.frequency.enabled = true;
     edit(&mut c);
     let db = std::env::temp_dir().join(format!(

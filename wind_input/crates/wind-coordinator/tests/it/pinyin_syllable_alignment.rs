@@ -45,7 +45,7 @@ fn has_syllable_probe() -> bool {
     merged_dict_path().exists()
 }
 
-/// 刻意**不改** completion 配置：本文件测的是出厂默认下的行为。
+/// 刻意**不改** completion 配置：本文件测的是默认下的行为。
 fn config() -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["pinyin".into()];

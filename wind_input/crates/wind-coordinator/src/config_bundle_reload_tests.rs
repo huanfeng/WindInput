@@ -10,7 +10,7 @@ use super::*;
 fn schema_session_keys_enter_the_forward_table() {
     let cfg = Config::default();
     let bare = ConfigBundle::build(cfg.clone(), &Default::default());
-    // `home` 是功能键（非可打印）⇒ 走 key_down + FORWARD_ONLY 那条，且不在出厂的任何
+    // `home` 是功能键（非可打印）⇒ 走 key_down + FORWARD_ONLY 那条，且不在默认的任何
     // 键组里（page_keys = pageupdown/minus_equal、highlight_keys = arrows/tab、
     // select_key_groups = semicolon_quote）。
     let vk = keymap::session_key_name_to_vk("home").unwrap().vk;
@@ -20,7 +20,7 @@ fn schema_session_keys_enter_the_forward_table() {
             .key_down
             .iter()
             .any(|e| e.match_hash == vk),
-        "前置条件：被测键须是出厂默认未登记的，否则测不到「新增登记」这件事"
+        "前置条件：被测键须是默认未登记的，否则测不到「新增登记」这件事"
     );
     let union = SchemaKeyUnion {
         session_key_names: ["home".to_string()].into_iter().collect(),

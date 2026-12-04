@@ -171,11 +171,11 @@ pub struct Candidate {
     pub natural_order: i32,
     pub comment: String,
     pub is_common: bool,
-    /// 用户显式把这个字标成了生僻（词库管理 / 候选右键），不是出厂字表里没有它。
+    /// 用户显式把这个字标成了生僻（词库管理 / 候选右键），不是默认字表里没有它。
     ///
     /// 与 `is_common == false` 的区别：带这一位的字不吃智能档的「孤儿码位」保底（见
     /// `filter_smart`），否则用户降级的字会原样回到首位。被滤的仍可在末页按翻页键放宽调出。
-    /// 只对单字成立：出厂 `input.rare_phrase = "keep"` 下多字候选在此之前就已放行（`RarePhrasePolicy`）。
+    /// 只对单字成立：默认 `input.rare_phrase = "keep"` 下多字候选在此之前就已放行（`RarePhrasePolicy`）。
     pub user_rare: bool,
     /// 该候选按当前检索范围本应被滤掉，因用户按翻页键临时放宽才留在列表里
     /// （见 `docs/design/smart-filter-scope-relax.md`）。
@@ -310,7 +310,7 @@ pub struct Candidate {
     /// 整句 N-best 里的名次：`0` = 不是 N-best 整句；`1` = 最优解；`2..` = 备选。
     ///
     /// 只在 `schema.pinyin.sentence_count > 1` 时有消费者：协调器据此把整句块连续摆到最前
-    /// （`handle_candidate.rs::place_sentence_block`）；出厂 `count = 1` 时照样标但无人读。
+    /// （`handle_candidate.rs::place_sentence_block`）；默认 `count = 1` 时照样标但无人读。
     /// 不复用 `is_sentence`：那个同文合并时也会补标到词典词条上，与 N-best 名次正交。
     ///
     /// 引擎/协调器内部用，不推送 UI。

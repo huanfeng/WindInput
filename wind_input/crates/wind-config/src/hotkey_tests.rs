@@ -155,7 +155,7 @@ fn test_compile_switch_engine_match_hash() {
         compiled.match_key_down(key_hash(MOD_CTRL | MOD_SHIFT, 0x45)),
         Some("switch_engine")
     );
-    // 出厂的注释切换键（Ctrl）另有两条，不计。
+    // 默认的注释切换键（Ctrl）另有两条，不计。
     assert_eq!(
         compiled
             .key_up
@@ -190,7 +190,7 @@ fn session_actions(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String,
         .collect()
 }
 
-/// 清空四组键组配置，使 `effective_session_actions()` 只剩显式表。出厂这几组都非空，
+/// 清空四组键组配置，使 `effective_session_actions()` 只剩显式表。默认这几组都非空，
 /// 不清的话每个用例都会多出折算来的键。
 fn only_explicit(cfg: &mut Config) {
     cfg.keys.page_keys.clear();
@@ -202,13 +202,13 @@ fn only_explicit(cfg: &mut Config) {
 /// 四组键组配置必须经 `effective_session_actions()` 进 TSF 转发表。
 ///
 /// 折算在消费层视图里做；编译器若直接读 `config.keys.session_actions`（只有用户显式配的
-/// 部分），出厂翻页/选词键一个都进不了转发表，而配置文件看着好好的。
+/// 部分），默认翻页/选词键一个都进不了转发表，而配置文件看着好好的。
 #[test]
 fn key_group_config_reaches_forward_set_without_explicit_table() {
     let cfg = Config::default();
     assert!(
         cfg.keys.session_actions.is_empty(),
-        "前置条件：出厂默认不该有显式会话态绑定，否则本测试证明不了什么"
+        "前置条件：默认不该有显式会话态绑定，否则本测试证明不了什么"
     );
     let compiled = Compiler::new(cfg).compile();
     // 默认 page_keys 含 pageupdown、highlight_keys 含 arrows、select_key_groups 含 semicolon_quote。
@@ -239,7 +239,7 @@ fn ctrl_arrow_forward_registration_can_be_disabled() {
     };
     assert!(
         has(&cfg, VK_LEFT) && has(&cfg, VK_RIGHT),
-        "出厂转发 Ctrl+←/→"
+        "默认转发 Ctrl+←/→"
     );
     cfg.keys.session_actions = session_actions(&[("ctrl+left", "none")]);
     assert!(!has(&cfg, VK_LEFT), "写 none 后 Ctrl+← 不再转发");
@@ -273,7 +273,7 @@ fn forward_only_bit_marks_page_and_select_keys_only() {
         key_hash(0, VK_TAB),
         key_hash(0, VK_OEM_1),
         key_hash(0, VK_OEM_7),
-        // 出厂注释切换键 F1 补进会话按键表，同样只是转发登记。
+        // 默认注释切换键 F1 补进会话按键表，同样只是转发登记。
         key_hash(0, 0x70),
         // Ctrl+←/→ 整音节跳：会话键表不带 Ctrl，由编译器单独登记转发。
         key_hash(MOD_CTRL, VK_LEFT),
@@ -473,7 +473,7 @@ fn softkeyboard_field_carries_global_but_not_chinese_only() {
     let cfg = Config::default();
     assert_eq!(
         cfg.keys.softkeyboard, "ctrl+shift+k",
-        "出厂默认应绑 Ctrl+Shift+K"
+        "默认应绑 Ctrl+Shift+K"
     );
     let compiled = Compiler::new(cfg).compile();
     let e = compiled
@@ -488,9 +488,9 @@ fn softkeyboard_field_carries_global_but_not_chinese_only() {
     );
 }
 
-/// 核心不变量：出厂绑定关得掉。
+/// 核心不变量：默认绑定关得掉。
 ///
-/// 出厂值若写在 `keys.key_actions` 里，那张表四层深合并、只能新增/覆盖，用户删掉后每次
+/// 默认值若写在 `keys.key_actions` 里，那张表四层深合并、只能新增/覆盖，用户删掉后每次
 /// `load()` 都被灌回来；放在标量字段里，清空就是清空。
 #[test]
 fn softkeyboard_field_cleared_disables_the_hotkey() {
@@ -503,13 +503,13 @@ fn softkeyboard_field_cleared_disables_the_hotkey() {
     );
 }
 
-/// `key_actions` 里的显式 `none` 压制更低层（L2 出厂 / L2.5 定制版）在同一张表里写的绑定。
+/// `key_actions` 里的显式 `none` 压制更低层（L2 默认 / L2.5 定制版）在同一张表里写的绑定。
 /// `merge_value` 表达不了删除，禁用只能靠显式值，语义与单键、修饰键两条通路的
 /// `BoundAction::None` 对应。第二条断言防「整个循环被跳过」也让第一条绿。
 #[test]
 fn explicit_none_keeps_a_combo_binding_out_of_the_table() {
     let mut cfg = Config::default();
-    // 专用字段清空，免得出厂那条 softkeyboard 占着同一个键干扰判定。
+    // 专用字段清空，免得默认那条 softkeyboard 占着同一个键干扰判定。
     cfg.keys.softkeyboard = String::new();
     cfg.keys.key_actions = [
         ("ctrl+shift+k".to_string(), "none".to_string()),
@@ -894,19 +894,19 @@ fn single_character_key_never_enters_keydown_hotkeys() {
 
 /// 全局拦截热键的槽位上限护栏必须真的能触发，不能是一条恒假的不等式。
 ///
-/// 两头都验：出厂配置下不报（不是噪音），配满 overlay 组合键时报得出来、且点得出是哪几个。
+/// 两头都验：默认配置下不报（不是噪音），配满 overlay 组合键时报得出来、且点得出是哪几个。
 #[test]
 fn global_hotkey_slot_guard_can_actually_fire() {
-    // ① 出厂基线不该触发——否则它就是常驻噪音，很快会被无视。
+    // ① 默认基线不该触发——否则它就是常驻噪音，很快会被无视。
     let base = Compiler::new(Config::default()).compile();
     let (base_total, base_dropped) = global_hotkey_overflow(&base.key_down);
     assert!(
         base_dropped.is_empty(),
-        "出厂配置不该触发槽位告警（当前 {base_total} 个带 GLOBAL）"
+        "默认配置不该触发槽位告警（当前 {base_total} 个带 GLOBAL）"
     );
     assert!(
         base_total <= GLOBAL_HOTKEY_SLOTS,
-        "出厂基线本身就顶满槽位了，护栏的余量判据要重算"
+        "默认基线本身就顶满槽位了，护栏的余量判据要重算"
     );
 
     // ② 配满进 overlay 的组合键 ⇒ 必须报，且点得出是哪几个。
@@ -972,7 +972,7 @@ fn combo_keys_accept_the_whole_bound_action_domain() {
     ];
     for verb in verbs {
         let mut cfg = Config::default();
-        cfg.keys.softkeyboard = String::new(); // 免得出厂那条占着同一个键
+        cfg.keys.softkeyboard = String::new(); // 免得默认那条占着同一个键
         cfg.keys
             .key_actions
             .insert("ctrl+alt+shift+j".to_string(), verb.to_string());
@@ -1083,13 +1083,13 @@ fn alt_entries(compiled: &CompiledHotkeys) -> Vec<&HotkeyEntry> {
         .collect()
 }
 
-/// 出厂关：一个 Alt 组合都不进表——Alt+数字 / Alt+空格 原样归宿主（菜单加速键、系统菜单）。
+/// 默认关：一个 Alt 组合都不进表——Alt+数字 / Alt+空格 原样归宿主（菜单加速键、系统菜单）。
 #[test]
 fn alt_commit_off_registers_nothing() {
     let compiled = Compiler::new(Config::default()).compile();
     assert!(
         alt_entries(&compiled).is_empty(),
-        "出厂 alt_commit=off，不该登记任何 Alt 组合"
+        "默认 alt_commit=off，不该登记任何 Alt 组合"
     );
 }
 
@@ -1163,7 +1163,7 @@ fn alt_commit_yields_to_user_combo_binding() {
     assert_eq!(alt_entries(&compiled).len(), 11, "其余 10 个照常登记");
 }
 
-/// 候选热键槽位（TSF `kHotkeyIdCandidateMax` = 32）装得下「出厂置顶 + 删除 + 本功能」。
+/// 候选热键槽位（TSF `kHotkeyIdCandidateMax` = 32）装得下「默认置顶 + 删除 + 本功能」。
 /// 超出的那些 `_RegisterCandidateHotkeys` 静默 break，退回 OnTestKeyDown 退路。
 #[test]
 fn session_hotkeys_fit_candidate_slots_with_alt_commit() {

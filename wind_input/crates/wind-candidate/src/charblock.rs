@@ -208,7 +208,7 @@ pub fn preset_symbol_block_names() -> &'static [&'static str] {
 
 /// 预设组「符号」里**扣掉 emoji 后**才并入的块：emoji 与非 emoji 混住的三块。
 ///
-/// 扣减用的是出厂 `charsets/emoji.yaml` 那份精确字表，由 `gen_block_charsets` 在生成时做。
+/// 扣减用的是默认 `charsets/emoji.yaml` 那份精确字表，由 `gen_block_charsets` 在生成时做。
 const PRESET_SYMBOL_MIXED_BLOCKS: &[&str] = &["杂项技术符号", "杂项符号", "装饰符号"];
 
 /// 预设组「符号」里扣掉 emoji 后并入的块名。只给 `gen_block_charsets` 用（同 [`block_table`]）。

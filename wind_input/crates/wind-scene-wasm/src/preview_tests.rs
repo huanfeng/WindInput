@@ -59,7 +59,7 @@ fn default_theme_renders_sample_candidates() {
     }
     assert!(
         !c.draws.borrow().iter().any(|(t, _, _)| t == "匿"),
-        "出厂 7 条，不画第 10 条"
+        "默认 7 条，不画第 10 条"
     );
     assert_eq!(f.next_ms, None, "无皮肤无动画");
 }

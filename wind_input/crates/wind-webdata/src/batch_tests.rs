@@ -639,7 +639,7 @@ fn quick_delete_batch() {
             json!({ "kind": "date", "id": "date.u1" }),
             json!({ "kind": "date", "id": "date.u2" }),
         ],
-        // 出厂条目单条删会报错 ⇒ 整批不删
+        // 默认条目单条删会报错 ⇒ 整批不删
         bad: json!({ "kind": "date", "id": "date.cn" }),
         seed: seed_quick,
         snap: quick_list,
@@ -670,7 +670,7 @@ fn common_chars_set_batch() {
         tag: "cc_set",
         method: "commonChars.set",
         top: json!({ "common": true }),
-        // `\u{E000}` 出厂常用：设回常用 = 删覆盖（不写同向记录）
+        // `\u{E000}` 默认常用：设回常用 = 删覆盖（不写同向记录）
         items: vec![
             json!({ "char": "\u{E000}" }),
             json!({ "char": "\u{E001}" }),
@@ -683,7 +683,7 @@ fn common_chars_set_batch() {
     });
 }
 
-/// 设回出厂方向删覆盖、而不是写同向记录（`apply_common_target` 的语义），且整批只写一次。
+/// 设回默认方向删覆盖、而不是写同向记录（`apply_common_target` 的语义），且整批只写一次。
 #[test]
 fn common_chars_set_batch_drops_redundant_and_writes_once() {
     let c = fresh("cc_once");

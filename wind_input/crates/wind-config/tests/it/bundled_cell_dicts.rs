@@ -1,4 +1,4 @@
-//! 随包附带的 rime-frost 细胞词库：构建脚本的文件清单与出厂方案里的 `cell_*` 声明必须一致。
+//! 随包附带的 rime-frost 细胞词库：构建脚本的文件清单与默认方案里的 `cell_*` 声明必须一致。
 //!
 //! 清单的真相源是 `scripts/lib/frost-cells.sh` 的 `FROST_CELLS`（`scripts/dev.sh` 与
 //! `wind_linux/nix/data.nix` 都 source 它）；`scripts/mac/dev.sh` 的 `FROST_CELLS`、
@@ -7,10 +7,10 @@
 //! - 脚本多发、方案没声明：靠发现目录照样出现，但名称是英文文件名；
 //! - 方案声明了、脚本没发：设置里列着一张勾上也没词的库。
 //!
-//! 另钉两条：出厂不勾选（细胞库是用户主动开的，docs/design/schema-dict-discovery.md §7.1 / §8）；
+//! 另钉两条：默认不勾选（细胞库是用户主动开的，docs/design/schema-dict-discovery.md §7.1 / §8）；
 //! 放在兜底发现目录 `pinyin/ext`。
 //!
-//! ⚠️ 读仓库里的真实出厂文件，不是夹具。
+//! ⚠️ 读仓库里的真实默认文件，不是夹具。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -121,10 +121,10 @@ fn pinyin_schemas_declare_every_shipped_cell_disabled_with_a_label() {
             assert_ne!(
                 d.default_enabled,
                 Some(true),
-                "{rel}: {} 出厂应不勾选",
+                "{rel}: {} 默认应不勾选",
                 d.id
             );
-            assert_eq!(d.enabled, None, "{rel}: {} 出厂不该写 enabled", d.id);
+            assert_eq!(d.enabled, None, "{rel}: {} 默认不该写 enabled", d.id);
         }
     }
 }

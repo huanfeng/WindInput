@@ -34,7 +34,7 @@ fn prefix_char_accepts_letters_while_key_name_does_not() {
     assert_eq!(vk_to_prefix_char_with_letters(0x31), None);
 }
 
-/// 出厂默认折算后的绑定集（`pageupdown` + `minus_equal` / `arrows` + `tab`）。
+/// 默认折算后的绑定集（`pageupdown` + `minus_equal` / `arrows` + `tab`）。
 /// 顺序须与 `Config::migrate_nav_keys_into_session_actions` 的折算序一致：page 先、
 /// highlight 后——`classify` 用 `.find()`，顺序即优先级。
 fn default_nav_keys() -> NavKeys {

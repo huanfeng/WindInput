@@ -301,7 +301,7 @@ pub fn custom_space_cols(conv: &PunctuationConverter, punct: &PunctConfig) -> u8
 
 /// 该字符是否正在参与自动配对。配对栈由引擎维护，透传掉栈就断了，故命中即不能透传。
 ///
-/// 必须连开关一起判：配对表出厂有值而两个开关出厂关闭，只看表会把撞码最狠的 `(` `)` 等
+/// 必须连开关一起判：配对表默认有值而两个开关默认关闭，只看表会把撞码最狠的 `(` `)` 等
 /// 挡在透传之外（见 docs/architecture/smart-symbol-compat-notes.md「产物不变的标点要透传」）。
 /// per-app 开关是 AND 语义，据全局判在全局开、某 app 关时会多排除几个键，落在保守侧。
 fn is_pair_char(cfg: &InputConfig, ch: char) -> bool {
@@ -347,8 +347,8 @@ pub fn chinese_passthrough_punct_chars(
             continue;
         }
         // 3. 参与中文智能符号 ⇒ 连按替换要引擎接手，必须吃。走到这里的字符没有中文产物，
-        //    出厂 `smart_chars` 下恒不命中，留着防用户把 ASCII 配进去。必须连 `smart_mode`
-        //    一起判（出厂关）；也不能改用 `symbol.english_chars`，那归英文标点态管。
+        //    默认 `smart_chars` 下恒不命中，留着防用户把 ASCII 配进去。必须连 `smart_mode`
+        //    一起判（默认关）；也不能改用 `symbol.english_chars`，那归英文标点态管。
         if cfg.symbol.smart_mode && participates(cfg, &ch.to_string()) {
             continue;
         }
@@ -367,7 +367,7 @@ pub fn chinese_passthrough_punct_chars(
 /// 集合，去重升序。[`chinese_passthrough_punct_chars`] 的姊妹，差别只在「什么算会被改写」。
 ///
 /// 这个态不走中文标点表，`,` `.` `;` 等中文态必须吃的键在这里产物不变，所以集合通常更大，
-/// 不能给中文那份叠条件得到。「超集」只是出厂配置下的观察，不是不变量：两态的智能符号判据
+/// 不能给中文那份叠条件得到。「超集」只是默认配置下的观察，不是不变量：两态的智能符号判据
 /// 来源不同。
 ///
 /// 英半列是这个态唯一会改写字符的来源，故复用 [`custom_english_punct_chars`]，与 DLL 英文模式
@@ -381,7 +381,7 @@ pub fn english_passthrough_punct_chars(cfg: &InputConfig) -> Vec<char> {
             continue;
         }
         // 2. 参与英文智能符号 ⇒ 连按替换要引擎接手，必须吃。必须连 `english_punct_mode`
-        //    一起判（出厂关），否则出厂 `english_chars`（`.,?!:;`）整排被挡。`english_mode`
+        //    一起判（默认关），否则默认 `english_chars`（`.,?!:;`）整排被挡。`english_mode`
         //    管整个输入法切英文，那时 DLL 走另一条分支，不查本集合。
         if cfg.symbol.english_punct_mode && cfg.symbol.english_chars.contains(ch) {
             continue;

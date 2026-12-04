@@ -782,7 +782,7 @@ mod imp {
                 }
                 // 按脚本指派：只有被显式声明了字体的类才会切出独立段（见 `font_runs`）。
                 //
-                // `is_empty` 短路避免热路径上无声明时 `font_runs` 也分配 Vec。Windows 出厂注入
+                // `is_empty` 短路避免热路径上无声明时 `font_runs` 也分配 Vec。Windows 默认注入
                 // emoji 指派（`candidate_window::build_font_plan`），通常走不到这条短路，接受这点开销。
                 if !self.plan.declared().is_empty() {
                     for run in font_runs(&wide, self.plan.declared()) {
@@ -2118,7 +2118,7 @@ mod imp {
 
         /// mock：同 [`Self::draw`] 不出像素。与真实后端同一口径先过 [`super::utf16_runs`]：
         /// 没有合法区间时就是 `draw`（记录也与之逐字相同），否则记一行 `draw_runs`——golden
-        /// 据此断言出厂路径「没有任何调用走 runs」。
+        /// 据此断言默认路径「没有任何调用走 runs」。
         #[allow(clippy::too_many_arguments)]
         #[cfg_attr(not(test), allow(unused_variables))]
         pub fn draw_runs(

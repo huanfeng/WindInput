@@ -39,7 +39,7 @@ pub(crate) struct RawPage {
     pub(crate) keys: BTreeMap<String, String>,
     /// 这一面**发送按键**而不是直接上屏符号。
     ///
-    /// `None` = 用户没写这一项（合并时沿用出厂值），与 `Some(false)` 不同。
+    /// `None` = 用户没写这一项（合并时沿用默认值），与 `Some(false)` 不同。
     pub(crate) send_keys: Option<bool>,
 }
 
@@ -213,7 +213,7 @@ impl SoftKeyboardTable {
         self.pages.iter().position(|p| p.id == id)
     }
 
-    /// 解析 TOML 文本。整份语法错误返回 `Err`（调用方回落出厂表）；
+    /// 解析 TOML 文本。整份语法错误返回 `Err`（调用方回落默认表）；
     /// **单个面非法只剔除该面**并告警——一个面写错不该让整个软键盘不可用。
     pub fn parse(toml_text: &str) -> Result<Self, toml::de::Error> {
         let raw: RawFile = toml::from_str(toml_text)?;
@@ -275,7 +275,7 @@ impl SoftKeyboardTable {
     /// |---|---|
     /// | `rows` 缺失 | 不动基础画布，只应用 `keys` 补丁 |
     /// | `rows` 存在 | 整面画布替换（`keys` 仍在其上叠加） |
-    /// | `id` 不匹配任何出厂面 | 新增一个面，追加在末尾 |
+    /// | `id` 不匹配任何默认面 | 新增一个面，追加在末尾 |
     ///
     /// ⚠️ 本函数**只读用户文件、只写内存表**。用户文件本身永远由用户手写，
     /// 程序不回写——写侧纪律见设计文档 §2.2，破坏它就是「整体替换 ⊕ 稀疏 diff」的数据丢失。
@@ -296,7 +296,7 @@ impl SoftKeyboardTable {
             }
             match self.pages.iter_mut().find(|p| p.id == rp.id) {
                 Some(existing) if rp.rows.is_some() => {
-                    // 整面替换：名字与 send_keys 缺省时保留出厂值——用户多半只想换画布，
+                    // 整面替换：名字与 send_keys 缺省时保留默认值——用户多半只想换画布，
                     // 不该顺带把标签清空、把 PC 键盘面降级成符号面。
                     let mut fresh = Page::from_raw(rp);
                     if fresh.name.is_empty() {
@@ -328,10 +328,10 @@ impl SoftKeyboardTable {
         }
     }
 
-    /// 代码内置的兜底表（出厂文件缺失/损坏时用）。
+    /// 代码内置的兜底表（默认文件缺失/损坏时用）。
     ///
-    /// 刻意只有一面标点：兜底的职责是「别让功能整个消失」，不是复刻出厂内容。
-    /// 复刻一份就等于第二真相源，出厂文件改了这里必然漂移。
+    /// 刻意只有一面标点：兜底的职责是「别让功能整个消失」，不是复刻默认内容。
+    /// 复刻一份就等于第二真相源，默认文件改了这里必然漂移。
     pub fn builtin() -> Self {
         Self::parse(BUILTIN).expect("内置兜底表必须能解析")
     }

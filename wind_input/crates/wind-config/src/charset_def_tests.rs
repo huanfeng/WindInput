@@ -40,8 +40,8 @@ fn unknown_field_is_rejected() {
     assert!(parse_doc("key: k\ndefualt: rare\n").is_err());
 }
 
-/// 字段级合并：用户层只写 `default`，出厂的 `ranges` 与列表必须留下。
-/// 整文件覆盖会让这个类当场变成空集，且用户从此脱离出厂更新。
+/// 字段级合并：用户层只写 `default`，默认的 `ranges` 与列表必须留下。
+/// 整文件覆盖会让这个类当场变成空集，且用户从此脱离默认更新。
 #[test]
 fn overlay_keeps_what_it_did_not_mention() {
     let mut m = BTreeMap::new();
@@ -77,18 +77,18 @@ fn overlay_list_is_incremental_by_default() {
     );
 }
 
-/// `replace: true` 是「我要接管整份字表」的显式声明，从此不跟随出厂更新。
+/// `replace: true` 是「我要接管整份字表」的显式声明，从此不跟随默认更新。
 #[test]
 fn replace_wipes_the_lower_layers_list() {
     let mut m = BTreeMap::new();
-    apply_doc(&mut m, doc("key: k\nname: 出厂\n...\n😀\n😁\n"));
+    apply_doc(&mut m, doc("key: k\nname: 默认\n...\n😀\n😁\n"));
     apply_doc(&mut m, doc("key: k\nreplace: true\n...\n★\n"));
 
     let e = &m["k"];
     assert_eq!(e.members.iter().cloned().collect::<Vec<_>>(), vec!["★"]);
     assert_eq!(
         e.def.name.as_deref(),
-        Some("出厂"),
+        Some("默认"),
         "replace 只管列表，不动 meta"
     );
 }
@@ -253,9 +253,9 @@ fn doc_of(key: &str) -> CharsetDoc {
     }
 }
 
-/// 渲染只写用户改过的字段，不带出厂值。
+/// 渲染只写用户改过的字段，不带默认值。
 ///
-/// 写全量会把当前的 `ranges` / `order` 固化进用户层，出厂以后的更新这个用户永远拿不到。
+/// 写全量会把当前的 `ranges` / `order` 固化进用户层，默认以后的更新这个用户永远拿不到。
 #[test]
 fn rendering_writes_only_what_the_user_changed() {
     let mut doc = doc_of("emoji");
@@ -268,7 +268,7 @@ fn rendering_writes_only_what_the_user_changed() {
     ] {
         assert!(
             !text.contains(&format!("\n{absent}:")),
-            "没改过的 {absent} 不该被写进用户层（会固化出厂值）"
+            "没改过的 {absent} 不该被写进用户层（会固化默认值）"
         );
     }
     assert!(!text.contains("\n...\n"), "没有成员增删就不该有列表体");

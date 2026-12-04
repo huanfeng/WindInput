@@ -97,7 +97,7 @@ fn vowel_swap_respects_initial_restrictions() {
     assert_eq!(r.wrong_spellings_of("xiao"), ["xioa", "xoia"]);
 }
 
-/// 出厂关的规则各自开了才生效。
+/// 默认关的规则各自开了才生效。
 #[test]
 fn off_by_default_rules_need_their_toggle() {
     let base = rules(|_| {});

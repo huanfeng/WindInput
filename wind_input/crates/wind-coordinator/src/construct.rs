@@ -294,9 +294,9 @@ impl Coordinator {
         self.reload_quick_adjust();
         // 拆字库已在 build 内加载，此处仅补发字体（sync 按变更检测，重复调用幂等）。
         self.sync_chaizi_assets();
-        // 注释词库首次加载（`[[ui.comment_dicts]]`，出厂为空数组=不加载任何库）。
+        // 注释词库首次加载（`[[ui.comment_dicts]]`，默认为空数组=不加载任何库）。
         self.sync_comment_dicts();
-        // emoji 扩展表首次加载（`[input.emoji]`，出厂 enabled=false ⇒ 不打开任何文件）。
+        // emoji 扩展表首次加载（`[input.emoji]`，默认 enabled=false ⇒ 不打开任何文件）。
         self.sync_emoji_dict();
     }
 

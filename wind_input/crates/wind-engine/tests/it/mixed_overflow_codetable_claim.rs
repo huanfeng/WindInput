@@ -59,7 +59,7 @@ fn pinyin() -> PinyinEngine {
     PinyinEngine::new(PinyinConfig::default(), CachedDict::Memory(d))
 }
 
-/// 「否决选项全关」＝ ①②③ 全关（③ 含英文前缀级与成词级两项），⓪ 保持出厂 `true`
+/// 「否决选项全关」＝ ①②③ 全关（③ 含英文前缀级与成词级两项），⓪ 保持默认 `true`
 /// （用户设置页里关得掉的就是 ①②③）。
 fn all_vetoes_off() -> MixConfig {
     MixConfig {
@@ -288,9 +288,9 @@ fn overflow_off_path_unchanged() {
     assert_eq!(texts(&e, "yijga").first().map(String::as_str), Some("就是"));
 }
 
-/// 出厂默认下的完整表现：候选回捞 + 顶码放行（归属结论 ⓪① 共用）。
+/// 默认下的完整表现：候选回捞 + 顶码放行（归属结论 ⓪① 共用）。
 ///
-/// 别改回「① 出厂即开 ⇒ 顶码仍被拦」：① 的含义是让路给拼音，前提是拼音接得住这一串，而
+/// 别改回「① 默认即开 ⇒ 顶码仍被拦」：① 的含义是让路给拼音，前提是拼音接得住这一串，而
 /// `codetable_owns_overflow` 已判定它接不住；候选侧把「就是」回捞到首位、顶码侧却拦下，是两处对
 /// 同一个归属问题给出相反处置（⓪ 的设置项又是 `hidden`，用户关不掉）。
 ///
@@ -315,7 +315,7 @@ fn default_guards_reclaim_and_now_also_commit() {
     );
 }
 
-/// `cety` = 唯一全码「通往」，第 5 键应顶码上屏——出厂配置下。
+/// `cety` = 唯一全码「通往」，第 5 键应顶码上屏——默认配置下。
 ///
 /// 与 `yijga` 是同一判据的两个实例：`yijg` 的 `jg` 从第 3 键起就不成音节，`cety` 的 `ce` 是完整音节、
 /// `ty` 才断掉——「前面像拼音、后面不像」，也是粗粒度 `has_pinyin` 最容易误判的形状。
@@ -342,7 +342,7 @@ fn cety_top_commits_under_factory_defaults() {
     assert_eq!(
         e.handle_top_code("cetya"),
         Some(("通往".to_string(), "a".to_string())),
-        "出厂配置下 cety + 第 5 键应顶出「通往」+ 余码 a"
+        "默认配置下 cety + 第 5 键应顶出「通往」+ 余码 a"
     );
 }
 
@@ -395,7 +395,7 @@ fn pinyin_word_veto_is_not_exempted_by_the_claim() {
         "前置：前 N 码是码表精确全码，例外口第一条成立"
     );
 
-    // ① 显式关：把变量收敛到 ② 一个。②（出厂即开）应独立拦下顶码。
+    // ① 显式关：把变量收敛到 ② 一个。②（默认即开）应独立拦下顶码。
     let e = mixed(MixConfig {
         auto_commit_block_on_pinyin: false,
         block_commit_on_pinyin_word: true,
@@ -587,7 +587,7 @@ fn topcode_on_english_word_is_still_governed_by_the_english_guard() {
 /// `cety` 在 `wubi86_jidian.dict.yaml` 是 `cety 通往 1442`、全库唯一该码；拼音侧 `ce` 有多个同音单字，
 /// `ty` 不成音节前缀。第 5 键应顶出「通往」+ 余码。
 ///
-/// 简拼必须是关的（`enable_pinyin_abbrev`，出厂已是 `false`，显式写出以免出厂值变了静默换分支）：
+/// 简拼必须是关的（`enable_pinyin_abbrev`，默认已是 `false`，显式写出以免默认值变了静默换分支）：
 /// 简拼开时 `cetya` 的简拼整句消费整串 ⇒ `pinyin_claims_overflow` 成立 ⇒ ⓪ 独立拦下顶码。这是有意
 /// 保留的边界（见 docs/architecture/engine-candidate-pipeline.md），别把这行当样板删掉。
 ///
@@ -613,7 +613,7 @@ fn real_dict_cety_top_commits_on_the_fifth_key() {
             "wubi86_pinyin".to_string(),
         ];
         cfg.schema.active = "wubi86_pinyin".to_string();
-        // 对齐出厂 `data/config.toml`：`Config::default()`（L1）的 top_code_commit 是 false，
+        // 对齐默认 `data/config.toml`：`Config::default()`（L1）的 top_code_commit 是 false，
         // 不覆写的话顶码通路整个不启用，全部断言都会退化成假绿。
         cfg.schema.codetable.top_code_commit = true;
         cfg.schema.mix.enable_pinyin_abbrev = false;
@@ -649,7 +649,7 @@ fn real_dict_cety_top_commits_on_the_fifth_key() {
             .collect::<Vec<_>>()
     );
 
-    // 核心：出厂开关（① 与 ⓪ 均为 true）下第 5 键应顶码上屏。
+    // 核心：默认开关（① 与 ⓪ 均为 true）下第 5 键应顶码上屏。
     for tail in "abcdefghijklmnopqrstuvwxyz".chars() {
         let s = format!("cety{tail}");
         assert_eq!(
@@ -660,9 +660,9 @@ fn real_dict_cety_top_commits_on_the_fifth_key() {
     }
 }
 
-/// 默认值守门（行为层）：不碰任何 `schema.mix` 开关，仅靠出厂默认，`cety` 第 5 键就该顶码。
+/// 默认值守门（行为层）：不碰任何 `schema.mix` 开关，仅靠默认，`cety` 第 5 键就该顶码。
 ///
-/// 上一条显式关简拼、测判据；本条什么都不设、测出厂默认值本身。简拼默认值翻回 `true` 本用例即红——
+/// 上一条显式关简拼、测判据；本条什么都不设、测默认值本身。简拼默认值翻回 `true` 本用例即红——
 /// `wind-config` 那两条（`mix_pinyin_abbrev_defaults_off` / `..._l1_and_l2_agree`）只钉取值。
 /// `top_code_commit` 仍须显式对齐 L2：它在 `Config::default()`（L1）里是 `false`，不设会假绿。
 #[test]
@@ -686,14 +686,14 @@ fn factory_defaults_alone_are_enough_for_cety_topcode() {
     ];
     cfg.schema.active = "wubi86_pinyin".to_string();
     cfg.schema.codetable.top_code_commit = true;
-    // ↑ 到此为止。schema.mix 的任何一项都不设——本用例测的就是它们的出厂值。
+    // ↑ 到此为止。schema.mix 的任何一项都不设——本用例测的就是它们的默认值。
     assert!(
         !cfg.schema.mix.enable_pinyin_abbrev,
-        "前置：简拼出厂应为关，否则本用例测的是别的配置"
+        "前置：简拼默认应为关，否则本用例测的是别的配置"
     );
     assert!(
         cfg.schema.mix.auto_commit_block_on_pinyin && cfg.schema.mix.pinyin_only_overflow,
-        "前置：两道否决出厂都开着 —— 顶码能放行是靠归属例外口，不是靠守护没开"
+        "前置：两道否决默认都开着 —— 顶码能放行是靠归属例外口，不是靠守护没开"
     );
 
     let root = std::env::temp_dir().join("wind_cety_factory_defaults");
@@ -707,6 +707,6 @@ fn factory_defaults_alone_are_enough_for_cety_topcode() {
     assert_eq!(
         m.handle_top_code("cetya"),
         Some(("通往".to_string(), "a".to_string())),
-        "出厂默认下 cety + 第 5 键应顶出「通往」"
+        "默认下 cety + 第 5 键应顶出「通往」"
     );
 }

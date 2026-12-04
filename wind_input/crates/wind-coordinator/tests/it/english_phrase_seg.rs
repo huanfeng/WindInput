@@ -16,7 +16,7 @@ use wind_store::Store;
 
 /// `'` 键。
 const VK_QUOTE: u32 = 0xDE;
-/// `;` 键（快捷输入出厂引导键）。
+/// `;` 键（快捷输入默认引导键）。
 const VK_SEMICOLON: u32 = 0xBA;
 
 fn data_dir() -> PathBuf {
@@ -381,7 +381,7 @@ fn quick_input_english_matches_phrases() {
 
 /// 反向对照：英文方案那份开着、临英那份关着时，快捷输入不分词。
 ///
-/// 取 `free_input = off`：出厂 `auto` 下 `'` 不分词时会作字面输入进缓冲（Free 透镜），
+/// 取 `free_input = off`：默认 `auto` 下 `'` 不分词时会作字面输入进缓冲（Free 透镜），
 /// 看不出它是不是还是选词键。关掉自由输入后，`'` 要么被分词符臂收走、要么是第三候选键，
 /// 二者泾渭分明。
 #[test]
@@ -414,7 +414,7 @@ fn quick_input_ignores_english_schema_switch() {
 
 /// 分词符不得把透镜推进 Free，否则词组打得进去却选不出来。
 ///
-/// 出厂 `free_input = Auto` 下越界字符会切 [`MixLens::Free`]，那里数字键是字面输入。分词符须
+/// 默认 `free_input = Auto` 下越界字符会切 [`MixLens::Free`]，那里数字键是字面输入。分词符须
 /// 同时被按键分派收下和被 `MixLens::accepts` 认可。判据取「数字键仍能选词」。
 #[test]
 fn quick_input_separator_keeps_select_keys_alive() {
@@ -448,7 +448,7 @@ fn quick_input_separator_keeps_select_keys_alive() {
 /// 开启分词不得打散快捷输入里含撇号的自由输入。
 ///
 /// 分词符若进了 `MixLens::Text` 的接受集，`don't` 会被喂给拼音成员、上屏 `;东欧n't`。
-/// `input_flow.rs` 的 `quick_input_free_apostrophe_word` 只在出厂 `phrase_seg = false` 下守，
+/// `input_flow.rs` 的 `quick_input_free_apostrophe_word` 只在默认 `phrase_seg = false` 下守，
 /// 本条补开关打开的一档：开/关两档逐条一致。
 #[test]
 fn phrase_seg_does_not_break_apostrophe_free_input() {
@@ -474,7 +474,7 @@ fn phrase_seg_does_not_break_apostrophe_free_input() {
 /// 分词符不得在数字透镜下被收进缓冲。
 ///
 /// `accepts` 只在 Text/Phrase 下认分词符，写入侧须带同样的 `lens` 守卫，否则 `;12` 按 `'`
-/// 会变成缓冲 `12'` 而非选第 3 候选。出厂开关一档由 `input_flow.rs` 的
+/// 会变成缓冲 `12'` 而非选第 3 候选。默认开关一档由 `input_flow.rs` 的
 /// `quick_input_numeric_lens_off_keeps_quote_as_third_select_key` 守。
 #[test]
 fn phrase_seg_keeps_quote_as_select_key_in_numeric_lens() {
@@ -550,7 +550,7 @@ fn quote_stays_a_select_key_in_non_english_schema() {
 
 /// 分词符是输入语法，不得作为「原文候选」被带上屏。
 ///
-/// 出厂 `raw_candidate = always` 会把字面 `ip'pro` 插在首位、挤掉词组；`in_dict`/`off` 本就
+/// 默认 `raw_candidate = always` 会把字面 `ip'pro` 插在首位、挤掉词组；`in_dict`/`off` 本就
 /// 不产，这条钉 `always` 档也对齐。
 #[test]
 fn separator_is_syntax_not_content() {
@@ -577,7 +577,7 @@ fn separator_is_syntax_not_content() {
         "首候选应直接是词组，实际: {p:?}"
     );
 
-    // 临英同理（它有独立的一份 raw_candidate，出厂同样是 always）。
+    // 临英同理（它有独立的一份 raw_candidate，默认同样是 always）。
     let t = temp_page("ip'pro", "m4_te", true);
     assert!(
         !t.iter().any(|x| x.contains('\'')),
@@ -645,7 +645,7 @@ fn stripped_query_still_reaches_concatenated_phrases() {
 
 /// 顺序：同权重时分段命中压过剥离命中，一路保到用户眼前。
 ///
-/// `p'o` 下两类候选都有，且出厂 weight 同为 0：
+/// `p'o` 下两类候选都有，且默认 weight 同为 0：
 /// - `Point-to-Point Protocol over Ethernet` —— 段 `p` 配上首词、段 `o` 配上 `over`，
 ///   这是用户按下分词符真正请求的东西；
 /// - `Pocket PC` —— 只是把分词符当没打过（剥离成 `po` 前缀命中 code `pocketpc`）。

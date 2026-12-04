@@ -782,7 +782,7 @@ download_dicts() {
     for f in $FROST_CELLS; do
         get_dict "$frost/cn_dicts_cell/$f.dict.yaml" "$rime/cn_dicts_cell/$f.dict.yaml" "扩展词库"
     done
-    # emoji / 符号表：emoji 附加模块的数据源（wind-config 的 EMOJI_MODULES，出厂只开 emoji）
+    # emoji / 符号表：emoji 附加模块的数据源（wind-config 的 EMOJI_MODULES，默认只开 emoji）
     get_dict "$frost/opencc/emoji.txt"  "$rime/opencc/emoji.txt"  "emoji 表"
     get_dict "$frost/opencc/others.txt" "$rime/opencc/others.txt" "符号 / 杂项表"
     info "rime-frost (英文):"
@@ -991,7 +991,7 @@ assemble_data() {
     # (权重取 rime-frost 单字字频; 方案文件 stroke.schema.toml 入库、随 data/ 一起复制)。
     # 全拼默认辅助码引用的就是这个方案 (schema:stroke); stroke.txt 照旧产出, 供旧写法的用户 override。
     # 与五笔同理: 产物只进 build 目录、不入版本库 (rime-stroke 是 LGPL-3.0, 见 NOTICE.md)。
-    # 功能出厂关闭, 故缺表只是「辅助码 / 笔画方案用不了」, 不影响其它一切 —— 用 warn 不中断构建。
+    # 功能默认关闭, 故缺表只是「辅助码 / 笔画方案用不了」, 不影响其它一切 —— 用 warn 不中断构建。
     if [[ -f "$CACHE_DIR/aux-code/stroke.dict.yaml" ]]; then
         info "生成辅助码表 + 笔画方案词库 (gen_aux_code) ..."
         mkdir -p "$data/schemas/aux_code"
@@ -1091,7 +1091,7 @@ verify_dist_data() {
     # 笔画方案词库同为 gen_aux_code 生成物; 全拼默认辅助码经 schema:stroke 引用它
     _check_min "schemas/stroke/stroke.dict.yaml"                       500000
     # 内置中英释义注释词库 (comment_dicts/build.py 生成物): 生成失败在组装时只 warn,
-    # 缺了出厂详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
+    # 缺了默认详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
     _check_min "schemas/comments/en_zh.txt"                            300000
     _check_min "schemas/comments/zh_en.txt"                            3000000
     local oc; oc=$(ls "$data/opencc"/*.octrie 2>/dev/null | wc -l | tr -d ' ')

@@ -1,7 +1,7 @@
 //! 符号通配键作**首码**（论坛 t302）。
 //!
-//! 现场：通配键配成反引号，空缓冲按它先被出厂的「临拼触发键」（反引号）抢走，再按一次退出
-//! 临拼才轮到通配——用户看到的是「要按两次」。通配出厂关闭，开了并选了这个键，它就是码元，
+//! 现场：通配键配成反引号，空缓冲按它先被默认的「临拼触发键」（反引号）抢走，再按一次退出
+//! 临拼才轮到通配——用户看到的是「要按两次」。通配默认关闭，开了并选了这个键，它就是码元，
 //! 码元理应能出现在第一位。
 //!
 //! 仲裁口径与 `leading_chars` 的跨层仲裁相同：全局层绑定让位，方案级 `[key_actions]` 显式
@@ -39,7 +39,7 @@ fn key(vk: u32) -> KeyEventData {
     }
 }
 
-/// 五笔 86，`wildcard` 按参数开关、通配键反引号；全局反引号仍是出厂的临拼触发键。
+/// 五笔 86，`wildcard` 按参数开关、通配键反引号；全局反引号仍是默认的临拼触发键。
 /// `schema_key_actions` 非空时写进方案级 override。
 fn coord(tag: &str, wildcard: bool, schema_key_actions: &str) -> (Arc<Coordinator>, PathBuf) {
     coord_key(tag, wildcard, "`", schema_key_actions)
@@ -137,7 +137,7 @@ fn symbol_wildcard_key_is_not_passed_through_when_idle() {
 }
 
 /// 满码后按符号通配键：通配按字面（`wildcard_past_full`），须与关闭通配时**逐键相同**——
-/// 出厂下是「顶字 + 进临拼」。曾因首位仲裁不看缓冲，组码中那条路也让全局临拼让位，
+/// 默认下是「顶字 + 进临拼」。曾因首位仲裁不看缓冲，组码中那条路也让全局临拼让位，
 /// 引导键与通配两头落空，键被白吞（审查实测）。
 #[test]
 fn full_code_then_wildcard_key_matches_wildcard_off() {

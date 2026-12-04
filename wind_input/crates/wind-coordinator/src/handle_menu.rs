@@ -3546,7 +3546,7 @@ mod candidate_double_click_tests {
 
     #[test]
     fn double_click_is_ignored_when_disabled() {
-        assert!(!screenshot_sent(false), "出厂关闭时双击不应截图");
+        assert!(!screenshot_sent(false), "默认关闭时双击不应截图");
     }
 }
 
@@ -4464,7 +4464,7 @@ mod linux_panel_tests {
         assert!(c.is_menu_open(), "菜单键要能路由给它");
     }
 
-    /// 出厂的 `keys.softkeyboard`（ctrl+shift+k）与 `keys.toggle_toolbar`（ctrl+shift+\）在
+    /// 默认的 `keys.softkeyboard`（ctrl+shift+k）与 `keys.toggle_toolbar`（ctrl+shift+\）在
     /// Linux 上都编进按键热键表。软键盘那条走完整按键路径、翻转开关；工具栏那条只断言命中的
     /// 动作——它的执行体会写用户目录下的 config.toml，单测碰不得，而分派表本身不分平台。
     #[test]

@@ -333,7 +333,7 @@ fn action_takes_value_from_snapshot_not_from_refreshed_cache() {
             .per_char
             .iter()
             .position(|&p| p)
-            .expect("出厂有逐字的拼音段");
+            .expect("默认有逐字的拼音段");
         (s as u16, 0u16, r.raw[s][0].clone())
     };
     let cap = c.push_server.attach_capture_client(7);

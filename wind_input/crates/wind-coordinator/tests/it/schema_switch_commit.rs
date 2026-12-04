@@ -56,7 +56,7 @@ fn type_pending_code(coord: &Coordinator) {
     coord.handle_key_event(&key(VK_W, 0));
 }
 
-/// `commit_on_switch = true`（出厂值）：方案直达热键切走时上屏原码。
+/// `commit_on_switch = true`（默认值）：方案直达热键切走时上屏原码。
 #[test]
 fn schema_switch_commits_pending_code() {
     if !has_schemas() {

@@ -11,7 +11,7 @@ use wind_ui_types::StyledText;
 /// 丢弃是「零变化」的构造保证：主题不配角色、模板不含内联色 ⇒ 每个片段都解析到正文色 ⇒
 /// 全被丢弃 ⇒ 叶子不带颜色区间，走与分段着色之前**同一条**绘制路径（`draw` 而非
 /// `draw_runs`），View 树逐字段相同。零回归因此是结构性质，golden 对拍只是确认。
-/// （首发时出厂主题即如此；2026-09-28 起 `_base` 配了角色色，设计 §18。）
+/// （首发时默认主题即如此；2026-09-28 起 `_base` 配了角色色，设计 §18。）
 pub fn color_runs(
     theme: &Resolved,
     node: &RvNode,
@@ -90,7 +90,7 @@ pub fn pinyin_hint_runs(
 
 /// 候选正文在 `state` 下背后的实际底色（逐层按 alpha 合成到窗口底，不透明），供
 /// [`wind_theme::pinyin_hint_color`] 判对比度。各层取色与候选窗绘制同一口径：窗口底 →
-/// `candidate_list` 底 → 候选项底（选中 / 悬停整体替换基态，未配走出厂兜底）→ 正文叶子底。
+/// `candidate_list` 底 → 候选项底（选中 / 悬停整体替换基态，未配走默认兜底）→ 正文叶子底。
 ///
 /// 任一层带背景图 / 渐变 / 覆盖图、或窗口底本身不透明度不足（透到桌面）时取不到可靠值，
 /// 返回 `None`（提示回落该态注释色）。
@@ -135,7 +135,7 @@ pub fn candidate_backdrop(v: &RvViews, state: TextState) -> Option<Rgba> {
     )
 }
 
-/// 候选项状态底色：状态 patch 的底色，未配走出厂兜底（同候选窗的 `patch_bg`）。
+/// 候选项状态底色：状态 patch 的底色，未配走默认兜底（同候选窗的 `patch_bg`）。
 fn state_bg_or(p: &Option<Box<RvNode>>, d: Rgba) -> Rgba {
     p.as_ref().and_then(|n| n.bg_color).unwrap_or(d)
 }

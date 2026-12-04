@@ -40,7 +40,7 @@ fn set_get_remove_roundtrip() {
 }
 
 /// 文本原样进出——多行、中文、`...` 分隔符、行首 `-`，一个字节都不能动。
-/// 备份和编辑态都靠它：这里若做任何规范化，回读时 diff 就对不上出厂。
+/// 备份和编辑态都靠它：这里若做任何规范化，回读时 diff 就对不上默认。
 #[test]
 fn text_is_stored_verbatim() {
     let s = store("verbatim");

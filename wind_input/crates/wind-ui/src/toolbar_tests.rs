@@ -147,7 +147,7 @@ fn probe_point_stays_on_the_target_screen_at_every_level() {
 /// 横纵切换时右下角纹丝不动。
 ///
 /// `bar_layout` 让纵条与横条互为转置（132×30 ↔ 30×132）；若固定左上角，贴屏幕右下角摆放
-/// （出厂默认位置）时多出的长度会顶出工作区、再被 `clamp_to_work_area` 拉回，每切一次挪一次。
+/// （默认位置）时多出的长度会顶出工作区、再被 `clamp_to_work_area` 拉回，每切一次挪一次。
 /// 不变量：同一锚点下，两个朝向算出的落点 + 各自尺寸 = 同一个右下角。
 #[test]
 fn anchor_keeps_bottom_right_fixed_across_orientation() {

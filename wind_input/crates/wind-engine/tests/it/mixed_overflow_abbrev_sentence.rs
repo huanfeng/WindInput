@@ -6,7 +6,7 @@
 //! 恰好前 4 码 `wobz` 又是码表全码 ⇒ `codetable_owns_overflow` 把整串判给码表：码表候选
 //! 「测」回到首位，顶码判定也随之归码表。
 //!
-//! 只在混输开了 `schema.mix.enable_pinyin_abbrev`（出厂关）时可达；本文件直接构造
+//! 只在混输开了 `schema.mix.enable_pinyin_abbrev`（默认关）时可达；本文件直接构造
 //! `PinyinEngine`，其 `Config::default()` 的 `enable_abbrev` 为 true。
 //!
 //! 拼音侧用 wdat 夹具：简拼索引只有 wdat 词典才有（`CachedDict::Memory` 返回空）。

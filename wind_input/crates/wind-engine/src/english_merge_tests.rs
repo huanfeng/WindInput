@@ -289,7 +289,7 @@ fn prefix_fallback_puts_exact_word_first() {
     );
 }
 
-/// 码表侧出厂口径（补全关、上限 2）。
+/// 码表侧默认口径（补全关、上限 2）。
 fn codetable_cfg() -> Effective {
     Effective {
         enable: true,
@@ -315,7 +315,7 @@ fn git_words() -> FakeEnglish {
     ])
 }
 
-/// 出厂口径：中文侧有候选时 3 / 4 码只出完整单词，不补前缀（现状不变）。
+/// 默认口径：中文侧有候选时 3 / 4 码只出完整单词，不补前缀（现状不变）。
 #[test]
 fn select_default_only_exact_when_base_present() {
     let eng = git_words();

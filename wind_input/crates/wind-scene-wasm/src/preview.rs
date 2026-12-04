@@ -138,7 +138,7 @@ impl Default for RenderOpts {
             embedded: false,
             above: false,
             scale: 1.0,
-            // `ui.candidate.per_page` 的出厂值。
+            // `ui.candidate.per_page` 的默认值。
             per_page: 7,
             candidates: Vec::new(),
             preedit: None,

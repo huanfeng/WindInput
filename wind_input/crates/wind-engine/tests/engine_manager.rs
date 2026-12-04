@@ -17,8 +17,8 @@ fn make_config(schemas: &[&str]) -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = schemas.iter().map(|s| s.to_string()).collect();
     cfg.schema.active = schemas[0].to_string();
-    // 召回门槛设回 2 / 3（出厂为 4 / 5）：本文件有用例以 `qingfengs`（3 音节）验用户长词上浮，
-    // 出厂门槛下该候选在召回层就没了。出厂行为由 `wind-coordinator` 的 `pinyin_completion_recall_gate` 守。
+    // 召回门槛设回 2 / 3（默认为 4 / 5）：本文件有用例以 `qingfengs`（3 音节）验用户长词上浮，
+    // 默认门槛下该候选在召回层就没了。默认行为由 `wind-coordinator` 的 `pinyin_completion_recall_gate` 守。
     cfg.schema.pinyin.completion.min_syllables = 2;
     cfg.schema.pinyin.completion.max_extra_syllables = 3;
     cfg
@@ -162,11 +162,11 @@ fn english_merge_into_pinyin_candidates() {
         return;
     }
 
-    // 反向对照：出厂默认（enable=false）不混英文。
+    // 反向对照：默认（enable=false）不混英文。
     let mgr_off = EngineManager::new(&make_config(&["pinyin"]), Some(&dir));
     assert!(
         !has_english_text(&mgr_off.convert("hello", 50), "hello"),
-        "出厂默认应不混英文——否则下面那条断言测不到开关"
+        "默认应不混英文——否则下面那条断言测不到开关"
     );
 
     // 开启后 hello 在场。
@@ -257,7 +257,7 @@ fn english_merge_vetoes_top_code_on_codetable() {
     }
     let build = |block: bool, word: bool| {
         let mut cfg = make_config(&["wubi86"]);
-        // 顶码开关必须显式打开：出厂值 true 在 L2（data/config.toml），`Config::default()` 是 L1
+        // 顶码开关必须显式打开：默认值 true 在 L2（data/config.toml），`Config::default()` 是 L1
         // 的 false。不设的话 `handle_top_code` 第一行就 return None，本用例变成空转。
         cfg.schema.codetable.top_code_commit = true;
         cfg.schema.codetable.english_merge.enable = true;
@@ -576,7 +576,7 @@ fn purge_runtime_wdat(slot: &std::path::Path) {
 /// 未启用的扩展词库不该被加载，于是也不该在缓存里留下 wdat。
 ///
 /// 否则用户关掉的码表照样读盘、建 wdat、被 mmap 占着，既看不见又删不掉。材料是现成的：
-/// wubi86 的「行政区域」库出厂 `default_enabled = false`。
+/// wubi86 的「行政区域」库默认 `default_enabled = false`。
 ///
 /// 必须同时断言主库缓存仍在、且主库出得了候选：否则「整条加载链坏掉」也能让后面那个断言通过。
 #[test]
@@ -655,7 +655,7 @@ fn disabling_dict_releases_wdat_file_lock() {
         eprintln!("跳过：无 wubi86 schema");
         return;
     }
-    // 取启用的扩展库（emoji 出厂启用且体积小）。
+    // 取启用的扩展库（emoji 默认启用且体积小）。
     let src = dir.join("schemas/wubi86/wubi86_jidian_emoji.dict.yaml");
     if !src.exists() {
         eprintln!("跳过：该数据集无 emoji 扩展库");
@@ -1000,9 +1000,9 @@ fn test_pinyin_trailing_partial_prefix_floats_above_exact() {
         eprintln!("跳过：pinyin schema 不存在");
         return;
     }
-    // 本用例必须用出厂 completion 门槛，不能沿用 `make_config` 的 2/3：`min_syllables = 2` 会让
+    // 本用例必须用默认 completion 门槛，不能沿用 `make_config` 的 2/3：`min_syllables = 2` 会让
     // `meiy`(2 音节)启用词组补全、放进大量 3+ 音节词把单字挤出 limit。
-    // 本用例守的是出厂配置下「前缀补全上浮、但不把单字整批压没」。
+    // 本用例守的是默认配置下「前缀补全上浮、但不把单字整批压没」。
     let mut cfg = make_config(&["pinyin"]);
     cfg.schema.pinyin.completion = Default::default();
     let mgr = EngineManager::new(&cfg, Some(&dir));

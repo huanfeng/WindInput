@@ -21,7 +21,7 @@ fn data_dir() -> Option<PathBuf> {
         .then_some(p)
 }
 
-/// 激活双拼（出厂 `shuangpin.schema.toml` 用小鹤布局）。`words` = (code, text, weight, boundary)。
+/// 激活双拼（默认 `shuangpin.schema.toml` 用小鹤布局）。`words` = (code, text, weight, boundary)。
 fn shuangpin(dir: &Path, tag: &str, words: &[(&str, &str, i32, u64)]) -> EngineManager {
     let root = std::env::temp_dir().join(format!("wind_sp_sep_{tag}"));
     let _ = std::fs::remove_dir_all(&root);

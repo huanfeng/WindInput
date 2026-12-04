@@ -33,7 +33,7 @@ pub struct ResolvedBehavior {
 impl Default for ResolvedBehavior {
     /// 引擎内置基线。
     ///
-    /// `vertical_max_width` 出厂值为 0（不限）：固定宽度上限裁切候选文字时不加省略号
+    /// `vertical_max_width` 默认值为 0（不限）：固定宽度上限裁切候选文字时不加省略号
     /// （View 引擎不支持折行），改为不限后交给渲染层恒生效的屏幕安全钳制防越界，用户/主题若
     /// 仍要美观类宽度上限可显式配置 `behavior.vertical_max_width`（单位 dp）覆盖。
     fn default() -> Self {

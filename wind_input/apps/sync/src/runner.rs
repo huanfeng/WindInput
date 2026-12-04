@@ -473,7 +473,7 @@ fn display_name(settings: &SyncSettings, hint: &DeviceHint) -> String {
         .map_or_else(crate::hostname::host_name, str::to_string)
 }
 
-/// 常见的出厂主机名：同名机器很多，由它派生的号同号不代表是本机。
+/// 常见的默认主机名：同名机器很多，由它派生的号同号不代表是本机。
 const GENERIC_HOSTS: &[&str] = &[
     "localhost",
     "ubuntu",
@@ -529,8 +529,8 @@ fn default_device_id_with_host(
     (ids::default_device_id("", portable), IdSource::Random)
 }
 
-/// 名册里已有与本机同号的设备时界面的建议默认项，由号的来源决定：同步设置里起的名字或（非出厂）主机名
-/// 派生的，同号多半是本机重装，建议恢复；型号、系统设备名（常是出厂型号名）、随机码、出厂主机名或来源
+/// 名册里已有与本机同号的设备时界面的建议默认项，由号的来源决定：同步设置里起的名字或（非默认）主机名
+/// 派生的，同号多半是本机重装，建议恢复；型号、系统设备名（常是默认型号名）、随机码、默认主机名或来源
 /// 未知的，同号是另一台设备，建议作为新设备，恢复为它只能由用户主动选——否则会顶替对方的身份。
 fn same_id_default(source: IdSource) -> &'static str {
     match source {

@@ -1,4 +1,4 @@
-# 测试主题（非出厂）：comment_above 全空 ⇒ 字体 / 颜色 / roles / 状态 patch 回退 comment，
+# 测试主题（非默认）：comment_above 全空 ⇒ 字体 / 颜色 / roles / 状态 patch 回退 comment，
 # margin / padding 不继承。
 base = "_base"
 

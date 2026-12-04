@@ -158,7 +158,7 @@ fn tab_pages_next_when_candidates_shown() {
     assert_eq!(page1, page0 + 1, "Tab 应翻到下一页");
 }
 
-/// 对照组：不配 `tab = page_next` 时，Tab 走出厂默认（高亮下移），页码不变。
+/// 对照组：不配 `tab = page_next` 时，Tab 走默认（高亮下移），页码不变。
 /// 没有它，上一条在「Tab 本来就翻页」时也会绿。
 #[test]
 fn tab_defaults_to_highlight_not_paging() {
@@ -342,7 +342,7 @@ fn cancel_works_in_session_without_candidates() {
     if !has_schemas() {
         return;
     }
-    // `input.url.enabled` 出厂默认关闭，测试须显式拨开——否则 `www.` 只是普通编码，
+    // `input.url.enabled` 默认关闭，测试须显式拨开——否则 `www.` 只是普通编码，
     // 前置条件不成立。这类「判据依赖一个默认关闭的开关」正是集成测试假绿的常见来源。
     let mut cfg = cfg_with(&[("tab", "cancel")]);
     cfg.input.url.enabled = true;
@@ -429,7 +429,7 @@ fn escape_still_exits_each_mode_after_convergence() {
     coord.handle_key_event(&key(VK_ESCAPE, 0, EVENT_KEY_DOWN));
     assert_eq!(coord.debug_active_mode(), None, "Esc 应退出临拼");
 
-    // 网址模式（总开关出厂默认关闭，须显式拨开）
+    // 网址模式（总开关默认关闭，须显式拨开）
     let mut cfg = cfg_with(&[]);
     cfg.input.url.enabled = true;
     let coord = Coordinator::new_headless(cfg, Some(&data_dir()));
@@ -462,7 +462,7 @@ const VK_LCONTROL: u32 = 0xA2;
 
 /// 两张表的核心场景：同一个键在两种状态下是两个动作。
 ///
-/// `;` 出厂既是快捷输入引导键（`keys.key_actions`，无会话时）又是次选键
+/// `;` 默认既是快捷输入引导键（`keys.key_actions`，无会话时）又是次选键
 /// （`keys.session_actions`，有会话时）；合成一张表就表达不出来。
 #[test]
 fn semicolon_is_mode_trigger_when_idle_and_select_key_when_composing() {
@@ -672,7 +672,7 @@ fn flip_also_applies_to_tab_bound_highlight() {
     let coord = Coordinator::new_headless(cfg_with(&[]), Some(&data_dir()));
     type_until_multipage(&coord);
 
-    // 出厂默认 tab = highlight_down / shift+tab = highlight_up。
+    // 默认 tab = highlight_down / shift+tab = highlight_up。
     coord.debug_set_candidate_flipped(true);
     coord.handle_key_event(&key(VK_TAB, MOD_SHIFT, EVENT_KEY_DOWN));
     assert_eq!(

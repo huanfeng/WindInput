@@ -39,7 +39,7 @@ fn focus(coord: &Coordinator, mask: u64) {
 fn ime_activated_drops_stale_password_suppress() {
     let coord = Coordinator::new_headless(Config::default(), None);
     let (enabled, _) = coord.debug_password_suppress();
-    assert!(enabled, "前置条件：出厂应开启密码框强制英文");
+    assert!(enabled, "前置条件：默认应开启密码框强制英文");
 
     focus(&coord, MASK_T197);
     assert_eq!(

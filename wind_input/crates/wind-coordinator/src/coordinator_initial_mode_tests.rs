@@ -804,14 +804,14 @@ fn toggle_mode_keeps_caps_when_cancel_disabled() {
 /// 取消大写之后落到哪个模式（`input.capslock.mode_after_cancel`）。
 ///
 /// 注入 CapsLock 走真实 SendInput，单测里取消恒失败，故判定收成纯函数单独钉。
-/// 两条硬约束：出厂值 `chinese` 下 Shift 归位中文、Ctrl+空格 按它自己请求的方向；
+/// 两条硬约束：默认值 `chinese` 下 Shift 归位中文、Ctrl+空格 按它自己请求的方向；
 /// `english` 两条路都进英文。
 #[test]
 fn mode_after_caps_cancel_matrix() {
     use super::CapsCancelSwitch::{Directed, System, Toggle};
     let f = Coordinator::mode_after_caps_cancel;
     for cur in [true, false] {
-        // 出厂：Shift 归位中文（不看当前模式），Ctrl+空格 按请求。
+        // 默认：Shift 归位中文（不看当前模式），Ctrl+空格 按请求。
         assert!(f("chinese", Toggle, cur), "chinese/Shift 应归位中文");
         for req in [true, false] {
             assert_eq!(
@@ -845,7 +845,7 @@ fn mode_after_caps_cancel_matrix() {
             "Directed(true) 压过 english 归位"
         );
         assert!(!f("bogus", Directed(false), cur), "Directed 不吃归位改写");
-        // 认不出的值回落出厂语义（设置端 options 与 core 值域脱节时不至于乱跳）。
+        // 认不出的值回落默认语义（设置端 options 与 core 值域脱节时不至于乱跳）。
         assert!(f("bogus", Toggle, cur));
         assert!(f("", Toggle, cur));
     }
@@ -902,7 +902,7 @@ fn caps_cancel_switch_from_system_source() {
     }
 }
 
-/// 出厂值：新字段缺省时必须是 `chinese`，老配置（只写了 cancel_on_mode_switch）行为不变。
+/// 默认值：新字段缺省时必须是 `chinese`，老配置（只写了 cancel_on_mode_switch）行为不变。
 #[test]
 fn mode_after_cancel_defaults_to_chinese() {
     assert_eq!(

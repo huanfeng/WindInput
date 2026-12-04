@@ -71,7 +71,7 @@ fn setup(tag: &str) -> (Arc<Coordinator>, Arc<Store>, PathBuf) {
     cfg.input.association.kind = "smart".to_string();
     cfg.input.association.mode = "continuous".to_string();
     cfg.schema.codetable.auto_commit_at_full = false;
-    // `Config::default()` 不读 data/config.toml：码表调频与自动造词出厂都关，显式打开，
+    // `Config::default()` 不读 data/config.toml：码表调频与自动造词默认都关，显式打开，
     // 对照组才写得出东西。
     cfg.schema.codetable.frequency.enabled = true;
     cfg.schema.codetable.auto_phrase.enabled = true;

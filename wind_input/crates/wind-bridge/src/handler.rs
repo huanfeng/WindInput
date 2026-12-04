@@ -95,7 +95,7 @@ pub struct CommitResultData {
 /// TSF 不接受空组合，故必须放点什么。约定的另一半是光标落在它前面（`caret_pos = 0`），
 /// C++ 侧见 `TextService.cpp` 的 `_CompositionCaretFor`。
 ///
-/// 占位字符按应用可配（compat.toml 的 `composition_placeholder = "space" | "zwsp" | "blank"`，出厂给
+/// 占位字符按应用可配（compat.toml 的 `composition_placeholder = "space" | "zwsp" | "blank"`，默认给
 /// 浏览器配 zwsp：受控 `<input>` 会 trim 掉空格并终止组合）。协调器发占位时一律经
 /// [`MessageHandler::composition_placeholder`] 取当前应用的字符，不要直接用本常量。C++ 侧三种字符
 /// 都认作占位，见 `wind_tsf/include/CompositionPlaceholder.h`。
@@ -214,7 +214,7 @@ impl KeyAction {
         match self {
             // `!text.is_empty()` 守卫必须留着：空组合区意味着这一刻不该有组合区。本函数只是
             // preedit 的显示策略，不决定谁需要占位；热键模式的占位由各自 `enter_*` 显式发出
-            // （见 `enter_add_word_mode`），出厂 app_inline 下它们也走不到这里。
+            // （见 `enter_add_word_mode`），默认 app_inline 下它们也走不到这里。
             KeyAction::UpdateComposition { text, .. } if !text.is_empty() => {
                 KeyAction::UpdateComposition {
                     text: placeholder.to_string(),

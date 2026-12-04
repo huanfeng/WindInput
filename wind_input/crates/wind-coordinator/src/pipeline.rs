@@ -23,7 +23,7 @@ pub enum ModeKind {
     /// `docs/design/prefix-hijack-modes.md` §5.2。触发后同一道闸门、同一套 [`Rewind`] 骨架、同一个
     /// 补全候选源，故 `handle_email.rs` 与 `handle_url.rs` 结构刻意逐行平行。
     Email,
-    /// Unicode 码点模式：普通输入累积到某前缀（出厂 `u+`）时夺取，续打十六进制出该码点。
+    /// Unicode 码点模式：普通输入累积到某前缀（默认 `u+`）时夺取，续打十六进制出该码点。
     ///
     /// 与 [`Self::Url`] 同属前缀夺取式（两者共用 `try_prefix_hijack` 那道闸门与
     /// [`Rewind`] 回退骨架），差别只在缓冲怎么解释：url 原样累积文本、不产候选，

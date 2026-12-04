@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn preset_suffixes_carry_no_at_sign() {
     let c = EmailConfig::default();
-    assert!(!c.suffixes.is_empty(), "出厂应带预置后缀");
+    assert!(!c.suffixes.is_empty(), "默认应带预置后缀");
     for s in &c.suffixes {
         assert!(!s.contains('@'), "预置后缀存 @ 之后的部分，{s:?} 不该带 @");
         assert!(s.contains('.'), "后缀应是域名形态，{s:?} 不像");
@@ -32,14 +32,14 @@ fn domestic_suffixes_come_first() {
     assert!(qq < gmail, "国内常用后缀应排在国际之前");
 }
 
-/// 用户清空后缀表 = 真的空表（AGENTS.md「出厂预置的落点必须是用户能清空的载体」）。
-/// `suffixes` 是数组字段，上层整体覆盖，不会像 map 那样被深合并把出厂值合回来。
+/// 用户清空后缀表 = 真的空表（AGENTS.md「默认预置的落点必须是用户能清空的载体」）。
+/// `suffixes` 是数组字段，上层整体覆盖，不会像 map 那样被深合并把默认值合回来。
 /// 空表时邮箱模式仍可用，只是没有预置候选。
 #[test]
 fn empty_suffix_list_survives_deserialization() {
     let c: EmailConfig = toml::from_str("enabled = true\nsuffixes = []\n").unwrap();
     assert!(c.enabled);
-    assert!(c.suffixes.is_empty(), "用户清空后不该被出厂值合回来");
+    assert!(c.suffixes.is_empty(), "用户清空后不该被默认值合回来");
 }
 
 /// 缺字段时逐个落到默认值（老配置文件升级上来不会炸）。

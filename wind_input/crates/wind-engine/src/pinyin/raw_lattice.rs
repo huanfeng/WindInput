@@ -9,7 +9,7 @@
 //!
 //! - **读音**：每条边取首个读音（0 处）并按模糊配置展开（[`FuzzyMatcher::fuzzy_variants_scored`]，
 //!   同键韵母 0 处、模糊组按处数），与旧路径「`convert` 只交首读音、引擎再按模糊展开」同集合。
-//!   边上其余读音（对偶声母、同键韵母）都在展开结果里；出厂布局固有的同键对（luo/lo 等）旧路径
+//!   边上其余读音（对偶声母、同键韵母）都在展开结果里；默认布局固有的同键对（luo/lo 等）旧路径
 //!   刻意只出首读音，这里同样不收。
 //! - **组合预算**：逐层延伸、同层超过 [`FUZZY_LAYER_BUDGET`] 时按处数截，与
 //!   [`LatticeBuilder::fuzzy_spans`] 同一闸门；系统词另用 `has_longer_code` 剪掉死前缀。
@@ -92,12 +92,12 @@ fn aux_cost(s: &Shape) -> f64 {
 pub(crate) const AUX_GATE_MARGIN: f64 = 5.0;
 /// 语法模型开、权重为 [`AUX_GATE_REF_WEIGHT`] 时的 [`AUX_GATE_MARGIN`]。
 pub(crate) const AUX_GATE_MARGIN_GRAMMAR: f64 = 10.0;
-/// [`AUX_GATE_MARGIN_GRAMMAR`] 标定时的 `grammar.weight`（移动端出厂值；桌面出厂不挂模型，勾上后同值）。
+/// [`AUX_GATE_MARGIN_GRAMMAR`] 标定时的 `grammar.weight`（移动端默认值；桌面默认不挂模型，勾上后同值）。
 pub(crate) const AUX_GATE_REF_WEIGHT: f64 = 0.5;
 
-/// 出厂裕度。`grammar`：没挂模型 = `None`；挂了 = 其权重（`Some(None)` = 不报权重，按 0.5）。
+/// 默认裕度。`grammar`：没挂模型 = `None`；挂了 = 其权重（`Some(None)` = 不报权重，按 0.5）。
 /// 模型的转移分是 `weight × (…)`，分差尺度随权重放大，裕度按权重线性缩放：权重 0 退回模型关
-/// 的 5，0.5（移动端出厂）时为 10。
+/// 的 5，0.5（移动端默认）时为 10。
 fn default_gate_margin(grammar: Option<Option<f64>>) -> f64 {
     match grammar {
         None => AUX_GATE_MARGIN,
@@ -126,7 +126,7 @@ pub(super) fn aux_gate_margin(grammar: Option<Option<f64>>) -> f64 {
         .unwrap_or_else(|| default_gate_margin(grammar))
 }
 
-/// 测试里覆写本线程的闸门裕度（模型开 / 关同值；`None` = 出厂两档），返回旧值（用完须还原）。
+/// 测试里覆写本线程的闸门裕度（模型开 / 关同值；`None` = 默认两档），返回旧值（用完须还原）。
 #[cfg(test)]
 pub(crate) fn set_aux_gate_margin(v: Option<f64>) -> Option<f64> {
     GATE_MARGIN.with(|c| c.replace(v))
@@ -147,7 +147,7 @@ pub(super) fn aux_dangling_margin() -> Option<f64> {
 
 #[cfg(test)]
 thread_local! {
-    /// `None` = 出厂；`Some(None)` = 一律不放行；`Some(Some(v))` = 按 v 比分。
+    /// `None` = 默认；`Some(None)` = 一律不放行；`Some(Some(v))` = 按 v 比分。
     static DANGLING_MARGIN: std::cell::Cell<Option<Option<f64>>> = const { std::cell::Cell::new(None) };
     static GATE_GAPS: RefCell<Vec<GateGap>> = const { RefCell::new(Vec::new()) };
 }
@@ -159,7 +159,7 @@ pub(super) fn aux_dangling_margin() -> Option<f64> {
         .unwrap_or(Some(AUX_DANGLING_MARGIN))
 }
 
-/// 测试里覆写本线程的落单裕度（`None` = 出厂，`Some(None)` = 一律不放行），返回旧值。
+/// 测试里覆写本线程的落单裕度（`None` = 默认，`Some(None)` = 一律不放行），返回旧值。
 #[cfg(test)]
 pub(crate) fn set_aux_dangling_margin(v: Option<Option<f64>>) -> Option<Option<f64>> {
     DANGLING_MARGIN.with(|c| c.replace(v))

@@ -619,7 +619,7 @@ pub struct View {
     pub border: Option<([u8; 4], f32)>,
     pub text: Option<String>,
     pub text_color: [u8; 4],
-    /// 分段颜色：按字节区间覆盖 `text_color`。空 = 整段 `text_color`（出厂路径）。
+    /// 分段颜色：按字节区间覆盖 `text_color`。空 = 整段 `text_color`（默认路径）。
     ///
     /// 只在 paint 消费，不参与 measure，理由同 [`View::caret_at`]：拆成多个节点各自测量
     /// 会让宽度随颜色边界抖动。见 [`TextBackend::draw_runs`]。
@@ -1148,8 +1148,8 @@ impl View {
     /// 整棵树逐节点的文本转储（每节点一行，按深度缩进），供渲染 golden 对拍。
     ///
     /// 每行只列与默认值不同的字段（布局结果 `m`/`rect` 恒列）。手写而不 `#[derive(Debug)]`：
-    /// 派生输出会随新增字段整体变形，而 golden 要守的恰恰是「加了新能力、出厂路径的树逐字节
-    /// 不变」——新字段取默认值时不出现，出厂路径的转储就与加字段前相同。
+    /// 派生输出会随新增字段整体变形，而 golden 要守的恰恰是「加了新能力、默认路径的树逐字节
+    /// 不变」——新字段取默认值时不出现，默认路径的转储就与加字段前相同。
     #[cfg(any(test, feature = "test-util"))]
     pub fn debug_dump(&self) -> String {
         let mut out = String::new();
@@ -1412,7 +1412,7 @@ impl View {
                 Align::End => cx0 + content_w - m.width,
             };
             let ty = r.y + self.padding.t + (content_h - m.height) * 0.5;
-            // 没有分段颜色就走原来的 `draw`，出厂路径一个调用都不变（golden 对拍守着）。
+            // 没有分段颜色就走原来的 `draw`，默认路径一个调用都不变（golden 对拍守着）。
             let _ = if self.color_runs.is_empty() {
                 tr.draw(
                     buf,

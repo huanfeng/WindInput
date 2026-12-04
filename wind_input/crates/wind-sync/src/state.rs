@@ -74,7 +74,7 @@ pub enum IdSource {
     Unknown,
     /// 用户在同步设置里起的名字。
     Name,
-    /// 宿主给的系统设备名（安卓 `DEVICE_NAME`，常是出厂的型号名）。
+    /// 宿主给的系统设备名（安卓 `DEVICE_NAME`，常是默认的型号名）。
     DeviceName,
     /// 主机名。
     Host,

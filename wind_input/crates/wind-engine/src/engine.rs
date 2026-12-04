@@ -146,7 +146,7 @@ pub fn aux_code_letter_bit(code: &str) -> u32 {
 ///
 /// | | 码长内 | 超码长 |
 /// |---|---|---|
-/// | `require_full_match` | 随 `schema.mix.pinyin_partial_candidates`（出厂丢弃半截候选） | 随 `..._overflow`（出厂保留） |
+/// | `require_full_match` | 随 `schema.mix.pinyin_partial_candidates`（默认丢弃半截候选） | 随 `..._overflow`（默认保留） |
 /// | `allow_partial_final` | 强制 `false` | 强制 `true` |
 #[derive(Clone, Default)]
 pub struct ConvertOptions {

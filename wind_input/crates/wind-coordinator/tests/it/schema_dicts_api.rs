@@ -51,7 +51,7 @@ fn find<'a>(list: &'a [SchemaDictEntry], id: &str) -> Option<&'a SchemaDictEntry
     list.iter().find(|d| d.id == id)
 }
 
-/// 拼音：列出随包细胞库、不含主库、按方案文件顺序；出厂全关。五笔：default_enabled 照实反映。
+/// 拼音：列出随包细胞库、不含主库、按方案文件顺序；默认全关。五笔：default_enabled 照实反映。
 #[test]
 fn lists_extra_dicts_in_file_order_without_main() {
     if !dict_ready() {
@@ -72,9 +72,9 @@ fn lists_extra_dicts_in_file_order_without_main() {
             idiom.enabled
         ),
         ("成语", "成语、俗语与古诗文名句", false),
-        "细胞库出厂不勾选"
+        "细胞库默认不勾选"
     );
-    assert!(py.iter().all(|d| !d.enabled), "拼音附加库出厂全关: {py:?}");
+    assert!(py.iter().all(|d| !d.enabled), "拼音附加库默认全关: {py:?}");
 
     let wb = api::list(&*c, "wubi86").unwrap();
     let states: Vec<(&str, bool)> = wb.iter().map(|d| (d.id.as_str(), d.enabled)).collect();
@@ -267,7 +267,7 @@ fn toggle_takes_effect_on_loaded_engine() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 出厂包可以先不带 `pinyin/ext/*.dict.yaml`（Android APK 目前就是如此）：开关照常列、照常
+/// 默认包可以先不带 `pinyin/ext/*.dict.yaml`（Android APK 目前就是如此）：开关照常列、照常
 /// 落盘，重建时那一层只记 warning，主库照常出词、不 panic。
 ///
 /// 夹具：把 build_dev/data 逐项软链进临时目录，唯独 `schemas/pinyin/ext` 不链。

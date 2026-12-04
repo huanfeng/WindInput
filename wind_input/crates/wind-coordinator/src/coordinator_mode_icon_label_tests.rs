@@ -30,7 +30,7 @@ fn empty_falls_back_to_builtin() {
     assert_eq!(c.mode_icon_label(false, true), "A");
 }
 
-/// 出厂配置必须与改造前的字面量一致：老用户升级后不该看到任何变化。
+/// 默认配置必须与改造前的字面量一致：老用户升级后不该看到任何变化。
 #[test]
 fn default_config_preserves_legacy_labels() {
     let c = Coordinator::new_headless(Config::default(), None);

@@ -32,7 +32,7 @@ const VK_RSHIFT: u32 = 0xA1;
 const VK_BACKSLASH: u32 = 0xDC;
 const VK_PERIOD: u32 = 0xBE;
 
-/// 出厂 `ctrl+shift+j` 被 `keys.toggle_s2t` 占着（固定字段先注册者赢），故用三修饰键。
+/// 默认 `ctrl+shift+j` 被 `keys.toggle_s2t` 占着（固定字段先注册者赢），故用三修饰键。
 const CTRL_ALT_SHIFT: u32 = MOD_CTRL | MOD_ALT | MOD_SHIFT;
 
 fn data_dir() -> PathBuf {
@@ -238,7 +238,7 @@ fn combo_key_accepts_cc_wrapped_expression() {
     assert_probe_ran(&coord);
 }
 
-/// 纯修饰键轻敲（keyup）：执行命令，且不再落到出厂的中英切换（rshift 出厂是 toggle_mode）。
+/// 纯修饰键轻敲（keyup）：执行命令，且不再落到默认的中英切换（rshift 默认是 toggle_mode）。
 #[test]
 fn modifier_tap_runs_command_instead_of_toggle_mode() {
     skip_without_data!();

@@ -8,7 +8,7 @@
 //! ```
 //! 三分类:用户目录命中→打包;系统目录命中→记 system 引用;均无→记 missing。
 //! 「系统目录」是一组(`system_dirs`),按层序 `data_custom > data`——定制版自带的方案
-//! 与出厂方案同类:导出时一并打包(自包含),删除时永不触碰。
+//! 与默认方案同类:导出时一并打包(自包含),删除时永不触碰。
 //! 不再使用 bundle 层 manifest(方案文件自身已含 id/版本等大部分信息)。
 use std::collections::HashSet;
 use std::io::Write;

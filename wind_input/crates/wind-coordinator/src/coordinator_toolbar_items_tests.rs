@@ -97,7 +97,7 @@ fn whitespace_is_tolerated_and_blanks_are_silent() {
 /// L1（`Config::default()`）写死的那一行必须覆盖全集：把 `-` 前缀（「在这个位置，
 /// 但不显示」）剥掉之后，它解析出的序列应与「留空」逐项相同。
 ///
-/// 出厂排布刻意关掉了 `s2t`，但「关掉某几格」与「压根没写」不同：后者会让那几格在设置页
+/// 默认排布刻意关掉了 `s2t`，但「关掉某几格」与「压根没写」不同：后者会让那几格在设置页
 /// 跳回声明序位，也让加新格时忘了同步 `DEFAULT_TOOLBAR_SHOWN` 无人发现。剥前缀再比只放过前者。
 ///
 /// 只管 L1（Rust 侧默认值）；L1↔L2 一致由 wind-config 的 `data_config_toml_*` 守门负责。
@@ -115,7 +115,7 @@ fn l1_default_items_are_a_full_cover() {
 /// `DEFAULT_TOOLBAR_ITEMS`（协议层默认项）、`DEFAULT_TOOLBAR_SHOWN` 与
 /// `data/config.toml` 那一行（配置层默认项）。
 ///
-/// 「出厂不显示某格」不归这条管：它由 `DEFAULT_TOOLBAR_SHOWN` 的 `-` 前缀表达，值域与
+/// 「默认不显示某格」不归这条管：它由 `DEFAULT_TOOLBAR_SHOWN` 的 `-` 前缀表达，值域与
 /// 协议层默认项仍是全集，这样往值域加一格不会改变任何人的工具栏外观。
 ///
 /// 钉住两条：每个登记的键都被解析认识（只改常量没改 match 会静默跳过新键），以及默认项

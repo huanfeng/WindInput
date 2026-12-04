@@ -44,7 +44,7 @@ fn fixture(tag: &str) -> CachedDict {
 }
 
 fn engine(tag: &str) -> PinyinEngine {
-    // 放宽召回门槛，让 3 音节补全进得来（出厂 4/5 会在召回层就挡掉，测不到分档）。
+    // 放宽召回门槛，让 3 音节补全进得来（默认 4/5 会在召回层就挡掉，测不到分档）。
     let c = PyConfig {
         completion_min_syllables: 1,
         completion_max_extra_syllables: 5,

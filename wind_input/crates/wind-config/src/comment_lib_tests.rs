@@ -110,7 +110,7 @@ fn shipped_assign_matches_design_table() {
         (c.default_horizontal.clone(), c.detail_horizontal.clone())
     };
     let s = |v: &str| Some(v.to_string());
-    // 设计 §13.6 出厂分配表。
+    // 设计 §13.6 默认分配表。
     assert_eq!(cell(&a.by_type, "codetable"), (None, s("chaizi_pinyin")));
     assert_eq!(cell(&a.by_type, "pinyin"), (s("none"), None));
     assert_eq!(cell(&a.by_type, "shuangpin"), (s("none"), None));
@@ -129,7 +129,7 @@ fn shipped_assign_matches_design_table() {
     for c in all {
         assert!(
             c.default_vertical.is_none() && c.detail_vertical.is_none(),
-            "出厂只写横排格: {c:?}"
+            "默认只写横排格: {c:?}"
         );
     }
 }
@@ -206,7 +206,7 @@ fn function_keys_name_their_session_key_and_off_is_not_a_config_value() {
     assert_eq!(
         c.switch_mode,
         SwitchMode::Session,
-        "off 不再是配置值，按出厂处理"
+        "off 不再是配置值，按默认处理"
     );
 }
 
@@ -614,7 +614,7 @@ fn effective_table_lists_fixed_and_assigned_rows() {
     assert_eq!((c.template_id, c.from_scope.as_str()), (None, "mode:url"));
 }
 
-/// 出厂分配在两种排布下的实际结果（横排为主改写前后一致）。
+/// 默认分配在两种排布下的实际结果（横排为主改写前后一致）。
 #[test]
 fn shipped_effective_table_snapshot() {
     let (lib, w) = CommentLibrary::build(&shipped(), &UiCommentConfig::default());

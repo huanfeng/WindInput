@@ -51,7 +51,7 @@ fn moved_order_survives_roundtrip() {
     assert_eq!(a.moved[1].0, "date.iso");
 }
 
-/// ⚠️ 模板含单引号（`{amt(unit='圆')}` 是出厂就有的写法）时必须改用双引号，
+/// ⚠️ 模板含单引号（`{amt(unit='圆')}` 是默认就有的写法）时必须改用双引号，
 /// 否则导出的文件是语法错误的 TOML，而导出时不会报错，只在导入时炸。
 #[test]
 fn single_quote_in_template_survives_roundtrip() {

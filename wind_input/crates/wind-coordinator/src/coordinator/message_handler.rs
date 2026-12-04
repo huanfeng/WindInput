@@ -33,7 +33,7 @@ impl Coordinator {
     }
 
     /// 当前焦点应用的上屏换行档位：per-app（compat `[[commit_newline]]`）→ 全局
-    /// （`input.commit_newline`）→ 出厂 [`NewlineStyle::Keep`]。
+    /// （`input.commit_newline`）→ 默认 [`NewlineStyle::Keep`]。
     ///
     /// 只有 Windows 消费这一项：macOS 的 IMKit 用 LF，跨平台的协调器不该背 Windows 的
     /// 文本约定；Android 同理。非 Windows 上本函数是编译期常量，`apply` 随即走
@@ -49,7 +49,7 @@ impl Coordinator {
         {
             return style;
         }
-        // 全局层是唯一做回落的地方：认不出的值按出厂档处理，per-app 层认不出的值
+        // 全局层是唯一做回落的地方：认不出的值按默认档处理，per-app 层认不出的值
         // 已在 compat 侧退化为「没配」（见 NewlineStyle::from_config 的取舍）。
         NewlineStyle::from_config(&self.rt().config.input.commit_newline).unwrap_or_default()
     }
@@ -854,7 +854,7 @@ impl MessageHandler for Coordinator {
         // 后者是用户第二次显式选择，「关窗 + 编码归候选窗」本身就是盲打语境。后果虽与压制态
         // 相同也别并进来，见 `handle_uielement.rs::the_user_hiding_the_window_keeps_the_placeholder`。
         //
-        // 只看 preedit 显示模式，别叠 `[input.caret]` 的逐模式开关：出厂 app_inline 下那些开关
+        // 只看 preedit 显示模式，别叠 `[input.caret]` 的逐模式开关：默认 app_inline 下那些开关
         // 会全部失效，且这是全局出口，会改写所有路径的 preedit 形态。开关在 `enter_*` 里各自
         // 决定发什么（见 `enter_add_word_mode`）。
         !self.preedit_in_app_effective()
@@ -924,7 +924,7 @@ impl MessageHandler for Coordinator {
             _ => {}
         }
         // 中间按了别的键 ⇒ 智能符号武装态失效：press1 之后只该等同一个键的第二次按下。
-        // 上面那段按 `held_text.is_some()` 开门，对出厂 `DeleteReplace`（`held_text` 恒 None）不起作用。
+        // 上面那段按 `held_text.is_some()` 开门，对默认 `DeleteReplace`（`held_text` 恒 None）不起作用。
         //
         // 比的是本次按键产出的标点字符而非虚拟键码：武装侧记的是字符
         // （`arm_smart_symbol_after_commit` 拿不到键码）。
@@ -1287,7 +1287,7 @@ impl MessageHandler for Coordinator {
             // 裸 F 键在英文模式归宿主（TSF 靠策略位不吃；mac / Linux 整体转发，在这里挡）。
             && !(hotkey::bare_function_key_needs_chinese(data.key_code, norm_mods, action)
                 && !self.is_chinese_mode())
-            // 组字中，会话表里绑了同一个裸 F 键（如出厂注释切换键 F1）时，会话优先：
+            // 组字中，会话表里绑了同一个裸 F 键（如默认注释切换键 F1）时，会话优先：
             // 全局 `key_actions` 里的 F 键绑定只管空闲态。
             && !(hotkey::is_bare_function_key(data.key_code, norm_mods)
                 && self.has_active_session()
@@ -1331,7 +1331,7 @@ impl MessageHandler for Coordinator {
         // ── 候选词操作热键（Ctrl+数字 置顶/删除）──
         // 这两组在编译期仅注册转发（action 为空，上方匹配不触发），实际语义在此分派。
         // 须先于下方 Ctrl/Alt 组合「清空隐藏候选」分支，否则 Ctrl+数字 会被当作普通组合吞掉。
-        // 快捷输入的选词键排在置顶/删除前面：出厂同为 Ctrl+数字，快捷输入里归选词。
+        // 快捷输入的选词键排在置顶/删除前面：默认同为 Ctrl+数字，快捷输入里归选词。
         if let Some(act) = self.try_quick_input_select(data) {
             return act;
         }
@@ -1355,7 +1355,7 @@ impl MessageHandler for Coordinator {
 
         // ── 整句切换（`schema.pinyin.sentence_cycle_key`）──
         // 同上一段的层级与理由。守卫（配了键 / 普通拼音输入 / 整句池 ≥ 2 条）都在函数内部，
-        // 任一不成立即返回 None —— Tab 出厂是高亮下移键，池子不足两条时必须原样落回。
+        // 任一不成立即返回 None —— Tab 默认是高亮下移键，池子不足两条时必须原样落回。
         if let Some(act) = self.try_sentence_cycle_key(data) {
             return act;
         }
@@ -1579,11 +1579,11 @@ impl MessageHandler for Coordinator {
             return act;
         }
 
-        // 组码中符号入缓冲（`input.buffer_symbol_chars`，出厂只有 `-`）：让 `sun-panel`
+        // 组码中符号入缓冲（`input.buffer_symbol_chars`，默认只有 `-`）：让 `sun-panel`
         // 这类带连字符的英文打得出来。码元闸门无条件夺取，本闸门只捡该键此刻空着的那一格
         // （判据在 `symbol_buffer_key_free`），故必须排在它之后：同一字符两边都配时真码元优先。
         //
-        // 出厂 `-` 只接管「有候选 + 没翻过页」那一格；无候选那格刻意不碰，那里 `-` 要落标点臂
+        // 默认 `-` 只接管「有候选 + 没翻过页」那一格；无候选那格刻意不碰，那里 `-` 要落标点臂
         // 甩掉废码并吃全角与自定义标点映射（见 `symbol_buffer_key_free` 的最后一问）。
         if let Some(act) = self.try_symbol_buffer_gate(&mut state, data) {
             return act;
@@ -2250,7 +2250,7 @@ impl MessageHandler for Coordinator {
                     if has_input {
                         let punct_commit = match self.engine_mgr.current_engine_type() {
                             // 英文方案恒允许：`punct_commit` 是码表「标点顶字」的方案属性，
-                            // 英文词后接标点是最基本的用法，不该被码表的出厂 false 吞掉。
+                            // 英文词后接标点是最基本的用法，不该被码表的默认 false 吞掉。
                             Some(
                                 wind_engine::EngineType::Pinyin | wind_engine::EngineType::English,
                             ) => true,
@@ -3210,7 +3210,7 @@ impl MessageHandler for Coordinator {
             if chinese_mode { "中" } else { "英" }
         );
         // 「切换模式时取消大小写锁定」：目标模式由外部指定（Ctrl+Space/KBLSwitch），
-        // 出厂只取消 CapsLock 让目标模式真正生效，不改写目标；`mode_after_cancel = english`
+        // 默认只取消 CapsLock 让目标模式真正生效，不改写目标；`mode_after_cancel = english`
         // 时改落英文，判定与 Shift 那条同一函数（`mode_after_caps_cancel`）。
         // 改写只对用户按出来的切换生效：宿主写 compartment / 菜单按请求落地，来源分派见
         // `CapsCancelSwitch::from_system`。
@@ -3696,7 +3696,7 @@ impl MessageHandler for Coordinator {
             } else {
                 0
             };
-            // 水平与垂直分别定容差：垂直要分辨换行（偏差恰好一个行高），ratio 须 < 1.0（出厂 0.8）；
+            // 水平与垂直分别定容差：垂直要分辨换行（偏差恰好一个行高），ratio 须 < 1.0（默认 0.8）；
             // 水平要吸收「上屏文本比编码窄」（满码自动上屏后立刻开新组合，差约一个字符宽），
             // 0.8×行高恰好卡在门外，故取 2 倍，仍远小于真实错位（数百像素）。
             // 只在本轮第一帧权威坐标上生效（`first_show_was_provisional` 被 swap 消费），之后都回到 3px。
@@ -4305,7 +4305,7 @@ impl Coordinator {
                 None => "翻转",
             }
         );
-        // 「切换模式时取消大小写锁定」：CapsLock 开时按切换键，出厂语义是"回到可输入中文
+        // 「切换模式时取消大小写锁定」：CapsLock 开时按切换键，默认语义是"回到可输入中文
         // 的状态"（对齐搜狗）——取消锁定并归位中文，而非翻转 chinese_mode；否则
         // chinese_mode 原本为 true（被 CapsLock 压制）时翻转反而落到英文，切换仍然无效。
         // 落点可配（`input.capslock.mode_after_cancel`），判定见 `mode_after_caps_cancel`。
@@ -4408,7 +4408,7 @@ impl Coordinator {
     }
 
     /// 反查模式直达热键进入：不设开关、固定走占位 composition（与
-    /// `rare_char_via_composition` 出厂值一致，让直达热键与生僻字模式行为同构）。
+    /// `rare_char_via_composition` 默认值一致，让直达热键与生僻字模式行为同构）。
     pub(crate) fn reverse_entry_composition(&self, key_code: u32, display: String) -> KeyAction {
         self.hotkey_entry_composition(key_code, display, true)
     }

@@ -346,7 +346,7 @@ pub fn font_runs(wide: &[u16], declared: &[ScriptClass]) -> Vec<FontRun> {
 
     // 第一遍半：emoji 呈现序列的回溯改写。键帽（基字 + 可选 U+FE0F + U+20E3）与「码位 +
     // U+FE0F」只有整串落在同一字体段里，emoji 字体的连字才会触发；否则显示成「1」加空框。
-    // 判据：只在 Emoji 已声明时改写（依赖 `candidate_window::build_font_plan` 的出厂指派）；
+    // 判据：只在 Emoji 已声明时改写（依赖 `candidate_window::build_font_plan` 的默认指派）；
     // 只认 U+FE0F（U+FE0E 是文本呈现，语义相反）；改写赢过基字的 Digits 等中性提升，但基字
     // 是强脚本字符时不动。只改归属、不动起止，切段的无缝覆盖自动保持。
     if declared.contains(&ScriptClass::Emoji) {

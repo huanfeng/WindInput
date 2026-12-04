@@ -131,7 +131,7 @@ fn handle(state: &DispatchState, method: &str, params: &Value) -> anyhow::Result
             "customEdition": crate::custom_edition::identity_json(),
         })),
         "system.capabilities" => Ok(state.capabilities.clone()),
-        // 段级降级记录：哪些段解析失败、已回落出厂值。
+        // 段级降级记录：哪些段解析失败、已回落默认值。
         //
         // 语义是「此刻盘上的配置试加载一遍会不会降级」（每次现读四层），不是运行中那份
         // 配置的快照，别拿它当后者用。形态恒为固定字段的对象。为何独立成方法见
@@ -183,13 +183,13 @@ fn handle(state: &DispatchState, method: &str, params: &Value) -> anyhow::Result
             Ok(cfg.to_json_value()?)
         }
         "config.getDefaults" => {
-            // 出厂默认 = 系统预置（代码默认 L1 ⊕ data/config.toml L2 ⊕
+            // 默认 = 系统预置（代码默认 L1 ⊕ data/config.toml L2 ⊕
             // data_custom/config.toml L2.5），与 capability 的 default 同源
             // （system_preset_value）。
             //
             // 定制版上「恢复默认」因此落到定制者设的值，这是预期语义。
             //
-            // 不可用 toml::from_str("") 的纯 L1：顶码上屏/拼音自动学习等键出厂经 L2 置开、
+            // 不可用 toml::from_str("") 的纯 L1：顶码上屏/拼音自动学习等键默认经 L2 置开、
             // L1 为关，用 L1 会让「恢复默认」把这些项误关。
             let v = Config::system_preset_value(Config::data_dir().as_deref())?;
             Ok(serde_json::to_value(v)?)
@@ -321,14 +321,14 @@ fn set_items(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
         }
         // 降级闸：只拦整值覆盖型键（Map 与数组，判据在 `FieldType::is_whole_value_leaf`，
         // 别在这里另写 matches）。设置端发的是「base ⊕ 本次编辑」的整份值，降级时 base 是
-        // 出厂值，写回会抹掉用户原有的整张表。标量键不拦，否则降级期间整页无法保存。
+        // 默认值，写回会抹掉用户原有的整张表。标量键不拦，否则降级期间整页无法保存。
         // 见 `docs/design/data-custom-layer.md`「连带闸门」。
         if wind_config::config_schema::field(key).is_some_and(|f| f.ty.is_whole_value_leaf())
             && degradation_for_write_back(&mut degradation)?.taints(key)
         {
             skipped.push(json!({
                 "key": key,
-                "reason": "本次配置加载中该键所在段解析失败并回落了出厂默认值，\
+                "reason": "本次配置加载中该键所在段解析失败并回落了默认值，\
                            整份写回会抹掉已有内容，故跳过；请先修好报错的配置键再保存。",
             }));
             continue;
@@ -348,7 +348,7 @@ fn set_items(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
     Ok(json!({ "needsRestart": needs_restart, "applied": applied, "skipped": skipped }))
 }
 
-/// setItems / applyPatch 共用的落盘通路：逐键 `set_user_value`（继承「等出厂默认即删」
+/// setItems / applyPatch 共用的落盘通路：逐键 `set_user_value`（继承「等默认即删」
 /// 的 prune 收口），随后即时热重载（轻量字段立即生效，引擎结构性变更则 needsRestart=true）
 /// 并广播配置变更事件。返回 needsRestart。
 fn apply_writes(
@@ -403,7 +403,7 @@ fn patch_entries(
     let degradation = cfg.degradation.clone();
     let current = cfg.to_toml_value()?;
     let mut entries = wind_config::patch::preview(&fragment, &current);
-    // 降级闸，preview 与 apply 共用（见 `mark_degraded_seeds`）：坏段的生效表是出厂值，
+    // 降级闸，preview 与 apply 共用（见 `mark_degraded_seeds`）：坏段的生效表是默认值，
     // 当 Map 合并种子会抹掉用户条目。标成条目级 error 后 applyPatch 自然整体拒绝。
     wind_config::patch::mark_degraded_seeds(&mut entries, &degradation);
     Ok((entries, current, info))

@@ -146,7 +146,7 @@ fn raw_candidate_outranks_frequency_promoted_word() {
         return;
     }
     let mut cfg = english_config();
-    // 出厂是 false，不显式打开就是在测一个关着的功能。
+    // 默认是 false，不显式打开就是在测一个关着的功能。
     cfg.schema.english.frequency.enabled = true;
     cfg.schema.english.frequency.strategy = "top".into();
     let coord = coord_with(cfg, "freq_top");
@@ -470,7 +470,7 @@ fn legacy_bool_config_still_parses() {
     let new: Probe =
         toml::from_str("[english]\nraw_candidate = \"in_dict\"\n").expect("新写法应可读");
     assert_eq!(new.english.raw_candidate, RawCandidateMode::InDict);
-    // 值域外的字符串回落出厂档（同 `tolerant_de` 的值域层容错），不整段失效。
+    // 值域外的字符串回落默认档（同 `tolerant_de` 的值域层容错），不整段失效。
     let bad: Probe =
         toml::from_str("[english]\nraw_candidate = \"in_dcit\"\n").expect("写错的值应回落而非报错");
     assert_eq!(bad.english.raw_candidate, RawCandidateMode::Always);

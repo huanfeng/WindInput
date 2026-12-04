@@ -202,7 +202,7 @@ fn shadow_rules_batch_groups_by_code() {
     assert_eq!(left[0].1.deleted, ["乙"]);
 }
 
-/// 快捷格式：跨类别一次读改写；删除里有一条出厂条目 ⇒ 整批不写。
+/// 快捷格式：跨类别一次读改写；删除里有一条默认条目 ⇒ 整批不写。
 #[test]
 fn quick_format_batches_are_all_or_nothing() {
     let s = store("qf");

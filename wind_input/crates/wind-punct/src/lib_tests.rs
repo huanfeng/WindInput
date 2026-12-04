@@ -18,14 +18,14 @@ fn smart_punct_after_digit_default_list() {
 #[test]
 fn smart_punct_after_latin_needs_switch_list_and_latin_before() {
     let mut c = cfg();
-    assert!(!c.punct.smart_after_latin, "出厂关");
+    assert!(!c.punct.smart_after_latin, "默认关");
     assert!(!is_smart_punct_after_latin(&c.punct, '.', true));
     c.punct.smart_after_latin = true;
     assert!(is_smart_punct_after_latin(&c.punct, '.', true));
     assert!(is_smart_punct_after_latin(&c.punct, '_', true));
     assert!(
         !is_smart_punct_after_latin(&c.punct, ',', true),
-        "出厂列表不含逗号"
+        "默认列表不含逗号"
     );
     assert!(
         !is_smart_punct_after_latin(&c.punct, '.', false),
@@ -50,7 +50,7 @@ fn convert_punct_ctx_latin_before_goes_english() {
         convert_punct_ctx(&mut conv, &c.punct, true, false, '.', 0, false),
         "。"
     );
-    // 逗号不在出厂列表：英文后照出中文逗号（「我用 Python，」）。
+    // 逗号不在默认列表：英文后照出中文逗号（「我用 Python，」）。
     assert_eq!(
         convert_punct_ctx(&mut conv, &c.punct, true, false, ',', 0, true),
         "，"
@@ -149,7 +149,7 @@ fn english_smart_source_chars_gated_by_switch() {
 fn custom_space_cols_marks_mapped_columns() {
     let conv = PunctuationConverter::new();
     let mut c = cfg();
-    assert_eq!(custom_space_cols(&conv, &c.punct), 0, "出厂无映射");
+    assert_eq!(custom_space_cols(&conv, &c.punct), 0, "默认无映射");
     c.punct.custom_enabled = true;
     // 列序：0=中半 1=英全 2=中全 3=英半；空串 = 回落默认，不算配了。
     c.punct.custom_mappings.insert(
@@ -174,7 +174,7 @@ fn custom_lookup_empty_is_none() {
 fn convert_punct_follows_live_custom_mappings() {
     let mut conv = PunctuationConverter::new();
     let mut c = cfg();
-    // 出厂：中文标点模式下 '"' 走内置引号交替 → 左引号。
+    // 默认：中文标点模式下 '"' 走内置引号交替 → 左引号。
     assert_eq!(
         convert_punct(&mut conv, &c.punct, true, false, '"', 0),
         "\u{201C}"
@@ -323,9 +323,9 @@ fn passthrough_default_is_the_unmapped_punct_set() {
 
 #[test]
 fn english_passthrough_is_superset_of_chinese() {
-    // 出厂配置下英文态是中文态的超集：英文态不走中文标点表，中文态能透传的它也能。
+    // 默认配置下英文态是中文态的超集：英文态不走中文标点表，中文态能透传的它也能。
     // 反过来不成立——`,` `.` `;` 这些在中文态要转、在英文态却是原样。
-    // 只在出厂配置下成立，不是不变量：下面的反例说明配置可以打破它，别据此去「修」判据。
+    // 只在默认配置下成立，不是不变量：下面的反例说明配置可以打破它，别据此去「修」判据。
     let conv = PunctuationConverter::new();
     let c = cfg();
     let cn = chinese_passthrough_punct_chars(&conv, &c);
@@ -335,7 +335,7 @@ fn english_passthrough_is_superset_of_chinese() {
     }
     assert!(
         en.len() > cn.len(),
-        "出厂配置下英文态该是真超集，不该只是相等"
+        "默认配置下英文态该是真超集，不该只是相等"
     );
 
     // 反例：`@` 无中文映射（中文态可透传），但配进英文智能符号并开开关后，英文态
@@ -351,15 +351,15 @@ fn english_passthrough_is_superset_of_chinese() {
 
 #[test]
 fn english_passthrough_default_set() {
-    // 默认配置下被挡住的只有配对符一类：出厂 `english_punct_mode = false`，
+    // 默认配置下被挡住的只有配对符一类：默认 `english_punct_mode = false`，
     // 智能符号那条判据不成立。
     let en = english_passthrough_punct_chars(&cfg());
     // `.` 撞 `VK_DELETE`（会吞掉光标后一个字符）。判据要看开关而非只看 `english_chars`，
-    // 否则出厂关闭的功能会把这批键挡在透传外。
+    // 否则默认关闭的功能会把这批键挡在透传外。
     for ch in ['.', ',', '?', '!', ':', ';'] {
         assert!(
             en.contains(&ch),
-            "`{ch}` 在出厂配置（english_punct_mode=false）下产物即原样，应透传"
+            "`{ch}` 在默认配置（english_punct_mode=false）下产物即原样，应透传"
         );
     }
     // 开关打开后才轮到智能符号接手。
@@ -372,12 +372,12 @@ fn english_passthrough_default_set() {
             "开了 english_punct_mode，`{ch}` 要留给引擎"
         );
     }
-    // 出厂 `auto_pair.english = false`，配对没开 ⇒ 配对符也该透传。
+    // 默认 `auto_pair.english = false`，配对没开 ⇒ 配对符也该透传。
     // `(`(0x28) 撞 `VK_DOWN`、`)`(0x29) 撞 `VK_SELECT`，挡住会表现为打 `(` 光标下移、字不上屏。
     for ch in ['(', ')', '[', ']', '{', '}'] {
         assert!(
             en.contains(&ch),
-            "`{ch}` 在出厂配置（auto_pair.english=false）下不参与配对，应透传"
+            "`{ch}` 在默认配置（auto_pair.english=false）下不参与配对，应透传"
         );
     }
     // 开关打开后才轮到配对栈接手。
@@ -474,7 +474,7 @@ fn passthrough_excludes_smart_symbol_and_pair_chars() {
     assert!(!chinese_passthrough_punct_chars(&conv, &c).contains(&'#'));
 
     // `smart_mode` 关着时智能符号不生效，光有 `smart_chars` 不该挡住透传
-    // （出厂 `smart_mode = false` 而 `smart_chars` 有值）。
+    // （默认 `smart_mode = false` 而 `smart_chars` 有值）。
     let mut c_off = cfg();
     c_off.symbol.smart_mode = false;
     c_off.symbol.smart_chars = "#".into();
@@ -484,7 +484,7 @@ fn passthrough_excludes_smart_symbol_and_pair_chars() {
     );
 
     // `english_chars` 不该影响中文态：它归 english_punct_mode / english_mode 管。
-    // 按它排除会把出厂 `.,?!:;` 整排挡在透传外。
+    // 按它排除会把默认 `.,?!:;` 整排挡在透传外。
     let mut c2 = cfg();
     c2.symbol.english_chars = "#".into();
     assert!(
@@ -500,7 +500,7 @@ fn passthrough_excludes_smart_symbol_and_pair_chars() {
     assert!(!got.contains(&'@'));
     assert!(!got.contains(&'&'));
 
-    // 开关关着时配对不生效，光有表不该挡住透传（两个开关出厂都是 false）。
+    // 开关关着时配对不生效，光有表不该挡住透传（两个开关默认都是 false）。
     let mut c3 = cfg();
     c3.auto_pair.english = false;
     c3.auto_pair.english_pairs = vec!["@&".into()];

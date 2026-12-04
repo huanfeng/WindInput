@@ -8,7 +8,7 @@
 //! cargo test -p wind-engine --release --test it shuangpin_raw_parity:: -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! 输出：`spike-results/aux-continuous/p1_diff.tsv`（出厂 1 条整句）、`p1_diff_nbest.tsv`
+//! 输出：`spike-results/aux-continuous/p1_diff.tsv`（默认 1 条整句）、`p1_diff_nbest.tsv`
 //! （整句露 3 算 5，另比整句池）、`p1_hand.tsv`（手挑输入的开 / 关前 5 条，不论有无差异）。
 //!
 //! 位次取界面序：与 `pinyin_eval::ui_candidates` 同一串加工（消费长度为首键重排）。
@@ -48,7 +48,7 @@ fn data_dir() -> Option<PathBuf> {
         .then_some(p)
 }
 
-/// 出厂 `shuangpin.schema.toml` 即小鹤。`nbest` 时整句露 3 条、算 5 条。
+/// 默认 `shuangpin.schema.toml` 即小鹤。`nbest` 时整句露 3 条、算 5 条。
 fn manager(dir: &Path, nbest: bool) -> EngineManager {
     schema_manager(dir, "shuangpin", nbest)
 }

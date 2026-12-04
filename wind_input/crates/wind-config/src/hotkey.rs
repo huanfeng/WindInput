@@ -506,7 +506,7 @@ impl Compiler {
             };
             match route {
                 KeyActionRoute::Hotkey => {
-                    // 显式 `none` 用来压制更低层（出厂 / 定制版）的同键绑定：层叠合并表达不了删除。
+                    // 显式 `none` 用来压制更低层（默认 / 定制版）的同键绑定：层叠合并表达不了删除。
                     // 必须在取策略位之前静默跳过：它与写错的动词在 `BoundAction::parse` 眼里都是 `None`，
                     // 落到下面会被误报成配置错误。
                     if action.eq_ignore_ascii_case("none") {
@@ -733,7 +733,7 @@ pub fn number_template_mods(template: &str) -> Option<u32> {
     match template.trim().to_lowercase().as_str() {
         "ctrl+number" => Some(MOD_CTRL),
         "ctrl+shift+number" => Some(MOD_CTRL | MOD_SHIFT),
-        // Ctrl+Alt+数字：给「置顶」与「删除」各留一个不与出厂值冲突的备选。欧洲布局的 AltGr
+        // Ctrl+Alt+数字：给「置顶」与「删除」各留一个不与默认值冲突的备选。欧洲布局的 AltGr
         // ＝ Ctrl+Alt 会与字符输入撞车，有意不处理（目标用户是 US/CN 布局）。
         "ctrl+alt+number" => Some(MOD_CTRL | MOD_ALT),
         _ => None,

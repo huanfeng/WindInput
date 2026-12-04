@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 /// 配置变更回调：参数为配置路径（如 `["ui","theme","name"]`）与写入后的值。
 ///
-/// 注意值是**入参值**而非重读文件的结果：`set_user_value` 在「值等于出厂默认」时
+/// 注意值是**入参值**而非重读文件的结果：`set_user_value` 在「值等于默认」时
 /// 会删除该键而不是写入，此时用户层无此键，但生效值仍等于这里传出的值，故对
 /// 订阅方而言语义一致。
 pub type ConfigChangeHook = Arc<dyn Fn(&[&str], &toml::Value) + Send + Sync>;

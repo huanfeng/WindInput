@@ -602,7 +602,7 @@ fn data_edit_accepts_kind_and_schema() {
 }
 
 /// 字符分类按 key 编辑：没有个人调整就先建一份只带 key 的；不认识的 key 拒绝。结束时格式坏
-/// 报 invalid、改出厂范围 / 整表替换被忽略并报 invalid，修好后问题消失。
+/// 报 invalid、改默认范围 / 整表替换被忽略并报 invalid，修好后问题消失。
 #[test]
 fn data_edit_charsets_by_key_and_reports_invalid() {
     let c = coord("data_edit_cs");
@@ -654,7 +654,7 @@ fn data_edit_charsets_by_key_and_reports_invalid() {
         r["issues"][0]["message"]
             .as_str()
             .unwrap()
-            .contains("出厂字符分类的范围不能改"),
+            .contains("默认字符分类的范围不能改"),
         "{r}"
     );
     assert!(
@@ -2297,7 +2297,7 @@ fn phrase_reset_default_keeps_system() {
 // ───────── quick.*（快捷输入格式表）─────────
 
 /// headless coordinator + 独立 redb（redb 是单写者，共用文件会让并发测试互相阻塞）。
-/// 格式表走 `FormatTable::load(None)` → 内置出厂表。
+/// 格式表走 `FormatTable::load(None)` → 内置默认表。
 fn quick_coord(tag: &str) -> (Arc<Coordinator>, std::path::PathBuf) {
     let path = std::env::temp_dir().join(format!("wind_webdata_quick_{tag}.redb"));
     let _ = std::fs::remove_file(&path);
@@ -2784,13 +2784,13 @@ fn quick_enabled_ids(c: &Coordinator, kind: &str) -> Vec<String> {
 fn quick_list_covers_every_entry_with_samples() {
     let (c, p) = quick_coord("list");
     let rows = quick_rows(&c);
-    // 出厂表全部条目都在（含各类别）。条数对照内置表取、不写死：headless 无 data 目录时
+    // 默认表全部条目都在（含各类别）。条数对照内置表取、不写死：headless 无 data 目录时
     // 格式表回落 `FormatTable::builtin()`，验的是 RPC 转换没吞掉也没重复任何条目。
     let builtin_count = wind_quick_input::FormatTable::builtin().entries().len();
     assert_eq!(
         rows.len(),
         builtin_count,
-        "quick.list 应逐条转换出厂表，实际 {} 条对 {} 条",
+        "quick.list 应逐条转换默认表，实际 {} 条对 {} 条",
         rows.len(),
         builtin_count
     );
@@ -2800,8 +2800,8 @@ fn quick_list_covers_every_entry_with_samples() {
             "缺类别 {kind}"
         );
     }
-    // 示例是「用示例输入跑真实候选生成」得到的，故出厂条目必须都有示例——
-    // 空示例说明那条渲染不出来，对出厂表而言就是缺陷。
+    // 示例是「用示例输入跑真实候选生成」得到的，故默认条目必须都有示例——
+    // 空示例说明那条渲染不出来，对默认表而言就是缺陷。
     let cn = quick_row(&rows, "date.cn");
     let sample = cn["sample"].as_str().unwrap();
     assert!(!sample.is_empty(), "date.cn 应有示例");
@@ -3133,7 +3133,7 @@ fn quick_add_yields_a_complete_row() {
         "★ 示例必须渲染出来，实际: {:?}",
         row["sample"]
     );
-    // 出厂条目不该被误标
+    // 默认条目不该被误标
     assert_eq!(quick_row(&rows, "date.cn")["user"], json!(false));
 
     // 第二条接着排号，且落在本类末尾
@@ -3150,7 +3150,7 @@ fn quick_add_yields_a_complete_row() {
     assert_eq!(
         &date_ids[date_ids.len() - 2..],
         &["date.u1", "date.u2"],
-        "用户条目排在出厂条目之后"
+        "用户条目排在默认条目之后"
     );
     let _ = std::fs::remove_file(&p);
 }
@@ -3216,7 +3216,7 @@ fn quick_add_rejects_duplicate_template() {
     let _ = std::fs::remove_file(&p);
 }
 
-/// 出厂条目的模板不可改、不可删——这是 P2 的核心设计决策，由 store 的数据结构
+/// 默认条目的模板不可改、不可删——这是 P2 的核心设计决策，由 store 的数据结构
 /// 兜住（模板只存在 `added` 里）。这条测试是那个决策的守门。
 #[test]
 fn quick_factory_entries_refuse_edit_and_delete() {
@@ -3247,7 +3247,7 @@ fn quick_factory_entries_refuse_edit_and_delete() {
 #[test]
 fn quick_set_text_updates_user_entry_and_its_sample() {
     let (c, p) = quick_coord("set_text");
-    // 模板不能与出厂条目逐字相同（`$CNL` 就是出厂的 number.cn_lower），否则被查重拦下
+    // 模板不能与默认条目逐字相同（`$CNL` 就是默认的 number.cn_lower），否则被查重拦下
     c.web_data_rpc("quick.add", &json!({ "kind": "number", "text": "约$CNL" }))
         .unwrap();
     c.web_data_rpc(
@@ -3694,7 +3694,7 @@ fn schema_overlay_section_roundtrips_through_save_config() {
     let _ = std::fs::remove_dir_all(&dir);
     let schemas = dir.join("schemas");
     std::fs::create_dir_all(&schemas).unwrap();
-    // 出厂是个**普通**码表方案：没有 [overlay] 段。
+    // 默认是个**普通**码表方案：没有 [overlay] 段。
     std::fs::write(
         schemas.join("zz_rt.schema.toml"),
         "[schema]\nid = \"zz_rt\"\nname = \"往返\"\n\
@@ -3717,7 +3717,7 @@ fn schema_overlay_section_roundtrips_through_save_config() {
     // 起点：不是 overlay 方案。
     assert!(
         c.engine_mgr().overlay_index_of("zz_rt").is_none(),
-        "出厂无 [overlay] 段，不该在注册表里"
+        "默认无 [overlay] 段，不该在注册表里"
     );
     let mut cfg = c
         .web_data_rpc("schema.getConfig", &json!({ "id": "zz_rt" }))
@@ -5373,8 +5373,8 @@ fn keys_overview_marks_schema_combo_keys_ineffective_without_shadowing_global() 
     );
 }
 
-/// 按键总览的降级标记：`keys.key_actions` 段回落出厂值时，那张表的全局层不列出，
-/// 并经 `keysOverviewDegraded` 说明缺了什么，否则会把出厂默认当成用户的真实绑定展示。
+/// 按键总览的降级标记：`keys.key_actions` 段回落默认值时，那张表的全局层不列出，
+/// 并经 `keysOverviewDegraded` 说明缺了什么，否则会把默认当成用户的真实绑定展示。
 ///
 /// 三条判据互相兜底：① 坏表的全局层消失；② 好表的全局层一条不少；③ 方案层照常列出
 /// （来自方案文件，不受 `Config` 降级影响）。只测 ① 的话，「两张表全清」也照样绿。
@@ -5422,7 +5422,7 @@ fn keys_overview_marks_degraded_table_and_spares_the_healthy_one() {
 
     assert!(
         global_of(&rows, "lead").is_empty(),
-        "★ 不可信的全局层必须不列，而不是把出厂表当用户绑定展示\n{rows:?}"
+        "★ 不可信的全局层必须不列，而不是把默认表当用户绑定展示\n{rows:?}"
     );
     assert!(
         global_of(&rows, "session").contains(&"apostrophe".to_string()),
@@ -5464,7 +5464,7 @@ fn keys_overview_marks_degraded_table_and_spares_the_healthy_one() {
 /// `effective_session_actions()` 把 `page_keys` / `select_char_keys` / `highlight_keys` /
 /// `select_key_groups` 折算成具体绑定，段级降级能单独定位它们（如 `[keys] page_keys = "brackets"`
 /// ⇒ `sections = ["keys.page_keys"]`）；只问 `keys.session_actions` 会让总览照常列出折算自
-/// 出厂组名的翻页键、标记却是 `null`。四个来源逐个断言，只测一条的话另外三条删掉照样绿。
+/// 默认组名的翻页键、标记却是 `null`。四个来源逐个断言，只测一条的话另外三条删掉照样绿。
 #[test]
 fn session_table_judgement_covers_every_folded_source() {
     let schema_cfg = json!({ "session_actions": { "comma": "page_prev" } });
@@ -5480,7 +5480,7 @@ fn session_table_judgement_covers_every_folded_source() {
             .collect()
     };
 
-    // 前置：出厂 `page_keys` 等折算出的全局绑定确实非空，否则「消失了」恒真。
+    // 前置：默认 `page_keys` 等折算出的全局绑定确实非空，否则「消失了」恒真。
     let (clean, _) = keys_overview_of(&cfg, &schema_cfg);
     assert!(
         !global_of(&clean, "session").is_empty(),

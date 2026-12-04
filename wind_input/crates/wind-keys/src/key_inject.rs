@@ -350,7 +350,7 @@ pub fn vk_to_cgkeycode(vk: u32) -> Option<u16> {
         0x39 => 25, // 9
         // OEM 符号键（`parse_key` 认这些名字：`[` `]` `;` `'` `,` `.` `/` `\` `` ` `` `-` `=`）。
         //
-        // 缺了它们不是"少几个冷门键"：出厂默认 keys.activate_ime = "ctrl+shift+[" 就落在
+        // 缺了它们不是"少几个冷门键"：默认 keys.activate_ime = "ctrl+shift+[" 就落在
         // VK_OEM_4 上，表里没有 → 全局热键注册被跳过 → 该功能在 macOS 上开箱即哑。
         0xBA => 41, // VK_OEM_1      ;  -> kVK_ANSI_Semicolon
         0xBB => 24, // VK_OEM_PLUS   =  -> kVK_ANSI_Equal

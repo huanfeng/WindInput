@@ -19,7 +19,7 @@ fn expands_bare_and_braced() {
 
 #[test]
 fn adjacent_variables_do_not_merge() {
-    // 出厂表里的 $Y$MM 紧邻形态：不能把 YMM 当成一个变量名
+    // 默认表里的 $Y$MM 紧邻形态：不能把 YMM 当成一个变量名
     assert_eq!(expand("$Y$MM", fixed).unwrap(), "202606");
 }
 

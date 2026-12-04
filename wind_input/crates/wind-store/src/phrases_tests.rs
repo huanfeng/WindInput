@@ -6,8 +6,8 @@ fn tmp(name: &str) -> std::path::PathBuf {
     p
 }
 
-/// 出厂关闭的系统短语：列表里呈现为关、不进输入期短语集；用户打开后生效；
-/// 「恢复默认」回到出厂的关，而不是一律打开。
+/// 默认关闭的系统短语：列表里呈现为关、不进输入期短语集；用户打开后生效；
+/// 「恢复默认」回到默认的关，而不是一律打开。
 #[test]
 fn system_phrase_default_off_survives_restore_defaults() {
     let path = tmp("wind_phrases_default_off.redb");
@@ -38,13 +38,13 @@ fn system_phrase_default_off_survives_restore_defaults() {
             .find(|p| p.code == code)
             .map(|p| p.enabled)
     };
-    assert_eq!(enabled_of("tmts"), Some(false), "出厂关闭照样列出、标为关");
+    assert_eq!(enabled_of("tmts"), Some(false), "默认关闭照样列出、标为关");
     s.set_phrase_enabled("tmts", "$ts", true).unwrap();
     s.set_phrase_enabled("rq", "$date", false).unwrap();
     assert_eq!(enabled_of("tmts"), Some(true), "用户打开后生效");
     s.reset_system_enabled().unwrap();
-    assert_eq!(enabled_of("tmts"), Some(false), "恢复默认回到出厂的关");
-    assert_eq!(enabled_of("rq"), Some(true), "出厂开的恢复成开");
+    assert_eq!(enabled_of("tmts"), Some(false), "恢复默认后为关");
+    assert_eq!(enabled_of("rq"), Some(true), "默认开的恢复成开");
 }
 
 #[test]
@@ -732,7 +732,7 @@ fn phrase_sys_hash_lives_beside_phrases_file() {
 }
 
 /// 系统短语同步哈希随用户目录走——本机状态目录是新的（换机 / 清 state）时不得丢失，
-/// 否则会触发一次同步、把用户对系统短语的修改重置回出厂。
+/// 否则会触发一次同步、把用户对系统短语的修改重置回默认。
 #[test]
 fn phrase_sys_hash_roams_with_user_dir() {
     let base = std::env::temp_dir().join(format!("wind_ph_hash_roam_{}", std::process::id()));

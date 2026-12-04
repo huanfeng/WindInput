@@ -4,15 +4,15 @@
 //!
 //! 只写**用户层**，且只写两样东西：面的 `name`、单键补丁 `keys`。
 //! **永不写 `rows` / `rows_shift`**——画布只有一个写入者（作者，或手写整份文件的用户）。
-//! 把展开后的内存表倒灌回画布，就是「整体替换 ⊕ 稀疏 diff」的数据丢失：出厂改了画布，
+//! 把展开后的内存表倒灌回画布，就是「整体替换 ⊕ 稀疏 diff」的数据丢失：默认改了画布，
 //! 用户这边那份倒灌进来的旧画布会把新内容整面盖掉。
 //!
 //! 由此：
-//! - 改一个键只动这一个键的补丁；改成与下层（出厂 ⊕ 定制 ⊕ 用户手写画布）一致的值，补丁自动消失；
-//! - 「恢复默认」= 删掉补丁，出厂后续对这个键的修正自动送达；
+//! - 改一个键只动这一个键的补丁；改成与下层（默认 ⊕ 定制 ⊕ 用户手写画布）一致的值，补丁自动消失；
+//! - 「恢复默认」= 删掉补丁，默认后续对这个键的修正自动送达；
 //! - 用户手写的注释、格式、别名键名以外的内容原样保留（`toml_edit` 原地改）。
 //!
-//! 下层（`lower`）由调用方给出：出厂 data 层铺底、定制层叠加后的表，**不含用户层**。
+//! 下层（`lower`）由调用方给出：默认 data 层铺底、定制层叠加后的表，**不含用户层**。
 
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, value};
@@ -23,7 +23,7 @@ use crate::table::{HOLE, RawFile, SoftKeyboardTable};
 /// 新建用户文件时写在开头的说明。只在文件原本为空时加，已有文件不动它的头部。
 const USER_FILE_HEADER: &str = "\
 # 软键盘用户覆盖（设置 › 输入 › 软键盘 维护，也可手动编辑）。
-# 按面 id 与出厂文件合并：只写改过的键，其余继承出厂。格式见安装目录 data/system.softkeyboard.toml。
+# 按面 id 与默认文件合并：只写改过的键，其余继承默认。格式见安装目录 data/system.softkeyboard.toml。
 ";
 
 // ───────────────────────── 视图 ─────────────────────────
@@ -34,12 +34,12 @@ const USER_FILE_HEADER: &str = "\
 pub struct PageView {
     pub id: String,
     pub name: String,
-    /// 去掉用户改名后的名字（出厂面「恢复默认」回到这里）；用户新建的面同 `name`。
+    /// 去掉用户改名后的名字（默认面「恢复默认」回到这里）；用户新建的面同 `name`。
     pub default_name: String,
-    /// 用户新建的面（下层没有这个 id）。只有它能删除；出厂面只能「恢复默认」。
+    /// 用户新建的面（下层没有这个 id）。只有它能删除；默认面只能「恢复默认」。
     pub user_created: bool,
     pub send_keys: bool,
-    /// 用户层里有这一面的条目（出厂面 = 改过，可「恢复默认」）。
+    /// 用户层里有这一面的条目（默认面 = 改过，可「恢复默认」）。
     pub has_user_entry: bool,
     /// 47 个键位，按键盘行列顺序。
     pub keys: Vec<KeyView>,
@@ -166,10 +166,10 @@ pub enum Op {
     },
     #[serde(rename_all = "camelCase")]
     RenamePage { page: String, name: String },
-    /// 删除用户新建的面。出厂面会被拒绝（它们只能恢复默认）。
+    /// 删除用户新建的面。默认面会被拒绝（它们只能恢复默认）。
     #[serde(rename_all = "camelCase")]
     DeletePage { page: String },
-    /// 出厂面恢复默认：删掉用户层里这一面的整个条目。用户新建的面会被拒绝。
+    /// 内置面恢复默认：删掉用户层里这一面的整个条目。用户新建的面会被拒绝。
     #[serde(rename_all = "camelCase")]
     ResetPage { page: String },
 }
@@ -458,7 +458,7 @@ fn remove_patches(t: &mut Table, slot: &str, shift: bool) {
     }
 }
 
-/// 收尾：空的 `keys` 表删掉；出厂面的条目只剩 `id` 时整条删掉（文件里不留无意义的空壳）。
+/// 收尾：空的 `keys` 表删掉；默认面的条目只剩 `id` 时整条删掉（文件里不留无意义的空壳）。
 fn cleanup(lower: &SoftKeyboardTable, doc: &mut DocumentMut, page: &str) -> Result<(), String> {
     let builtin = lower.page(page).is_some();
     let empty_shell = match entry_mut(doc, page)? {

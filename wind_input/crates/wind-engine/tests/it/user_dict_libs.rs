@@ -146,7 +146,7 @@ fn reload_detects_changed_libs_and_rebuilds() {
     assert_eq!(texts(&m, &id, "b"), ["新词"]);
     assert!(m.user_dicts_changed().is_empty());
 
-    // 新放进来的分库：出厂开
+    // 新放进来的分库：默认开
     write(&fx.lib(&id, "second"), "---\nname: s\n...\n第二\tc\t1\n");
     assert_eq!(m.user_dicts_changed(), std::slice::from_ref(&id));
     m.invalidate_user_dicts(&id);

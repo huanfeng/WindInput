@@ -12,7 +12,7 @@ fn empty_engine() -> PinyinEngine {
 
 /// 把补全召回门槛设回 2 / 3 的配置。
 ///
-/// 出厂 `completion_min_syllables` 为 4：输入不足 4 个音节时上限收紧到 `started` 本身。用 2~3
+/// 默认 `completion_min_syllables` 为 4：输入不足 4 个音节时上限收紧到 `started` 本身。用 2~3
 /// 音节输入验证排序 / 上浮的用例会在召回层就拿不到样本，要验的逻辑一次都没执行到。凡是
 /// 「已召回之后谁排前面」的用例都该用本函数；门槛自身由 `wind-coordinator` 的
 /// `pinyin_completion_recall_gate` 守。
@@ -250,7 +250,7 @@ fn quotas_without_correction_match_abbrev_only() {
 
 fn correction_fuzzy() -> FuzzyConfig {
     let mut c = wind_config::CorrectionConfig::default();
-    c.rules.gn_ng = true; // 出厂关；用例是 gogn
+    c.rules.gn_ng = true; // 默认关；用例是 gogn
     FuzzyConfig {
         correction: Arc::new(correction::CorrectionRules::from_config(&c)),
         ..Default::default()
@@ -965,7 +965,7 @@ fn blocked_word_leaves_candidates_and_lattice() {
     assert_eq!(r.candidates[0].text, s.text, "首选是覆盖整串的整句");
 }
 
-/// 由单字拼出的整句恰为被屏蔽的文字：N-best 取下一条（出厂只算 1 条时也要换）。
+/// 由单字拼出的整句恰为被屏蔽的文字：N-best 取下一条（默认只算 1 条时也要换）。
 #[test]
 fn sentence_equal_to_blocked_word_takes_next_best() {
     let eng = weighted_engine(SHIJIAN_WORDS);
@@ -1349,7 +1349,7 @@ fn engine_with_qing_flood_and_user_word(
     let dm = DictManager::new();
     dm.register_layer(Box::new(wind_store::StoreUserLayer::new(store, "pinyin")));
     // min_syllables 设回 2：本组用例用 `qingfengshu`(3 音节) 验用户长词上浮，
-    // 出厂的 4 会挡掉样本。
+    // 默认的 4 会挡掉样本。
     let cfg = Config {
         completion_max_extra_syllables: max_extra,
         ..relaxed_completion_config()
@@ -2243,7 +2243,7 @@ const GATE_AUX: &[(&str, &str, i32)] = &[
     ("才", "cai", 3000),
 ];
 
-/// 末槽整句闸门（出厂不设）：`wopdle` 的 `pd` 既是「拍」也是「我」的 2 位辅码。不设闸时
+/// 末槽整句闸门（默认不设）：`wopdle` 的 `pd` 既是「拍」也是「我」的 2 位辅码。不设闸时
 /// 「我了」居首；设闸且分差不够时对手「我拍了」居首（同不给表），「我了」仍在候选里、排在其后。
 #[test]
 fn aux_last_slot_gate_keeps_plain_top() {
@@ -4131,7 +4131,7 @@ fn exact_ranks_above_prefix_completion() {
     raw.merge_single("sikao".to_string(), "思考".to_string(), 100, 0);
     raw.merge_single("sikaozhe".to_string(), "思考者".to_string(), 9000, 0);
     let dict = CachedDict::Memory(raw);
-    // 门槛设回 2：`sikao` 只有 2 音节，出厂的 4 会让「思考者」在召回层就没了。
+    // 门槛设回 2：`sikao` 只有 2 音节，默认的 4 会让「思考者」在召回层就没了。
     let eng = PinyinEngine::new(relaxed_completion_config(), dict);
 
     let r = eng.convert("sikao", 10).unwrap();

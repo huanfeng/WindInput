@@ -258,7 +258,7 @@ fn history_text_is_not_expanded_as_template() {
     );
 }
 
-/// 没把历史成员加进列表：什么都不记、什么都不补（出厂即如此）。
+/// 没把历史成员加进列表：什么都不记、什么都不补（默认即如此）。
 #[test]
 fn nothing_happens_without_the_member() {
     skip_without_data!();
@@ -446,7 +446,7 @@ fn case_cycle_key_still_works_when_history_is_first() {
     );
 }
 
-/// 英文词缓冲（纯字母带大写）有历史命中时，原文跟随临英「原文候选」：出厂 Always ⇒
+/// 英文词缓冲（纯字母带大写）有历史命中时，原文跟随临英「原文候选」：默认 Always ⇒
 /// 原文首位、历史紧随；关掉 ⇒ 去掉原文、历史置首。
 ///
 /// 两组词：`RSTQ` 不在词库里，原文格是纯头部候选；`RESET` 在词库里，原文格被同名词库词
@@ -651,7 +651,7 @@ fn right_click_deletes_a_history_entry() {
     let _ = std::fs::remove_dir_all(&user_dir);
 }
 
-/// 删除候选热键（出厂 Ctrl+Shift+数字）同样能删历史——与右键同一能力、同一判据。
+/// 删除候选热键（默认 Ctrl+Shift+数字）同样能删历史——与右键同一能力、同一判据。
 #[test]
 fn delete_hotkey_removes_a_history_entry() {
     skip_without_data!();

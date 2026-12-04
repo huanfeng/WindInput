@@ -1,6 +1,6 @@
 //! 组码中符号入缓冲 `input.buffer_symbol_chars` 的端到端验证。
 //!
-//! 场景是打 `sun-panel` 这类带连字符的英文：`-` 既是英文高频字符，又是出厂翻页键
+//! 场景是打 `sun-panel` 这类带连字符的英文：`-` 既是英文高频字符，又是默认翻页键
 //! （`keys.page_keys` 含 `minus_equal`）。
 //!
 //! 反向对照不可省：每条「`-` 进了缓冲」都配一条「配置留空 / 翻过页之后不进缓冲」的对照，
@@ -30,7 +30,7 @@ fn wubi_ready(d: &std::path::Path) -> bool {
 /// `-` 键（VK_OEM_MINUS）。⚠️ 符号键的 VK 与字符不同（`'-'` 是 0x2D），按字符传会敲到
 /// 一个没人接管的键上，而用例照样「通过」。
 const VK_MINUS: u32 = 0xBD;
-/// `=` 键（VK_OEM_PLUS），出厂的向后翻页键。
+/// `=` 键（VK_OEM_PLUS），默认的向后翻页键。
 const VK_EQUAL: u32 = 0xBB;
 const VK_RETURN: u32 = 0x0D;
 const VK_BACK: u32 = 0x08;
@@ -104,7 +104,7 @@ fn composing(action: &KeyAction) -> Option<&str> {
     }
 }
 
-/// 出厂 `buffer_symbol_chars = "-"`；传 `""` 关闭本特性（对照组）。
+/// 默认 `buffer_symbol_chars = "-"`；传 `""` 关闭本特性（对照组）。
 fn pinyin_config(buffer_symbol_chars: &str) -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["pinyin".into()];
@@ -126,7 +126,7 @@ fn coord_with(buffer_symbol_chars: &str) -> Option<std::sync::Arc<Coordinator>> 
     ))
 }
 
-// ───────────────────────── 出厂值：首页的 `-` 进缓冲 ─────────────────────────
+// ───────────────────────── 默认值：首页的 `-` 进缓冲 ─────────────────────────
 
 /// 主用例：打 `sun` 后按 `-`，组合继续（不上屏、不吞键）。
 #[test]
@@ -205,7 +205,7 @@ fn backspace_restores_candidates_after_removing_the_symbol() {
 /// 这是 `accumulate_code_char` 那条顶码否决，少了它标识符会被拆成「顶上屏的中文 + 余码」。
 ///
 /// 两个前置条件，缺一条用例就恒绿：顶码开关要显式打开（`Config::default()` 的
-/// `top_code_commit` 是 `false`，与出厂 toml 不同）；前 4 码必须在码表里有字（`sunf` = 校尉），
+/// `top_code_commit` 是 `false`，与默认 toml 不同）；前 4 码必须在码表里有字（`sunf` = 校尉），
 /// 否则引擎因顶不出东西自己放弃。
 #[test]
 fn codetable_does_not_top_commit_a_symbol_bearing_buffer() {
@@ -545,7 +545,7 @@ fn arrow_key_wrap_also_counts_as_paging() {
 fn takes_over_when_there_are_no_candidates() {
     let Some(coord) = coord_with("-") else { return };
 
-    // ⚠️ 别用 `zzzz`：出厂 `system.phrases.toml` 有 37 条 `zz*` 标点短语，它反而候选满满。
+    // ⚠️ 别用 `zzzz`：默认 `system.phrases.toml` 有 37 条 `zz*` 标点短语，它反而候选满满。
     press(&coord, "vvvv");
     assert!(
         coord.debug_page_texts().is_empty(),
@@ -977,7 +977,7 @@ fn wubi_empty_code_minus_with_default_page_keys() {
     assert_eq!(composing(&act), Some("qqqx-"), "实际: {act:?}");
 }
 
-/// 拼音空码：出厂只有 `-`，空码后 `-` 进缓冲。
+/// 拼音空码：默认只有 `-`，空码后 `-` 进缓冲。
 #[test]
 fn pinyin_empty_code_minus_enters_buffer() {
     let Some(coord) = coord_with("-") else { return };
@@ -987,7 +987,7 @@ fn pinyin_empty_code_minus_enters_buffer() {
     assert_eq!(composing(&act), Some("vvvv-"), "实际: {act:?}");
 }
 
-/// 翻页相关各格（出厂 `-` = 上一页）：
+/// 翻页相关各格（默认 `-` = 上一页）：
 /// - 翻过页 + 有候选：`-` 翻页（见 `minus_pages_again_after_paging`）；
 /// - 翻页后敲字母，候选重装（`paged` 清零）：有候选 `-` 进缓冲（见
 ///   `paging_history_expires_with_the_candidate_list`），重装后空码同样进缓冲；

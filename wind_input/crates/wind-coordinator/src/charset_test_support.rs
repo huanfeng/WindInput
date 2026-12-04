@@ -21,7 +21,7 @@ pub(crate) fn copy_factory_charsets(base_dir: &Path) {
         .nth(3)
         .expect("定位不到仓库根");
     let src = repo.join("data").join("charsets");
-    assert!(src.is_dir(), "找不到出厂字符类目录 {}", src.display());
+    assert!(src.is_dir(), "找不到默认字符类目录 {}", src.display());
     let dst = base_dir.join("charsets");
     std::fs::create_dir_all(&dst).unwrap();
     for e in std::fs::read_dir(&src).unwrap() {
@@ -30,7 +30,7 @@ pub(crate) fn copy_factory_charsets(base_dir: &Path) {
     }
 }
 
-/// 建一个只装了出厂字符类的临时数据目录，供 `Coordinator::new_headless` 当 `data_dir`。
+/// 建一个只装了默认字符类的临时数据目录，供 `Coordinator::new_headless` 当 `data_dir`。
 ///
 /// `tag` 要在同一个测试二进制内唯一——测试并行跑，同名目录会互相删。
 pub(crate) fn charsets_only_data_dir(tag: &str) -> PathBuf {
@@ -71,7 +71,7 @@ pub(crate) fn set_common_chars(
     c.engine_mgr.set_charsets(std::sync::Arc::new(reg));
 }
 
-/// 出厂 `common_han` 类的形态：作用域 = 汉字域、名单 = 这些字、名单外生僻。
+/// 默认 `common_han` 类的形态：作用域 = 汉字域、名单 = 这些字、名单外生僻。
 fn common_han_spec(chars: impl IntoIterator<Item = char>) -> wind_candidate::ClassSpec {
     wind_candidate::ClassSpec {
         key: "common_han".into(),

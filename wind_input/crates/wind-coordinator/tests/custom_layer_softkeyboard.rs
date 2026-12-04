@@ -1,6 +1,6 @@
 //! 软键盘映射表的三层按面合并：`data < data_custom < %APPDATA%`。
 //!
-//! 软键盘刻意不走 `Config::resolve_data_file`（靠前的层存在就整份取代出厂），而是按面合并：用户只想
+//! 软键盘刻意不走 `Config::resolve_data_file`（靠前的层存在就整份取代默认），而是按面合并：用户只想
 //! 改一个键时不该失去其余的面。这条自成一套的加载路径必须同样认 `data_custom/`，否则定制者放进去的
 //! 那份会被静默忽略，日志里连 WARN 都没有。
 //!
@@ -31,11 +31,11 @@ fn write_at(dir: &Path, rel: &str, body: &str) -> PathBuf {
     p
 }
 
-/// 出厂画布：一个独有面 + 一个三层都要动的共享面。
+/// 默认画布：一个独有面 + 一个三层都要动的共享面。
 const DATA_SK: &str = "\
 [[pages]]
 id = \"p_data\"
-name = \"出厂独有\"
+name = \"默认独有\"
 keys = { q = \"D_ONLY\" }
 
 [[pages]]
@@ -82,7 +82,7 @@ fn shared_out(coord: &Coordinator, slot: &str) -> String {
     coord
         .debug_softkeyboard()
         .page("p_shared")
-        .unwrap_or_else(|| panic!("共享面 p_shared 必须存在（出厂画布铺底）"))
+        .unwrap_or_else(|| panic!("共享面 p_shared 必须存在（默认画布铺底）"))
         .output(slot, false)
         .unwrap_or_else(|| panic!("共享面的键位 {slot} 应有映射"))
         .to_string()
@@ -154,7 +154,7 @@ fn softkeyboard_merges_three_layers_lowest_to_highest() {
     assert_eq!(
         shared_out(&coord, "e"),
         "D_E",
-        "两个覆盖层都没碰的键保持出厂值——按面合并不是整份取代"
+        "两个覆盖层都没碰的键保持默认值——按面合并不是整份取代"
     );
     assert_eq!(
         coord
@@ -162,7 +162,7 @@ fn softkeyboard_merges_three_layers_lowest_to_highest() {
             .page("p_shared")
             .map(|p| p.name.as_str()),
         Some("共享面"),
-        "覆盖层只打补丁、没写 name ⇒ 保留出厂面名（合并语义没被改动）"
+        "覆盖层只打补丁、没写 name ⇒ 保留默认面名（合并语义没被改动）"
     );
     drop(coord);
 
@@ -189,7 +189,7 @@ fn softkeyboard_merges_three_layers_lowest_to_highest() {
     assert_eq!(
         page_ids(&coord),
         vec!["p_data", "p_shared", "p_user"],
-        "坏掉的定制层被整层跳过，出厂与用户层的面**一个不少**——\
+        "坏掉的定制层被整层跳过，默认与用户层的面**一个不少**——\
          回落内置兜底表的话这里一个自造面都不会有"
     );
     assert_eq!(
@@ -200,14 +200,14 @@ fn softkeyboard_merges_three_layers_lowest_to_highest() {
     assert_eq!(
         shared_out(&coord, "w"),
         "D_W",
-        "定制层坏掉 ⇒ 它改的那个键回到出厂值（前一步这里是 C_W，故本条不恒真）"
+        "定制层坏掉 ⇒ 它改的那个键回到默认值（前一步这里是 C_W，故本条不恒真）"
     );
     drop(coord);
 
     assert_eq!(
         std::fs::read_to_string(&data_sk).unwrap(),
         DATA_SK,
-        "★ 程序永不写安装层：出厂那份必须一个字节都没变（不变量 3）"
+        "★ 程序永不写安装层：默认那份必须一个字节都没变（不变量 3）"
     );
     assert!(
         custom_sk.is_file(),

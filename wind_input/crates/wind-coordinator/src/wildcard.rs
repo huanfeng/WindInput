@@ -71,7 +71,7 @@ impl Coordinator {
             self.wildcard_lead_yields(key)
         } else {
             // 首字符是让位进来的字面通配键 ⇒ 整轮都是字面（否则 `zzbd` 变 `z?bd`，
-            // 出厂 `zz*` 短语整批消失）。
+            // 默认 `zz*` 短语整批消失）。
             self.wildcard_lead_literal(buffer, key) || !self.wildcard_mid_owners(key).is_empty()
         };
         if yield_ {
@@ -282,7 +282,7 @@ impl Coordinator {
     /// 与「通配键是显式配置的方案码元」（该码元将被通配吞掉）。
     ///
     /// 码元一项只在 `input_chars` **显式配置**时报：五笔 86 未配 `input_chars`，默认 `a-z`
-    /// 含 `z`，但词库里 `z` 开头 / 含 `z` 的码为 0——按默认集报会让出厂主用例每次启动都告警。
+    /// 含 `z`，但词库里 `z` 开头 / 含 `z` 的码为 0——按默认集报会让默认主用例每次启动都告警。
     pub fn wildcard_conflicts(&self) -> Vec<&'static str> {
         let Some(key) = self.engine_mgr.active_wildcard_key() else {
             return Vec::new();

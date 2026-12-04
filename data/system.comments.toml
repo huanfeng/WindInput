@@ -1,15 +1,15 @@
-# WindInput 候选注释内置模板与出厂分配
+# WindInput 候选注释内置模板与默认分配
 #
 # 自定义：不要改本文件。用户的模板与分配写在 config.toml 的 [ui.comment]
 # （[[ui.comment.templates]] 与 [ui.comment.assign.*]），同 id 的用户模板覆盖内置，
-# 用户分配优先于本文件；想让某条出厂分配失效，在用户分配里写 "inherit"。
+# 用户分配优先于本文件；想让某条默认分配失效，在用户分配里写 "inherit"。
 #
 # 模板串语法见 https://windinput.com/docs/settings/appearance/candidate-comment
 #
 # 格值：模板 id / "none"（不显示）/ "inherit"（跟随下一层同排布）。
 # 键名：default_horizontal / default_vertical / detail_horizontal / detail_vertical。
 # 横排为主：竖排格不写时，本层横排格有值就同横排，否则跟随下一层竖排；
-# 横排格不写即跟随下一层横排。出厂分配只写横排格。
+# 横排格不写即跟随下一层横排。默认分配只写横排格。
 
 [[templates]]
 id = "code"
@@ -83,7 +83,7 @@ name = "拆字 · 拼音 · 英文"
 text = "${chaizi}{ · ${pinyin}}{ · ${dict:zh_en}}"
 desc = "拆字、拼音、英文释义，取得到的依次显示"
 
-# 出厂分配。编码类变量（code_rev / shuangpin）不再有档位开关，显不显示全看这里分到的模板：
+# 默认分配。编码类变量（code_rev / shuangpin）不再有档位开关，显不显示全看这里分到的模板：
 # 拼音 / 双拼默认不显示，混输给码表编码，临时拼音给完整的编码回退链，快捷输入不显示。
 # 拆字只给码表用户：码表、混输、临时拼音的详细态带拆字，全局（拼音用户落到这里）不带。
 [assign.global]

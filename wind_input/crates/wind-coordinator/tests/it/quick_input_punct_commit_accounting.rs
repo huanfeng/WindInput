@@ -145,7 +145,7 @@ fn punct_commit_enters_commit_history() {
 
 /// 无高亮候选时按 `,`：标点同样显式按 `Punctuation` 记，不交给顶层兜底。
 ///
-/// 出厂成员里英文成员恒给出「所打原文」候选，⑥ 几乎总有高亮；空缓冲按 `,` 又会作字面
+/// 默认成员里英文成员恒给出「所打原文」候选，⑥ 几乎总有高亮；空缓冲按 `,` 又会作字面
 /// 进缓冲、到不了 ⑥。故去掉英文成员，打一串拼音成员给不出候选的 `vvvvvvvv` 造出这一支。
 #[test]
 fn punct_without_candidate_records_punctuation() {

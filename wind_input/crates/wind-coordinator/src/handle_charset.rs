@@ -2,14 +2,14 @@
 //!
 //! 设计见 `docs/design/charset-classification.md`。用户层是 `data/charsets/<key>.yaml`
 //! （`wind_store::charsets`）；要整份手改走词库页的「编辑文件」（`data.beginEdit`
-//! `kind: charsets`），载入时按出厂校验。
+//! `kind: charsets`），载入时按默认校验。
 //!
 //! # 两种操作的差别必须让用户看见（§7.3）
 //!
 //! | | 改类的 `default` | 逐条覆盖（候选右键 / 词库管理） |
 //! |---|---|---|
 //! | 作用面 | 整个类，不问词库里有没有 | 只作用于点过的那个字 |
-//! | 跟随出厂更新 | ✅ 出厂给类补了新成员，一并生效 | 只有当时扫到的那些 |
+//! | 跟随默认更新 | ✅ 默认给类补了新成员，一并生效 | 只有当时扫到的那些 |
 //! | 可逆 | 改回去即可 | 要反向再来一次 |
 //! | 优先级 | 低 | 高，压住前者 |
 //!
@@ -42,7 +42,7 @@ pub struct CharsetClassRow {
     pub in_rare: bool,
     /// 有没有被停用。
     pub enabled: bool,
-    /// 出厂类（data / custom 两层里有这个 key）。`ranges` 只读、不能删，只能「恢复默认」。
+    /// 默认类（data / custom 两层里有这个 key）。`ranges` 只读、不能删，只能「恢复默认」。
     /// 反之是用户自建类：范围可改、可删。
     pub builtin: bool,
     /// 用户层对这个类有调整。决定「恢复默认」能不能点。
@@ -201,7 +201,7 @@ impl crate::Coordinator {
             removed: Vec::new(),
         };
         apply_edit(&mut doc, edit)?;
-        // 不给优先级就排在出厂的常用汉字表（10）之前——留空走默认 100 的话，
+        // 不给优先级就排在默认的常用汉字表（10）之前——留空走默认 100 的话，
         // 对汉字的表态会被它整个盖住，见 NEW_CLASS_ORDER。
         doc.def.order.get_or_insert(NEW_CLASS_ORDER);
         self.save_user_doc(&doc)?;
@@ -219,14 +219,14 @@ impl crate::Coordinator {
         Ok(())
     }
 
-    /// 删一个自建类。出厂类不能删，只能停用或恢复默认。
+    /// 删一个自建类。默认类不能删，只能停用或恢复默认。
     ///
-    /// 与 [`Self::charset_reset`] 的实体一样，分开是为了让「删出厂类」在入口就被拒：
-    /// 走 reset 的话出厂类会"恢复"而不是消失，用户以为删了、列表里还在。
+    /// 与 [`Self::charset_reset`] 的实体一样，分开是为了让「删默认类」在入口就被拒：
+    /// 走 reset 的话默认类会"恢复"而不是消失，用户以为删了、列表里还在。
     pub(crate) fn charset_delete(&self, key: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.engine_mgr.charset_factory().contains_key(key),
-            "「{key}」是出厂类，不能删除；要去掉它请停用，要撤销调整请恢复默认"
+            "「{key}」是默认类，不能删除；要去掉它请停用，要撤销调整请恢复默认"
         );
         anyhow::ensure!(
             self.charset_store()?.remove_charset_doc(key)?,
@@ -378,7 +378,7 @@ impl crate::Coordinator {
     }
 }
 
-/// 新建的自建类缺省的 `order`，比所有出厂类都小。
+/// 新建的自建类缺省的 `order`，比所有默认类都小。
 ///
 /// 不走 [`charset_def::DEFAULT_ORDER`]（100）：`common_han` 以 `scope: han` 对整个汉字域表态，
 /// 缺省 100 的自建类排在它后面永不生效，且 `shadowed_keys` 查不出这种形态（见设计文档 §6.5.1）。
@@ -391,7 +391,7 @@ const NEW_CLASS_ORDER: i32 = 5;
 /// 把一次编辑叠加到用户层的那份 doc 上。
 ///
 /// `"inherit"` 写成 `None` 而不是某个具体值：那是「本层不表态、沿用下层」，与
-/// 显式设成常用不是一回事——前者跟随出厂更新，后者钉死。
+/// 显式设成常用不是一回事——前者跟随默认更新，后者钉死。
 fn apply_edit(doc: &mut CharsetDoc, edit: &CharsetEdit) -> anyhow::Result<()> {
     if let Some(v) = &edit.default_common {
         doc.def.default = match v.as_str() {
@@ -401,8 +401,8 @@ fn apply_edit(doc: &mut CharsetDoc, edit: &CharsetEdit) -> anyhow::Result<()> {
             other => anyhow::bail!("default 只能是 common / rare / inherit，收到「{other}」"),
         };
     }
-    // 布尔属性：设成 `false` 与「不表态」在用户层里是两回事，但对出厂不表态的类等价。
-    // 为了不留一条永远等于默认的记录，`false` 写成 `None`——出厂哪天把某个类改成
+    // 布尔属性：设成 `false` 与「不表态」在用户层里是两回事，但对默认不表态的类等价。
+    // 为了不留一条永远等于默认的记录，`false` 写成 `None`——默认哪天把某个类改成
     // `no_freq: true`，这个用户就跟着走，而不是被自己早年一次「关掉」钉死。
     if let Some(v) = edit.no_freq {
         doc.def.no_freq = v.then_some(true);

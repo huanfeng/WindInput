@@ -111,7 +111,7 @@ fn per_app_status_position_menu_and_drag_routing() {
             tip_placement(&coord, &rx),
             Some(StatusTipPlacement::Caret { .. })
         ),
-        "前置条件：出厂跟随光标"
+        "前置条件：默认跟随光标"
     );
 
     // ── 无规则：气泡菜单「固定位置」+ 拖动 → 写全局，compat.toml 不动 ──

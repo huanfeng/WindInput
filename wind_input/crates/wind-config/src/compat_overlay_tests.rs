@@ -200,7 +200,7 @@ fn explicit_false_is_kept_over_a_system_true_and_on_a_user_rule() {
     assert_eq!(
         user[0]["caret_use_top"],
         json!(false),
-        "显式关掉出厂打开的开关"
+        "显式关掉默认打开的开关"
     );
 
     let mut user2 = Vec::new();

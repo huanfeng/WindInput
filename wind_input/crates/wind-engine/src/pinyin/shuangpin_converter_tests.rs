@@ -325,7 +325,7 @@ fn xiaohe_fuzzy_disabled_switch() {
 
 /// 同键韵母：`q = ["iu", "ui"]` 时 `dq` 两个读音互为对端；`w` 上 `ia`/`o` 同键时
 /// `lw` 得 `lia`/`lo`。零声母引导键不造对（`o` 不会和 `ia` 配上）。
-/// `x` 同时放 uo/o/ia：出厂固有的 luo/lo 按对排除，lia 与两者的对照常生效。
+/// `x` 同时放 uo/o/ia：默认固有的 luo/lo 按对排除，lia 与两者的对照常生效。
 const SHARED_KEY: &str = r#"
 [meta]
 id = "shared"
@@ -350,7 +350,7 @@ fn shared_key_syllables_pairs_same_key_finals() {
     assert_eq!(
         m.get("lo"),
         Some(&v(&["lia"])),
-        "luo/lo 是出厂固有对，不得互配"
+        "luo/lo 是默认固有对，不得互配"
     );
     assert_eq!(m.get("luo"), Some(&v(&["lia"])));
     assert!(!m.contains_key("o"), "零声母路径不造对: {:?}", m.get("o"));
@@ -423,7 +423,7 @@ fn pair_edges_all_tries_every_offset() {
     }
 }
 
-/// 每个韵母键只放一个韵母的布局不产生任何对（出厂布局的情形见下一个用例）。
+/// 每个韵母键只放一个韵母的布局不产生任何对（默认布局的情形见下一个用例）。
 #[test]
 fn shared_key_syllables_empty_for_single_final_keys() {
     let single = r#"
@@ -438,9 +438,9 @@ v = ["ui"]
     assert!(c.shared_key_syllables().is_empty());
 }
 
-/// 出厂布局的同键情形全部落在排除表里：出厂布局推不出任何同键对。
+/// 默认布局的同键情形全部落在排除表里：默认布局推不出任何同键对。
 ///
-/// 守护排除表的完整性：按不排除的口径重算各布局的同键音节对，逐对断言在表里。新增/修改出厂布局
+/// 守护排除表的完整性：按不排除的口径重算各布局的同键音节对，逐对断言在表里。新增/修改默认布局
 /// 引入新的固有对时这里变红：要么补进表，要么评估让它生效的排序影响。
 #[test]
 fn builtin_layouts_shared_key_pairs_are_all_excluded() {
@@ -470,12 +470,12 @@ fn builtin_layouts_shared_key_pairs_are_all_excluded() {
             }
         }
     }
-    // 表里每一对都确有出厂布局用到，免得表只增不减、悄悄吞掉自定义布局的对。
+    // 表里每一对都确有默认布局用到，免得表只增不减、悄悄吞掉自定义布局的对。
     for &(x, y) in BUILTIN_SHARED_KEY_PAIRS {
         assert!(
             seen.iter()
                 .any(|(a, b)| (a == x && b == y) || (a == y && b == x)),
-            "排除表里的 {x}/{y} 已无出厂布局使用"
+            "排除表里的 {x}/{y} 已无默认布局使用"
         );
     }
 }

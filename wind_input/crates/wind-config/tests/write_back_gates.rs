@@ -1,14 +1,14 @@
 //! 降级写盘闸的清单守门：钉住「谁在拿 `Config::load()` 的结果当种子」。
 //!
-//! 段级降级把 `load()` 的 `Err` 变成「成功但某段是出厂值」，凡拿它当种子整表写回用户层
+//! 段级降级把 `load()` 的 `Err` 变成「成功但某段是默认值」，凡拿它当种子整表写回用户层
 //! 或导出给用户的路径，降级时都会抹掉用户数据。已知四条同形状路径：
 //!
 //! | 路径 | 不加闸的后果 |
 //! |---|---|
-//! | `Config::materialize_key_actions` | 拿出厂残表整表覆盖 `keys.key_actions` 并打死版本标记 |
-//! | `config_cli::cmd_export` | 导出一份「坏段已被出厂值替换」的 TOML，用户拿去备份/回写 |
-//! | `patch::writes`（`config.applyPatch`） | Map 键的合并种子是出厂空表 ⇒ 用户已有条目整表消失 |
-//! | `config.setItems` 的整值覆盖键（Map / StrList / StructList） | 设置端发来的整份值 = 出厂 base ⊕ 本次编辑 ⇒ 同上 |
+//! | `Config::materialize_key_actions` | 拿默认残表整表覆盖 `keys.key_actions` 并打死版本标记 |
+//! | `config_cli::cmd_export` | 导出一份「坏段已被默认值替换」的 TOML，用户拿去备份/回写 |
+//! | `patch::writes`（`config.applyPatch`） | Map 键的合并种子是默认空表 ⇒ 用户已有条目整表消失 |
+//! | `config.setItems` 的整值覆盖键（Map / StrList / StructList） | 设置端发来的整份值 = 默认 base ⊕ 本次编辑 ⇒ 同上 |
 //!
 //! 逐条加闸一定会漏下一条，所以要有机制让新开这样的路径不能悄无声息。
 //!
@@ -86,7 +86,7 @@ const CONFIG_LOAD_SITES: &[(&str, usize, &str)] = &[
         "crates/wind-mobile/src/config_api.rs",
         6,
         "`emoji_modules` / `tooltip_sections` / `quick_mix_members` 只读，供设置页显示；\
-         `set_quick_mix_members` 写回前已闸（blocks_write_back），且在用户层/出厂的原始值上改、\
+         `set_quick_mix_members` 写回前已闸（blocks_write_back），且在用户层/默认的原始值上改、\
          不拿加载结果整份写回；\
          `set_tooltip_section_enabled` 整份段列表写回用户层，已闸（blocks_write_back）。\
          `snapshot` 只把生效配置转成 TOML 文本给移动端设置页**显示**。★ 判据不是         「它没写盘」而是「设置页不拿这份快照当写回基线」——移动端的写回走逐键的         `config_set` → `Config::set_user_value`（见 `wind-mobile/src/lib.rs` 那三个口的         分工注释：注册表说有哪些键、快照说现在是什么值、写入逐键落到用户层）。         ⚠️ 哪天改成「把整份快照回写用户层」，这一条就得重判",
@@ -114,7 +114,7 @@ const CONFIG_LOAD_SITES: &[(&str, usize, &str)] = &[
         "config_patch_diff 已闸（mark_degraded_seeds）；keys_overview 只显示不写盘，\
          且降级时不列出不可信的那一层（见 keys_overview 的文档）；followed_behavior 只读，\
          出的是「跟随全局」的显示值且已登记 READONLY_SIDECAR_FIELDS、不随 saveConfig 写回\
-         （段降级时给的是出厂值，与运行时按出厂值跑一致）",
+         （段降级时给的是默认值，与运行时按默认值跑一致）",
     ),
 ];
 
@@ -272,7 +272,7 @@ fn every_patch_preview_is_followed_by_the_degradation_gate() {
         assert!(
             gates >= *n,
             "{path}：{n} 处 `patch::preview(` 却只有 {gates} 处 `mark_degraded_seeds(`。\n\
-             preview 的条目会被 `patch::writes` 当 Map 合并种子，降级时那张表是出厂空表，\n\
+             preview 的条目会被 `patch::writes` 当 Map 合并种子，降级时那张表是默认空表，\n\
              合并写回等于把用户已有条目整表抹掉。"
         );
     }

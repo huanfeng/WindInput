@@ -8,7 +8,7 @@
 //!   前缀开头、有记录、且仍是词库词的补进候选池尾，再参与重排。
 //!
 //! 位次走 Coordinator（`debug_all_candidate_texts` 是界面最终列表），不拿引擎 `convert` 的顺序。
-//! 反向对照（调频关）防召回不看开关、静默改动出厂行为。
+//! 反向对照（调频关）防召回不看开关、静默改动默认行为。
 //!
 //! 依赖 `build_dev/data` 真实词库；缺失时整族跳过。
 
@@ -50,7 +50,7 @@ fn key(key_code: u32, modifiers: u32) -> KeyEventData {
 }
 
 /// 主方案取五笔（临英 / 快捷输入的归属必须是英文桶，与 active 无关）。临英的原文 / 变形 /
-/// 大小写投影保持 `Config::default()` 的出厂值（都开着）。
+/// 大小写投影保持 `Config::default()` 的默认值（都开着）。
 fn config(freq: bool) -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["wubi86".into(), "english".into()];
@@ -94,7 +94,7 @@ fn commit_text(action: &KeyAction) -> String {
     }
 }
 
-/// 界面最终列表里 `WORD`（任意大小写形）的下标。出厂 `case_follow_input` 开着，临英缓冲
+/// 界面最终列表里 `WORD`（任意大小写形）的下标。默认 `case_follow_input` 开着，临英缓冲
 /// 首字母恒大写 ⇒ 词库候选被投影成 `Tranquil`，故忽略大小写比。
 fn rank_of_word(coord: &Coordinator) -> Option<usize> {
     coord
@@ -110,7 +110,7 @@ fn english_count(store: &Store, code: &str, text: &str) -> u32 {
         .map_or(0, |r| r.count)
 }
 
-/// 临英打全 `tranquil` 按空格：上屏的是首条原文 `Tranquil`（出厂 `raw_candidate = always`）。
+/// 临英打全 `tranquil` 按空格：上屏的是首条原文 `Tranquil`（默认 `raw_candidate = always`）。
 fn full_space(coord: &Coordinator) {
     enter_temp_english(coord, WORD);
     let text = commit_text(&coord.handle_key_event(&key(VK_SPACE, 0)));
@@ -223,7 +223,7 @@ fn quick_input_head_commit_credits_english_bucket() {
 
 /// 端到端：临英打全 `tranquil` 空格上屏 5 次，再键入 `t`——它进入候选并靠前。
 ///
-/// 位次依据（英文出厂 `strategy = position`、`promote_prefix = all`）：召回的词放在词库段
+/// 位次依据（英文默认 `strategy = position`、`promote_prefix = all`）：召回的词放在词库段
 /// 池尾（base_pos ≈ 300），5 次有效使用 ⇒ 目标位次 `300 / 2^5 ≈ 9`；同位次时有词频者在前。
 /// 加上头部候选（`T` 原文 + `t` 变形，2 条），界面下标 ≤ 11。
 #[test]
@@ -329,7 +329,7 @@ fn recall_ignores_records_that_are_not_dict_words() {
 ///
 /// 快捷输入英文段在拼音成员之后，只断言「进了列表」（英文段截到配额 50 条之后仍在，
 /// 即重排发生在截配额之前）；英文方案下与临英同一把尺：头部只有原文 `t` 1 条（英文方案
-/// 出厂不出变形）+ 词库段 `300 / 2^5` ⇒ 第 9 ⇒ 界面下标 ≤ 10。
+/// 默认不出变形）+ 词库段 `300 / 2^5` ⇒ 第 9 ⇒ 界面下标 ≤ 10。
 #[test]
 fn recall_reaches_quick_input_and_english_schema() {
     if !has_english_schema() {
@@ -447,7 +447,7 @@ fn quick_input_punct_commit_of_head_credits_english_bucket() {
     let mut cfg = config(true);
     cfg.schema.codetable.frequency.enabled = true;
     cfg.schema.mix_modes[0].members.retain(|m| m == "english");
-    // 出厂 `free_input = auto` 下 `,` 是越界字符、会作字面进缓冲，走不到顶屏臂。
+    // 默认 `free_input = auto` 下 `,` 是越界字符、会作字面进缓冲，走不到顶屏臂。
     cfg.schema.mix_modes[0].free_input = wind_config::config::FreeInputMode::Off;
     let coord = Coordinator::new_headless_with_store(cfg, Some(&data_dir()), store.clone());
     enter_quick(&coord, WORD);
@@ -496,7 +496,7 @@ fn recall_does_not_duplicate_words_already_in_pool() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 30 个 `t` 开头的出厂词库词（多数原序在 `t` 的 300 条池外）。
+/// 30 个 `t` 开头的默认词库词（多数原序在 `t` 的 300 条池外）。
 const T_WORDS: &[&str] = &[
     "tabulate",
     "tangible",

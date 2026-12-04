@@ -144,7 +144,7 @@ fn assert_top(coord: &Coordinator, top: &str, preedit: &str) {
     assert_eq!(coord.debug_preedit(), preedit, "首选「{top}」的编码栏");
 }
 
-/// 高亮移到 `cand` 后编码栏是 `preedit`；形态变了时回执须把同一串回传宿主（出厂编码嵌在宿主里）。
+/// 高亮移到 `cand` 后编码栏是 `preedit`；形态变了时回执须把同一串回传宿主（默认编码嵌在宿主里）。
 fn assert_at(coord: &Coordinator, cand: &str, preedit: &str) {
     let (before, act) = highlight(coord, cand);
     assert_eq!(coord.debug_preedit(), preedit, "高亮「{cand}」时的编码栏");
@@ -393,7 +393,7 @@ fn sentence_cycle_caret_tracks_form_switch() {
     );
 }
 
-/// 双拼（出厂小鹤）开全拼降级支路：降级候选按自己的全拼切分显示，不是整串最大匹配
+/// 双拼（默认小鹤）开全拼降级支路：降级候选按自己的全拼切分显示，不是整串最大匹配
 /// （`xiandaxue` 的「西安大学」是 `xi'an'da'xue`，最大匹配给 `xian'da'xue`）；双拼候选仍按
 /// 击键两两分段（`xi'an'da'xu'e`）。对照：关掉支路时没有降级候选，编码栏全是双拼分段。
 #[test]

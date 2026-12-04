@@ -236,7 +236,7 @@ impl Coordinator {
     ///    active；读端用的是该成员 id。
     /// 3. `rare_char` 成员与真实码表成员并存：生僻字候选 `source` 是 CodeTable，会配给那个码表成员。
     ///
-    /// 出厂 members（`quick_input.*` + `$primary_pinyin` + `english`）每类引擎唯一，不出现上述情形；
+    /// 默认 members（`quick_input.*` + `$primary_pinyin` + `english`）每类引擎唯一，不出现上述情形；
     /// 两个拼音成员也安全（`data_schema_id` 把 pinyin 型折叠到 `"pinyin"`）。要消除得给候选带上
     /// 成员身份，不要在这里加启发式猜测。
     ///
@@ -3093,7 +3093,7 @@ impl Coordinator {
                     // 数字键（③）不在夺取范围：它是文本透镜唯一的选词通路；二三候选键只是 2/3 的冗余别名。
                     // 判据与①的数字臂共用 `mix_select_keys_active`。
                     //
-                    // 英文词组分词符抢在选词键判定之前（`'` 是出厂第三候选键），同一处判断同时决定「收进
+                    // 英文词组分词符抢在选词键判定之前（`'` 是默认第三候选键），同一处判断同时决定「收进
                     // 缓冲」与「不再作选词键」，与主输入路、临英同构。它在 `free_input = off` 的实例上同样
                     // 生效，故不能等到⑤才收。`lens` 守卫是承重的：`accepts` 只在 Text/Phrase 下认分词符，
                     // 写入侧在 Numeric 下也收就不是同一个谓词了

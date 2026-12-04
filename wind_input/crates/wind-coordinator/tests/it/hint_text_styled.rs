@@ -298,7 +298,7 @@ fn assign_correct_pinyin(c: &mut Config) {
             text: "${correct_pinyin}".into(),
             ..Default::default()
         });
-    // 夹具是拼音方案：拼音类型出厂默认态 none，分到类型上。
+    // 夹具是拼音方案：拼音类型默认态 none，分到类型上。
     c.ui.comment.assign.by_type.insert(
         "pinyin".into(),
         wind_config::comment_lib::CommentCells {
@@ -356,7 +356,7 @@ fn correct_pinyin_var_empty_for_exact_candidate() {
 
 const GP: &str = "公平\tgong ping\t3000\n";
 
-/// `gognping`（`gn_ng` 出厂关，这里打开）纠成「公平」，`edit` 再调提示配置。
+/// `gognping`（`gn_ng` 默认关，这里打开）纠成「公平」，`edit` 再调提示配置。
 fn gognping(tag: &str, edit: impl FnOnce(&mut Config)) -> Vec<CandidateItem> {
     let f = fixture_with(tag, GP);
     let (coord, rx) = open_with(&f, true, HintScope::All, |c| {
@@ -376,7 +376,7 @@ fn correction_source_inlines_correct_pinyin() {
     assert_eq!(hint_span(gp), vec![("(gong)", Some("pinyin_hint"))]);
 }
 
-/// 出厂来源不含纠错：纠错候选只带标记、不内嵌。
+/// 默认来源不含纠错：纠错候选只带标记、不内嵌。
 #[test]
 fn correction_source_off_by_default() {
     let items = gognping("corr_def", |_| {});

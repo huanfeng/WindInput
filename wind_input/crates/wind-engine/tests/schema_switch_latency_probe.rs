@@ -1,5 +1,5 @@
 //! 探针：切到**未加载**方案时 `ensure_loaded` 的耗时，缓存新鲜 / 过期两种情形
-//! （方案常驻策略出厂关的前提，设计 `docs/design/memory-footprint.md` §9 D1）。
+//! （方案常驻策略默认关的前提，设计 `docs/design/memory-footprint.md` §9 D1）。
 //!
 //! 依赖 `build_dev/data` 真实词库，故 `#[ignore]`；须 release：
 //!

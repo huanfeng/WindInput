@@ -267,14 +267,14 @@ fn aux_internal_keys_merge_from_override() {
     }
     .resolved(Some(aux));
     assert!(r.enabled && r.direct, "continuous 不改 direct 本身：{r:?}");
-    assert!(!r.continuous, "方案写 false 压过出厂 true：{r:?}");
+    assert!(!r.continuous, "方案写 false 压过默认 true：{r:?}");
 }
 
-/// 风格出厂连续；方案 tri-state 逐字段覆盖全局，`None` 回落全局。
+/// 风格默认连续；方案 tri-state 逐字段覆盖全局，`None` 回落全局。
 #[test]
 fn aux_continuous_global_default_and_override() {
     use crate::config::AuxCodeGlobal;
-    assert!(AuxCodeGlobal::default().continuous, "出厂连续");
+    assert!(AuxCodeGlobal::default().continuous, "默认连续");
     let on: crate::schema::AuxCodeSpec = toml::from_str("continuous = true\n").unwrap();
     let off: crate::schema::AuxCodeSpec = toml::from_str("continuous = false\n").unwrap();
     let none = crate::schema::AuxCodeSpec::default();

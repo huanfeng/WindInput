@@ -177,7 +177,7 @@ fn build_octrie(pairs: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
-/// 定制层只放一本 `STPhrases.octrie` 时，链的其余部分必须落回出厂那一层。
+/// 定制层只放一本 `STPhrases.octrie` 时，链的其余部分必须落回默认那一层。
 ///
 /// `load_variant` 的组内判据是「至少一本加载成功」，「先选中一个目录再整份加载」会拿只有
 /// 词组表的残链当胜利，一个字都不转。夹具全部自造，故本用例不会因缺数据而跳过。
@@ -190,7 +190,7 @@ fn resolved_chain_falls_back_per_file_not_per_directory() {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&custom).unwrap();
 
-    // data 层：字表 + 变体表（出厂自带的全套）
+    // data 层：字表 + 变体表（默认自带的全套）
     std::fs::write(
         data.join("STCharacters.octrie"),
         build_octrie(&[
@@ -239,7 +239,7 @@ fn resolved_chain_falls_back_per_file_not_per_directory() {
     assert_eq!(
         conv.convert("简体"),
         "簡體",
-        "定制层没有字表，不得因此丢掉出厂字表"
+        "定制层没有字表，不得因此丢掉默认字表"
     );
     assert_eq!(
         conv.variants_of("发"),

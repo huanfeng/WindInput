@@ -11,7 +11,7 @@ fn store() -> (Store, std::path::PathBuf) {
     (Store::open(&p).unwrap(), p)
 }
 
-/// P5：用户层是 TOML（对齐出厂 system.quick.toml）；手改坏了按最后一次好数据服务、拒写、
+/// P5：用户层是 TOML（对齐默认 system.quick.toml）；手改坏了按最后一次好数据服务、拒写、
 /// 不重写文件（M-1）；修好后恢复。
 #[test]
 fn quick_format_is_toml_and_survives_broken_edit() {
@@ -210,11 +210,11 @@ fn add_then_read_back() {
     assert_eq!(rec.added[0].id, "date.u1");
     assert_eq!(rec.added[0].text, "$Y/$M/$D");
     assert!(rec.is_added("date.u1"));
-    assert!(!rec.is_added("date.cn"), "出厂条目不属于 added");
+    assert!(!rec.is_added("date.cn"), "默认条目不属于 added");
     let _ = std::fs::remove_file(&p);
 }
 
-/// ★ 只有用户条目能改模板。出厂 id 走到这里必须返回 false——「不许编辑出厂模板」
+/// ★ 只有用户条目能改模板。默认 id 走到这里必须返回 false——「不许编辑默认模板」
 /// 由数据结构兜住（它们不在 `added` 里），不靠调用方自觉。
 #[test]
 fn set_text_refuses_factory_entries() {
@@ -223,7 +223,7 @@ fn set_text_refuses_factory_entries() {
     assert!(s.set_quick_format_text("date", "date.u1", "$M").unwrap());
     assert!(
         !s.set_quick_format_text("date", "date.cn", "篡改").unwrap(),
-        "出厂条目不可改写"
+        "默认条目不可改写"
     );
     let rec = s.get_quick_format("date").unwrap().unwrap();
     assert_eq!(rec.added[0].text, "$M");
@@ -254,7 +254,7 @@ fn delete_also_clears_its_rules() {
     );
     assert!(
         !s.delete_quick_format("date", "date.cn").unwrap(),
-        "出厂条目删不掉"
+        "默认条目删不掉"
     );
     let _ = std::fs::remove_file(&p);
 }

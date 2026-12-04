@@ -25,7 +25,7 @@ fn request_carries_sample_with_labels_and_per_page() {
             _ => continue,
         }
     };
-    assert_eq!(req.preedit, PREVIEW_PREEDIT, "出厂分隔符就是 '");
+    assert_eq!(req.preedit, PREVIEW_PREEDIT, "默认分隔符就是 '");
     assert!(req.vertical);
     assert_eq!(req.scale, 1.5);
     assert_eq!(req.fit_w, None, "缺省不约束");

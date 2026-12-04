@@ -16,19 +16,19 @@ scheme = "full"
 # 词组逐字首码匹配为固定语义（第 i 位命中第 i 字任一码的首字符；短于词字数 = 前缀态保留）。
 #
 # ⚠️ 本段只声明「全拼推荐哪张辅助码表」，**不代表功能开启**。
-# 出厂关；在设置的「方案设置 → 辅助码」里开（落在 schema_overrides/pinyin.toml）。
+# 默认关；在设置的「方案设置 → 辅助码」里开（落在 schema_overrides/pinyin.toml）。
 [engine.aux_code]
 # "schema:<码表方案 id>" = 取该方案系统词库 + 用户词库里的编码。这里引用内置的「笔画」
-# 码表方案（stroke.schema.toml，不在出厂切换列表里，但装着），它的词库与
+# 码表方案（stroke.schema.toml，不在默认切换列表里，但装着），它的词库与
 # aux_code/stroke.txt 由同一次转换产出、码逐字相同，引用方案的好处是用户给笔画方案
 # 加的字也能拿来筛。换成别的码表如 files = ["schema:wubi86"]；也可写码表文件路径
 # （相对 schemas 目录，如 "aux_code/stroke.txt"，旧写法继续有效）。
 # 两种来源的数据都由构建脚本从上游拉取并转换，不入版本库（见 NOTICE.md）。
 files = ["schema:stroke"]
 
-# ★ 全拼出厂**不设**辅助码触发键，且这不是「暂时没配」——是键位预算不够。
+# ★ 全拼默认**不设**辅助码触发键，且这不是「暂时没配」——是键位预算不够。
 #
-# 全拼的音节边界必须靠符号键表达：出厂 schema.pinyin.separator = "auto"，而 `'`
+# 全拼的音节边界必须靠符号键表达：默认 schema.pinyin.separator = "auto"，而 `'`
 # 已被 select_key_groups 占作选词键，于是 pinyin_separator_key 判定**反引号即音节
 # 分隔符**。按键分派里分隔符臂位于 [key_actions] 裁决之前（message_handler.rs 的
 # VK_QUOTE|VK_BACKTICK 臂 vs 兜底臂中的 D0），所以哪怕在 schema_overrides 里写了
@@ -52,7 +52,7 @@ default = true
 base_order = 0
 
 # 扩展词库（细胞词库）：放在主词库所在目录的 ext/ 下（schemas/pinyin/ext/），引擎自动识别、
-# 出现在「方案设置 → 扩展词库」里（出厂不勾选），不用在这里声明（拼音 / 码表方案没写
+# 出现在「方案设置 → 扩展词库」里（默认不勾选），不用在这里声明（拼音 / 码表方案没写
 # [[dictionary_dirs]] 时都兜底这个目录）。下面逐张登记的是随包附带的 16 张——rime-frost
 # cn_dicts_cell 里体积小、开了对主库排序几乎无影响的那些——只为给出中文名称与分组
 # （`group`，设置端词库窗「分类词库」按它分组）。

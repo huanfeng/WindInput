@@ -38,7 +38,7 @@ pub(crate) fn raw_mode_under_phrase_seg(
 ///
 /// `InDict` 的判据：`dict` 里有没有与原文字面相同（`==`，理由见 [`RawCandidateMode`]）的英文
 /// 词库候选，口径与 [`merge_head_with_dict`] 一致。必须先按 `source` 收到英文词库来源上：主输入路
-/// 传进来的是整张候选表，短语文本恰好等于原文时会误判，随后的精确去重还会抹掉那条短语。出厂英文
+/// 传进来的是整张候选表，短语文本恰好等于原文时会误判，随后的精确去重还会抹掉那条短语。默认英文
 /// 方案关了短语，端到端测不出，由 `in_dict_ignores_non_dictionary_sources` 钉住。
 ///
 /// `dict` 必须已过 shadow 删除与大小写投影。`dict` 为空要区分「问过没命中」与「根本没问」：

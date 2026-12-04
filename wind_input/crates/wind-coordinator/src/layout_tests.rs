@@ -175,7 +175,7 @@ fn each_mode_reads_its_own_key() {
     }
 }
 
-/// 内置 quick_mix 出厂强制竖排。
+/// 内置 quick_mix 默认强制竖排。
 /// 守「默认值只落在 default_mix_modes()、预置文件不写 mix_modes」：默认改成 Follow 的话，
 /// 全局横排的用户会发现快捷输入变横排了。
 #[test]
@@ -183,11 +183,11 @@ fn builtin_quick_mix_defaults_to_vertical() {
     let cfg = Config::default();
     assert!(
         v_only_mode(intent_for(&cfg, None, Some(ModeKind::Mix(0)), false), false),
-        "内置 quick_mix 应出厂竖排"
+        "内置 quick_mix 应默认竖排"
     );
 }
 
-/// 加词出厂竖排（此前是硬编码强制竖排，迁成配置项后行为须不变）。
+/// 加词默认竖排（此前是硬编码强制竖排，迁成配置项后行为须不变）。
 #[test]
 fn add_word_defaults_to_vertical() {
     let cfg = Config::default();
@@ -401,7 +401,7 @@ fn layout_string_round_trips() {
     // 再原样读回来，两边一致、round-trip 全绿——而用户选的方向会在重启后变成另一个。
     let names: std::collections::BTreeSet<&str> = ALL.iter().map(|o| o.layout_str()).collect();
     assert_eq!(names.len(), ALL.len(), "取值字符串撞了：{names:?}");
-    // 未知值按横排（出厂行为），不 panic。
+    // 未知值按横排（默认行为），不 panic。
     assert_eq!(
         Orientation::from_layout_str("nonsense"),
         Orientation::HORIZONTAL

@@ -4,7 +4,7 @@
 //! 按 `{:?}` 逐行记下，与 `tests/golden/desktop_ui_stream.txt` 逐行比较。
 //! 用途：之后改移动端输出通路时，证明桌面路径的输出分毫未变。
 //!
-//! 缺出厂数据：设了 `CI` 环境变量（主仓 CI 没有 build_dev/data）则打印原因并跳过；
+//! 缺默认数据：设了 `CI` 环境变量（主仓 CI 没有 build_dev/data）则打印原因并跳过；
 //! 没设 `CI` 则失败，本地不允许悄悄跳过。
 //! `UPDATE_GOLDEN` 只认精确的 `1`，且设了 `CI` 时拒绝写入。
 //!
@@ -18,7 +18,7 @@
 //! （不设 caret_independent），覆盖首显闸门「先压后放」与 caret 坐标透传到 UpdateCandidates /
 //! ShowStatusTip；事件驱动预热，兜底定时器依赖见该测试的文档注释。
 //!
-//! 归一化：`UiCommand` 的 Debug 输出里会带出厂数据目录的绝对路径（机器相关），
+//! 归一化：`UiCommand` 的 Debug 输出里会带默认数据目录的绝对路径（机器相关），
 //! 一律替换成 `<DATA>`；除此之外不做任何改动。
 //!
 //! 流内容随平台有差异，故只在 linux 上跑。
@@ -39,12 +39,12 @@ fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data")
 }
 
-/// 有出厂数据返回 true；缺数据时 CI 打印原因返回 false（调用方跳过），否则 panic。
+/// 有默认数据返回 true；缺数据时 CI 打印原因返回 false（调用方跳过），否则 panic。
 fn has_data(dd: &std::path::Path) -> bool {
     if dd.join("schemas/wubi86.schema.toml").exists() {
         return true;
     }
-    let msg = format!("缺少出厂数据 {}", dd.display());
+    let msg = format!("缺少默认数据 {}", dd.display());
     if std::env::var_os("CI").is_some() {
         eprintln!("跳过：{msg}（CI 环境）");
         return false;

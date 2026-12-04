@@ -95,7 +95,7 @@ text = "$M"
     assert_eq!(ids, vec!["first", "second"]);
 }
 
-/// 单条非法只剔除该条，其余存活——否则用户改错一个变量名，整个快捷输入退回出厂。
+/// 单条非法只剔除该条，其余存活——否则用户改错一个变量名，整个快捷输入退回默认。
 #[test]
 fn one_bad_entry_does_not_kill_the_rest() {
     let t = FormatTable::parse(
@@ -313,7 +313,7 @@ fn disabling_a_row_does_not_move_it() {
 }
 
 /// 先调序、再停用同一条，位置也不该变：锚点须参照「假设全部启用」的顺序，
-/// 否则被移到首位的条目一停用就跳回出厂位置。
+/// 否则被移到首位的条目一停用就跳回默认位置。
 #[test]
 fn disabling_a_reordered_row_keeps_its_new_position() {
     let t = FormatTable::builtin();
@@ -383,7 +383,7 @@ fn several_disabled_rows_each_stay_put() {
         .iter()
         .map(|v| v.entry.id.clone())
         .collect();
-    assert_eq!(after, base, "四条同时停用，顺序仍与出厂一致");
+    assert_eq!(after, base, "四条同时停用，顺序仍与默认一致");
 }
 
 /// 「调序 + 停用」混合时启用项的相对顺序仍须与候选完全一致——「不剔除就套 `moved`
@@ -617,7 +617,7 @@ fn user_entry(id: &str, kind: FormatKind, text: &str, position: i32) -> FormatEn
     }
 }
 
-/// 新加的条目落在本类末尾：出厂条目的位置不因为用户加了东西而变。
+/// 新加的条目落在本类末尾：默认条目的位置不因为用户加了东西而变。
 #[test]
 fn user_entries_come_after_factory_ones() {
     let t = FormatTable::builtin();
@@ -637,7 +637,7 @@ fn user_entries_come_after_factory_ones() {
         .entries_of(FormatKind::Date)
         .map(|e| e.id.as_str())
         .collect();
-    assert_eq!(&ids[..base.len()], &base[..], "出厂条目原序不动");
+    assert_eq!(&ids[..base.len()], &base[..], "默认条目原序不动");
     assert_eq!(&ids[base.len()..], &["date.u1", "date.u2"]);
 }
 
@@ -658,7 +658,7 @@ fn user_entries_do_not_leak_across_kinds() {
     }
 }
 
-/// 用户条目与出厂条目共用同一套调序/停用机制，不另开一条路径。
+/// 用户条目与默认条目共用同一套调序/停用机制，不另开一条路径。
 #[test]
 fn user_entry_obeys_move_and_disable() {
     let t = FormatTable::builtin();
@@ -823,7 +823,7 @@ fn user_id_shape_is_recognized() {
     assert!(!is_user_format_id(""));
 }
 
-/// 加载期守门：出厂表/手写文件占用 `.u数字` 形态时跳过该条，否则撞上后行为取决于遍历顺序且无报错。
+/// 加载期守门：默认表/手写文件占用 `.u数字` 形态时跳过该条，否则撞上后行为取决于遍历顺序且无报错。
 #[test]
 fn parse_rejects_reserved_user_id_shape() {
     let t = FormatTable::parse(
@@ -855,7 +855,7 @@ fn duplicate_text_spots_factory_and_user_entries() {
         t.duplicate_text_of(FormatKind::Date, "$Y年$M月$D日", &a, None)
             .as_deref(),
         Some("date.cn"),
-        "撞出厂条目"
+        "撞默认条目"
     );
     assert_eq!(
         t.duplicate_text_of(FormatKind::Date, "$Y/$M/$D", &a, None)

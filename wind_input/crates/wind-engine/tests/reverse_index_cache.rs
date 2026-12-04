@@ -166,7 +166,7 @@ fn residency_follows_size_threshold_and_does_not_change_results() {
 
 /// 启用的词库集合变了 → 缓存必须失效并重建；改回去 → 必须重新命中。
 ///
-/// 靠 `schema_overrides` 打开一个出厂 `default_enabled = false` 的扩展库制造变化，
+/// 靠 `schema_overrides` 打开一个默认 `default_enabled = false` 的扩展库制造变化，
 /// 即用户在设置页勾选扩展词库时的情形。
 ///
 /// 不能用篡改 `.wdat.fp` 模拟：那份词库会先被判失效，`CachedDict::load_at_with` 从 yaml
@@ -207,7 +207,7 @@ fn changing_the_enabled_dict_set_invalidates_and_reverting_hits_again() {
 
     let (fp_base, n_base) = build(None);
 
-    // 打开出厂默认关闭的「行政区域」扩展库
+    // 打开默认关闭的「行政区域」扩展库
     std::fs::write(
         overrides.join(format!("{SCHEMA}.toml")),
         "[[dictionaries]]\nid = \"wubi86_xzqy\"\nenabled = true\n",

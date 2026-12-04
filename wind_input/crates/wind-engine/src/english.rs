@@ -139,7 +139,7 @@ impl Engine for EnglishEngine {
 
             // ── 二、剥掉分词符再查一次 ────────────────────────────────────────
             //
-            // 撇号词的编码在词库之间不统一（出厂词库 code 保留撇号，第三方词库常去掉），
+            // 撇号词的编码在词库之间不统一（默认词库 code 保留撇号，第三方词库常去掉），
             // 分词符对用户是输入语法，不该要求他知道词库是哪种编码。剥离命中必须过
             // [`stripped_hit_is_relevant`]，否则 `p'o` → `po` 的普通补全会灌满候选。
             let stripped: String = input.chars().filter(|c| *c != sep).collect();

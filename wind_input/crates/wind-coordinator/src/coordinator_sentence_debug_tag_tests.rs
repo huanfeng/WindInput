@@ -61,7 +61,7 @@ fn nbest_rank_shows_only_for_alternatives() {
             c.sentence_rank = rank;
         }))
     };
-    // 名次 1 = 最优解，与出厂单条整句同一标记。
+    // 名次 1 = 最优解，与默认单条整句同一标记。
     assert_eq!(tag(1).as_deref(), Some("整句(合成)"));
     assert_eq!(tag(3).as_deref(), Some("整句#3(合成)"));
 }

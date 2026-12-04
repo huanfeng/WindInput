@@ -1,4 +1,4 @@
-//! 协调器按作用范围解析模板：出厂 `system.comments.toml` + 用户 `[ui.comment]`。
+//! 协调器按作用范围解析模板：默认 `system.comments.toml` + 用户 `[ui.comment]`。
 //! 要真实方案文件判方案类型，用 `build_dev/data`。端到端（到 UI）另见
 //! `coordinator::mode_comment_e2e_tests`。
 use super::*;
@@ -15,14 +15,14 @@ fn has_data() -> bool {
     d.join("schemas/wubi86.schema.toml").exists() && d.join("system.comments.toml").exists()
 }
 
-/// 出厂模板串，按 id 取（断言不抄模板原文）。
+/// 默认模板串，按 id 取（断言不抄模板原文）。
 fn shipped(id: &str) -> String {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/system.comments.toml");
     let sys = SystemComments::parse(&std::fs::read_to_string(p).unwrap()).unwrap();
     sys.templates
         .into_iter()
         .find(|t| t.id == id)
-        .unwrap_or_else(|| panic!("出厂无模板 {id}"))
+        .unwrap_or_else(|| panic!("默认无模板 {id}"))
         .text
 }
 
@@ -50,11 +50,7 @@ fn temp_english_uses_mode_cell() {
     }
     let c = coord("wubi86", |_| {});
     let mode = Some(ModeKind::TempEnglish);
-    assert_eq!(
-        tpl(&c, mode, CommentState::Default),
-        "",
-        "出厂临英默认态 none"
-    );
+    assert_eq!(tpl(&c, mode, CommentState::Default), "", "默认临英态 none");
     assert_eq!(tpl(&c, mode, CommentState::Detail), shipped("en_zh"));
 }
 
@@ -174,7 +170,7 @@ fn schema_layer_wins_when_mode_absent() {
     assert_eq!(
         tpl(&other, None, CommentState::Default),
         "",
-        "方案格只作用于本方案（拼音方案出厂默认态不显示）"
+        "方案格只作用于本方案（拼音方案默认态不显示）"
     );
 }
 

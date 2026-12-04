@@ -24,7 +24,7 @@ const USAGE: &str = "\
       开启后语言栏与 Windows 设置里显示的名称会随之改变。
       写 HKLM，需管理员权限；改完需重启游戏才生效。
 
-      --name 省略时用出厂别名。名单里多数条目带空格，那时 shell 里要整体加引号。
+      --name 省略时用默认别名。名单里多数条目带空格，那时 shell 里要整体加引号。
       可选名称的完整清单见 docs/design/game-compat-tsf-uielement.md §1.3。";
 
 /// 子命令入口。`args` 为 `system` 之后的参数。返回进程退出码。
@@ -54,7 +54,7 @@ fn dota2_compat(args: &[String]) -> i32 {
         }
     };
     // 名称由调用方显式传入，理由同本文件头部那条「不读配置」：提权进程读到的
-    // %APPDATA% 未必是拧开关那个用户的。省略即出厂别名。
+    // %APPDATA% 未必是拧开关那个用户的。省略即默认别名。
     let alias = match parse_name(&args[1..]) {
         Ok(v) => v,
         Err(msg) => {
@@ -100,7 +100,7 @@ fn dota2_compat(args: &[String]) -> i32 {
     }
 }
 
-/// 解析 `--name <名称>`。省略时回出厂别名。
+/// 解析 `--name <名称>`。省略时回默认别名。
 ///
 /// 手写而不引入参数解析库：整个 `system` 子命令就这一个可选参数，且它是**最后**一个
 /// 位置——把剩余参数整体当名字会吞掉将来新加的参数，故要求显式 `--name`。
@@ -148,7 +148,7 @@ fn dota2_status(args: &[String]) -> i32 {
         Err(e) => println!("已登记的兼容别名: （读取失败: {e}）"),
     }
     println!(
-        "出厂别名（--name 省略时用它）: {}",
+        "默认别名（--name 省略时用它）: {}",
         tsf_profile_name::DOTA2_ALIAS
     );
     0

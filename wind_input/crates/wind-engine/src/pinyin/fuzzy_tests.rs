@@ -64,7 +64,7 @@ fn with_correction(on: bool) -> FuzzyConfig {
         enabled: on,
         ..Default::default()
     };
-    c.rules.gn_ng = true; // 出厂关；用例是 gogn / zogn
+    c.rules.gn_ng = true; // 默认关；用例是 gogn / zogn
     cfg(|f| f.correction = Arc::new(CorrectionRules::from_config(&c)))
 }
 

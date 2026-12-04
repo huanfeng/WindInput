@@ -62,7 +62,7 @@ fn user_rare_unchanged_when_group_still_has_common() {
     );
 }
 
-/// 出厂档（`Keep`）下的过滤，遮蔽同名的三参版本。
+/// 默认档（`Keep`）下的过滤，遮蔽同名的三参版本。
 ///
 /// 单字素材在两档下结果相同；需要区分档位的用例（`rare_phrase_*` 一族）直接调
 /// [`super::filter_candidates`]。
@@ -279,7 +279,7 @@ mod rare_phrase {
         cand("苯磺酸", code, source, false)
     }
 
-    /// 常用字档：出厂 `Keep` 放行整词，`Filter` 档才是旧行为。
+    /// 常用字档：默认 `Keep` 放行整词，`Filter` 档才是旧行为。
     #[test]
     fn general_keeps_the_word_but_filter_policy_drops_it() {
         let input = vec![rare_word("taotie", CandidateSource::Pinyin)];
@@ -294,7 +294,7 @@ mod rare_phrase {
                 .map(|c| c.text.as_str())
                 .collect::<Vec<_>>(),
             vec!["苯磺酸"],
-            "出厂档：词库收录的词整条打得出来（论坛 t103）"
+            "默认档：词库收录的词整条打得出来（论坛 t103）"
         );
         let strict =
             super::super::filter_candidates(input, FilterMode::General, RarePhrasePolicy::Filter);

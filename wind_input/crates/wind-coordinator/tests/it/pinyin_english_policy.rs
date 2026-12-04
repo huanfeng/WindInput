@@ -2,7 +2,7 @@
 //!
 //! - 首选是吃满整串的高频拼音词库词（含简拼解出来的 bus→不是）时英文让到第 2；词库冷僻词
 //!   （test→托尔斯泰）、拼凑句不算；这个英文词选过一次就不再让；
-//! - `exact_position` 出厂全拼 1、双拼 2（双拼方案文件里写的）；
+//! - `exact_position` 默认全拼 1、双拼 2（双拼方案文件里写的）；
 //! - 中文侧为空的前缀兜底页里，与输入相同的词排最前。
 //!
 //! 词库缺失时跳过（worktree 里要自备 `build_dev/data`）。
@@ -124,7 +124,7 @@ fn rare_head_word_does_not_outrank_english() {
 
 /// 选过即免：bus 首次英文第 2，选一次英文 bus 之后再打，英文第 1。
 ///
-/// 两种出厂相关的记频口都要认：拼音调频开（`data/config.toml` 出厂开，`Config::default()`
+/// 两种默认相关的记频口都要认：拼音调频开（`data/config.toml` 默认开，`Config::default()`
 /// 是关的，故显式打开）记进拼音桶；只开英文调频时记进英文桶。
 #[test]
 fn english_selected_once_skips_yield() {
@@ -237,7 +237,7 @@ fn synthesized_sentence_still_yields_to_english() {
     );
 }
 
-/// 双拼出厂下英文不当首选、排第 2；全拼 hello 仍第 1。
+/// 双拼默认下英文不当首选、排第 2；全拼 hello 仍第 1。
 #[test]
 fn shuangpin_english_not_first_by_default() {
     if !ready("shuangpin") || !ready("pinyin") {
@@ -288,7 +288,7 @@ fn prefix_fallback_puts_exact_word_first() {
     assert_eq!(list[0], "hi", "hi 应排第 1，实际 {list:?}");
 }
 
-/// `complete_min_length` 开着、`max_count` 出厂 2：world 只多补 1 条，且补全不当首选。
+/// `complete_min_length` 开着、`max_count` 默认 2：world 只多补 1 条，且补全不当首选。
 #[test]
 fn completion_capped_by_max_count() {
     if !ready("pinyin") {

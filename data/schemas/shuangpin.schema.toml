@@ -23,13 +23,13 @@ exact_position = 2
 # 词组逐字首码匹配为固定语义（第 i 位命中第 i 字任一码的首字符；短于词字数 = 前缀态保留）。
 #
 # ⚠️ 本段只声明「双拼推荐哪张辅助码表」，**不代表功能开启**。
-# 出厂关；在设置的「方案设置 → 辅助码」里开，或手写
+# 默认关；在设置的「方案设置 → 辅助码」里开，或手写
 # %APPDATA%\WindInput\schema_overrides\shuangpin.toml：
 #     [engine.aux_code]
 #     enabled = true
 # 行为字段（enabled / max_phrase_len / direct）在此留空 = 取内置默认。
 #
-# 直接辅助码（不按引导键，任一音节后 1～2 位自动当该字辅码：gokqk → 「国情」）同样出厂关，开启写：
+# 直接辅助码（不按引导键，任一音节后 1～2 位自动当该字辅码：gokqk → 「国情」）同样默认关，开启写：
 #     [engine.aux_code]
 #     enabled = true
 #     direct = true
@@ -59,7 +59,7 @@ default = true
 base_order = 0
 
 # 扩展词库（细胞词库）：放在主词库所在目录的 ext/ 下（schemas/pinyin/ext/），引擎自动识别、
-# 出现在「方案设置 → 扩展词库」里（出厂不勾选），不用在这里声明（拼音 / 码表方案没写
+# 出现在「方案设置 → 扩展词库」里（默认不勾选），不用在这里声明（拼音 / 码表方案没写
 # [[dictionary_dirs]] 时都兜底这个目录）。下面逐张登记的是随包附带的 16 张——rime-frost
 # cn_dicts_cell 里体积小、开了对主库排序几乎无影响的那些——只为给出中文名称与分组
 # （`group`，设置端词库窗「分类词库」按它分组）。

@@ -765,7 +765,7 @@ fn sentence_nbest_shows_count_and_fills_pool() {
 
 #[test]
 fn sentence_single_by_default_with_empty_pool() {
-    // 出厂 1/1：只出一条、池子恒空——切换键据此不吃键。
+    // 默认 1/1：只出一条、池子恒空——切换键据此不吃键。
     let r = sentence_engine(&[], sentence_opts())
         .convert("aawtaawt", 50)
         .unwrap();
@@ -778,7 +778,7 @@ fn sentence_single_by_default_with_empty_pool() {
 
 #[test]
 fn sentence_off_by_default() {
-    // 出厂关闭：同一串输入在默认配置下不该冒出整句。
+    // 默认关闭：同一串输入在默认配置下不该冒出整句。
     let e = sentence_engine(&[], CommitOptions::default());
     let r = e.convert("aawtaawt", 50).unwrap();
     assert!(!r.candidates.iter().any(|c| c.is_sentence));

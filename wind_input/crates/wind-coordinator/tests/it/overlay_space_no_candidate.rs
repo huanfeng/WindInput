@@ -65,7 +65,7 @@ fn open(edit: impl FnOnce(&mut Config)) -> Arc<Coordinator> {
     Coordinator::new_headless(cfg(edit), Some(&data_dir()))
 }
 
-/// 真机出厂 `zz*` 短语的最小替身：装上后首键 z 是活码前缀、让位，第二键破前缀才夺取。
+/// 真机默认 `zz*` 短语的最小替身：装上后首键 z 是活码前缀、让位，第二键破前缀才夺取。
 fn install_zz(coord: &Coordinator) {
     coord.debug_install_phrases(vec![wind_phrase::PhraseSeed {
         code: "zzbd".into(),

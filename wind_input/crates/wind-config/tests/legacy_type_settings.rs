@@ -1,4 +1,4 @@
-//! 类型级全局设置（`schema.codetable` / `pinyin` / `mix` / `english`）只从出厂层生效：
+//! 类型级全局设置（`schema.codetable` / `pinyin` / `mix` / `english`）只从默认层生效：
 //! 用户层与定制层写了不参与合并，用户层那份摘进 `Config::legacy_type_settings` 等着搬进方案。
 //! 设计见 `docs/design/scheme-settings-flatten.md` §4.2。
 //!
@@ -24,7 +24,7 @@ fn user_and_custom_layers_no_longer_feed_type_level_settings() {
     std::fs::create_dir_all(&tmp).unwrap();
     std::fs::write(&conf, user.to_string_lossy().as_bytes()).unwrap();
 
-    // 出厂层：这里的值就是类型内置默认。
+    // 默认层：这里的值就是类型内置默认。
     write_at(
         &root.join("data"),
         "config.toml",
@@ -59,7 +59,7 @@ fn user_and_custom_layers_no_longer_feed_type_level_settings() {
     );
 
     let cfg = Config::load(Config::data_dir().as_deref()).unwrap();
-    // 出厂层的值在；定制层、用户层写的不生效。
+    // 默认层的值在；定制层、用户层写的不生效。
     assert!(cfg.schema.codetable.top_code_commit);
     assert_eq!(cfg.ui.candidate.per_page, 5, "前置条件：定制层确实加载了");
     assert!(!cfg.schema.codetable.wildcard, "定制层的类型段不读");

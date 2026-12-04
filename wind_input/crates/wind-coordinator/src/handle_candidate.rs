@@ -199,7 +199,7 @@ pub(crate) fn pinyin_head_word_outranks_english(c: &Candidate) -> bool {
 /// 整句 N-best 块：`show > 1` 时把 `sentence_rank > 0` 的候选按名次连续摆到最前。
 ///
 /// 整句本身不锚定、靠 weight 挣位置；但 N-best 的用途是并排比较几种解读，散开就失去
-/// 意义，所以只在用户开了多条时整块前置，出厂 `show == 1` 直接返回。
+/// 意义，所以只在用户开了多条时整块前置，默认 `show == 1` 直接返回。
 /// 只搬整句那几条，非整句候选相对次序不变；2b / 2c 整句的 `sentence_rank` 为 0，不在块内。
 ///
 /// 调用位置在词频重排与英文定位之后、shadow 之前（前两者会搅散块，shadow 保留最终话语权）。
@@ -222,7 +222,7 @@ pub(crate) fn place_sentence_block(candidates: &mut Vec<Candidate>, show: usize)
 /// 整句切换键：把显示窗口在整句池里向后滚一格并回卷，换掉候选里露出的整句。
 ///
 /// 返回换完后窗口第一条的下标（供调用方落高亮）；池子不足两条、或候选里没有露出的整句时
-/// 返回 `None`，调用方据此不吃键，让键回到原语义（Tab 出厂是高亮下移）。
+/// 返回 `None`，调用方据此不吃键，让键回到原语义（Tab 默认是高亮下移）。
 ///
 /// 池 `K` 条、露 `m` 条，窗口起点 `w` 每按一次 +1 对 `K` 取模，露出 `pool[(w+i) % K]`。
 /// 换进来的整句按窗口内位置重编名次（1..=m），使 `place_sentence_block` 的块内顺序跟着窗口走。
@@ -565,8 +565,8 @@ impl Coordinator {
     /// 列表里与输入同码的英文完整单词有没有被选用过（拼音首选让英文的「选过即免」）。
     /// 前缀补全来的英文（选过 business）不算：用户表态的是那个长词，不是这串输入。
     ///
-    /// 两个桶都看：选中混入的英文时，主方案的桶（拼音调频，出厂开）与英文桶（英文方案调频，
-    /// 出厂关）各记一份（见 [`Self::record_selection_cand`]）。只看英文桶的话，出厂配置下一条
+    /// 两个桶都看：选中混入的英文时，主方案的桶（拼音调频，默认开）与英文桶（英文方案调频，
+    /// 默认关）各记一份（见 [`Self::record_selection_cand`]）。只看英文桶的话，默认配置下一条
     /// 记录都没有，这条豁免等于不存在。
     fn english_used_before(&self, english: &[Candidate], code: &str) -> bool {
         let Some(store) = &self.store else {
@@ -1002,7 +1002,7 @@ impl Coordinator {
     ///
     /// 词频重排只作用于已取回的候选，而单字母前缀下引擎只取 300 条，原序在其外的词用多少次
     /// 都排不上来。口径：
-    /// - 只在调频开着、归属方案是英文引擎、`code_scope = candidate`（出厂）时做；`input` 口径下
+    /// - 只在调频开着、归属方案是英文引擎、`code_scope = candidate`（默认）时做；`input` 口径下
     ///   本码位的记录都是从本码位列表里选出来的，本就在池里。前缀区间扫描（`for_each_freq`）取齐。
     /// - 只收仍是词库词的记录（按记录码向引擎精确查、文本须一致），词频不是词条来源。
     /// - 召回的词放在池尾（`natural_order` 接在池内最大值之后），与池内词同一把尺前移。
@@ -1480,7 +1480,7 @@ impl Coordinator {
         // 候选调整（shadow）的归一编码。双拼下 = 全拼码（`hc`→`hao`），使双拼与全拼共享
         // 同一条规则；全拼/码表/混输恒空串 = 落回击键，行为不变。见 `State::shadow_code`。
         state.shadow_code = result.shadow_code.clone();
-        // 整句 N-best 池子（出厂恒空），供整句切换键滚动窗口。见 `State::sentence_pool`。
+        // 整句 N-best 池子（默认恒空），供整句切换键滚动窗口。见 `State::sentence_pool`。
         // 池子一重填，窗口与基底一并作废：本函数也被翻页扩容调用，列表按引擎原序重建，窗口不清零
         // 就与列表错位。代价是扩容会丢掉用户切到的位置，一致性优先。
         state.sentence_pool = if via_mixed_pinyin {
@@ -1979,7 +1979,7 @@ impl Coordinator {
             // 却当场上屏码表那条」。判据见 [`Self::phrase_vetoes_auto_commit`]。惰性：`filter` 只在
             // 引擎已放行时才求值，全量扫短语码表的代价不落在每次按键上。
             .filter(|_| !self.phrase_vetoes_auto_commit(state, &state.input_buffer))
-            // 追加候选否决（`input.emoji.block_auto_commit`，出厂关）：见 `emoji_vetoes_auto_commit`。
+            // 追加候选否决（`input.emoji.block_auto_commit`，默认关）：见 `emoji_vetoes_auto_commit`。
             .filter(|_| !self.emoji_vetoes_auto_commit(&state.candidates))
         {
             Some(_) => {
@@ -2179,7 +2179,7 @@ impl Coordinator {
             // 短语保留（is_phrase 已置位）；其余按常用字表判定
             if !c.is_phrase {
                 c.is_common = cc.is_string_common(&c.text, &cs);
-                // 用户亲手降级的字与「出厂没收录」分开记：孤儿码位保底对前者不适用（见 `Candidate::user_rare`）。
+                // 用户亲手降级的字与「默认没收录」分开记：孤儿码位保底对前者不适用（见 `Candidate::user_rare`）。
                 c.user_rare = cc.has_user_rare(&c.text);
             }
         }
@@ -2887,7 +2887,7 @@ impl Coordinator {
     /// 若 key_code 是配置的以词定字键，返回取字下标（0=取第 1 字，1=取第 2 字）。
     ///
     /// 数据源是 `keys.session_actions`（`select_char_keys` 已在 `normalize` 里折算进去）。
-    /// 出厂 `select_char_keys` 为空 → 恒返回 None。与 [`Self::select_key_offset`] 共用一张表，
+    /// 默认 `select_char_keys` 为空 → 恒返回 None。与 [`Self::select_key_offset`] 共用一张表，
     /// 靠动词区分。
     pub(crate) fn select_char_index(&self, key_code: u32) -> Option<usize> {
         self.session_action_for(key_code, false, true)?
@@ -5103,10 +5103,10 @@ impl Coordinator {
         Some(KeyAction::Consumed)
     }
 
-    /// 快捷输入专用选词上屏键（`keys.quick_input_select`，出厂 Ctrl+数字）：上屏当前页第 N 个
+    /// 快捷输入专用选词上屏键（`keys.quick_input_select`，默认 Ctrl+数字）：上屏当前页第 N 个
     /// 候选，`0` 为第 10 个；展开态按序号顺延的范围选（见 `mix_select`）。
     ///
-    /// 须先于 [`Self::handle_candidate_action_hotkey`]：出厂与置顶同为 `ctrl+number`，快捷输入里
+    /// 须先于 [`Self::handle_candidate_action_hotkey`]：默认与置顶同为 `ctrl+number`，快捷输入里
     /// 归选词。命中即吃，一条候选都没有也吃：落到 mix 处理器的 `overlay_ctrl_alt_guard` 会放弃整段输入。
     ///
     /// 小键盘数字同样认（`numpad_behavior = direct` 时键码仍是 0x60..0x69），不认就落进那道守卫。

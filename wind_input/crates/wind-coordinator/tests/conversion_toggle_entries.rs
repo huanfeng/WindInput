@@ -1,5 +1,5 @@
 //! 简繁切换入口（热键 / 菜单）在「转换器按需加载」下仍然可用（`docs/design/memory-footprint.md`
-//! §4.2）：出厂两个方向都不预载，切换入口先同步加载再切；数据缺失时提示且**不切**。
+//! §4.2）：默认两个方向都不预载，切换入口先同步加载再切；数据缺失时提示且**不切**。
 //!
 //! 切换会把开关落盘（`input.s2t.enabled`），故整棵目录树经便携标记重定向到临时目录
 //! （`WIND_INSTALL_ROOT` + `portable_mode`），一个进程只能重定向一次，故单开测试二进制、
@@ -95,7 +95,7 @@ fn commit_hanzi(c: &Coordinator) -> String {
     }
 }
 
-/// 热键（出厂 `ctrl+shift+j` = toggle_s2t）：开之前没加载，按下后加载并生效。
+/// 热键（默认 `ctrl+shift+j` = toggle_s2t）：开之前没加载，按下后加载并生效。
 #[test]
 fn hotkey_toggle_loads_converter_and_converts() {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -107,7 +107,7 @@ fn hotkey_toggle_loads_converter_and_converts() {
     assert_eq!(
         c.debug_conversion(),
         ((false, false), (false, false)),
-        "出厂两向都关、都不预载"
+        "默认两向都关、都不预载"
     );
     c.handle_key_event(&key(VK_J, MOD_CTRL | MOD_SHIFT));
     assert_eq!(c.debug_conversion(), ((true, false), (true, false)));
@@ -123,7 +123,7 @@ fn menu_toggle_loads_converter_and_converts() {
         return;
     }
     let c = open(&data_dir());
-    assert_eq!(c.debug_conversion().1, (false, false), "出厂不预载");
+    assert_eq!(c.debug_conversion().1, (false, false), "默认不预载");
     c.debug_run_menu_cmd(MenuCmd::ToggleS2t);
     assert_eq!(c.debug_conversion(), ((true, false), (true, false)));
     assert_eq!(commit_hanzi(&c), "漢字", "菜单开启简入繁出后应上屏繁体");
@@ -340,7 +340,7 @@ fn cozd_label_shows_committed_form() {
     c.debug_run_menu_cmd(MenuCmd::ToggleS2t);
     assert_eq!(commit_hanzi(&c), "漢字", "前提：繁体上屏");
     c.debug_run_menu_cmd(MenuCmd::ToggleS2t); // 切回简体
-    // 出厂 `cozd`（system.phrases.toml）：该环境不加载短语层，原样装一条进来。
+    // 默认 `cozd`（system.phrases.toml）：该环境不加载短语层，原样装一条进来。
     c.debug_install_phrases(vec![wind_phrase::PhraseSeed {
         code: "cozd".into(),
         text: r#"$CC("汉典:{last(1)}", open("https://www.zdic.net/hans/{url(last(1))}"))"#.into(),

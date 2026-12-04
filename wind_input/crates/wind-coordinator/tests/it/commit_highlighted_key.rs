@@ -73,7 +73,7 @@ fn open_full(edit: impl FnOnce(&mut Config), ov: Option<&Path>) -> Arc<Coordinat
     Coordinator::new_headless_with_override(c, Some(&data_dir()), ov.map(Path::to_path_buf))
 }
 
-/// 绑了 `tab = "commit_highlighted"` 的实例。显式写进 `session_actions` 的键压过出厂
+/// 绑了 `tab = "commit_highlighted"` 的实例。显式写进 `session_actions` 的键压过默认
 /// `highlight_keys` 折算出的 `tab = highlight_down`。
 fn bind_tab(c: &mut Config) {
     c.keys
@@ -403,7 +403,7 @@ fn assoc_dict_ready() -> bool {
         .exists()
 }
 
-/// `tab`：Tab 的会话态绑定；`None` = 不动出厂（`highlight_down`）。
+/// `tab`：Tab 的会话态绑定；`None` = 不动默认（`highlight_down`）。
 fn open_assoc(space_commits: bool, tab: Option<&str>) -> Arc<Coordinator> {
     let mut c = Config::default();
     c.schema.available = vec!["wubi86_pinyin".into()];
@@ -462,7 +462,7 @@ fn assoc_space_commits_false_is_not_committed_by_verb() {
         return;
     }
     let bound = open_assoc(false, Some("commit_highlighted"));
-    // 对照组：Tab 出厂是 `highlight_down`，也会在联想态被吃去移高亮；显式写 `none`
+    // 对照组：Tab 默认是 `highlight_down`，也会在联想态被吃去移高亮；显式写 `none`
     // 才是「这个键没有会话态绑定」的原语义。
     let unbound = open_assoc(false, Some("none"));
     let hits = enter_assoc(&bound);
@@ -499,7 +499,7 @@ fn idle_tab_is_not_taken() {
 
 /// 有会话无候选：本动词无事可做，键回落原语义，不得清掉或上屏正在打的内容。
 ///
-/// 网址模式是「有会话、从不产候选」的天然样本（出厂开关关闭，须显式拨开）。
+/// 网址模式是「有会话、从不产候选」的天然样本（默认开关关闭，须显式拨开）。
 #[test]
 fn session_without_candidates_falls_back() {
     skip_without_data!();

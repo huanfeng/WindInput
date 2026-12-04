@@ -47,11 +47,11 @@ fn pinyin_merge_keeps_only_exact() {
         return;
     }
 
-    // 反向对照：出厂默认（enable=false）不混英文——否则下面的断言可能测的是别的东西。
+    // 反向对照：默认（enable=false）不混英文——否则下面的断言可能测的是别的东西。
     let off = EngineManager::new(&make_config(&["pinyin"]), Some(&dir));
     assert!(
         english_texts(&off.convert("hen", 50)).is_empty(),
-        "出厂默认不该混英文"
+        "默认不该混英文"
     );
 
     let mut cfg = make_config(&["pinyin"]);
@@ -122,8 +122,8 @@ fn pinyin_merge_silent_when_chinese_side_has_candidates() {
 /// 混输（`schema.mix.enable_english`）：中文侧有候选时（`hen`）只收精确命中；`github` 中文侧
 /// 为空，按码表方案同口径给前缀补全（至多一页，不再是 8 条长词组刷屏）。
 ///
-/// ⚠️ `enable_english` 必须显式打开：出厂 false 在 L1（`Config::default()`），
-/// 而实际发布的出厂值与用户配置都在 L2/L3。不设这行本用例整个空转、却照样 `ok`。
+/// ⚠️ `enable_english` 必须显式打开：默认 false 在 L1（`Config::default()`），
+/// 而实际发布的默认值与用户配置都在 L2/L3。不设这行本用例整个空转、却照样 `ok`。
 #[test]
 fn mixed_keeps_only_exact() {
     let dir = data_dir();

@@ -101,7 +101,7 @@ fn two_mixed_schemas_referencing_each_other_are_rejected() {
     assert!(mgr.ensure_schema("pinyin"));
 }
 
-/// 反向护栏：出厂的 wubi86_pinyin（无环）照常可建——环检测不能误伤正常混输。
+/// 反向护栏：默认的 wubi86_pinyin（无环）照常可建——环检测不能误伤正常混输。
 #[test]
 fn acyclic_mixed_schema_still_builds() {
     if !has_data() {

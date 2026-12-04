@@ -79,7 +79,7 @@
    **别把生成物手工编辑后提交**：PR #68 最初那版 `stroke.txt` 正是手工产物，
    其裁剪字集比对 hanzi-chars 全部 81 张表也复原不出来，上游一更新就再没人能重做。
    同一次解析还产出「笔画」码表方案的词库 `schemas/stroke/stroke.dict.yaml`（`--schema-out`），
-   全拼出厂引用的是这个方案（`schema:stroke`）而非 `stroke.txt`；`stroke.txt` 照旧生成，
+   全拼默认引用的是这个方案（`schema:stroke`）而非 `stroke.txt`；`stroke.txt` 照旧生成，
    供 override 里写死旧路径的用户。两份的字与码必须逐一相同，别只改其中一条输出路径。
 - **例外：`shouyou*.txt`（首右形码）随仓库入库**（作者许可，见 `NOTICE.md`），`.gitignore` 对
    `data/schemas/aux_code/` 用 `*` + `!shouyou*.txt` 放行；`gen_aux_code` 不碰它们。

@@ -94,7 +94,7 @@ const COMPOSE_PER_SPAN: usize = 3;
 
 /// 码表整句用的语法模型文件（`<schemas>/pinyin/grammar/` 下，随安装包分发）。
 ///
-/// 与拼音的 `schema.pinyin.grammar.model` 不共用配置：拼音桌面端出厂不挂，码表整句挂上收益大得多。
+/// 与拼音的 `schema.pinyin.grammar.model` 不共用配置：拼音桌面端默认不挂，码表整句挂上收益大得多。
 pub const GRAMMAR_MODEL: &str = "wanxiang-mini.gram";
 
 /// 整句候选的权重基数。只需高于码表任何词条权重（上限 9999），且远低于拼音侧

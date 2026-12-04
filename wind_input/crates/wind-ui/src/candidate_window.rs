@@ -61,10 +61,10 @@ pub(crate) fn build_font_plan(
             None => tracing::warn!("ui.font.scripts 里的未知脚本类名「{key}」已忽略"),
         }
     }
-    // emoji 类的出厂指派（仅 Windows；macOS 的脚本指派尚未实现，见 `coretext.rs`）。
+    // emoji 类的默认指派（仅 Windows；macOS 的脚本指派尚未实现，见 `coretext.rs`）。
     //
     // 在这里注入而不靠 data/config.toml 的默认值：老用户的 config.toml 里已有 `scripts = {}`，
-    // 改出厂值对他们不生效。用户显式写了 `emoji = [...]`（含空表 = 关掉）即按用户的来。
+    // 改默认值对他们不生效。用户显式写了 `emoji = [...]`（含空表 = 关掉）即按用户的来。
     //
     // 只靠系统回退不够：DirectWrite 的回退区间表漏映射新 emoji 码位；键帽序列的基字基准字体
     // 自己就有，回退不触发（见 `script::font_runs` 的回溯改写）。背景见
@@ -76,7 +76,7 @@ pub(crate) fn build_font_plan(
     FontPlan::new(default_chain, assigned)
 }
 
-/// Windows 出厂的 emoji 字族。只在 [`build_font_plan`] 未见用户声明 emoji 类时注入。
+/// Windows 默认的 emoji 字族。只在 [`build_font_plan`] 未见用户声明 emoji 类时注入。
 pub const DEFAULT_EMOJI_FAMILY: &str = "Segoe UI Emoji";
 
 /// 本帧上屏要做什么：返回 `(推像素, 摆位)`。`prev` 为窗口当前在屏上的几何，None = 不在屏上。
@@ -945,14 +945,14 @@ impl CandidateWindow {
             })
             .collect();
         let plan = build_font_plan(&family, &fallback, &scripts);
-        // 出厂注入的 emoji 指派（见 `build_font_plan`）不在用户的 `scripts` 里，上面的循环
+        // 默认注入的 emoji 指派（见 `build_font_plan`）不在用户的 `scripts` 里，上面的循环
         // 查不到它；精简过的 Windows 镜像缺 Segoe UI Emoji 时，用户得知道是哪一项在回落。
         if !scripts
             .iter()
             .any(|(k, _)| ScriptClass::from_key(k) == Some(ScriptClass::Emoji))
             && plan.chain_for(Some(ScriptClass::Emoji)) == [DEFAULT_EMOJI_FAMILY]
         {
-            self.resolve_and_report(DEFAULT_EMOJI_FAMILY, "ui.font.scripts.emoji（出厂默认）");
+            self.resolve_and_report(DEFAULT_EMOJI_FAMILY, "ui.font.scripts.emoji（默认）");
         }
         self.text_renderer.set_font_plan(plan);
     }
@@ -2537,7 +2537,7 @@ impl CandidateWindow {
     }
 
     /// 隐藏满 [`crate::window::HIDDEN_RELEASE_AFTER`] 就释放像素缓冲与（Windows）离屏表面，
-    /// 返回是否真的放了。两者都按历史最大尺寸驻留（推断：出厂主题 1x 横排约 0.3 MB、1.5x 竖排
+    /// 返回是否真的放了。两者都按历史最大尺寸驻留（推断：默认主题 1x 横排约 0.3 MB、1.5x 竖排
     /// 约 1 MB 的像素缓冲，离屏表面按「最大宽 × 最大高」再一份），下一次 `show` 按当时尺寸
     /// 重建。[`Self::tick`] 每轮调，到期时刻经 [`Self::next_deadline`] 登记。
     pub(crate) fn release_idle_pixels_at(&mut self, now: Instant) -> bool {

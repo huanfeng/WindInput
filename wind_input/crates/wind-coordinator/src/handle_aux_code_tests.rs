@@ -2,7 +2,7 @@
 //! 临时 store。headless 无引擎，故候选由测试直接装填，覆盖的是辅助码自身的进出/筛选/
 //! 还原/上屏语义（`aux_code_settings` 经真实方案文件解析，证明配置接线的正确性）。
 //!
-//! 多数用例的 fixture 方案写了 `enabled = true`，而出厂是关的；开关三态由
+//! 多数用例的 fixture 方案写了 `enabled = true`，而默认是关的；开关三态由
 //! `aux_code_disabled_*` 那组用例单独覆盖。
 use super::*;
 use crate::coordinator::Coordinator;
@@ -14,7 +14,7 @@ use wind_ipc::protocol::{MOD_ALT, MOD_CTRL};
 use wind_store::Store;
 
 /// 造一个含 pinyin 方案的 data_dir：`[engine.aux_code]` 指到测试小码表，backtick 绑辅助码。
-/// 方案段显式 `enabled = true`（出厂全局是 false，见模块头注释）。
+/// 方案段显式 `enabled = true`（默认全局是 false，见模块头注释）。
 fn data_dir_with_aux(tag: &str) -> std::path::PathBuf {
     data_dir_with_aux_enabled(tag, Some(true))
 }
@@ -52,7 +52,7 @@ fn coord_with_data(tag: &str, data_dir: std::path::PathBuf) -> Arc<Coordinator> 
     coord_with_data_cfg(tag, data_dir, |_| {})
 }
 
-/// 同上，但可改配置。出厂值恰好让某些差异不可见（如 `per_page_extended = 0` 时
+/// 同上，但可改配置。默认值恰好让某些差异不可见（如 `per_page_extended = 0` 时
 /// 两档相同），不显式配上就测不出档位选错。
 fn coord_with_data_cfg(
     tag: &str,
@@ -464,9 +464,9 @@ fn arrow_navigation_does_not_lose_filter() {
     assert_eq!(st.active, Some(ModeKind::AuxCode));
 }
 
-// ───────────────────────── 开关三态（出厂关 / 方案覆盖两个方向）─────────────────────────
+// ───────────────────────── 开关三态（默认关 / 方案覆盖两个方向）─────────────────────────
 
-/// 出厂默认关闭：方案配了 `files`、也绑了触发键，但没写 `enabled`，由全局基线
+/// 默认关闭：方案配了 `files`、也绑了触发键，但没写 `enabled`，由全局基线
 /// `[schema.pinyin.aux_code].enabled = false` 说了算。「方案里配了码表」不构成开启意图。
 #[test]
 fn aux_code_disabled_by_default_does_not_enter() {
@@ -476,7 +476,7 @@ fn aux_code_disabled_by_default_does_not_enter() {
     let act = c.enter_aux_code(&mut st, keymap::VK_BACKTICK);
     assert!(
         act.is_none(),
-        "出厂未启用时门卫必须不吞键（落普通标点流程）"
+        "默认未启用时门卫必须不吞键（落普通标点流程）"
     );
     assert_eq!(st.active, None, "不得进入辅助码模式");
     assert!(st.aux_code.is_none());
@@ -647,7 +647,7 @@ fn data_dir_with_codetable_active(tag: &str) -> std::path::PathBuf {
 
 /// 临拼里按目标方案（拼音/双拼）`[key_actions]` 声明的辅助码触发键即可进入。
 ///
-/// 如五笔主方案 + z 引导临拼，`backtick = "aux_code"` 写在出厂 shuangpin.schema.toml 里；
+/// 如五笔主方案 + z 引导临拼，`backtick = "aux_code"` 写在默认 shuangpin.schema.toml 里；
 /// 按活跃方案取则永远进不去。辅助码是「编码类」动词，按产出候选的方案取（见
 /// docs/design/key-resolver-unification.md §4.4），整张表并不随目标方案走。
 #[test]
@@ -802,7 +802,7 @@ fn aux_code_schema_override_enables_over_global_off() {
     let c = coord_with("schema_on"); // fixture 方案写了 enabled = true
     assert!(
         !Config::default().schema.pinyin.aux_code.enabled,
-        "前提：全局基线出厂为关，本用例才证明得了方案覆盖生效"
+        "前提：全局基线默认为关，本用例才证明得了方案覆盖生效"
     );
     let mut st = seed_composition(&c);
     let act = c.enter_aux_code(&mut st, keymap::VK_BACKTICK);
@@ -888,7 +888,7 @@ fn mode_switch_to_english_commits_pinyin_code() {
     let _ = c.enter_aux_code(&mut st, keymap::VK_BACKTICK);
     let _ = c.handle_aux_code_key(&mut st, &key(vk_letter('M'), 0));
     assert_eq!(st.active, Some(ModeKind::AuxCode));
-    // 切英文（commit_on_switch 出厂即开，见 keys.commit_on_switch）。
+    // 切英文（commit_on_switch 默认即开，见 keys.commit_on_switch）。
     let text = c.take_input_on_mode_switch(&mut st, false);
     assert_eq!(text, "li", "待上屏的拼音原码不得因为在辅助码模式里而丢失");
     assert_eq!(st.active, None, "独占模式一并复位");
@@ -898,7 +898,7 @@ fn mode_switch_to_english_commits_pinyin_code() {
 /// 进辅助码不得改变候选窗的分页档位：`layout::intent_for` 的 AuxCode 臂返回 `None`
 /// （沿用主路径呈现），`per_page` 不能按 `active.is_some()` 切到扩展档。
 ///
-/// 出厂 `per_page_extended = 0` 时两档相同、缺陷不可见，fixture 必须显式配上扩展档。
+/// 默认 `per_page_extended = 0` 时两档相同、缺陷不可见，fixture 必须显式配上扩展档。
 #[test]
 fn aux_code_keeps_main_path_per_page() {
     let c = coord_with_data_cfg("per_page", data_dir_with_aux("per_page"), |cfg| {
@@ -955,7 +955,7 @@ fn aux_code_does_not_relax_scope_on_page_end() {
 
 // ─────────────── 与翻页共键（`aux_code:page_next`） ────────────────
 
-/// 装填「多页候选」的初始状态：12 条 > 出厂每页 9 条 ⇒ 2 页，翻页才有可观测效果。
+/// 装填「多页候选」的初始状态：12 条 > 默认每页 9 条 ⇒ 2 页，翻页才有可观测效果。
 fn seed_multi_page(c: &Arc<Coordinator>) -> std::sync::MutexGuard<'_, crate::coordinator::State> {
     let mut st = seed_composition(c);
     st.candidates = (0..12).map(|i| cand(&format!("候选{i}"))).collect();
@@ -1008,7 +1008,7 @@ fn share_key_pages_inside_aux_mode() {
     assert!(matches!(act, KeyAction::Consumed));
 }
 
-/// 辅助码未启用 ⇒ 门卫拒 ⇒ 共键退化成纯翻页键（而不是哑键）。出厂即未启用，这是多数用户的第一手体验。
+/// 辅助码未启用 ⇒ 门卫拒 ⇒ 共键退化成纯翻页键（而不是哑键）。默认即未启用，这是多数用户的第一手体验。
 #[test]
 fn share_key_degrades_to_paging_when_aux_disabled() {
     let c = coord_with_share_key("share_off", Some(false));
@@ -1109,7 +1109,7 @@ fn solo_trigger_on_symbol_key_exits_without_commit() {
 
 /// 同一个键两张表各有一份、且形态不同时，退出判定必须跟随分派优先级（会话表先）。
 ///
-/// 双拼出厂就带 `[key_actions] backtick = "aux_code"`，用户在 `session_actions` 把反引号改配成
+/// 双拼默认就带 `[key_actions] backtick = "aux_code"`，用户在 `session_actions` 把反引号改配成
 /// 共键即会撞上。若「任一表命中即算触发键」，进入走共键、退出被 key_actions 认走，第二页永远到不了。
 #[test]
 fn share_key_wins_over_key_actions_binding_on_same_key() {

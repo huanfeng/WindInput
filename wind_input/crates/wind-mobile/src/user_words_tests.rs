@@ -1,6 +1,6 @@
 use super::*;
 
-/// 直接拼 [`MobileCore`]：`MobileCore::new` 要挂环境变量与出厂目录，测这几个口用不着。
+/// 直接拼 [`MobileCore`]：`MobileCore::new` 要挂环境变量与默认目录，测这几个口用不着。
 /// ⚠️ 目录名带 pid：多会话并行跑测试时固定名会互删夹具。
 fn core(tag: &str, meta: Option<&str>) -> (MobileCore, std::path::PathBuf) {
     let user = std::env::temp_dir().join(format!("wind_mobile_uw_{tag}_{}", std::process::id()));
@@ -77,7 +77,7 @@ fn phrase_preview_expands_like_a_candidate() {
     );
 }
 
-/// 命令短语：加 / 列 / 开关 / 删用户短语；只读时拒写。系统短语的叠加与出厂开关语义在
+/// 命令短语：加 / 列 / 开关 / 删用户短语；只读时拒写。系统短语的叠加与默认开关语义在
 /// wind-store 的测试里验，这里只验门面这一层。
 #[test]
 fn phrase_add_list_toggle_remove() {

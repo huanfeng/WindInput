@@ -4,7 +4,7 @@
 //! 候选的 `code` 恒为空串、且在引擎 `convert` 之后才由协调器追加 ⇒ 短语对那道判据不可见，
 //! 需协调器另行否决，否则开着开关时同码短语连露面的机会都没有。
 //!
-//! 数据前提：`wubi86_jidian_extra_district.dict.yaml`（内含 `aqgy 东乌珠穆沁旗`）出厂
+//! 数据前提：`wubi86_jidian_extra_district.dict.yaml`（内含 `aqgy 东乌珠穆沁旗`）默认
 //! `default_enabled = false`，故码表侧 `aqgy` 只有「葡」一条，`decide_auto_commit` 判为唯一。
 
 use std::path::PathBuf;
@@ -139,7 +139,7 @@ fn higher_weight_phrase_takes_first_and_blocks_auto_commit() {
     );
 }
 
-/// 对照：开关关闭（出厂默认）时行为不变。与第一条合起来钉住「开与不开，候选面是同一份」。
+/// 对照：开关关闭（默认）时行为不变。与第一条合起来钉住「开与不开，候选面是同一份」。
 #[test]
 fn candidates_identical_whether_auto_commit_enabled() {
     if !has_schemas() {

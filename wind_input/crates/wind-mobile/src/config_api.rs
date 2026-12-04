@@ -104,7 +104,7 @@ pub fn snapshot(data_dir: &Path) -> String {
 /// 两处必须一致，否则设置页显示的是引擎没在用的值。这里改写的键不是用户可选项，
 /// 不该出现在移动端设置清单里。
 pub fn apply_mobile_overrides(cfg: &mut Config) {
-    // 构造与每次重载都要重算：只在构造时算的话，重载读回出厂 `available` 会丢掉已装的方案。
+    // 构造与每次重载都要重算：只在构造时算的话，重载读回默认 `available` 会丢掉已装的方案。
     apply_enabled_schemas(cfg);
     // 移动端没有光标旁的候选窗，编码显示在键盘上方的编码栏，必须让协调器下发 preedit
     // （默认的 `app_inline` 不下发）。
@@ -112,26 +112,26 @@ pub fn apply_mobile_overrides(cfg: &mut Config) {
     // 联想态空格是否选联想不在这里强制，归 `[mobile.association] space_commits`。
 }
 
-/// 出厂默认配置的全量快照（TOML 文本）。
+/// 默认配置的全量快照（TOML 文本）。
 ///
 /// 给的是 L1⊕L2⊕L2.5（代码默认 ⊕ `data/config.toml` ⊕ 定制层），不是 `Config::default()`：
 /// [`Config::set_user_value`] 的「等于默认不落盘」比对的正是这一层（`preset_for_pruning`）。
-/// 拿 L1 当默认，在出厂文件改写过的键上「默认：X」会标错，「恢复默认」写回的值也剪不掉。
+/// 拿 L1 当默认，在默认文件改写过的键上「默认：X」会标错，「恢复默认」写回的值也剪不掉。
 ///
-/// 取不到出厂配置时降级到 L1 并告警，这说明 `WIND_INSTALL_ROOT` 没钉对（见 `crate::mount_dirs`），
+/// 取不到默认配置时降级到 L1 并告警，这说明 `WIND_INSTALL_ROOT` 没钉对（见 `crate::mount_dirs`），
 /// 核心侧的剪枝此时同样失效。
 pub fn defaults(data_dir: &Path) -> String {
     let preset = match Config::system_preset_value(Some(data_dir)) {
         Ok(v) => v,
         Err(e) => {
-            tracing::warn!("出厂默认取不到（{e}），回落代码默认值；「恢复默认」将不会剪枝");
+            tracing::warn!("默认取不到（{e}），回落代码默认值；「恢复默认」将不会剪枝");
             return to_toml(&apply_overrides_to(Config::default()));
         }
     };
     let cfg: Config = match preset.try_into() {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!("出厂默认反序列化失败（{e}），回落代码默认值");
+            tracing::warn!("默认反序列化失败（{e}），回落代码默认值");
             Config::default()
         }
     };
@@ -172,7 +172,7 @@ fn to_toml(cfg: &Config) -> String {
 //
 // 移动端语义：装了的方案默认全部可用；用户在设置里关掉某些，就写用户层 `schema.available`
 // （装了的里头他要的那些）。英文方案恒在其中——它是中英键切换的目标，关掉中英键就失灵；
-// 也因此用户写下的列表恒含 `english`，不会与出厂列表相等而被「等于默认不落盘」剪掉。
+// 也因此用户写下的列表恒含 `english`，不会与默认列表相等而被「等于默认不落盘」剪掉。
 
 /// 已装方案（构造时扫 assets 得到，见 [`set_installed_schemas`]；导入 / 删除方案后重扫刷新）。
 /// 覆盖钩子是函数指针、捕获不了变量，故放进程级。
@@ -226,7 +226,7 @@ pub fn installed_schemas() -> Vec<String> {
 
 /// 用户层里显式写下的 `schema.available`（没写过 = `None`）。
 ///
-/// 直接读用户层文件而不是看合并后的配置：合并后分不清「用户选的」与「出厂那两个」，
+/// 直接读用户层文件而不是看合并后的配置：合并后分不清「用户选的」与「默认那两个」，
 /// 而这两者语义正相反（前者照办，后者在移动端应当忽略、按装了的全部来）。
 fn user_chosen_schemas() -> Option<Vec<String>> {
     let path = Config::user_config_dir()?.join("config.toml");
@@ -354,7 +354,7 @@ pub struct EmojiModuleState {
 ///
 /// 单独开口而不走 [`set`]：`input.emoji.modules` 是按模块 id 为键的表，注册表里只登记了
 /// 表本身（条数不定，用户能自己加），逐个 id 的叶子键不在注册表里，[`set`] 会当成未知键拒掉。
-/// 用户没设过的模块取它的出厂开关（`default_on`），与核心查表时的口径一致。
+/// 用户没设过的模块取它的默认开关（`default_on`），与核心查表时的口径一致。
 pub fn emoji_modules(data_dir: &Path) -> Vec<EmojiModuleState> {
     let cfg = Config::load(Some(data_dir)).unwrap_or_default();
     Config::emoji_modules(Some(data_dir))
@@ -434,17 +434,17 @@ fn section_title(label: &str) -> String {
     out.trim().to_string()
 }
 
-/// 打开 / 关闭名为 `label` 的提示段：整份段列表写回用户层（改回与出厂一致时由
+/// 打开 / 关闭名为 `label` 的提示段：整份段列表写回用户层（改回与默认一致时由
 /// `set_user_value` 剪掉，不留残余）。没有这一段 → Err。同 [`set`]，只写盘，生效要另发重载。
 ///
 /// 已知取舍（与电脑版设置页的段列表对话框相同）：开关过任意一段后，用户层存的是整份
-/// 列表，此后出厂对段模板的修改到不了这位用户——直到他把列表改回与出厂一致。出厂段列表
+/// 列表，此后默认对段模板的修改到不了这位用户——直到他把列表改回与默认一致。默认段列表
 /// 变更时由 `Config::migrate_stale_factory_tooltip_sections_value` 认出存量副本迁移。
 pub fn set_tooltip_section_enabled(data_dir: &Path, label: &str, on: bool) -> Result<(), String> {
     // 读与写都在锁里：load 到 set_user_value 之间别处写进来的，会被这里整份写回冲掉
     let _w = write_guard();
     let mut cfg = Config::load(Some(data_dir)).map_err(|e| e.to_string())?;
-    // 整份段列表写回：降级时这份是出厂值，写回会抹掉用户原有的段设置
+    // 整份段列表写回：降级时这份是默认值，写回会抹掉用户原有的段设置
     if cfg
         .degradation
         .blocks_write_back("ui.tooltip.sections", "移动端提示段开关")
@@ -473,16 +473,16 @@ pub fn set_tooltip_section_enabled(data_dir: &Path, label: &str, on: bool) -> Re
 /// 内置「快捷」融合实例 id（同 `wind_config::config::QUICK_MIX_ID`）。
 const QUICK_MIX_ID: &str = wind_config::config::QUICK_MIX_ID;
 
-/// 快捷输入候选来源：当前生效的成员序与出厂成员序。
+/// 快捷输入候选来源：当前生效的成员序与默认成员序。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickMixMembers {
     /// 当前生效（加载期迁移之后）的成员；配置里没有 quick_mix 实例时为 `None`
     pub current: Option<Vec<String>>,
-    /// 出厂（L1⊕L2⊕L2.5）的成员，「恢复默认」用它
+    /// 默认（L1⊕L2⊕L2.5）的成员，「恢复默认」用它
     pub defaults: Vec<String>,
 }
 
-/// 读快捷输入候选来源（当前与出厂）。
+/// 读快捷输入候选来源（当前与默认）。
 pub fn quick_mix_members(data_dir: &Path) -> QuickMixMembers {
     let cfg = Config::load(Some(data_dir)).unwrap_or_default();
     let defaults = Config::system_preset_value(Some(data_dir))
@@ -506,7 +506,7 @@ pub fn quick_mix_members(data_dir: &Path) -> QuickMixMembers {
 ///
 /// 不能拿 `Config::load` 的结果整份写回：加载期 `normalize` 已把 `trigger_keys` 折算进
 /// `keys.key_actions` 并清空，写回就等于清空了触发键。所以在原始值上改：用户层写过
-/// `schema.mix_modes` 就改那份，没写过就改出厂那份（与出厂一致时被剪掉），其余字段原样保留。
+/// `schema.mix_modes` 就改那份，没写过就改默认那份（与默认一致时被剪掉），其余字段原样保留。
 pub fn set_quick_mix_members(data_dir: &Path, members: Vec<String>) -> Result<(), String> {
     let _w = write_guard();
     let cfg = Config::load(Some(data_dir)).map_err(|e| e.to_string())?;

@@ -364,7 +364,7 @@ impl MobileCore {
 
     /// 方案声明的辅助码来源里至少有一个装着。
     ///
-    /// PC 的判据只是 `files` 非空；手机上出厂不带笔画方案与 `aux_code/` 码表，照搬会给拼音、
+    /// PC 的判据只是 `files` 非空；手机上默认不带笔画方案与 `aux_code/` 码表，照搬会给拼音、
     /// 双拼各一个开了没反应的开关。引用方案（`schema:<id>`）看已装码表方案，文件看各层的
     /// `schemas/aux_code/`——与 PC「辅助码来源」下拉的候选集同源（`aux_code_source_options`）。
     fn aux_usable(&self, merged: &Schema) -> bool {
@@ -558,10 +558,10 @@ mod core_tests {
             return true;
         }
         if std::env::var_os("CI").is_some() {
-            eprintln!("跳过：缺少出厂数据（CI 环境）");
+            eprintln!("跳过：缺少默认数据（CI 环境）");
             return false;
         }
-        panic!("缺少出厂数据 {}，本地不允许跳过", data_dir().display());
+        panic!("缺少默认数据 {}，本地不允许跳过", data_dir().display());
     }
 
     /// `root` 下独立的 redb 与覆盖目录（不走 `MobileCore::new`：它改进程环境变量）。
@@ -665,7 +665,7 @@ mod core_tests {
         let _ = std::fs::remove_dir_all(&r);
     }
 
-    /// 没装辅助码来源时不给开关：出厂 APK 正是这样（不带 stroke 方案与 aux_code/ 码表）。
+    /// 没装辅助码来源时不给开关：默认 APK 正是这样（不带 stroke 方案与 aux_code/ 码表）。
     #[test]
     fn aux_hidden_when_no_declared_source_is_installed() {
         if !has_data() {
@@ -917,7 +917,7 @@ mod core_tests {
         }
         let r = root("typing");
         let m = core_at(&r);
-        assert_eq!(type_char(&m, ','), "，", "出厂中文标点");
+        assert_eq!(type_char(&m, ','), "，", "默认中文标点");
         m.set_schema_setting("wubi86", "punct.mode", Some("english"))
             .unwrap();
         select(&m, "pinyin");

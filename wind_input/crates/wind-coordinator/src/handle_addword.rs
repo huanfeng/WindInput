@@ -15,7 +15,7 @@ use wind_ui_types::{ToastKind, ToastPosition};
 const ADD_WORD_MIN_LEN: usize = 1;
 /// 默认加词长度
 const ADD_WORD_DEFAULT_LEN: usize = 2;
-/// 最大加词长度：出厂 wubi86 `[[encoder.rules]]` 的上界（`length_in_range = [4, 10]`），
+/// 最大加词长度：默认 wubi86 `[[encoder.rules]]` 的上界（`length_in_range = [4, 10]`），
 /// 超过就取不出码，「选得出来的都加得进去」才成立。拼音本可更长、第三方码表规则可能更宽，
 /// 都是有意接受的近似。见 `docs/architecture/quick-add-word-dialog-design.md`「上限为什么是 10 字」。
 const ADD_WORD_MAX_LEN: usize = 10;

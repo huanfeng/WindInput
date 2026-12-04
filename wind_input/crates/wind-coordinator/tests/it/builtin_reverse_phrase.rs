@@ -1,4 +1,4 @@
-//! 出厂剪贴板反查短语（`cofc`）的守门。
+//! 默认剪贴板反查短语（`cofc`）的守门。
 //!
 //! 系统短语语法错时 `evaluate_phrase` 返回 Err、短语层只记 warn 丢弃整条，用户侧与「剪贴板为空」
 //! 同形，只能靠测试守。
@@ -14,7 +14,7 @@ fn repo_phrases() -> PathBuf {
 
 fn layer() -> wind_phrase::PhraseLayer {
     let p = repo_phrases();
-    assert!(p.is_file(), "找不到出厂短语文件：{}", p.display());
+    assert!(p.is_file(), "找不到默认短语文件：{}", p.display());
     wind_phrase::PhraseLayer::load(&p)
 }
 
@@ -26,7 +26,7 @@ fn layer() -> wind_phrase::PhraseLayer {
 fn factory_cofc_parses_and_renders_clipboard_lookup() {
     let clip = |_n: i64| "好吧".to_string();
     let reverse = |text: &str, fmt: &str, _m: usize| {
-        assert_eq!(text, "好吧", "出厂词条应查剪贴板整串（省略 n 即整串）");
+        assert_eq!(text, "好吧", "默认词条应查剪贴板整串（省略 n 即整串）");
         // 必须是 `code_rev_all`（全部码位）而非 `code_rev`（仅最长全码）：反查回答「这个字怎么打」，
         // 简码才是最有用的答案。（`code_all` / `code` 是兼容别名。）
         assert!(
@@ -49,7 +49,7 @@ fn factory_cofc_parses_and_renders_clipboard_lookup() {
     assert_eq!(hits[0].text, "好吧: hbba hǎo ba");
     assert!(
         hits[0].command_src.is_some(),
-        "出厂 cofc 是 $CC：显示与上屏必须分开，否则查不到时无法既提示又不上屏"
+        "默认 cofc 是 $CC：显示与上屏必须分开，否则查不到时无法既提示又不上屏"
     );
 }
 

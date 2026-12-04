@@ -12,7 +12,7 @@ fn ships_disabled_write_through_is_the_default() {
     let cfg = Config::default();
     assert!(
         !cfg.input.auto_pair.commit_via_composition,
-        "出厂必须关：直写是长期现状，全局翻转要等实测矩阵（IMPLEMENTATION_PLAN Stage 3）"
+        "默认必须关：直写是长期现状，全局翻转要等实测矩阵（IMPLEMENTATION_PLAN Stage 3）"
     );
 }
 

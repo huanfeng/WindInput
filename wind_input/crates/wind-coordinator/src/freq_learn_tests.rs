@@ -113,7 +113,7 @@ fn mixed_coord(tag: &str) -> (Arc<Coordinator>, Arc<Store>) {
     cfg.schema.codetable.frequency.enabled = true;
     // 开启拼音自动造词：`learn_phrase_on_commit` 的产出恒是拼音词，闸门已统一归
     // `[schema.pinyin.auto_learn]`。此前这里开的是 `codetable.auto_phrase.enabled`，
-    // 那正是让功能对真实用户静默失效的错配（出厂 available 里没有纯拼音方案）。
+    // 那正是让功能对真实用户静默失效的错配（默认 available 里没有纯拼音方案）。
     cfg.schema.pinyin.auto_learn.enabled = true;
 
     let db_path = std::env::temp_dir().join(format!("wind_coord_p2d_{tag}.redb"));
@@ -123,7 +123,7 @@ fn mixed_coord(tag: &str) -> (Arc<Coordinator>, Arc<Store>) {
     (c, store)
 }
 
-/// 整句造词测试统一使用的字数上限（与出厂默认 10 一致；由 `pinyin_coord` 给两条分支同时设定）。
+/// 整句造词测试统一使用的字数上限（与默认 10 一致；由 `pinyin_coord` 给两条分支同时设定）。
 const LEARN_MAX_LEN: usize = 10;
 
 /// 拼音方案（active=py_solo）的无头 Coordinator，用于整句造词测试。闸门统一读
@@ -699,7 +699,7 @@ fn exclude_coord(tag: &str, exclude: &[&str]) -> (Arc<Coordinator>, Arc<Store>) 
         )
         .unwrap();
     }
-    // 把仓里真实的出厂字符类目录复制进夹具：`exclude_blocks = ["emoji"]` 的 `emoji` 不是内置区块组，
+    // 把仓里真实的默认字符类目录复制进夹具：`exclude_blocks = ["emoji"]` 的 `emoji` 不是内置区块组，
     // 成员由 data/charsets/emoji.yaml 给出。缺这份文件时配置被当成「未识别」跳过，测试以
     // 「开关没生效」的形态失败。
     crate::charset_test_support::copy_factory_charsets(&base_dir);
@@ -769,7 +769,7 @@ fn heavy_check_mark_follows_emoji_not_symbol() {
     );
 }
 
-/// 出厂（未配置）时行为与改动前完全一致：emoji 照常记词频。
+/// 默认（未配置）时行为与改动前完全一致：emoji 照常记词频。
 ///
 /// 锁的是「新功能默认不动任何人」，即 `BlockMask` 空集恒假那条路径的端到端体现。
 #[test]
@@ -778,7 +778,7 @@ fn empty_exclude_list_records_everything() {
     c.record_selection("weixiao", "😀", CandidateSource::None);
     assert!(
         store.get_freq("pinyin", "weixiao", "😀").unwrap().is_some(),
-        "未配置 exclude_blocks 时 emoji 应照常记账（出厂零回归）"
+        "未配置 exclude_blocks 时 emoji 应照常记账（默认零回归）"
     );
 }
 

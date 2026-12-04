@@ -231,7 +231,7 @@ impl Coordinator {
 
     /// 推给 `token` 那个 DLL 的兜底占位字符（compat 规则 `composition_placeholder`）。
     ///
-    /// 按目标客户端直查，同 [`Self::auto_pair_allowed_for_token`]；出厂的 `Chrome_WidgetWin_*` /
+    /// 按目标客户端直查，同 [`Self::auto_pair_allowed_for_token`]；默认的 `Chrome_WidgetWin_*` /
     /// `MozillaWindowClass` 窗口规则靠该 token 的窗口命中。进程名未知 ⇒ 空格。
     pub(crate) fn composition_placeholder_for_token(
         &self,
@@ -291,7 +291,7 @@ impl Coordinator {
     }
 
     /// 测试用：把焦点设成 `pid`/`process`，并让该进程的 compat 规则配 `composition_placeholder = "zwsp"`
-    /// （模拟出厂的 Edge 规则）。各路径「在浏览器焦点下出 ZWSP」的测试共用。
+    /// （模拟默认的 Edge 规则）。各路径「在浏览器焦点下出 ZWSP」的测试共用。
     #[cfg(test)]
     pub(crate) fn test_focus_zwsp_app(&self, pid: u32, process: &str) {
         use wind_config::app_compat::{AppCompat, AppCompatRule, PlaceholderChar};

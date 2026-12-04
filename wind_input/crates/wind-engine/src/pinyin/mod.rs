@@ -596,10 +596,10 @@ pub struct Config {
     pub completion_min_syllables: u32,
     /// 词组补全的音节数约束：候选最多比输入多几个音节。
     pub completion_max_extra_syllables: u32,
-    /// 是否让用户上屏过的词（用户词 + 临时词）参与整句解码（S2）。出厂 true。
+    /// 是否让用户上屏过的词（用户词 + 临时词）参与整句解码（S2）。默认 true。
     ///
     /// 关闭时整句词图只从系统词库建，用户自造词永远不会成为整句的一段（单独打得出、
-    /// 放进句子里就被打散）。已知局限：出厂只出一条整句，用户词进图是赢者通吃；会改变所有
+    /// 放进句子里就被打散）。已知局限：默认只出一条整句，用户词进图是赢者通吃；会改变所有
     /// 用户的整句结果；用户词 weight 只做了上限截断（[`USER_NODE_WEIGHT_CAP`]），没有做分布对齐。
     /// 只在 `use_smart_compose` 开着时有效。
     ///
@@ -610,7 +610,7 @@ pub struct Config {
     /// 全拼段点查全拼码（`lattice::add_store_nodes`），简拼整句（②b）的声母段另查用户层的
     /// 简拼索引（`lattice::add_store_abbrev_nodes`）。
     pub sentence_uses_user_words: bool,
-    /// 整句 N-best：候选列表里露几条整句（step 2 主整句）。出厂 1。
+    /// 整句 N-best：候选列表里露几条整句（step 2 主整句）。默认 1。
     ///
     /// 调到 >1 后次优整句也进候选，协调器把整句块连续摆到最前（`sentence_rank`）。
     ///
@@ -660,7 +660,7 @@ fn completion_syllable_cap(started: u32, min_syllables: u32, max_extra: u32) -> 
 
 /// step 4 的词库前缀补全在本次输入下注定只剩精确匹配，可整段跳过。
 ///
-/// 成立条件：整音节输入（无残码）且 `syllable_cap <= 1`（出厂下的单音节输入）。此时词库层
+/// 成立条件：整音节输入（无残码）且 `syllable_cap <= 1`（默认下的单音节输入）。此时词库层
 /// `prefix_entry_keep` 的两半互相矛盾：对齐判据要求在 `completed_len` 处再开一个音节（至少
 /// 2 个），音节数判据又不许超过 1，能同时满足的只有 step 1 已给出的精确匹配。唯一漏口是码长
 /// ≥ 64 字节的无边界条目，本就违背 cap。省下的是整棵前缀子树的扫描（`xi` 约数十毫秒），
@@ -719,7 +719,7 @@ impl Default for Config {
             allow_full_pinyin: false,
             // 与 `wind_config::PinyinGlobalConfig` 的默认值保持同值，同 completion 两项。
             sentence_uses_user_words: true,
-            // 出厂 1/1 = 单条整句，K-best 在 K=1 时与单路径 DP 逐位相同。
+            // 默认 1/1 = 单条整句，K-best 在 K=1 时与单路径 DP 逐位相同。
             // 与 `wind_config::PinyinGlobalConfig` 那两项保持同值。
             sentence_count: 1,
             sentence_max_count: 1,
@@ -2938,7 +2938,7 @@ impl PinyinEngine {
                 }
                 (Cow::Owned(lattice), input_len, 0)
             };
-            // 整句 N-best（见 `Config::sentence_counts`）。出厂 (1, 1) 时 `decode_nbest` 即单路径
+            // 整句 N-best（见 `Config::sentence_counts`）。默认 (1, 1) 时 `decode_nbest` 即单路径
             // `decode`，下面的循环只转一圈、只进 `rank == 1` 分支。
             let (show_n, pool_k) = self.config.sentence_counts();
             let mut seen: Vec<String> = Vec::new();
@@ -2961,7 +2961,7 @@ impl PinyinEngine {
                 r.words.iter().map(|w| w.chars().count()).sum::<usize>() >= 2
             };
             // 辅码模式：末槽整句用了辅码时同样比分（对手 = 同终点不用辅码的最优路径）。不过闸时对手
-            // 排第 1（同关表），辅码整句另插在它之后（6.5d 压到末槽整句之下）。出厂不设闸：两份语料上
+            // 排第 1（同关表），辅码整句另插在它之后（6.5d 压到末槽整句之下）。默认不设闸：两份语料上
             // 假读法分差到 11（我拍了 → 我 + 辅码 pd + 了），正当辅码低到 0.1，设闸的代价大于收益。
             let mut aux_last_failed: Option<viterbi::ViterbiResult> = None;
             if raw_aux.is_some()

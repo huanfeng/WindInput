@@ -142,7 +142,7 @@ fn whole_commit_seg_uses_candidate_code() {
     check("qp", "pinyin", "nih", "nihao");
 }
 
-/// 出厂 `shuangpin` 是小鹤布局：`hc` = hao。整体上屏段的码须是全拼 `hao`，不是击键 `hc`。
+/// 默认 `shuangpin` 是小鹤布局：`hc` = hao。整体上屏段的码须是全拼 `hao`，不是击键 `hc`。
 #[test]
 fn whole_commit_seg_uses_full_pinyin_code_under_shuangpin() {
     if !has_data() {

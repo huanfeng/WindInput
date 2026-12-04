@@ -101,7 +101,7 @@ fn coord_with(
     cfg.schema.available = vec!["sp".into()];
     cfg.schema.active = "sp".into();
     cfg.input.default.chinese_mode = true;
-    // 出厂 L2 开着拼音调频，`Config::default()` 是类型默认（关）——不开就验不到记账码。
+    // 默认 L2 开着拼音调频，`Config::default()` 是类型默认（关）——不开就验不到记账码。
     cfg.schema.pinyin.frequency.enabled = true;
     tweak(&mut cfg);
     let c = Coordinator::new_headless_with_store(cfg, Some(data_dir), store.clone());

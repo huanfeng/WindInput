@@ -1,4 +1,4 @@
-/// 与 [`CommonChars::from_base`] 配套的 registry：出厂 `common_han` 类的形态
+/// 与 [`CommonChars::from_base`] 配套的 registry：默认 `common_han` 类的形态
 /// ——作用域 = 汉字域、名单 = 这些字、名单内常用、域内名单外生僻。
 ///
 /// 生产路径上这两者分别来自 `schemas/common_chars.txt` 与
@@ -80,7 +80,7 @@ fn overrides_win_over_base_in_both_directions() {
     // 整串判定走同一条路：降级后的字会拖累整个词。
     assert!(!cc.is_string_common("我们", &cs));
     assert!(cc.is_string_common("鬱", &cs));
-    // 出厂判定不受覆盖影响——界面要靠它显示「出厂 → 现在」的对照。
+    // 默认判定不受覆盖影响——界面要靠它显示「默认 → 现在」的对照。
     assert!(cc.is_base_common('我', &cs));
     assert!(!cc.is_base_common('鬱', &cs));
     assert_eq!(cc.override_of('我'), Some(false));
@@ -89,7 +89,7 @@ fn overrides_win_over_base_in_both_directions() {
 
 /// `set_overrides` 是整体替换：撤销掉的那条必须真的消失。
 ///
-/// 实现成增量合并的话，「恢复出厂」要到下次重灌才生效。
+/// 实现成增量合并的话，「恢复默认」要到下次重灌才生效。
 #[test]
 fn set_overrides_replaces_rather_than_merges() {
     let (mut cc, cs) = base(['我']);
@@ -98,13 +98,13 @@ fn set_overrides_replaces_rather_than_merges() {
 
     // 用户撤销了「我」那条，store 全量读出来只剩「鬱」。
     cc.set_overrides([("鬱".into(), true)]);
-    assert!(cc.is_char_common('我', &cs), "撤销后回到出厂判定");
+    assert!(cc.is_char_common('我', &cs), "撤销后回到默认判定");
     assert!(cc.is_char_common('鬱', &cs));
 }
 
-/// `is_empty` 只看出厂基表：它是上层「退化为不过滤」的判据。
+/// `is_empty` 只看默认基表：它是上层「退化为不过滤」的判据。
 ///
-/// 把覆盖也算进去的话，出厂表缺失而用户设过一个字时过滤照常进行，几乎所有字被判生僻。
+/// 把覆盖也算进去的话，默认表缺失而用户设过一个字时过滤照常进行，几乎所有字被判生僻。
 #[test]
 fn is_empty_ignores_overrides() {
     let (mut cc, _cs) = base([]);
@@ -316,7 +316,7 @@ fn list_all_keeps_table_order_and_appends_extras() {
             // 默认仍是常用，现在被改成生僻——两个值都要保留，界面靠差异显示对照。
             ("乙".to_string(), true, false),
             ("二".to_string(), true, true),
-            // 表外字追加在最后，默认判定恒 false（＝出厂表里没有它）。
+            // 表外字追加在最后，默认判定恒 false（＝默认表里没有它）。
             ("槮".to_string(), false, true),
         ]
     );

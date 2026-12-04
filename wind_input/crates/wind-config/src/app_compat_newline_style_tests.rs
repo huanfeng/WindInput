@@ -1,6 +1,6 @@
 use super::*;
 
-/// 出厂默认必须是「不动用户的数据」。改这一条等于改产品语义，不是调参。
+/// 默认必须是「不动用户的数据」。改这一条等于改产品语义，不是调参。
 #[test]
 fn default_is_keep() {
     assert_eq!(NewlineStyle::default(), NewlineStyle::Keep);

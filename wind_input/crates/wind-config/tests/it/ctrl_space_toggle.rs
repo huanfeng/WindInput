@@ -11,7 +11,7 @@ fn ships_enabled() {
     let cfg = Config::default();
     assert!(
         cfg.keys.ctrl_space_toggle,
-        "出厂必须开：老用户的 Ctrl+空格 不能因升级失灵"
+        "默认必须开：老用户的 Ctrl+空格 不能因升级失灵"
     );
     assert!(cfg.keys.ctrl_space_toggle_effective());
 }

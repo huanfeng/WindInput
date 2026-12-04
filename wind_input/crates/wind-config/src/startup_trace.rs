@@ -46,7 +46,7 @@ pub fn effective_log_level_from(configured: &str) -> String {
 
 /// 配置值 → 生效级别。**空串 = 没选过 ⇒ `info`**，不是「选了空」。
 ///
-/// `off` 是用户显式选的「别记日志」，空串是出厂状态；混为一谈会让全新安装一条日志都不写。
+/// `off` 是用户显式选的「别记日志」，空串是默认状态；混为一谈会让全新安装一条日志都不写。
 /// 单独抽出是为了可测（`RUST_LOG` 那层要动进程环境变量）。
 fn level_or_default(configured: &str) -> String {
     let l = configured.trim();

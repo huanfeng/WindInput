@@ -223,7 +223,7 @@ fn get_current_mode_uses_the_class_it_was_given() {
     assert!(cn, "同步回传必须已按 B 的规则（中文）");
 }
 
-/// 出厂规则换成类名通配后，Edge 焦点下协调器自己发的占位与推给 DLL 的兜底占位
+/// 默认规则换成类名通配后，Edge 焦点下协调器自己发的占位与推给 DLL 的兜底占位
 /// 都是 ZWSP；同一 token 换到非 Chromium 窗口时持续类字段刷新、DLL 配置重推。
 #[test]
 fn chromium_class_wildcard_gives_zwsp_and_repushes_on_window_change() {
@@ -341,7 +341,7 @@ fn multiline_commit_pushes_per_client_and_repushes_on_window_change() {
     assert_eq!(pushed_multiline(&cap_other), Some(false));
 }
 
-/// 出厂规则：微信推 paste。
+/// 默认规则：微信推 paste。
 #[test]
 fn shipped_rules_push_paste_to_weixin() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data/compat.toml");
@@ -772,7 +772,7 @@ style = "cr"
 }
 
 /// 新实例只发 ime_activated、从没 focus_gained：不得把窗口上下文清空——Chromium 的占位、
-/// 窗口规则的初始模式都要沿用本进程最近获焦的窗口（相对按进程名的出厂规则不回退）。
+/// 窗口规则的初始模式都要沿用本进程最近获焦的窗口（相对按进程名的默认规则不回退）。
 #[test]
 fn ime_activated_on_a_fresh_token_falls_back_to_the_pids_window() {
     let c = coord_with_rules(

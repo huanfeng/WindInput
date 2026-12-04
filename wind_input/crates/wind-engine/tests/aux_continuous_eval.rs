@@ -32,7 +32,7 @@
 //!   写成 `<目录>/<语料>_<布局>_<模型>.txt`，供纯性能改动逐字节对拍。
 //!
 //! 辅码表恒为 `build_dev` 的 `flypy_full.txt`（辅码与布局无关）。模型开 = `wanxiang-mini.gram`、
-//! 权重 0.5（同桌面出厂备好的那组）。
+//! 权重 0.5（同桌面默认备好的那组）。
 
 use std::collections::HashSet;
 use std::fmt::Write as _;

@@ -15,7 +15,7 @@ fn coord_smart() -> Arc<Coordinator> {
 /// 同上，但可以再改几项配置。
 ///
 /// 显式开 `punct`（桌面基线是关的）：headless 下唯一不依赖词库的联想源就是标点，不开的话
-/// 大多用例测的是空候选、静默失去意义。桌面出厂不出标点由 wind-assoc 的
+/// 大多用例测的是空候选、静默失去意义。桌面默认不出标点由 wind-assoc 的
 /// `desktop_smart_yields_no_punct_by_default` 钉。
 fn coord_with(tweak: impl FnOnce(&mut Config)) -> Arc<Coordinator> {
     let mut cfg = Config::default();
@@ -475,7 +475,7 @@ fn hint_fills_and_clears_when_not_inline() {
 
 /// 嵌入模式下不给标识：候选窗本来没有编码栏，联想自动弹出时凭空多一栏会让窗口变高又变矮。
 ///
-/// `app_inline` 是出厂默认，所以这条覆盖的是绝大多数用户的实际路径。
+/// `app_inline` 是默认，所以这条覆盖的是绝大多数用户的实际路径。
 #[test]
 fn no_hint_when_inline() {
     let c = coord_smart(); // Config::default() ⇒ preedit_display = app_inline

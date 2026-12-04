@@ -134,14 +134,14 @@ printf '%s\\n' "\$*" >>"$W/setting.argv"
 exec "$W/svc/wind_setting.bin" "\$@"
 SETTING
 chmod +x "$W/svc/wind_setting"
-# 用户配置：切到全拼方案（出厂默认是五笔），用例按全拼写。
+# 用户配置：切到全拼方案（默认是五笔），用例按全拼写。
 mkdir -p "$W/xdg/config/WindInput"
 cat >"$W/xdg/config/WindInput/config.toml" <<'EOF'
 [schema]
 active = "pinyin"
 available = ["pinyin", "wubi86"]
 
-# 出厂 800ms：浮层交互用例（悬停保持 / 拖动 / 右键菜单）要在气泡消失前把指针挪上去。
+# 默认 800ms：浮层交互用例（悬停保持 / 拖动 / 右键菜单）要在气泡消失前把指针挪上去。
 [ui.status]
 duration = 2000
 
@@ -177,8 +177,8 @@ cat >"$W/clipboard.last"
 XCLIP
 chmod +x "$W/fakebin/xclip"
 
-# fcitx5 配置：与真实用户一致——输入法组是「键盘 + 清风」两个，Fcitx5 出厂的 AltTriggerKeys
-# （Shift_L）原样保留。出厂它会在引擎之前把 Shift 单击截走，由 addon 在 PreInputMethod 阶段先接管
+# fcitx5 配置：与真实用户一致——输入法组是「键盘 + 清风」两个，Fcitx5 默认的 AltTriggerKeys
+# （Shift_L）原样保留。默认它会在引擎之前把 Shift 单击截走，由 addon 在 PreInputMethod 阶段先接管
 # （见 WindEngine 的 Shift 接管）；这里不清空它，「Shift 切中英」用例就是对这条的回归。
 # ActiveByDefault：新输入上下文直接处于激活态（否则每个上下文都要先发触发键）。
 cat >"$W/fcitx/profile" <<'EOF'
@@ -293,11 +293,11 @@ export FCITX_ADDON_DIRS="$ADDON_BUILD:$SDK_ROOT/usr/lib/$MULTIARCH/fcitx5"
 export FCITX_DATA_DIRS="$ADDON_BUILD/share/fcitx5:$SDK_ROOT/usr/share/fcitx5"
 # kimpanel：客户端扮演 KDE/GNOME 的面板，点状态区动作「清风输入法设置」、听当前输入法图标
 # （随中英模式切换的 windinput-zh / windinput-en）。
-# 菜单空闲超时调短到 5 秒，好让「超时自动收起」这条兜底在 e2e 里跑得到（出厂 60 秒）。
+# 菜单空闲超时调短到 5 秒，好让「超时自动收起」这条兜底在 e2e 里跑得到（默认 60 秒）。
 export WIND_MENU_IDLE_TIMEOUT_MS=5000
-# 抓指针的绝对上限调到 12 秒（出厂 120 秒），验「一直有活动也不无限抓」。
+# 抓指针的绝对上限调到 12 秒（默认 120 秒），验「一直有活动也不无限抓」。
 export WIND_MENU_MAX_GRAB_MS=12000
-# key.hold 的最长保持时间调短到 2 秒（出厂 10 秒），验「超时自动抬起」这条兜底。
+# key.hold 的最长保持时间调短到 2 秒（默认 10 秒），验「超时自动抬起」这条兜底。
 export WIND_KEY_HOLD_TIMEOUT_MS=2000
 # WIND_E2E_FCITX_PRELOAD：只给 fcitx5 预加载的库（拿 ASan 版 addon 跑时填 libasan.so——它必须
 # 先于一切加载；设成全局 LD_PRELOAD 会连服务和客户端一起套上）。

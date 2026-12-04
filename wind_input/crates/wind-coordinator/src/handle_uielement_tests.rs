@@ -128,7 +128,7 @@ fn reading_our_candidates_does_not_by_itself_hide_the_window() {
 /// 反过来：compat 显式写 `= true` 的宿主，读走候选串就收掉我们的窗。
 ///
 /// 如 CUAS 的 IMM32 桥替宿主读走候选、由宿主画出旧版候选窗（贴着它自己的输入框，比我们靠 caret
-/// 猜的准），该退的是我们。出厂 compat.toml 给 MapleStory.exe 配的就是这一行。
+/// 猜的准），该退的是我们。默认 compat.toml 给 MapleStory.exe 配的就是这一行。
 #[test]
 fn a_host_opted_in_is_treated_as_drawing_them() {
     let (c, rx) = coord();
@@ -346,7 +346,7 @@ fn a_suppressed_host_gets_the_real_code_inline() {
     );
 }
 
-/// 反方向：宿主显示不了应用内预编辑（Linux 下不声明 Preedit 能力位的 XIM 客户端）时，出厂
+/// 反方向：宿主显示不了应用内预编辑（Linux 下不声明 Preedit 能力位的 XIM 客户端）时，默认
 /// `app_inline` 也得把编码交给候选窗画——组合区给占位、`preedit_host_owned` 为 false。否则
 /// addon 只能把编码转交 Fcitx5 输入面板，由 classicui 另起小窗、被我们的候选窗盖住。
 ///
@@ -373,7 +373,7 @@ fn a_host_without_inline_preedit_gets_the_code_in_the_candidate_window() {
     focus_pid(&c, 42);
     assert!(
         c.preedit_display.lock().unwrap().in_app(),
-        "前置：出厂即 app_inline"
+        "前置：默认即 app_inline"
     );
     assert_eq!(
         composition_of(&type_code(&c, "ni")),
@@ -403,9 +403,9 @@ fn a_host_without_inline_preedit_gets_the_code_in_the_candidate_window() {
     );
 }
 
-/// 顶码余码这条出厂主路径在压制态下也得把真编码交出去。
+/// 顶码余码这条默认主路径在压制态下也得把真编码交出去。
 ///
-/// `top_commit_mode` 出厂是 `direct_commit`，满码长那一下走 `CommitThenDeferComposition`；
+/// `top_commit_mode` 默认是 `direct_commit`，满码长那一下走 `CommitThenDeferComposition`；
 /// `with_composition_placeholder` 也会改写它的 `deferred_composition`（`wind-bridge/src/handler.rs`），
 /// 漏掉的话顶码之后的余码编码在游戏里是隐形的。
 ///
@@ -612,7 +612,7 @@ fn highlight_follow_reaches_the_host_when_suppressed() {
 /// `host_drawn_candidates` 只管推断那条，管不着宿主的声明。
 ///
 /// 鉴别力全在后半段：宿主一旦声明接管（`pbShow=FALSE`），无论本字段写什么都得收。前半段
-/// （`Some(false)` ⇒ 照弹）在本构造下鉴别力很弱：没有出厂层与通配规则时 `false` 与不写同结果
+/// （`Some(false)` ⇒ 照弹）在本构造下鉴别力很弱：没有默认层与通配规则时 `false` 与不写同结果
 /// （一般情况下二者不同义，见 `AppCompatRule::host_drawn_candidates`）。`= true` 生效由
 /// `a_host_opted_in_is_treated_as_drawing_them` 钉，查名落点由 `the_compat_rule_follows_the_key_source_pid` 钉。
 #[test]

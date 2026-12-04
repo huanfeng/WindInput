@@ -29,12 +29,12 @@ fn texts(e: &EnglishEngine, input: &str) -> Vec<String> {
 
 /// 撇号词的编码在词库之间不统一，两种方案都得能打出来。
 ///
-/// 出厂英文词库保留撇号（`o'clock` 的 code 就是 `o'clock`），用户自制/第三方词库常把它去掉
+/// 默认英文词库保留撇号（`o'clock` 的 code 就是 `o'clock`），用户自制/第三方词库常把它去掉
 /// （`o'clock → oclock`）；只查原串的话，去撇号的词库下从 `o'cl` 起就是零候选。
-/// 出厂词库表达不了这个场景，所以必须用自造词库测。
+/// 默认词库表达不了这个场景，所以必须用自造词库测。
 #[test]
 fn apostrophe_word_found_under_both_encoding_schemes() {
-    // 方案一：code 保留撇号（出厂英文词库的形态）
+    // 方案一：code 保留撇号（默认英文词库的形态）
     let keep = engine(&[("o'clock", "o'clock", 1000)]);
     assert_eq!(texts(&keep, "o'cl"), vec!["o'clock"], "保留撇号的词库");
 
@@ -103,7 +103,7 @@ fn phrase_and_stripped_hits_are_deduped() {
 
 /// 同权重时分段候选排在剥离候选之前。
 ///
-/// 按下分词符就是在表达「我要按段找词组」。词库里同 weight 条目成片存在（出厂词组大量 weight = 0），
+/// 按下分词符就是在表达「我要按段找词组」。词库里同 weight 条目成片存在（默认词组大量 weight = 0），
 /// 这个次序在实际候选窗里说了算。两条 weight 必须相等才测得到顺序本身。
 #[test]
 fn phrase_candidates_come_before_stripped_ones() {

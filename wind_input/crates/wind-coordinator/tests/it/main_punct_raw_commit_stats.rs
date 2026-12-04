@@ -62,7 +62,7 @@ fn open(active: &str, policy: &str, edit: impl FnOnce(&mut Config)) -> Arc<Coord
     c.schema.active = active.into();
     c.input.default.chinese_mode = true;
     c.input.punct_on_empty_behavior = policy.into();
-    // 混输 / 码表的标点顶屏开关出厂关；本文件测的是标点出口本身。
+    // 混输 / 码表的标点顶屏开关默认关；本文件测的是标点出口本身。
     c.schema.codetable.punct_commit = true;
     c.schema.english.raw_candidate = wind_config::config::RawCandidateMode::Off;
     edit(&mut c);

@@ -45,14 +45,14 @@ fn password_force_english_survives_restart_and_reload() {
         "前置条件：用户目录须已重定向，否则本测试会读写真实用户配置"
     );
 
-    // ── 出厂：开，密码位强制英文 ──
+    // ── 默认：开，密码位强制英文 ──
     let coord =
         Coordinator::new_headless(Config::load(Config::data_dir().as_deref()).unwrap(), None);
     coord.handle_input_state_report(1, false, 2, MASK_T197);
     assert_eq!(
         coord.debug_password_suppress(),
         (true, true),
-        "出厂应开且生效"
+        "默认应开且生效"
     );
 
     // ── 菜单关掉：写盘 false，内存同步，当前抑制立即解除 ──
@@ -64,7 +64,7 @@ fn password_force_english_survives_restart_and_reload() {
         "关掉后内存开关同步、已生效的抑制立即解除"
     );
 
-    // ── 热重载：保持关闭（重载回灌的是配置值，不是构造时的出厂值）──
+    // ── 热重载：保持关闭（重载回灌的是配置值，不是构造时的默认值）──
     coord.reload_user_config();
     coord.handle_input_state_report(1, false, 2, MASK_T197);
     assert_eq!(

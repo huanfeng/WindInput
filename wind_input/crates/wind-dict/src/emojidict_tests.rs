@@ -85,7 +85,7 @@ fn parse_upstream_skips_malformed() {
     assert_eq!(got, vec![("好".to_string(), vec!["🙂".to_string()])]);
 }
 
-/// 空表可写可读（功能出厂关闭时的正常状态，不该是错误）。
+/// 空表可写可读（功能默认关闭时的正常状态，不该是错误）。
 #[test]
 fn empty_table_is_valid() {
     let (_g, r) = write_read(&[]);

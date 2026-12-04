@@ -174,7 +174,7 @@ pub struct CommitOptions {
     /// 见 `docs/design/codetable-sentence-input.md` 与 [`super::sentence`]。
     ///
     /// 方案级引擎固定参数（同 `max_code_length` / `base_sort`），不是可回落全局的 tri-state：
-    /// 能不能整句取决于码表的编码结构。出厂关闭。
+    /// 能不能整句取决于码表的编码结构。默认关闭。
     pub sentence_input: bool,
     /// 整句 N-best：候选里露几条（`schema.codetable.sentence_count`）。0 按 1 处理。
     pub sentence_count: u8,
@@ -440,7 +440,7 @@ impl CodeTableEngine {
                 boundary: 0,
                 meta: wind_candidate::CandidateMeta {
                     // 每条整句各带自己的切法：备选与名次 1 的切分往往不同，高亮到谁就显示谁的。
-                    // ⚠️ 只在 N-best 开着时带：带了它协调器就会在高亮移动时重算组合区，出厂 1/1
+                    // ⚠️ 只在 N-best 开着时带：带了它协调器就会在高亮移动时重算组合区，默认 1/1
                     // 下那会让组合区随方向键在切分形态与原始码之间来回变——不是这次要改的行为。
                     preedit_split: (nbest && !split.is_empty()).then(|| split.into()),
                     ..Default::default()

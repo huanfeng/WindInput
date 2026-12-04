@@ -44,18 +44,18 @@ use wind_ui_types::{SoftKeyCap, UiCommand, slot_layer};
 use crate::coordinator::{Coordinator, State};
 use wind_config::Config;
 
-/// 加载软键盘映射表：出厂画布 ⊕ 定制层按面覆盖 ⊕ 用户层按面覆盖。
+/// 加载软键盘映射表：默认画布 ⊕ 定制层按面覆盖 ⊕ 用户层按面覆盖。
 ///
 /// `with_user = false` 只叠到定制层为止——设置端编辑器的「下层」（恢复默认回到哪里）。
 ///
 /// 不走 `resolve_data_file`（整份取代）：软键盘要按面合并，只改一个键不该失去其余的面，
-/// 也不该看不到出厂新增的面。故显式取各层路径，出厂铺底、逐层叠加。
+/// 也不该看不到默认新增的面。故显式取各层路径，默认铺底、逐层叠加。
 pub(crate) fn load_softkeyboard_table(
     data_dir: Option<&std::path::Path>,
     with_user: bool,
 ) -> wind_softkeyboard::SoftKeyboardTable {
     let layers = Config::resource_layers_named_with(data_dir);
-    // 出厂画布只认 data 层，缺了回落内置兜底表。定制层是叠加，不能当画布。
+    // 默认画布只认 data 层，缺了回落内置兜底表。定制层是叠加，不能当画布。
     let system = layers
         .iter()
         .find(|l| l.name == "data")
@@ -787,7 +787,7 @@ impl Coordinator {
             let path = self
                 .softkeyboard_user_file()
                 .ok_or_else(|| anyhow::anyhow!("无用户配置目录，无法保存软键盘"))?;
-            // 拿不到用户配置目录时的兜底可能让「用户层」落在出厂目录上：写进去就改了出厂文件。
+            // 拿不到用户配置目录时的兜底可能让「用户层」落在默认目录上：写进去就改了默认文件。
             if let Some(data) = self.softkeyboard_data_dir()
                 && path.parent() == Some(data)
             {

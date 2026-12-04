@@ -271,7 +271,7 @@ fn symbol_enters_buffer_when_composing() {
     );
 }
 
-/// `;` 是出厂次选键，但组码中码元优先——闸门排在 `decideBufferedTrigger` 那条
+/// `;` 是默认次选键，但组码中码元优先——闸门排在 `decideBufferedTrigger` 那条
 /// 次选/三选链之前。这条锁住「符号被别的功能占用时，组码中仍归码表」。
 #[test]
 fn semicolon_beats_select_key_when_composing() {
@@ -451,7 +451,7 @@ fn default_charset_reports_no_conflict() {
     );
 }
 
-/// `-` / `=` 是出厂翻页键（`page_keys` 含 `minus_equal`），配成码元即冲突。
+/// `-` / `=` 是默认翻页键（`page_keys` 含 `minus_equal`），配成码元即冲突。
 #[test]
 fn conflict_with_page_keys_is_reported() {
     let d = data_dir();
@@ -472,7 +472,7 @@ fn conflict_with_page_keys_is_reported() {
     }
 }
 
-/// `;` 是出厂次选键（`select_key_groups` 含 `semicolon_quote`）。
+/// `;` 是默认次选键（`select_key_groups` 含 `semicolon_quote`）。
 #[test]
 fn conflict_with_select_key_is_reported() {
     let d = data_dir();
@@ -522,11 +522,11 @@ fn non_conflicting_symbol_is_not_reported() {
         eprintln!("跳过：五笔词库不存在");
         return;
     }
-    // `/` 出厂不作翻页/次选/以词定字/引导键。
+    // `/` 默认不作翻页/次选/以词定字/引导键。
     let coord = Coordinator::new_headless(wubi_config("a-z/", "a-z"), Some(&d));
     assert!(
         !coord.code_char_conflicts().iter().any(|(c, _)| *c == '/'),
-        "/ 出厂无功能占用，不该报冲突，实际: {:?}",
+        "/ 默认无功能占用，不该报冲突，实际: {:?}",
         coord.code_char_conflicts()
     );
 }

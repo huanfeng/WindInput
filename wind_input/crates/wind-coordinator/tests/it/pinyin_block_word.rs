@@ -57,7 +57,7 @@ fn config(active: &str) -> Config {
     c.schema.available = vec!["wubi86".into(), "pinyin".into(), "shuangpin".into()];
     c.schema.active = active.into();
     c.input.default.chinese_mode = true;
-    c.keys.select_key_groups.clear(); // 出厂 `;'` 选二三候选，会把 `'` 吃掉
+    c.keys.select_key_groups.clear(); // 默认 `;'` 选二三候选，会把 `'` 吃掉
     c
 }
 

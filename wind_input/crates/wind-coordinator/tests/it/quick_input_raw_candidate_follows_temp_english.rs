@@ -167,7 +167,7 @@ fn raw_off_hot_word_leads_in_quick_input_like_temp_english() {
     let _ = std::fs::remove_file(&db);
 }
 
-/// 出厂档 Always：原文仍钉首位（行为不变，两处一致）。
+/// 默认档 Always：原文仍钉首位（行为不变，两处一致）。
 #[test]
 fn raw_always_still_pins_raw_first() {
     skip_without_data!();
@@ -201,7 +201,7 @@ fn raw_off_unknown_word_still_commits_raw() {
     }
 }
 
-/// 候选关着（`show_candidates = false`）、原文关、变形开（出厂）：变形也不出，同临英
+/// 候选关着（`show_candidates = false`）、原文关、变形开（默认）：变形也不出，同临英
 /// `want_variants`——否则首格成了 `qzxv`，空格上屏一个没打的形态。
 #[test]
 fn raw_off_without_dict_query_commits_raw_not_variant() {

@@ -17,8 +17,8 @@
 //!
 //! ## 格式表（自定义）
 //!
-//! 上述格式集是出厂默认，不是硬编码：候选的文本与组内顺序由 [`FormatTable`] 决定，
-//! 出厂表来自 `data/system.quick.toml`，用户可在配置目录放同名文件整份覆盖
+//! 上述格式集是默认，不是硬编码：候选的文本与组内顺序由 [`FormatTable`] 决定，
+//! 默认表来自 `data/system.quick.toml`，用户可在配置目录放同名文件整份覆盖
 //! （高级特性，详见 `docs/design/quick-input-format-table.md`）。
 //!
 //! 解析归代码、渲染归配置：`"2025.12.25"` 怎么切成年月日是本模块的文法，
@@ -132,7 +132,7 @@ pub const MEMBER_REPEAT: &str = "quick_input.repeat";
 /// 快捷输入历史来源（由协调器实现：候选取自快捷输入里上屏过的字面文本）。
 ///
 /// 与 [`MEMBER_REPEAT`] 的分工：那个只在空缓冲时给「上一次上屏」；本来源在有缓冲时按
-/// 前缀给历史。出厂不在任何融合实例里，由用户自己加进成员列表。
+/// 前缀给历史。默认不在任何融合实例里，由用户自己加进成员列表。
 pub const MEMBER_HISTORY: &str = "quick_input.history";
 
 /// 旧值 `quick_input` 的展开序，同时是内置「快捷」融合的默认来源序。
@@ -232,7 +232,7 @@ pub fn generate_adjusted(
 /// 便捷入口，主要供测试与不读配置的调用方使用；协调器按 `members` 逐个调 [`generate`]。
 pub fn generate_quick_input_candidates(buffer: &str, decimal_places: i32) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    // 序取自 LEGACY_EXPANSION（出厂来源序的单一真相源），别另写字面量；`repeat` 无来源，被滤掉。
+    // 序取自 LEGACY_EXPANSION（默认来源序的单一真相源），别另写字面量；`repeat` 无来源，被滤掉。
     for src in LEGACY_EXPANSION
         .iter()
         .filter_map(|m| QuickSource::from_member(m))

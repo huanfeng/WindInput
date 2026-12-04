@@ -370,7 +370,7 @@ fn validate_map_entry(key: &str, name: &str, value: &toml::Value) -> Result<(), 
 
 /// 降级闸：把「合并种子不可信」的 Map 条目就地标成条目级 `error`。
 ///
-/// [`writes`] 拿生效配置当 Map 键的合并种子；段级降级后坏段处是出厂值（空表），合并写回会把
+/// [`writes`] 拿生效配置当 Map 键的合并种子；段级降级后坏段处是默认值（空表），合并写回会把
 /// 用户已有条目整表抹掉。定制者把 `data_custom/config.toml` 写坏即可让每个用户触发。
 ///
 /// 标成 error 而不是应用时 bail：预览与应用须同一套判据。只管 Map 条目：标量键落盘的是显式
@@ -381,7 +381,7 @@ pub fn mark_degraded_seeds(entries: &mut [PatchEntry], degradation: &ConfigDegra
             continue;
         }
         e.error = Some(format!(
-            "本次配置加载中 [{}] 所在段解析失败并回落了出厂默认值，\
+            "本次配置加载中 [{}] 所在段解析失败并回落了默认值，\
              当前表不是你的真实配置；此时合并写回会把已有条目整表抹掉，故拒绝应用。\
              请先修好报错的配置键（见日志 WARN）再导入。",
             e.key
@@ -398,7 +398,7 @@ pub fn mark_degraded_seeds(entries: &mut [PatchEntry], degradation: &ConfigDegra
 /// 顺序 = 条目首次出现顺序。调用前须先跑 [`mark_degraded_seeds`] 并确认无 `error` 条目
 /// （不允许半应用）。
 ///
-/// 合并种子是四层合并后的生效表，不是用户层的表。这只在 Map 键出厂值恒为空表时成立：
+/// 合并种子是四层合并后的生效表，不是用户层的表。这只在 Map 键默认值恒为空表时成立：
 /// 若将来工厂层给这些键加了非空默认条目，它们会被一并写进用户层并冻结。届时须改为种子只取
 /// 用户层、并对合并结果做条目级 prune。
 pub fn writes(entries: &[PatchEntry], current: &toml::Value) -> Vec<(String, toml::Value)> {

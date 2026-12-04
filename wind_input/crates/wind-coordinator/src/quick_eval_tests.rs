@@ -8,9 +8,9 @@ fn date() -> QuickValues {
     }
 }
 
-/// 端到端：打 `1/3` 出厂候选须含百分比档，且不是从已截断的 `$RESULT` 二次舍入出来的
+/// 端到端：打 `1/3` 默认候选须含百分比档，且不是从已截断的 `$RESULT` 二次舍入出来的
 /// （`decimal_places=2` 时 `$RESULT` 是 "0.33"，从它再算只得 "33%" 而非 "33.33%"）。
-/// 走真实出厂表 + 真实 eval，才盖得住整条接线。
+/// 走真实默认表 + 真实 eval，才盖得住整条接线。
 #[test]
 fn calc_percent_uses_exact_not_rounded_result() {
     let got = wind_quick_input::generate_with_eval(
@@ -122,7 +122,7 @@ fn action_funcs_are_not_reachable() {
 
 #[test]
 fn precheck_accepts_factory_table() {
-    precheck(&FormatTable::builtin()); // 不 panic 即可（出厂表无表达式条目）
+    precheck(&FormatTable::builtin()); // 不 panic 即可（默认表无表达式条目）
 }
 
 /// 农历表达式：八个 part 都能求值，且与 `$` 变量同源。
@@ -211,7 +211,7 @@ fn lunar_festival_is_empty_on_ordinary_days() {
 }
 
 /// 预检样本取平常日子，全部 part 仍须取到值；`$LF` 回归成「非节日返回 None」时，
-/// 出厂配置会被预检误报成配置错误。
+/// 默认配置会被预检误报成配置错误。
 #[test]
 fn precheck_sample_covers_all_lunar_parts() {
     let v = date_sample();

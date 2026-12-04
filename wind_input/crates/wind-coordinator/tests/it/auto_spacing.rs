@@ -264,7 +264,7 @@ fn digit_after_cjk_is_output_and_spaced() {
     }
 }
 
-/// 小键盘数字同主键盘：两种小键盘档位（direct 出厂 / follow_main）汉字后都出字补空格；
+/// 小键盘数字同主键盘：两种小键盘档位（direct 默认 / follow_main）汉字后都出字补空格；
 /// 开关关着时 macOS / Linux 照旧透传。运算符不在其列：开关开着关着产出一致。
 #[test]
 fn numpad_digit_after_cjk_is_output_and_spaced() {
@@ -388,7 +388,7 @@ fn punct_top_commit_after_english_word_has_no_space() {
             cfg.input.temp_english.commit_space = commit_space;
             cfg.input.punct.smart_after_latin = smart;
             cfg.schema.codetable.english_merge.enable = true;
-            cfg.schema.codetable.punct_commit = true; // 码表标点顶屏出厂关
+            cfg.schema.codetable.punct_commit = true; // 码表标点顶屏默认关
             let mut py = cfg.clone();
             py.schema.available.push("pinyin".into());
             py.schema.active = "pinyin".into();

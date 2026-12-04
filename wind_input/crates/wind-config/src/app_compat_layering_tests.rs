@@ -29,7 +29,7 @@ fn load(sys: &str, user: &str, tag: &str) -> AppCompat {
 const WECHAT: &str =
     "[[apps]]\nprocess = \"Weixin.exe\"\ncaret_use_top = true\nstale_probe_guard = true\n";
 
-/// 用户规则只写一项 first_show_mode 时，出厂的 caret_use_top / stale_probe_guard 不得丢失
+/// 用户规则只写一项 first_show_mode 时，默认的 caret_use_top / stale_probe_guard 不得丢失
 /// （整条覆盖会全丢）。
 #[test]
 fn a_sparse_user_rule_keeps_every_other_system_field() {
@@ -39,8 +39,8 @@ fn a_sparse_user_rule_keeps_every_other_system_field() {
         "wechat",
     );
     let r = c.get_rule("Weixin.exe").unwrap();
-    assert!(r.caret_use_top, "出厂的 caret_use_top 不能丢");
-    assert!(r.stale_probe_guard, "出厂的 stale_probe_guard 不能丢");
+    assert!(r.caret_use_top, "默认的 caret_use_top 不能丢");
+    assert!(r.stale_probe_guard, "默认的 stale_probe_guard 不能丢");
     assert_eq!(r.first_show_mode, Some(FirstShowMode::Instant));
 }
 
@@ -52,12 +52,12 @@ fn explicit_false_in_the_user_layer_turns_off_a_system_switch() {
         "off",
     );
     let r = c.get_rule("Weixin.exe").unwrap();
-    assert!(!r.caret_use_top, "显式 false 必须能关掉出厂打开的开关");
+    assert!(!r.caret_use_top, "显式 false 必须能关掉默认打开的开关");
     assert!(r.stale_probe_guard, "没提到的字段照旧继承");
 }
 
-/// `multiline_commit` 与其它字段同样逐字段叠加：用户层写 commit 压过出厂 paste，
-/// unset 回到默认，都不动微信的其它出厂字段。
+/// `multiline_commit` 与其它字段同样逐字段叠加：用户层写 commit 压过默认 paste，
+/// unset 回到默认，都不动微信的其它默认字段。
 #[test]
 fn multiline_commit_overlays_and_unsets_per_field() {
     let sys = format!("{WECHAT}multiline_commit = \"paste\"\n");
@@ -102,7 +102,7 @@ fn unset_returns_a_system_field_to_follow_global() {
     let r = c.get_rule("EXCEL.EXE").unwrap();
     assert_eq!(
         r.first_show_mode, None,
-        "unset 后回到跟随全局，而不是继承出厂的 wait"
+        "unset 后回到跟随全局，而不是继承默认的 wait"
     );
     assert_eq!(r.auto_pair, Some(false), "别的字段不受影响");
 }
@@ -250,7 +250,7 @@ fn every_registered_field_survives_layering() {
     }
 }
 
-/// Quicker 置顶文本窗会盖住候选框，出厂走宿主渲染；用户层显式写 false 能关掉。
+/// Quicker 置顶文本窗会盖住候选框，默认走宿主渲染；用户层显式写 false 能关掉。
 #[test]
 fn shipped_host_render_covers_quicker_and_user_can_opt_out() {
     let data_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data"));
@@ -271,7 +271,7 @@ fn shipped_host_render_covers_quicker_and_user_can_opt_out() {
     assert!(!has(off));
 }
 
-/// 开始菜单一族与便笺不执行宿主转发的启动请求，出厂必须由服务拉起；用户层显式写 false 能关掉。
+/// 开始菜单一族与便笺不执行宿主转发的启动请求，默认必须由服务拉起；用户层显式写 false 能关掉。
 #[test]
 fn shipped_launch_by_service_covers_restricted_hosts() {
     let data_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data"));
@@ -327,13 +327,13 @@ fn shipped_system_compat_configures_word_and_scopes_explorer_to_desktop() {
     assert_eq!(
         c.commit_newline_for("wps.exe"),
         None,
-        "WPS 文字实测用 LF 正常分段，不该在出厂名单里"
+        "WPS 文字实测用 LF 正常分段，不该在默认名单里"
     );
     assert!(
         c.get_rule("qq.exe")
             .is_some_and(|r| r.composition_start_pair_guard == Some(true))
     );
-    let wx = c.get_rule("Weixin.exe").expect("出厂有微信规则");
+    let wx = c.get_rule("Weixin.exe").expect("默认有微信规则");
     assert_eq!(wx.multiline_commit, Some(MultilineCommit::Paste));
     assert!(wx.caret_use_top && wx.stale_probe_guard, "原有字段不受影响");
     assert_eq!(
@@ -344,14 +344,14 @@ fn shipped_system_compat_configures_word_and_scopes_explorer_to_desktop() {
     assert_eq!(
         c.get_rule("acad.exe").and_then(|r| r.pair_via_comp),
         Some(true),
-        "AutoCAD 在位编辑器丢直写的半角括号，出厂走按键注入"
+        "AutoCAD 在位编辑器丢直写的半角括号，默认走按键注入"
     );
     assert_eq!(
         c.get_rule("notepad.exe").and_then(|r| r.pair_via_comp),
         None,
         "只给 AutoCAD 开"
     );
-    // 出厂按窗口类名给 Chromium / Firefox 内核换零宽空格占位（含所有 Electron 应用），
+    // 默认按窗口类名给 Chromium / Firefox 内核换零宽空格占位（含所有 Electron 应用），
     // 其余（WPS 等靠空格撑光标矩形）保持空格。
     let placeholder = |process: &str, class: &str| {
         c.resolve(&WindowCtx {
@@ -374,7 +374,7 @@ fn shipped_system_compat_configures_word_and_scopes_explorer_to_desktop() {
         assert_eq!(
             placeholder(process, class),
             PlaceholderChar::Blank,
-            "{process} + {class} 出厂应为 blank"
+            "{process} + {class} 默认应为 blank"
         );
     }
     // 进程规则（Code.exe 的 composition_start_pair_guard）与类名规则逐字段叠加，两者都在。
@@ -399,14 +399,14 @@ fn shipped_system_compat_configures_word_and_scopes_explorer_to_desktop() {
         assert_eq!(
             placeholder(process, class),
             PlaceholderChar::Space,
-            "{process} + {class:?} 出厂应保持空格"
+            "{process} + {class:?} 默认应保持空格"
         );
     }
     for name in ["msedge.exe", "chrome.exe", "firefox.exe"] {
         assert_eq!(
             c.composition_placeholder_for(name),
             PlaceholderChar::Space,
-            "按进程名（无窗口上下文）不再命中：出厂规则已换成类名"
+            "按进程名（无窗口上下文）不再命中：默认规则已换成类名"
         );
     }
     for class in ["Progman", "WorkerW"] {
@@ -432,7 +432,7 @@ fn shipped_system_compat_configures_word_and_scopes_explorer_to_desktop() {
 }
 
 /// 写错 = 没写：错值若先参与叠加再回落成 None，会把下层的好值一起盖没
-/// （`classes` 混进非字符串会让出厂的 explorer 作用域整行丢失）。
+/// （`classes` 混进非字符串会让默认的 explorer 作用域整行丢失）。
 #[test]
 fn an_invalid_value_in_a_higher_layer_never_hides_a_valid_lower_one() {
     let c = load(
@@ -442,7 +442,7 @@ fn an_invalid_value_in_a_higher_layer_never_hides_a_valid_lower_one() {
     );
     assert!(
         c.initial_mode_applies_to_window("explorer.exe", "WorkerW"),
-        "出厂作用域必须保住"
+        "默认作用域必须保住"
     );
     assert!(
         !c.initial_mode_applies_to_window("explorer.exe", "Shell_TrayWnd"),
@@ -458,12 +458,12 @@ fn an_invalid_value_in_a_higher_layer_never_hides_a_valid_lower_one() {
     assert_eq!(
         r.ignore_host_ime_switch,
         Some(true),
-        "布尔写成字符串 = 没写，继承出厂"
+        "布尔写成字符串 = 没写，继承默认"
     );
     assert_eq!(
         r.first_show_mode,
         Some(FirstShowMode::Wait),
-        "枚举拼错 = 没写，继承出厂"
+        "枚举拼错 = 没写，继承默认"
     );
 }
 
@@ -667,7 +667,7 @@ fn with_system<R>(text: &str, f: impl FnOnce() -> R) -> R {
     with_menu_system(raw(text), true, f)
 }
 
-/// 菜单按窗口规则的身份写回：出厂窗口规则在用户层写同身份的覆盖，纯进程那条不动。
+/// 菜单按窗口规则的身份写回：默认窗口规则在用户层写同身份的覆盖，纯进程那条不动。
 #[test]
 fn menu_set_by_window_identity_overrides_that_rule_only() {
     let dir = tmp("m_win");
@@ -685,7 +685,7 @@ fn menu_set_by_window_identity_overrides_that_rule_only() {
     assert_eq!(
         user.apps[0]["class"],
         serde_json::json!("AutoHotkeyGUI"),
-        "沿用出厂写法"
+        "沿用默认写法"
     );
     assert_eq!(user.apps[0]["process"], serde_json::json!("AHK.exe"));
     assert_eq!(
@@ -748,7 +748,7 @@ fn menu_clear_of_a_system_field_writes_unset_and_runtime_follows_global() {
     let r = rt.get_rule("EXCEL.EXE").unwrap();
     assert_eq!(
         r.first_show_mode, None,
-        "菜单选「跟随全局」必须真的跟随全局，不能被出厂值顶回来"
+        "菜单选「跟随全局」必须真的跟随全局，不能被默认值顶回来"
     );
     assert_eq!(r.auto_pair, Some(false));
     let _ = std::fs::remove_dir_all(&d);
@@ -1001,7 +1001,7 @@ fn every_menu_wrapper_roundtrips_through_the_runtime_loader() {
 }
 
 /// 菜单「软件切换中英」第一档是「跟随全局」：`None` 必须是清除（系统层设了就写 `unset`），
-/// 而不是还原——还原会让出厂 / 定制层打开的规则继续生效，与「跟随全局」的文案相反。
+/// 而不是还原——还原会让默认 / 定制层打开的规则继续生效，与「跟随全局」的文案相反。
 #[test]
 fn menu_ignore_host_ime_switch_none_follows_global() {
     let (d, u) = (tmp("m_ihs_d"), tmp("m_ihs_u"));
@@ -1034,7 +1034,7 @@ fn menu_ignore_host_ime_switch_none_follows_global() {
     });
     assert!(
         !read(&u).contains("[[apps]]"),
-        "显式写成与出厂相同属冗余: {}",
+        "显式写成与默认相同属冗余: {}",
         read(&u)
     );
     let _ = std::fs::remove_dir_all(&d);

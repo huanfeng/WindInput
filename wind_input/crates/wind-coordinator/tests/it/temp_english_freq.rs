@@ -7,7 +7,7 @@
 //! - 跨入口：临英学到的，切到英文方案照样生效（反过来同理）。
 //!
 //! 假绿防线：
-//! 1. `schema.english.frequency.enabled` 出厂与 `Config::default()` 都是 `false`，须显式打开；
+//! 1. `schema.english.frequency.enabled` 默认与 `Config::default()` 都是 `false`，须显式打开；
 //! 2. 词典缺失时整族静默跳过（判据是耗时而非通过条数），worktree 里需自备 `build_dev`；
 //! 3. 反向对照（`..._when_disabled`）排除「恒不记」的实现。
 

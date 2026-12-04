@@ -120,7 +120,7 @@ fn english_schema_enter_learns_and_recalls() {
     );
 }
 
-/// 选中原文候选（空格，出厂首候选即原文）同样是造词信号。
+/// 选中原文候选（空格，默认首候选即原文）同样是造词信号。
 #[test]
 fn english_schema_selecting_raw_learns() {
     skip_without_data!();
@@ -130,7 +130,7 @@ fn english_schema_selecting_raw_learns() {
     assert_eq!(temp_count(&store, "wxyzqk"), 1, "同一次上屏只记一次");
 }
 
-/// 开关关着（出厂）什么都不造。
+/// 开关关着（默认）什么都不造。
 #[test]
 fn nothing_learned_when_disabled() {
     skip_without_data!();
@@ -142,7 +142,7 @@ fn nothing_learned_when_disabled() {
     assert_eq!(temp_count(&store, "wxyzqk"), 0);
 }
 
-/// 词库里已有的词不造（大小写不论），英文调频关着（出厂）时也一样判得出。
+/// 词库里已有的词不造（大小写不论），英文调频关着（默认）时也一样判得出。
 #[test]
 fn dictionary_word_is_not_learned() {
     skip_without_data!();

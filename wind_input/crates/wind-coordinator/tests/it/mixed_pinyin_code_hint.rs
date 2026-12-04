@@ -1,4 +1,4 @@
-//! 混输方案下拼音候选的编码提示端到端：出厂分配给混输类型「码表编码」（设计 §13.6，
+//! 混输方案下拼音候选的编码提示端到端：默认分配给混输类型「码表编码」（设计 §13.6，
 //! 取代退役的 `schema.mix.pinyin_code_hint`）。走完整链路：混输方案打拼音 → 候选注释里
 //! 有没有主码表编码。
 //! 注释文本借「上屏注释」（`input.alt_commit = "comment"`）读出——它与候选窗共用同一裁决。
@@ -78,7 +78,7 @@ fn first_comment(cfg: Config) -> Option<String> {
     }
 }
 
-/// 出厂：混输类型分到「码表编码」，拼音候选显示主码表编码。
+/// 默认：混输类型分到「码表编码」，拼音候选显示主码表编码。
 #[test]
 fn mixed_shows_codetable_code_by_factory_assignment() {
     if !has_schemas() {

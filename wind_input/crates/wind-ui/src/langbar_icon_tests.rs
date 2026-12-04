@@ -76,8 +76,8 @@ fn chinese_and_english_badges_differ() {
 
 /// 只装一条规则的渲染器，用于把某一条的表现单独拎出来验。
 ///
-/// 出厂表有三条，直接用它验单条行为会把「另外两条恰好没命中」当成隐含前提，
-/// 出厂表一改前提就没了。
+/// 默认表有三条，直接用它验单条行为会把「另外两条恰好没命中」当成隐含前提，
+/// 默认表一改前提就没了。
 fn with_rule(rule: BadgeRule) -> IconRenderer {
     let mut r = IconRenderer::new(BadgeStyle::Corner).expect("renderer");
     r.rules = vec![rule];
@@ -110,7 +110,7 @@ fn corners_produce_distinct_pixels() {
     }
 }
 
-/// 出厂配置下角标画在右下角象限，不能跑到主字中心去。
+/// 默认配置下角标画在右下角象限，不能跑到主字中心去。
 #[test]
 fn corner_badge_lands_in_bottom_right_quadrant() {
     let r = IconRenderer::new(BadgeStyle::Corner).expect("renderer");
@@ -172,7 +172,7 @@ fn every_corner_lands_in_its_own_quadrant() {
     }
 }
 
-/// 全角规则出厂画在右上角象限。同时钉住出厂分工：全角与标点是正交的两件事，挤在同一角
+/// 全角规则默认画在右上角象限。同时钉住默认分工：全角与标点是正交的两件事，挤在同一角
 /// 就要为四种搭配各设计一种编码，16px 上放不下。
 #[test]
 fn full_width_mark_lands_in_top_right_quadrant() {
@@ -371,8 +371,8 @@ fn translucent_badge_lets_the_glyph_show_through() {
 /// 贴右边界那点在直角顶点上必有墨；往左走出斜边之外的那点必须与半角时逐字节相同。
 #[test]
 fn top_right_triangle_has_its_right_angle_at_top_right() {
-    // 显式给倍率 1.0 而不是借出厂那条：下面「斜边之外」的取样点按 leg 算，
-    // 跟着出厂倍率走会让这条测试在有人调整出厂倍率时莫名其妙地失败。
+    // 显式给倍率 1.0 而不是借默认那条：下面「斜边之外」的取样点按 leg 算，
+    // 跟着默认倍率走会让这条测试在有人调整默认倍率时莫名其妙地失败。
     let r = with_rule(BadgeRule::solid(
         BadgeState::FullWidth,
         Corner::TopRight,
@@ -406,7 +406,7 @@ fn top_right_triangle_has_its_right_angle_at_top_right() {
     );
 }
 
-/// 出厂三条规则的颜色两两不同。
+/// 默认三条规则的颜色两两不同。
 ///
 /// 它们表达互不相干的状态，而位置是用户可改的，颜色是唯一还能承载「不相干」的通道。
 #[test]
@@ -416,11 +416,11 @@ fn default_rules_use_three_distinct_colors() {
         for j in (i + 1)..rules.len() {
             assert_ne!(
                 rules[i].color_light, rules[j].color_light,
-                "出厂规则 {i} 与 {j} 的浅色配色相同"
+                "默认规则 {i} 与 {j} 的浅色配色相同"
             );
             assert_ne!(
                 rules[i].color_dark, rules[j].color_dark,
-                "出厂规则 {i} 与 {j} 的深色配色相同"
+                "默认规则 {i} 与 {j} 的深色配色相同"
             );
         }
     }
@@ -715,7 +715,7 @@ fn per_theme_colors_are_honored() {
     assert!(differed > 0, "亮暗配了不同的色，画出来却一样——取色没看主题");
 }
 
-/// 亮暗配成同一个色时，角标在两个主题下逐像素相同（出厂三条就是这个形态）。
+/// 亮暗配成同一个色时，角标在两个主题下逐像素相同（默认三条就是这个形态）。
 ///
 /// 与上一条互为反向：配了同色不许跟着主题漂。少了这一侧，角标被顺手接上主字前景色也不会被发现。
 #[test]
@@ -733,7 +733,7 @@ fn same_color_in_both_themes_is_theme_independent() {
         assert_eq!(
             cn_l[i..i + 3],
             cn_d[i..i + 3],
-            "角标颜色随主题变了——出厂配色的前提是两个主题共用一组颜色"
+            "角标颜色随主题变了——默认配色的前提是两个主题共用一组颜色"
         );
     }
     assert!(checked > 0, "没有找到角标独占像素，断言等于没跑");

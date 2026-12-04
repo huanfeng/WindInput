@@ -51,8 +51,8 @@ pub fn user_docs_from_store(
     }
 }
 
-/// 同 [`user_docs_from_store`]，另按出厂校验并把问题登记到该文件（`storageStatus.issues` /
-/// `data.endEdit` 带回）：解析不了 / key 与文件名不一致 ⇒ 整份忽略；出厂类改 `ranges`、写
+/// 同 [`user_docs_from_store`]，另按默认校验并把问题登记到该文件（`storageStatus.issues` /
+/// `data.endEdit` 带回）：解析不了 / key 与文件名不一致 ⇒ 整份忽略；默认类改 `ranges`、写
 /// `replace: true` ⇒ 去掉这两项、其余照用。没问题的文件清掉旧的不合规问题（别的问题不动）。
 pub fn validated_user_docs(
     store: &wind_store::Store,
@@ -93,11 +93,11 @@ pub fn validated_user_docs(
             if doc.def.ranges.is_some() && f.def.ranges.is_some() && doc.def.ranges != f.def.ranges
             {
                 doc.def.ranges = None;
-                ignored.push("出厂字符分类的范围不能改，已忽略");
+                ignored.push("默认字符分类的范围不能改，已忽略");
             }
             if doc.def.replace == Some(true) {
                 doc.def.replace = None;
-                ignored.push("出厂字符分类不能整份替换（replace），已忽略");
+                ignored.push("默认字符分类不能整份替换（replace），已忽略");
             }
         }
         if ignored.is_empty() {

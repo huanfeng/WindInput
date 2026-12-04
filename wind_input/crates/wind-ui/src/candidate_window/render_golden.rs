@@ -1,8 +1,8 @@
-//! 渲染 golden 对拍：出厂主题 × 出厂注释 / 气泡样例 × 常态 / 选中 / 悬停 × 四种排布。
+//! 渲染 golden 对拍：默认主题 × 默认注释 / 气泡样例 × 常态 / 选中 / 悬停 × 四种排布。
 //!
 //! # 守的是什么
 //!
-//! 分段着色（`docs/design/text-span-colors.md` §13.2）要求「出厂外观逐字节不变」。
+//! 分段着色（`docs/design/text-span-colors.md` §13.2）要求「默认外观逐字节不变」。
 //! 这件事单靠「新代码的某条断言」证明不了——新代码录的参照只能证明「和自己一样」。
 //! 所以参照必须在**动渲染层之前**录下、入库，之后每一步改动都拿它对拍。
 //!
@@ -14,12 +14,12 @@
 //!
 //! # 更新参照
 //!
-//! 只在**有意**改变出厂外观时才重录：`WIND_UI_BLESS_GOLDEN=1 cargo test -p wind-ui --lib
+//! 只在**有意**改变默认外观时才重录：`WIND_UI_BLESS_GOLDEN=1 cargo test -p wind-ui --lib
 //! render_golden`，然后在提交里说明为什么变。改渲染层时 golden 红了，默认是回归。
 //!
-//! 重录记录：2026-09-28 `_base` 配了气泡的角色色（设计 §18），出厂外观有意改变。重录的差异
+//! 重录记录：2026-09-28 `_base` 配了气泡的角色色（设计 §18），默认外观有意改变。重录的差异
 //! **只有**气泡文字多出颜色区间（`runs=` / `draw_runs`），布局、字号、像素摘要逐字节不变；
-//! 候选窗部分（含注释）与分段着色之前逐字节相同——注释出厂不上色。
+//! 候选窗部分（含注释）与分段着色之前逐字节相同——注释默认不上色。
 //!
 //! 重录记录：2026-10-12 `ViewImage` 新增 `scale` 字段（SVG center/tile 单元 = 文档尺寸 × DPI），
 //! 差异**只有**转储里翻页箭头图多出 `scale: 1.0`，像素摘要与其余各行逐字节不变。
@@ -29,8 +29,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use wind_ui_types::{SpanStyle, StyledText, TooltipDoc, TooltipLine, TooltipSection};
 
-/// 出厂主题：`data/themes` 下的全部主题（含两个抽象 base：它们同样可加载，且是其余主题的
-/// 公共祖先）。按目录枚举而非硬编码，新加的出厂主题缺 golden 文件时对拍直接报出来。
+/// 默认主题：`data/themes` 下的全部主题（含两个抽象 base：它们同样可加载，且是其余主题的
+/// 公共祖先）。按目录枚举而非硬编码，新加的默认主题缺 golden 文件时对拍直接报出来。
 fn themes() -> Vec<String> {
     let ids = wind_theme::list_theme_ids(&themes_dir());
     for must in [
@@ -44,7 +44,7 @@ fn themes() -> Vec<String> {
     ] {
         assert!(
             ids.iter().any(|i| i == must),
-            "出厂主题枚举漏了 {must}：{ids:?}"
+            "默认主题枚举漏了 {must}：{ids:?}"
         );
     }
     ids
@@ -93,9 +93,9 @@ fn role_text(text: &str, role: &'static str) -> StyledText {
     t
 }
 
-/// 出厂注释模板 `${code_hint|code_rev|shuangpin}` 渲染出的样子：短编码、空注释、多字词编码。
+/// 默认注释模板 `${code_hint|code_rev|shuangpin}` 渲染出的样子：短编码、空注释、多字词编码。
 ///
-/// ★ 带着协调器真实产出的**片段角色**（P2 起模板引擎恒产出片段）：出厂主题不给注释配角色
+/// ★ 带着协调器真实产出的**片段角色**（P2 起模板引擎恒产出片段）：默认主题不给注释配角色
 /// （§18），这些片段必须全部解析到正文色而被丢弃，候选窗部分才与分段着色之前逐字节相同（§6.4）。
 fn candidates() -> Vec<CandidateItem> {
     let c = |text: &str, comment: StyledText| CandidateItem {
@@ -117,7 +117,7 @@ fn candidates() -> Vec<CandidateItem> {
     ]
 }
 
-/// 出厂气泡段（完整原文关、编码、拼音逐字）渲染出的样子，带协调器产出的片段角色
+/// 默认气泡段（完整原文关、编码、拼音逐字）渲染出的样子，带协调器产出的片段角色
 /// （段名字面 title、段名里的变量 in_title、逐字行 char / literal / readings）。
 fn tooltip_doc() -> TooltipDoc {
     let per_char = |ch: &str, readings: &str, raw| {
@@ -219,7 +219,7 @@ fn tree_case(w: &mut CandidateWindow, label: &str, above: bool) -> String {
 /// 一个主题（亮或暗）的全部用例，拼成一份文本。
 fn render_theme(name: &str, dark: bool) -> String {
     let theme = wind_theme::load_resolved(&themes_dir(), name, dark)
-        .unwrap_or_else(|e| panic!("加载出厂主题 {name}（dark={dark}）失败：{e}"));
+        .unwrap_or_else(|e| panic!("加载默认主题 {name}（dark={dark}）失败：{e}"));
     let mut out = render_windows(&theme, LAYOUTS, candidates);
     let (tx, _rx) = std::sync::mpsc::channel();
     let mut tip = crate::tooltip::Tooltip::new(tx).unwrap();
@@ -276,7 +276,7 @@ fn factory_render_matches_golden() {
     }
     assert!(
         failed.is_empty(),
-        "出厂渲染与 golden 不一致（有意改外观才用 WIND_UI_BLESS_GOLDEN=1 重录）：\n{}",
+        "默认渲染与 golden 不一致（有意改外观才用 WIND_UI_BLESS_GOLDEN=1 重录）：\n{}",
         failed.join("\n")
     );
 }
@@ -295,7 +295,7 @@ fn golden_covers_comments_and_tooltip() {
     ] {
         assert!(got.contains(needle), "golden 里找不到 {needle}");
     }
-    // 候选窗（含注释）没有任何调用走 runs：注释出厂不上色，片段全部解析到正文色、被丢弃。
+    // 候选窗（含注释）没有任何调用走 runs：注释默认不上色，片段全部解析到正文色、被丢弃。
     let window = got.split("== 气泡 ==").next().unwrap();
     assert!(!window.contains("draw_runs"), "候选窗不应出现 draw_runs");
     assert!(!window.contains(" runs="), "候选窗 View 树不应带颜色区间");
@@ -312,7 +312,7 @@ fn golden_covers_comments_and_tooltip() {
     assert!(upright.contains("text=\"w\""), "直立态注释应逐格切开");
 }
 
-/// 上方注释条（设计 candidate-comment-above-line.md §3.3）：出厂 `default` 主题下横排 / 竖排
+/// 上方注释条（设计 candidate-comment-above-line.md §3.3）：默认 `default` 主题下横排 / 竖排
 /// 各一帧（选中 0、悬停 1 ⇒ 常态 / 选中 / 悬停俱全；下标 2「浩」没有上段 ⇒ 占位叶子），外加直立态
 /// 一帧钉「不支持上方条、上段合回右侧注释」。首录于上方条落地时（此前无此功能，参照即新代码
 /// 产物，守的是之后的回归）。
@@ -624,7 +624,7 @@ fn golden_pinyin_hint_highlighted() {
             );
         }
     }
-    // 防空转：出厂 default 的选中态改了正文色，但选中底是浅色、常态橙对它够醒目
+    // 防空转：默认 default 的选中态改了正文色，但选中底是浅色、常态橙对它够醒目
     // ⇒ 沿用常态橙（不回落注释色）。
     let sel = wind_theme::TextState::Selected;
     let sel_bg = crate::span_runs::candidate_backdrop(v, sel).expect("default 选中底可取色");
@@ -763,7 +763,7 @@ fn golden_pinyin_hint_truncated() {
     assert!(saw_stripped, "应有一档宽度去掉提示后正文完整");
 }
 
-/// 无提示（`text_styled` 空、或不带任何区间）时与改动前逐字节一致：出厂 golden 由
+/// 无提示（`text_styled` 空、或不带任何区间）时与改动前逐字节一致：默认 golden 由
 /// `factory_render_matches_golden` 守；这里再钉「无区间的 text_styled 与空等价」。
 #[test]
 fn golden_no_hint_unchanged() {

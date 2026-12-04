@@ -36,10 +36,10 @@ fn config_of(schema: &str) -> Config {
     cfg.schema.available = vec![schema.into()];
     cfg.schema.active = schema.into();
     cfg.input.default.chinese_mode = true;
-    // `Config::default()` 的 `frequency.enabled` 是 false（出厂 `data/config.toml` 是 true），
+    // `Config::default()` 的 `frequency.enabled` 是 false（默认 `data/config.toml` 是 true），
     // 不显式打开则那道重排不会被调用，整个文件静默恒绿。
     cfg.schema.pinyin.frequency.enabled = true;
-    // 刻意调宽到 6（出厂 4 / 5）：9 音节词要进得来，`started=4` 时上限 = 4 + max_extra。
+    // 刻意调宽到 6（默认 4 / 5）：9 音节词要进得来，`started=4` 时上限 = 4 + max_extra。
     cfg.schema.pinyin.completion.min_syllables = 4;
     cfg.schema.pinyin.completion.max_extra_syllables = 6;
     cfg

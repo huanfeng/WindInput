@@ -106,7 +106,7 @@ fn mixed_does_not_clear_on_full_code_with_trailing_partial() {
     assert!(!r.should_clear, "有拼音候选 → 满码清空被否决");
 }
 
-/// 出厂配置（`pinyin_partial_candidates = false`）下的对照：「嫩」不出现，但清空仍被守护 (b)
+/// 默认配置（`pinyin_partial_candidates = false`）下的对照：「嫩」不出现，但清空仍被守护 (b)
 /// `pinyin_may_continue` 独立拦住，用户接着打 `nunlu`… 不会被吞。与上一条只差这个开关。
 #[test]
 fn default_config_drops_the_partial_nen_candidate() {
@@ -120,7 +120,7 @@ fn default_config_drops_the_partial_nen_candidate() {
 
     assert!(
         !r.candidates.iter().any(|c| c.text == "嫩"),
-        "出厂配置下只解释 3/4 码的「嫩」不该进候选: {:?}",
+        "默认配置下只解释 3/4 码的「嫩」不该进候选: {:?}",
         r.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
     );
     assert!(

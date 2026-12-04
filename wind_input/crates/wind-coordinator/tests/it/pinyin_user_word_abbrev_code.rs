@@ -220,7 +220,7 @@ fn is_date(t: &str) -> bool {
     t.contains('年') && t.contains('月') && t.ends_with('日') && !t.contains('$')
 }
 
-/// 开了拼音调频的协调器（出厂 `data/config.toml` 即开；`Config::default()` 是关的），
+/// 开了拼音调频的协调器（默认 `data/config.toml` 即开；`Config::default()` 是关的），
 /// 可先往词频表里灌 `(rq, text) × count`，模拟「之前某天选过」。
 fn freq_coordinator(tag: &str, seed: &[(&str, u32)]) -> (Arc<Coordinator>, Arc<wind_store::Store>) {
     let store_path = std::env::temp_dir().join(format!(

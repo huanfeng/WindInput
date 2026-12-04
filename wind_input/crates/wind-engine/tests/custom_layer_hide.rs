@@ -73,7 +73,7 @@ fn hidden_schemas_are_absent_from_every_layer_and_active_falls_back() {
     std::fs::write(&conf, user.to_string_lossy().as_bytes()).unwrap();
 
     // 清单必须在任何 OnceLock 初始化之前就位，否则本次进程里定制层恒为关闭。
-    // 定制者的典型意图：删掉出厂五笔，换成自带的虎码。
+    // 定制者的典型意图：删掉默认五笔，换成自带的虎码。
     write_at(
         &custom,
         "custom.toml",

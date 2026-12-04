@@ -70,15 +70,15 @@ fn sentences(e: &PinyinEngine, input: &str) -> (Ranked, Ranked) {
     (shown, pool)
 }
 
-/// 出厂 (1, 1)：只一条整句、池子为空 —— 与 N-best 之前逐位相同的那条路。
+/// 默认 (1, 1)：只一条整句、池子为空 —— 与 N-best 之前逐位相同的那条路。
 ///
 /// 池子为空是协调器判「没有可切换的整句」的依据，切换键据此不吃键。
 #[test]
 fn factory_default_is_single_sentence_and_empty_pool() {
     let (shown, pool) = sentences(&engine("default", 1, 1), "yougailunma");
-    assert_eq!(shown.len(), 1, "出厂只露一条: {shown:?}");
+    assert_eq!(shown.len(), 1, "默认只露一条: {shown:?}");
     assert_eq!(shown[0].0, 1);
-    assert!(pool.is_empty(), "出厂池子必须为空: {pool:?}");
+    assert!(pool.is_empty(), "默认池子必须为空: {pool:?}");
 }
 
 /// 露 3 算 3：候选里有 3 条**互不相同**的整句，名次 1..=3，池子与之一致。

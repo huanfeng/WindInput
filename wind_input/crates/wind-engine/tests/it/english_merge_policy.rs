@@ -50,7 +50,7 @@ fn wubi(f: impl FnOnce(&mut Config)) -> EngineManager {
     EngineManager::new(&cfg, Some(&data_dir()))
 }
 
-/// ① 出厂口径：中文侧有候选时 3 / 4 码只出完整单词，`gith` 不补 github（现状不变）。
+/// ① 默认口径：中文侧有候选时 3 / 4 码只出完整单词，`gith` 不补 github（现状不变）。
 #[test]
 fn codetable_default_only_exact_words() {
     if !ready("wubi86") {
@@ -61,7 +61,7 @@ fn codetable_default_only_exact_words() {
     assert!(has_chinese(&r), "前提：五笔 gith 有中文候选");
     assert!(
         english(&r).is_empty(),
-        "出厂不补前缀，实际 {:?}",
+        "默认不补前缀，实际 {:?}",
         english(&r)
     );
     let r3 = mgr.convert("git", 50);
@@ -88,7 +88,7 @@ fn codetable_complete_min_length_and_max_count() {
         en.iter().any(|c| c.text.eq_ignore_ascii_case("github")),
         "gith 应补出 github，实际 {en:?}"
     );
-    assert!(en.len() <= 2, "出厂上限 2 条，实际 {}", en.len());
+    assert!(en.len() <= 2, "默认上限 2 条，实际 {}", en.len());
     assert!(
         english(&mgr.convert("git", 50))
             .iter()
@@ -123,7 +123,7 @@ fn codetable_block_commit_vetoes_prefix_at_full_code() {
     let guarded = build(true).convert("abse", 50);
     assert!(
         english(&guarded).is_empty(),
-        "前提：出厂口径下 abse 不显示英文（无精确命中、不补前缀）"
+        "前提：默认口径下 abse 不显示英文（无精确命中、不补前缀）"
     );
     assert!(
         !guarded.should_commit,

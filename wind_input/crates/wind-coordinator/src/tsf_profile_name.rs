@@ -17,11 +17,11 @@ use crate::direct_switch::tip_guid_strings;
 
 /// Dota 2 白名单里选定的默认别名。
 ///
-/// 只是出厂值：用户可在 `system.dota2_compat_name` 里改成表里的任何一条。
+/// 只是默认值：用户可在 `system.dota2_compat_name` 里改成表里的任何一条。
 /// 真值定义在 `wind-config`，与 serde 的 default 同源。
 pub use wind_config::DEFAULT_DOTA2_ALIAS as DOTA2_ALIAS;
 
-/// 别名清洗与校验。定义在 `wind-config`（纯逻辑、与注册表无关，且要跟出厂值同源），
+/// 别名清洗与校验。定义在 `wind-config`（纯逻辑、与注册表无关，且要跟默认值同源），
 /// 在此重导出，免得调用方为一个校验去依赖两个 crate。
 pub use wind_config::sanitize_dota2_alias as sanitize_alias;
 
@@ -133,7 +133,7 @@ pub struct AliasStatus {
     pub recorded: Option<String>,
     /// 本输入法的真实显示名（随变体不同）。
     pub real: String,
-    /// 出厂别名。
+    /// 默认别名。
     pub factory: String,
 }
 

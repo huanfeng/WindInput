@@ -127,7 +127,7 @@ fn pattern_is_none_when_lead_is_literal() {
     );
 }
 
-/// 非首位有冲突（通配键 `=` 是出厂翻页键）⇒ 非首位的通配键只可能是经让位进来的字面。
+/// 非首位有冲突（通配键 `=` 是默认翻页键）⇒ 非首位的通配键只可能是经让位进来的字面。
 /// 首位不受翻页键影响（空缓冲无页可翻）⇒ 照常作通配（论坛 t302）。
 #[test]
 fn pattern_keeps_mid_positions_literal_on_conflict() {
@@ -172,7 +172,7 @@ fn symbol_wildcard_enters_at_lead() {
     );
 }
 
-/// 通配接管全局引导键时要能报出来（出厂反引号 = 临拼触发）；字母键与关闭通配时不报。
+/// 通配接管全局引导键时要能报出来（默认反引号 = 临拼触发）；字母键与关闭通配时不报。
 #[test]
 fn wildcard_lead_override_of_global_binding_is_reported() {
     let Some(c) = wubi_z(|cfg| cfg.schema.codetable.wildcard_key = "`".into()) else {

@@ -20,10 +20,10 @@ fn core(
         || !data.join("schemas/english").is_dir()
     {
         if std::env::var_os("CI").is_some() {
-            eprintln!("跳过：缺少出厂数据（CI 环境）");
+            eprintln!("跳过：缺少默认数据（CI 环境）");
             return None;
         }
-        panic!("缺少出厂数据 {}，本地不允许跳过", data.display());
+        panic!("缺少默认数据 {}，本地不允许跳过", data.display());
     }
     let user = std::env::temp_dir().join(format!("wind_mobile_touch_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&user);
@@ -99,7 +99,7 @@ fn shifted_a() -> PressKey {
     }
 }
 
-/// 出厂：中文方案里 Shift+字母进临时英文（与电脑版一致）
+/// 默认：中文方案里 Shift+字母进临时英文（与电脑版一致）
 #[test]
 fn shifted_letter_enters_temp_english_in_chinese() {
     let Some((m, _rx)) = core("shiftzh", "wubi86", |_| {}) else {
@@ -776,7 +776,7 @@ fn keypad_partial_commit_keeps_rest() {
     );
 }
 
-/// 双拼（出厂小鹤，纯字母布局）也走九宫格：两键一个音节。
+/// 双拼（默认小鹤，纯字母布局）也走九宫格：两键一个音节。
 #[test]
 fn keypad_active_for_letter_only_shuangpin() {
     let Some((m, _rx)) = core("kp_sp", "shuangpin", no_assoc) else {

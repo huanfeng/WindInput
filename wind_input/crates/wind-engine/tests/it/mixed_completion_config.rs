@@ -43,7 +43,7 @@ fn texts(mgr: &EngineManager, input: &str) -> Vec<String> {
         .collect()
 }
 
-/// 出厂 `min_syllables = 4`：`zaim`（started 2）未达门槛，上限收紧到 started 本身
+/// 默认 `min_syllables = 4`：`zaim`（started 2）未达门槛，上限收紧到 started 本身
 /// ⇒ 混输下同样不给超音节的拼音候选。
 #[test]
 fn mixed_pinyin_respects_min_syllables() {

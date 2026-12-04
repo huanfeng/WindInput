@@ -67,7 +67,7 @@ fn cands_of(coord: &Coordinator, code: &str) -> Vec<String> {
     coord.debug_all_candidate_texts()
 }
 
-/// 默认关：智能档的既有表现纹丝不动（PC 出厂就是这个）。
+/// 默认关：智能档的既有表现纹丝不动（PC 默认就是这个）。
 #[test]
 fn off_by_default_smart_list_is_unchanged() {
     if !dict_ready(&data_dir()) {

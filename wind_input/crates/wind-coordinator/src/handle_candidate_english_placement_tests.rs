@@ -65,7 +65,7 @@ fn english_second_when_chinese_side_is_thin() {
     assert_eq!(texts(&v), vec!["和理论哦", "hello", "和", "喝"]);
 }
 
-/// 回归：五笔打 `git` / `vim` / `npm`（中文侧只有前缀补全、没有完整匹配）时，出厂
+/// 回归：五笔打 `git` / `vim` / `npm`（中文侧只有前缀补全、没有完整匹配）时，默认
 /// `(exact 1, complete 2)` 下完整单词英文排第 1。
 #[test]
 fn exact_english_first_when_no_full_match_chinese_by_default() {
@@ -90,7 +90,7 @@ fn exact_and_complete_floors_apply_separately() {
             completion("hello", "hello"),
         ]
     };
-    // 出厂：完整单词第 1、补全第 2。
+    // 默认：完整单词第 1、补全第 2。
     let mut v = thin();
     place_english_after_common_exact(&mut v, "hell", (1, 2), None);
     assert_eq!(texts(&v), vec!["hell", "hello", "和", "喝", "贺"]);

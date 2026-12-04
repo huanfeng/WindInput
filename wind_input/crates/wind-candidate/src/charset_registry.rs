@@ -328,7 +328,7 @@ impl CharsetRegistry {
     /// **表态类**的成员，按类的 `order`、类内按配置顺序。
     ///
     /// 「列全表」在新模型下就是「列出那些有人给出判定的字」——不表态的类（50 个内置
-    /// 区块、出厂的 emoji）只是给字符一个归属，它们的成员没有「常用还是生僻」可显示。
+    /// 区块、默认的 emoji）只是给字符一个归属，它们的成员没有「常用还是生僻」可显示。
     pub fn ordered_members(&self) -> impl Iterator<Item = &str> {
         self.classes
             .iter()

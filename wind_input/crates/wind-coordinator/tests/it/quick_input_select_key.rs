@@ -1,4 +1,4 @@
-//! 快捷输入专用选词上屏键（`keys.quick_input_select`，出厂 Ctrl+数字）与
+//! 快捷输入专用选词上屏键（`keys.quick_input_select`，默认 Ctrl+数字）与
 //! 「数字透镜下字母选词」开关（`schema.mix_modes[*].numeric_letter_select`）。
 //!
 //! ⚠️ 依赖 `build_dev/data` 真实词库；缺失时**静默跳过**（判据是耗时 0.00s）。
@@ -402,7 +402,7 @@ fn letters_are_literal_when_letter_select_off() {
     }
 }
 
-/// 反向对照：出厂（开）时数字透镜的字母仍是选词键。
+/// 反向对照：默认（开）时数字透镜的字母仍是选词键。
 #[test]
 fn letters_select_when_letter_select_on() {
     skip_without_data!();

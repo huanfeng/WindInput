@@ -164,7 +164,7 @@ fn syllable_count_comes_from_input_not_candidate_segmentation() {
     //
     // 用 `yinguo` 而非 `yingu`：后者 DAG 切分为 `yin|gu`，放「因果」出来等于把已打完的音节
     // 继续拉长（与「打 `shen` 出 `sheng`」同一条通道），被音节边界对齐挡掉，见
-    // `wind_dict::cached::prefix_syllable_aligned`。出厂 `min_syllables` 下整音节输入只剩精确
+    // `wind_dict::cached::prefix_syllable_aligned`。默认 `min_syllables` 下整音节输入只剩精确
     // 匹配，「补全仍可达」由残码位补全 `xiah` 承载。
     for (input, want) in [("xian", "西安"), ("yinguo", "因果"), ("xiah", "下滑")] {
         let t = texts(&mgr, input, 2000);

@@ -1,7 +1,7 @@
 use super::*;
 use crate::app_compat::{StatusAnchor, StatusFallback, StatusPositionMode};
 
-/// 出厂默认 = 本功能引入前的行为：跟随光标、坐标不可信时用最近一次有效坐标。
+/// 默认 = 本功能引入前的行为：跟随光标、坐标不可信时用最近一次有效坐标。
 #[test]
 fn defaults_keep_previous_behavior() {
     let si = StatusIndicatorConfig::default();
@@ -26,7 +26,7 @@ fn anchors_parse() {
     );
 }
 
-/// 手写配置拼错：加载照常成功，解析回落出厂默认，而不是报错或当成别的档。
+/// 手写配置拼错：加载照常成功，解析回落默认，而不是报错或当成别的档。
 #[test]
 fn typos_fall_back_to_defaults() {
     let cfg: Config = toml::from_str(
@@ -58,12 +58,12 @@ fn reverse_clip_max_chars_defaults_to_16_and_parses() {
     assert_eq!(t.clip_max_chars, 8);
 }
 
-/// 含未启用扩展词库是反查模式专属的全局开关，出厂关。
+/// 含未启用扩展词库是反查模式专属的全局开关，默认关。
 #[test]
 fn reverse_lookup_disabled_dicts_defaults_off_and_parses() {
     assert!(
         !Config::default().input.reverse.lookup_disabled_dicts,
-        "出厂关"
+        "默认关"
     );
     let t: ReverseConfig = toml::from_str("lookup_disabled_dicts = true\n").unwrap();
     assert!(t.lookup_disabled_dicts);
@@ -91,7 +91,7 @@ fn reverse_config_defaults_off_and_parses() {
     );
 }
 
-/// spec §3.2：模式内通配键取方案键；键非法（含通配关时的出厂 "z"）一律回落 z。
+/// spec §3.2：模式内通配键取方案键；键非法（含通配关时的默认 "z"）一律回落 z。
 #[test]
 fn reverse_wildcard_char_falls_back_to_z() {
     let g = CodetableGlobal::default();

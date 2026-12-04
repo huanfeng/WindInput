@@ -99,7 +99,7 @@ pub(crate) fn eval_expr(text: &str, values: &QuickValues) -> Option<String> {
 /// ★ 刻意挑一个**平常日子**（2026-06-14，非节日）。这里曾被迫挑节日：`$LF` 当时在
 /// 非节日返回 `None`，用平常日子会把一条完全正确的 `{lunar(part='festival')}` 配置
 /// 报成错误。`$LF` 改为返回空串后该约束解除，而挑非节日反过来成了一道免费守门——
-/// 若 `$LF` 哪天回归成 `None`，出厂配置会当场被预检报错，不必等用户发现。
+/// 若 `$LF` 哪天回归成 `None`，默认配置会当场被预检报错，不必等用户发现。
 fn date_sample() -> QuickValues {
     QuickValues::Date {
         y: 2026,

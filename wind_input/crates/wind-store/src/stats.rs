@@ -284,7 +284,7 @@ const MIN_SPEED_WINDOW_MS: u64 = 5_000;
 
 /// 每分钟字数 = 分子 × 60000 / 分母(ms) × 修正系数。
 ///
-/// `factor` 是打错字重打的经验修正（见 `StatsConfig::speed_factor`），出厂取 < 1；
+/// `factor` 是打错字重打的经验修正（见 `StatsConfig::speed_factor`），默认取 < 1；
 /// 非有限值或 ≤ 0 当 1.0 处理，配置写坏不该把速度清零。
 ///
 /// 分母小时结果是外推值，不可直接拿去刷新历史最快，见 [`qualifies_for_max_speed`]。

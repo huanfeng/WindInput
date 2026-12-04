@@ -259,13 +259,13 @@ impl SpConvertResult {
     }
 }
 
-/// 出厂布局**固有**的同键音节对（无序）：这些对不进 [`ShuangpinConverter::shared_key_syllables`]。
+/// 默认布局**固有**的同键音节对（无序）：这些对不进 [`ShuangpinConverter::shared_key_syllables`]。
 ///
-/// 同键对只为用户自定义出来的同键服务；出厂布局固有的几对（luo/lo、首道 den/dia）维持
-/// 「只出首个读音」，出厂双拼用户不开模糊音时因此不走模糊展开路径。
+/// 同键对只为用户自定义出来的同键服务；默认布局固有的几对（luo/lo、首道 den/dia）维持
+/// 「只出首个读音」，默认双拼用户不开模糊音时因此不走模糊展开路径。
 ///
 /// 按**音节对**排除而不是按单个音节：自定义布局在 `w` 上加 `o` 得到的 lia/lo 不在表里，照常生效。
-/// 新增出厂布局引入新的固有对时，守护测试 `builtin_layouts_shared_key_pairs_are_all_excluded` 变红。
+/// 新增默认布局引入新的固有对时，守护测试 `builtin_layouts_shared_key_pairs_are_all_excluded` 变红。
 const BUILTIN_SHARED_KEY_PAIRS: &[(&str, &str)] = &[("luo", "lo"), ("den", "dia")];
 
 fn is_builtin_shared_pair(a: &str, b: &str) -> bool {
@@ -475,7 +475,7 @@ impl ShuangpinConverter {
     /// 声母）：零声母路径与 `zero_pairs` 不造对。按**音节**而非韵母字面配对，ü 归一化
     /// （`jv` → `ju`）后的拼写因此与引擎侧一致。
     ///
-    /// 出厂布局固有的对（[`BUILTIN_SHARED_KEY_PAIRS`]）不产生，故出厂布局返回空表。
+    /// 默认布局固有的对（[`BUILTIN_SHARED_KEY_PAIRS`]）不产生，故默认布局返回空表。
     pub fn shared_key_syllables(&self) -> HashMap<String, Vec<String>> {
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for initial in self.layout.initials.values() {

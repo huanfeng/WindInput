@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wind_config::Config;
 
-/// 仓库根下的 `data/`，出厂字符类就在它的 `charsets/` 里。
+/// 仓库根下的 `data/`，默认字符类就在它的 `charsets/` 里。
 fn data_dir() -> PathBuf {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -21,7 +21,7 @@ fn data_dir() -> PathBuf {
     let d = repo.join("data");
     assert!(
         d.join("charsets").is_dir(),
-        "找不到出厂字符类目录 {}",
+        "找不到默认字符类目录 {}",
         d.join("charsets").display()
     );
     d
@@ -37,7 +37,7 @@ fn tmp_user_dir(tag: &str) -> PathBuf {
     d
 }
 
-/// 带出厂字符类 + 临时 store 的 headless coordinator。
+/// 带默认字符类 + 临时 store 的 headless coordinator。
 ///
 /// 返回的目录兼作导出落点（`charset_export_*_to`）：测试不许调不带 `_to` 的版本，
 /// 那会写进真实的 `%TEMP%/WindInput/charsets/`。
@@ -64,12 +64,12 @@ fn stored(c: &Coordinator, key: &str) -> Option<String> {
 
 /// 改 emoji 类的 `default` 到候选判定生效，一条链走通。
 ///
-/// 出厂 emoji 类不表态（`default` 空），`😀` 兜底判常用；设成生僻后立刻改判，无需重启或切方案。
+/// 默认 emoji 类不表态（`default` 空），`😀` 兜底判常用；设成生僻后立刻改判，无需重启或切方案。
 #[test]
 fn setting_a_class_default_reaches_the_verdict() {
     let (c, user) = coord("default");
 
-    assert!(is_common(&c, "😀"), "出厂 emoji 类不表态 ⇒ 兜底判常用");
+    assert!(is_common(&c, "😀"), "默认 emoji 类不表态 ⇒ 兜底判常用");
 
     c.charset_edit(
         "emoji",
@@ -88,7 +88,7 @@ fn setting_a_class_default_reaches_the_verdict() {
     assert!(text.contains("default: rare"));
     assert!(
         !text.contains("ranges:"),
-        "只写用户改过的字段——写全量会把出厂值固化进用户层"
+        "只写用户改过的字段——写全量会把默认值固化进用户层"
     );
 
     drop(c);
@@ -97,7 +97,7 @@ fn setting_a_class_default_reaches_the_verdict() {
 
 /// `inherit` 是「本层不表态」，与显式设成常用不是一回事。
 ///
-/// 前者跟随出厂更新，后者钉死；判据是库里还有没有 default 这一行。
+/// 前者跟随默认更新，后者钉死；判据是库里还有没有 default 这一行。
 #[test]
 fn inherit_removes_the_opinion_rather_than_pinning_it() {
     let (c, user) = coord("inherit");
@@ -136,8 +136,8 @@ fn inherit_removes_the_opinion_rather_than_pinning_it() {
 fn union_flags_take_effect_immediately() {
     let (c, user) = coord("union");
     let reg = c.engine_mgr.charsets();
-    assert!(!reg.no_freq("😀"), "出厂不免词频");
-    assert!(!reg.in_rare("😀"), "出厂不进生僻模式");
+    assert!(!reg.no_freq("😀"), "默认不免词频");
+    assert!(!reg.in_rare("😀"), "默认不进生僻模式");
 
     c.charset_edit(
         "emoji",
@@ -221,7 +221,7 @@ fn a_disabled_class_stays_visible_so_it_can_be_re_enabled() {
         .expect("停用的类必须还在列表里，否则用户找不回它");
     assert!(!row.enabled, "该标成停用");
     assert!(row.overridden, "它的状态来自用户层调整");
-    assert!(row.builtin, "停用了也还是出厂类");
+    assert!(row.builtin, "停用了也还是默认类");
 
     drop(c);
     let _ = std::fs::remove_dir_all(&user);
@@ -244,7 +244,7 @@ fn resetting_drops_every_adjustment() {
     assert!(!is_common(&c, "😀"));
 
     c.charset_reset("emoji").unwrap();
-    assert!(is_common(&c, "😀"), "恢复默认后判定该回到出厂");
+    assert!(is_common(&c, "😀"), "恢复默认后判定该回到默认");
     assert!(!c.engine_mgr.charsets().no_freq("😀"));
     assert_eq!(stored(&c, "emoji"), None);
 
@@ -300,7 +300,7 @@ fn an_invalid_default_value_is_rejected() {
     let _ = std::fs::remove_dir_all(&user);
 }
 
-/// 列表把出厂那些类都列出来，且顺序 = 仲裁顺序；出厂类标 `builtin`。
+/// 列表把默认那些类都列出来，且顺序 = 仲裁顺序；默认类标 `builtin`。
 #[test]
 fn rows_list_every_class_in_arbitration_order() {
     let (c, user) = coord("rows");
@@ -311,15 +311,15 @@ fn rows_list_every_class_in_arbitration_order() {
             .iter()
             .find(|r| r.key == key)
             .unwrap_or_else(|| panic!("字符类列表里缺 {key}"));
-        assert!(r.builtin, "{key} 是出厂类");
-        assert!(!r.overridden, "出厂状态下没有调整");
+        assert!(r.builtin, "{key} 是默认类");
+        assert!(!r.overridden, "默认状态下没有调整");
     }
     let orders: Vec<i32> = rows.iter().map(|r| r.order).collect();
     let mut sorted = orders.clone();
     sorted.sort();
     assert_eq!(orders, sorted, "列表顺序必须与仲裁顺序一致");
 
-    // 出厂 emoji 类不表态；common_han 表态。
+    // 默认 emoji 类不表态；common_han 表态。
     let emoji = rows.iter().find(|r| r.key == "emoji").unwrap();
     assert_eq!(emoji.default_common, None);
     assert!(emoji.member_count > 1400, "emoji 类该带着那份精确字表");
@@ -332,7 +332,7 @@ fn rows_list_every_class_in_arbitration_order() {
 
 // ── 外部编辑 ───────────────────────────────────────────────────────────
 
-/// 新建：一个空的自建分类直接进列表（成员之后用「编辑文件」加）；重名、出厂名、
+/// 新建：一个空的自建分类直接进列表（成员之后用「编辑文件」加）；重名、默认名、
 /// 只差大小写的名字、不合法的文件名都拒绝。
 #[test]
 fn creating_an_empty_class() {
@@ -399,21 +399,21 @@ fn creating_an_empty_class() {
     let _ = std::fs::remove_dir_all(&user);
 }
 
-/// 出厂类不能删——删了会"恢复"而不是消失，用户以为删了、列表里还在。
+/// 默认类不能删——删了会"恢复"而不是消失，用户以为删了、列表里还在。
 #[test]
 fn deleting_a_factory_class_is_refused() {
     let (c, user) = coord("nodelete");
     let e = c.charset_delete("emoji").unwrap_err();
-    assert!(e.to_string().contains("出厂类"), "{e}");
+    assert!(e.to_string().contains("默认类"), "{e}");
     assert!(c.engine_mgr.charsets().class_by_key("emoji").is_some());
     drop(c);
     let _ = std::fs::remove_dir_all(&user);
 }
 
-/// 新建类的缺省 `order` 必须压过所有出厂类，判据读仓里真实的 `data/charsets/`。
+/// 新建类的缺省 `order` 必须压过所有默认类，判据读仓里真实的 `data/charsets/`。
 ///
 /// 见 [`NEW_CLASS_ORDER`]：压不过 `common_han` 时，用户新建类把生僻字设成常用会毫无反应，
-/// 且没有 warn（`shadowed_keys` 只比对 ranges）。出厂调小某类 order 时这条当场红。
+/// 且没有 warn（`shadowed_keys` 只比对 ranges）。默认调小某类 order 时这条当场红。
 #[test]
 fn a_new_class_outranks_every_factory_class() {
     let (c, user) = coord("new_order");
@@ -423,10 +423,10 @@ fn a_new_class_outranks_every_factory_class() {
         .values()
         .map(|f| f.def.order_or_default())
         .min()
-        .expect("出厂层至少有 blocks.yaml 里那批类");
+        .expect("默认层至少有 blocks.yaml 里那批类");
     assert!(
         NEW_CLASS_ORDER < lowest,
-        "新建类的 order {NEW_CLASS_ORDER} 必须小于最小的出厂 order {lowest}"
+        "新建类的 order {NEW_CLASS_ORDER} 必须小于最小的默认 order {lowest}"
     );
 
     // 新建 → 落盘 → 装配一整条链：真的以这个优先级排在最前。

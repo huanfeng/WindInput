@@ -108,7 +108,7 @@ pub struct InputStatus {
     /// 键是否按拉丁字母直出：英文方案、中文模式关闭、或不可输入（密码框等）
     pub latin_input: bool,
     /// 模式主字，最多 2 个字符。中文态取方案的 `[schema] icon_label`（"五"/"拼"），
-    /// 非中文态取 `[ui.labels]`（出厂 "英"/"A"，用户可配）。
+    /// 非中文态取 `[ui.labels]`（默认 "英"/"A"，用户可配）。
     pub icon_label: String,
     pub full_width: bool,
     pub chinese_punct: bool,
@@ -188,7 +188,7 @@ pub struct Phrase {
     /// 真实文本（存储域，模板原文如 `$Y年$M月$D日`；移动端直接显示原文）
     pub text: String,
     pub enabled: bool,
-    /// 出厂的系统短语（只能开关，删不掉）；否则是用户自己加的
+    /// 默认的系统短语（只能开关，删不掉）；否则是用户自己加的
     pub is_system: bool,
     /// 打这个编码时候选上显示的样子（日期按此刻展开、符号组显示组名）；求值落空为空串。
     /// 列表里只给模板原文（`$Y年$M月$D日`），普通用户看不懂这条是干什么的
@@ -421,7 +421,7 @@ pub struct MobileCore {
     coord: Arc<Coordinator>,
     /// 预热进行中：泵线程据此丢弃预热产生的候选帧，不让它们闪到用户界面上
     warming: Arc<AtomicBool>,
-    /// 出厂数据目录：配置快照要走与构造期同一条四层加载路径（见 [`MobileCore::config_snapshot`]）。
+    /// 默认数据目录：配置快照要走与构造期同一条四层加载路径（见 [`MobileCore::config_snapshot`]）。
     data_dir: std::path::PathBuf,
     /// 刚由 [`Self::press`] / [`Self::select_candidate`] 在英文词后补过一个空格，
     /// 且此后没有别的输入动作（光标没动、没换框、没按别的键）。句末标点据此把空格挪到标点后面。
@@ -435,7 +435,7 @@ pub struct MobileCore {
 impl MobileCore {
     /// 构造核心。
     ///
-    /// - `data_dir`: 出厂数据目录（`schemas/` 所在，Android 上即 filesDir/data）
+    /// - `data_dir`: 默认数据目录（`schemas/` 所在，Android 上即 filesDir/data）
     /// - `user_root`: 用户目录（核心的「用户配置目录」：config.toml、schemas/、用户词库…，
     ///   布局同桌面；Android 上放 `Android/data/<包名>/files`，用户可经文件管理器直接编辑）
     /// - `local_root`: 本地目录（词库编译缓存与日志，可再生，不进用户视野；Android 上在私有 filesDir 下）
@@ -450,13 +450,13 @@ impl MobileCore {
         mount_dirs(data_dir, user_root, local_root);
 
         // 四层配置加载，与桌面同一条路径（没有定制版包时 L2.5 自然缺席）。配置格式三端统一
-        // 是多端同步的前提；退回 `Config::default()` 会让出厂 config.toml 的设置全部失效。
+        // 是多端同步的前提；退回 `Config::default()` 会让默认 config.toml 的设置全部失效。
         let mut cfg = Config::load(Some(data_dir)).unwrap_or_else(|e| {
             tracing::warn!("配置加载失败，回落代码默认值: {e}");
             Config::default()
         });
 
-        // 可选方案以 assets 里实际装了的为准，不用 config.toml 列的那份：出厂清单是桌面全量，
+        // 可选方案以 assets 里实际装了的为准，不用 config.toml 列的那份：默认清单是桌面全量，
         // 装不出来的会成死项；而没列但装了的（如英文方案，桌面不放进 available）也要能用。
         let mut installed = scan_installed_schemas(data_dir);
         if !installed.iter().any(|s| s == fallback_schema) {
@@ -884,7 +884,7 @@ impl MobileCore {
         )
     }
 
-    /// 出厂默认配置的全量快照（TOML 文本）。设置页据此标注默认值、实现「恢复默认」。
+    /// 默认配置的全量快照（TOML 文本）。设置页据此标注默认值、实现「恢复默认」。
     pub fn config_defaults(&self) -> String {
         config_api::defaults(&self.data_dir)
     }
@@ -969,7 +969,7 @@ impl MobileCore {
     }
 
     /// 方案包的目标目录：`(用户层 schemas, 只读层 schemas 列表)`。
-    /// 只读层 = 出厂数据层（Android 即随 APK 解出的 `data/schemas`）与定制层，永不写、永不删。
+    /// 只读层 = 默认数据层（Android 即随 APK 解出的 `data/schemas`）与定制层，永不写、永不删。
     pub fn scheme_dirs(&self) -> (Option<std::path::PathBuf>, Vec<std::path::PathBuf>) {
         let mut user = None;
         let mut system = Vec::new();
@@ -995,7 +995,7 @@ impl MobileCore {
         config_api::set_tooltip_section_enabled(&self.data_dir, label, on)
     }
 
-    /// 快捷输入的候选来源：当前与出厂成员序（见 [`config_api::quick_mix_members`]）。
+    /// 快捷输入的候选来源：当前与默认成员序（见 [`config_api::quick_mix_members`]）。
     pub fn quick_mix_members(&self) -> config_api::QuickMixMembers {
         config_api::quick_mix_members(&self.data_dir)
     }
@@ -1195,7 +1195,7 @@ impl MobileCore {
         }
     }
 
-    /// 开 / 关一条短语（系统短语出厂关着的，如时间戳 tmts，在这里打开）。立即重建输入层。
+    /// 开 / 关一条短语（系统短语默认关着的，如时间戳 tmts，在这里打开）。立即重建输入层。
     pub fn phrase_set_enabled(&self, code: &str, text: &str, enabled: bool) -> Result<(), String> {
         use wind_coordinator::web_host::WebDataHost;
         self.ensure_writable()?;
@@ -1241,7 +1241,7 @@ impl MobileCore {
         Ok(())
     }
 
-    /// 系统短语恢复默认：开关回到出厂值（出厂关着的仍关着），返回改动条数。用户短语不动。
+    /// 系统短语恢复默认：开关回到默认值（默认关着的仍关着），返回改动条数。用户短语不动。
     pub fn phrases_restore_defaults(&self) -> Result<u64, String> {
         use wind_coordinator::web_host::WebDataHost;
         self.ensure_writable()?;
@@ -1430,7 +1430,7 @@ impl MobileCore {
     /// 开关方案的附加词库并持久化。未知方案 / 方案里没有这个库 / 只读模式 → Err(原因)。
     ///
     /// 词库文件缺失时打开不算错：开关照常落盘，重建时那一层只记 warning、主库照常出词
-    /// ——出厂包可以先不带某批扩展库文件，开关项照样能列、能点。
+    /// ——默认包可以先不带某批扩展库文件，开关项照样能列、能点。
     pub fn set_schema_dict_enabled(
         &self,
         schema_id: &str,
@@ -1487,12 +1487,12 @@ pub const USER_WORD_ADD_WEIGHT: i32 = 1200;
 /// `Config::set_dir_override` 显式注入，不靠改 `XDG_*` 环境变量。
 ///
 /// 安装根也必须钉：没有 `WIND_INSTALL_ROOT` 时它取 `current_exe().parent()`，安卓上是
-/// `/system/bin`，核心找不到出厂 config.toml。后果是静默的：`set_user_value` 的「等于出厂默认
+/// `/system/bin`，核心找不到默认 config.toml。后果是静默的：`set_user_value` 的「等于默认
 /// 不落盘」（`preset_for_pruning()`）永久降级为照常写入，每次保存都把当前默认钉进用户层，
 /// 「恢复默认」也删不掉键。
 ///
 /// `data_dir` 必须就是 `<安装根>/data`（核心的固定关系）；形状不对时只警告不猜，猜错会让核心
-/// 去另一个目录读出厂配置，更难查。`WIND_INSTALL_ROOT`「生产严禁设置」的告诫只针对桌面；移动端
+/// 去另一个目录读默认配置，更难查。`WIND_INSTALL_ROOT`「生产严禁设置」的告诫只针对桌面；移动端
 /// `current_exe()` 是 `app_process64`，不设就没有正确答案，且进程内只有本函数一个写入方。
 /// `is_portable()` 也读这个根（看 `portable_mode` 标记文件），App 私有目录下不会有它。
 fn mount_dirs(data_dir: &Path, user_root: &Path, local_root: &Path) {
@@ -1509,7 +1509,7 @@ fn mount_dirs(data_dir: &Path, user_root: &Path, local_root: &Path) {
             std::env::set_var("WIND_INSTALL_ROOT", install_root);
         },
         _ => tracing::warn!(
-            "数据目录 {} 不是 `<安装根>/data` 的形状，出厂默认取不到：配置剪枝与「恢复默认」会退化为照常写入",
+            "数据目录 {} 不是 `<安装根>/data` 的形状，默认取不到：配置剪枝与「恢复默认」会退化为照常写入",
             data_dir.display()
         ),
     }

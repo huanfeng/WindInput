@@ -71,12 +71,12 @@ pub fn is_user_authored(c: &Candidate) -> bool {
 /// 含生僻字的多字候选（词组）在检索范围过滤下的处置。
 ///
 /// [`crate::CommonChars::is_string_common`] 是全称判据，词库正常收录的词只因一个字不在
-/// 通用规范汉字表里就整条被判非常用。出厂 [`Keep`](Self::Keep) 取「过滤只作用在单字层、
+/// 通用规范汉字表里就整条被判非常用。默认 [`Keep`](Self::Keep) 取「过滤只作用在单字层、
 /// 多字词由词库收录背书」的语义，背景见 `docs/architecture/engine-candidate-pipeline.md`
 /// 的「8.1 智能过滤」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RarePhrasePolicy {
-    /// 整词放行：多字候选不受检索范围裁剪（出厂）。
+    /// 整词放行：多字候选不受检索范围裁剪（默认）。
     #[default]
     Keep,
     /// 与单字同判：整串每字都常用才留。
@@ -109,7 +109,7 @@ impl RarePhrasePolicy {
 ///
 /// 两个调用点位置不同：`filter_common_only` 排在 `is_common_like` 之后；`filter_smart`
 /// 必须排在最前（`user_rare` 之前），否则「多字词含用户标生僻的字」会从放行翻成滤掉。
-/// 代价是出厂档下智能档每条候选都跑一次 `nth(1)`（最多推进两簇）。
+/// 代价是默认档下智能档每条候选都跑一次 `nth(1)`（最多推进两簇）。
 pub fn rare_phrase_admits(c: &Candidate, policy: RarePhrasePolicy) -> bool {
     use unicode_segmentation::UnicodeSegmentation;
     policy == RarePhrasePolicy::Keep && c.text.graphemes(true).nth(1).is_some()
@@ -204,7 +204,7 @@ fn filter_smart(candidates: Vec<Candidate>, phrase: RarePhrasePolicy) -> FilterO
     // 把孤儿码位保底顶掉。
     let has_common = build_has_common(&candidates);
     let (kept, filtered) = candidates.into_iter().partition(|c| {
-        // 整词放行（出厂 keep）排在 `user_rare` 之前：词里含被标生僻的字照样放行，
+        // 整词放行（默认 keep）排在 `user_rare` 之前：词里含被标生僻的字照样放行，
         // `user_rare` 因此只管单字。
         if rare_phrase_admits(c, phrase) {
             return true;

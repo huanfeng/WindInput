@@ -55,9 +55,9 @@ fn key(vk: u32, modifiers: u32) -> KeyEventData {
 const VK_J: u32 = 0x4A;
 const VK_W: u32 = 0x57;
 
-/// 三个修饰键是刻意选的：出厂 `keys.toggle_s2t` 占着 `ctrl+shift+j`，固定字段编译在
+/// 三个修饰键是刻意选的：默认 `keys.toggle_s2t` 占着 `ctrl+shift+j`，固定字段编译在
 /// `key_actions` 之前，`match_key_down` 又是 `.find()` 先注册者赢。用两修饰键写这些用例，
-/// 绑定会被出厂那条静默遮蔽。选键前先查一遍出厂占用。
+/// 绑定会被默认那条静默遮蔽。选键前先查一遍默认占用。
 const CTRL_ALT_SHIFT: u32 = MOD_CTRL | MOD_ALT | MOD_SHIFT;
 
 /// 装一条 `ctrl+alt+shift+j` → `verb` 的组合键绑定。
@@ -76,7 +76,7 @@ fn combo_key_toggles_chinese_mode() {
         return;
     }
     let coord = coord_with_combo("toggle_mode");
-    assert!(coord.is_chinese_mode(), "出厂应在中文态");
+    assert!(coord.is_chinese_mode(), "默认应在中文态");
 
     coord.handle_key_event(&key(VK_J, CTRL_ALT_SHIFT));
     assert!(!coord.is_chinese_mode(), "组合键应切到英文");

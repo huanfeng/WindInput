@@ -6,7 +6,7 @@ fn trims_and_falls_back_to_the_factory_alias() {
         sanitize_dota2_alias("  拼音输入法 ").unwrap(),
         DEFAULT_DOTA2_ALIAS
     );
-    // 留空 = 用出厂值，不是「关闭」——关闭走 system.dota2_compat 开关。
+    // 留空 = 用默认值，不是「关闭」——关闭走 system.dota2_compat 开关。
     assert_eq!(sanitize_dota2_alias("").unwrap(), DEFAULT_DOTA2_ALIAS);
     assert_eq!(sanitize_dota2_alias("   ").unwrap(), DEFAULT_DOTA2_ALIAS);
     // 内部空格一个都不能动：白名单里多数条目就是带空格的。
@@ -63,7 +63,7 @@ fn legacy_alias_in_the_cpp_side_matches_the_table_byte_for_byte() {
     // `wind_tsf/src/Register.cpp` 的 `kLegacyDota2CompatAlias` —— 2026-09 之前
     // 写死的那个别名，如今只用来认出老装机（那时还没有 Dota2CompatAlias 记录值）。
     //
-    // ⛔ 它在 C++ 侧是个孤零零的字面量：出厂值换成「拼音输入法」之后，原先钉着它的
+    // ⛔ 它在 C++ 侧是个孤零零的字面量：默认值换成「拼音输入法」之后，原先钉着它的
     // 那条测试改钉新值，于是它一条守护都没有了。谁把它「顺手整理」一下（括号改全角、
     // 空格增减），存量用户升级时的别名保留就静默失效 —— 而这条路径**只有存量用户
     // 会走**，现场最难复现。故在此单独钉一份字节。
@@ -85,16 +85,16 @@ fn legacy_alias_in_the_cpp_side_matches_the_table_byte_for_byte() {
 fn factory_alias_matches_the_hardcoded_table_byte_for_byte() {
     // 从 Dota 2 的 imemanager.dll 里原样提取的 UTF-8 字节：白名单第 90 条
     // （`canonical="Unknown"`, `product_id=0x410000`），2026-09-13 复核。
-    // 这条断言的作用不是「测代码」，而是把那串字节钉在仓里：出厂别名一旦被人
+    // 这条断言的作用不是「测代码」，而是把那串字节钉在仓里：默认别名一旦被人
     // 顺手「整理」（换成全角、加空格、改用词），开关就会静默失效，而现象只在
-    // 游戏里看得到。改出厂值必须重新从二进制里取字节，不能照着屏幕抄。
+    // 游戏里看得到。改默认值必须重新从二进制里取字节，不能照着屏幕抄。
     const FROM_BINARY: &[u8] = &[
         0xE6, 0x8B, 0xBC, 0xE9, 0x9F, 0xB3, 0xE8, 0xBE, 0x93, 0xE5, 0x85, 0xA5, 0xE6, 0xB3, 0x95,
     ];
     assert_eq!(
         DEFAULT_DOTA2_ALIAS.as_bytes(),
         FROM_BINARY,
-        "出厂别名与 Dota 2 白名单里的字节不一致，开关会静默失效"
+        "默认别名与 Dota 2 白名单里的字节不一致，开关会静默失效"
     );
 }
 

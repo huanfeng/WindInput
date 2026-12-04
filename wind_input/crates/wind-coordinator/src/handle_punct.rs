@@ -863,7 +863,7 @@ impl Coordinator {
     /// 递增 `_pairPendingDepth`（中文模式下 Enter 能否转发的闸门），漏了就「Tab 跳得出、Enter 无反应」。
     ///
     /// `input.auto_pair` 关时退化为纯上屏（光标落末尾、不压栈）：该开关管住所有配对行为，
-    /// 显式命令也不开后门（并非压了栈跳不出去，[`Self::try_jump_out`] 不看这个开关）。代价是出厂
+    /// 显式命令也不开后门（并非压了栈跳不出去，[`Self::try_jump_out`] 不看这个开关）。代价是默认
     /// 关闭时 `ime.pair` 词条看似没生效。带光标偏移的命令只在真压栈时发出，保证 DLL 计数与本侧栈同步。
     /// 开关按当前输入模式取（中文看 `chinese`、英文看 `english`）。
     pub(crate) fn cmd_pair_commit(&self, left: &str, right: &str, jump_steps: u32) {

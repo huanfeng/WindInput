@@ -4,7 +4,7 @@
 //! - `caret_left`：编码区光标左移（← 从末尾进入编辑编码），开头吞键，无会话放行；
 //! - `caret_right`：光标右移，**到末尾 = 上屏高亮候选**（macOS「→ 进入选词」的边沿语义）；
 //! - overlay（临拼等）有自己的缓冲光标，本动词让位；
-//! - 出厂不绑这两个动词，←→ 仍是移动高亮（配方由用户自选）。
+//! - 默认不绑这两个动词，←→ 仍是移动高亮（配方由用户自选）。
 //!
 //! 词典缺失时整族静默跳过——核对 `--nocapture` 里有没有「跳过：」。
 
@@ -61,7 +61,7 @@ fn committed(action: &KeyAction) -> Option<&str> {
 }
 
 /// B 档配方（design §可选策略）：←→ 从 highlight_keys 摘掉，绑成光标移动。
-/// ↑↓ 保持出厂移高亮（本文件不涉）。
+/// ↑↓ 保持默认移高亮（本文件不涉）。
 fn macos_config() -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["pinyin".into()];
@@ -212,7 +212,7 @@ fn overlay_temp_pinyin_yields() {
     );
 }
 
-/// 出厂回归：不绑 `caret_*` 时 ↑↓ 仍是移动高亮（`arrows` 组出厂只收 up/down，
+/// 默认回归：不绑 `caret_*` 时 ↑↓ 仍是移动高亮（`arrows` 组默认只收 up/down，
 /// left/right 本就没有导航绑定——故「←→ 不被本特性改动」由「无会话放行 + 未绑定不消费」
 /// 两条既有守卫保证，不需要专门用例）。高亮动了 → 空格上屏的不再是原首选；
 /// 行为级断言：集成测试够不着高亮下标，用「↓ 之后空格选中谁」观察。
@@ -235,13 +235,13 @@ fn default_down_still_moves_highlight() {
             act,
             KeyAction::Consumed | KeyAction::UpdateComposition { .. }
         ),
-        "出厂 ↓ = 移高亮（或其重绘），实际: {act:?}"
+        "默认 ↓ = 移高亮（或其重绘），实际: {act:?}"
     );
     let act = press_vk(&c, wind_keys::keymap::VK_SPACE);
     let picked = committed(&act);
     assert_ne!(
         picked,
         Some(first_before.as_str()),
-        "↓ 应把高亮移走；空格仍选中首选说明出厂行为被本特性改动（picked={picked:?}）"
+        "↓ 应把高亮移走；空格仍选中首选说明默认行为被本特性改动（picked={picked:?}）"
     );
 }

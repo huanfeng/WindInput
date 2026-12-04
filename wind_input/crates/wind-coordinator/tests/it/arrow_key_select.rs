@@ -1,4 +1,4 @@
-//! 「用方向键选候选」现状钉子（GH#399 / GH#397）：出厂方向键语义、`session_actions` 把 ←→ 绑成
+//! 「用方向键选候选」现状钉子（GH#399 / GH#397）：默认方向键语义、`session_actions` 把 ←→ 绑成
 //! 高亮移动后的取舍、候选展开（grid_expand）态下四向键。
 //!
 //! 全部是**现状断言**：不论好坏都按实测写下，可疑点在用例注释里标 `【现状】`。
@@ -80,9 +80,9 @@ fn committed(a: &KeyAction) -> Option<&str> {
     }
 }
 
-// ───────────────────────── (a) 出厂默认 ─────────────────────────
+// ───────────────────────── (a) 默认 ─────────────────────────
 
-/// 出厂：← / → 移动**编码区光标**，不动高亮（`arrows` 组只收 ↑↓，没有 ←→ 的导航绑定）。
+/// 默认：← / → 移动**编码区光标**，不动高亮（`arrows` 组只收 ↑↓，没有 ←→ 的导航绑定）。
 /// 横排也一样：这是 #399「横排只能上下」的根因。
 #[test]
 fn default_left_right_move_caret_not_highlight() {
@@ -108,7 +108,7 @@ fn default_left_right_move_caret_not_highlight() {
     assert_eq!(c.debug_input_buffer(), "gong", "缓冲不变");
 }
 
-/// 出厂：↑↓ 与 Tab / Shift+Tab 移动高亮，编码光标不动。
+/// 默认：↑↓ 与 Tab / Shift+Tab 移动高亮，编码光标不动。
 #[test]
 fn default_up_down_tab_move_highlight() {
     if !data_ready() {
@@ -128,7 +128,7 @@ fn default_up_down_tab_move_highlight() {
     assert_eq!(c.debug_ui_caret_bytes(), end, "全程编码光标不动");
 }
 
-/// 出厂 ↓ 走到页尾继续按会回卷到下一页首项（页尾不停）。
+/// 默认 ↓ 走到页尾继续按会回卷到下一页首项（页尾不停）。
 #[test]
 fn default_down_at_page_end_rolls_to_next_page() {
     if !data_ready() {
@@ -203,13 +203,13 @@ fn bind_left_right_to_highlight_moves_highlight() {
 }
 
 /// 代价：绑上之后编码区光标无法再用 ←→ 移动——「在编码中间插字」失效，新字符只会追加到末尾。
-/// 对照：出厂下 ← 后打字插在光标处。
+/// 对照：默认下 ← 后打字插在光标处。
 #[test]
 fn bind_left_right_to_highlight_loses_caret_editing() {
     if !data_ready() {
         return;
     }
-    // 对照组（出厂）：← 后插入。
+    // 对照组（默认）：← 后插入。
     let c = coord(base());
     typed(&c, "gon");
     vk(&c, VK_LEFT);
@@ -217,7 +217,7 @@ fn bind_left_right_to_highlight_loses_caret_editing() {
     assert_eq!(
         c.debug_input_buffer(),
         "goxn",
-        "出厂：插在光标处（← 在 go|n 处）"
+        "默认：插在光标处（← 在 go|n 处）"
     );
 
     // 绑定后：← 不再是光标，x 追加在末尾。
@@ -409,7 +409,7 @@ fn grid_expanded_digit_selects_in_highlighted_row() {
     assert_eq!(committed(&act), Some(want.as_str()), "实际: {act:?}");
 }
 
-/// 【现状】出厂（`grid_expand` 开）下 ↓ **不会**展开：↓ 是 `highlight_down`，只逐个移动，
+/// 【现状】默认（`grid_expand` 开）下 ↓ **不会**展开：↓ 是 `highlight_down`，只逐个移动，
 /// 页尾回卷到下一页；展开只由翻页键（`=` `PageDown` …）触发。#397 的「↓ 展开多行」
 /// 需要把 `down` 绑成 `page_next`（见下一条）。
 #[test]
@@ -451,7 +451,7 @@ fn grid_recipe_down_expands_then_arrows_navigate() {
 }
 
 /// 【现状·可疑】收起态下配了 `down = page_next` 之后，←→ 仍是编码光标、没有「行内高亮移动」
-/// 的出厂入口：想要「单行时 ←→ 切高亮、↓ 展开」必须同时绑 `left/right = highlight_*`。
+/// 的默认入口：想要「单行时 ←→ 切高亮、↓ 展开」必须同时绑 `left/right = highlight_*`。
 /// 绑齐后：单行 ←→ 切高亮；展开后 ←→ 由网格接管，行为一致（线性移动，越过行尾折行）。
 #[test]
 fn grid_full_recipe_single_row_then_expand() {

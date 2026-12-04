@@ -18,10 +18,10 @@ fn has_data() -> bool {
         return true;
     }
     if std::env::var_os("CI").is_some() {
-        eprintln!("跳过：缺少出厂数据（CI 环境）");
+        eprintln!("跳过：缺少默认数据（CI 环境）");
         return false;
     }
-    panic!("缺少出厂数据 {}，本地不允许跳过", data_dir().display());
+    panic!("缺少默认数据 {}，本地不允许跳过", data_dir().display());
 }
 
 /// `root` 下独立的 redb 与覆盖目录。`stroke` 不在 available 里，充当「停用的方案」。

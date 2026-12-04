@@ -15,7 +15,7 @@ use wind_reverse::ReverseLookup;
 /// | 㐀 | 丿一 [tgd] | —— | 无拼音有拆字：合并行不带 `\t` |
 /// | 𠀀 | 一丨 [ghk] | hē | 扩展 B（代理对） |
 /// | 龘 | —— | —— | 两表都没有 |
-/// | 丂 | （空） [gnv] | kǎo | 有编码无字根：只有用户自备拆字库会出现（出厂库 0 条） |
+/// | 丂 | （空） [gnv] | kǎo | 有编码无字根：只有用户自备拆字库会出现（默认库 0 条） |
 fn fixture_reverse() -> ReverseLookup {
     // 每次调用独占一个目录：测试并行跑，共用目录会被别的用例的 remove_dir_all 删掉。
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -103,7 +103,7 @@ fn cand_eval<'a>(c: &'a Cand<'a>) -> impl Fn(&str, Option<&str>) -> Option<VarVa
     }
 }
 
-/// 出厂的长度保护（200 字 / 40 列）+ 给定段列表：对拍按生产实际口径跑。
+/// 默认的长度保护（200 字 / 40 列）+ 给定段列表：对拍按生产实际口径跑。
 fn compile(sections: &[SectionConfig]) -> CompiledTooltip {
     CompiledTooltip::compile(&TooltipConfig {
         sections: sections.to_vec(),
@@ -317,7 +317,7 @@ fn fixtures() -> Vec<Cand<'static>> {
 ///    而迁移出的合并段标题恒为「拆字 / 拼音」。内容行逐字节一致，差异只在这一行标题。
 /// 2. 拆字库里「字根空、编码非空」的字（夹具「丂」）：旧实现按字根判存在、整行跳过；
 ///    新模板 `${chaizi}{ [${chaizi_code}]}` 表达不了「编码只跟着字根出现」，于是多出
-///    ` [gnv]`。只有用户自备拆字库会出现（出厂库 0 条），且显示的信息更多而非更少。
+///    ` [gnv]`。只有用户自备拆字库会出现（默认库 0 条），且显示的信息更多而非更少。
 ///    这类用例不走「旧输出 + 改写」，直接逐字节写出新输出。
 /// 3. （P2）非汉字候选不再整体没有气泡：编码段照常出（逐字段本就没有汉字可出）。
 /// 4. （P2）候选显示被截断时，首段多出「完整原文」。
@@ -561,7 +561,7 @@ fn english_candidate_with_dict_gets_a_tooltip() {
     assert_eq!(render_new(&rl, &s, &other), "", "查不到就没有气泡");
 }
 
-/// 出厂「释义」段 `${dict_all:\n}`：分隔符是真换行，各库释义各占一行；查不到整段不显示。
+/// 默认「释义」段 `${dict_all:\n}`：分隔符是真换行，各库释义各占一行；查不到整段不显示。
 #[test]
 fn dict_all_section_splits_into_rows() {
     let rl = ReverseLookup::default();
@@ -572,7 +572,7 @@ fn dict_all_section_splits_into_rows() {
         .filter(|s| s.label == "释义")
         .cloned()
         .collect();
-    assert_eq!(s.len(), 1, "出厂段列表应含「释义」段");
+    assert_eq!(s.len(), 1, "默认段列表应含「释义」段");
     assert_eq!(s[0].template, "${dict_all:\n}");
     let c = Cand {
         word_code: None,
@@ -597,7 +597,7 @@ fn truncated<'a>(disp: &'a str, full: &'a str) -> Cand<'a> {
     }
 }
 
-/// 出厂段列表：未截断时没有完整原文段，截断时置首出现、原始行就是完整原文。
+/// 默认段列表：未截断时没有完整原文段，截断时置首出现、原始行就是完整原文。
 #[test]
 fn full_text_section_appears_only_when_truncated() {
     let rl = fixture_reverse();
@@ -886,7 +886,7 @@ fn full_text_follows_grapheme_truncation() {
     );
 }
 
-/// 出厂口径（200 字 / 40 列）端到端：超长短语的完整原文先截到 200 字，再每 20 个汉字一行。
+/// 默认口径（200 字 / 40 列）端到端：超长短语的完整原文先截到 200 字，再每 20 个汉字一行。
 #[test]
 fn factory_limits_apply_end_to_end() {
     let t = CompiledTooltip::compile(&TooltipConfig::default());

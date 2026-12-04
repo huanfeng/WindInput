@@ -445,7 +445,7 @@ fn select_keys_work_in_assoc() {
     let hits = enter_assoc(&c);
     assert!(hits.len() >= 2, "前提：至少两条候选，实得 {hits:?}");
     let want = hits[1].clone(); // 第 2 条
-    // VK_OEM_1 = `;` = 二候选键（出厂 select_key_groups = ["semicolon_quote"]）
+    // VK_OEM_1 = `;` = 二候选键（默认 select_key_groups = ["semicolon_quote"]）
     let act = c.handle_key_event(&key_event(0xBA));
     match act {
         KeyAction::InsertText { text, .. }
@@ -918,7 +918,7 @@ fn assoc_ctrl_combo_closes_window_and_reaches_host() {
     assert!(assoc_texts(&c).is_empty(), "Ctrl+A 之后联想窗该收起");
 }
 
-/// 联想态的候选热键（出厂置顶 Ctrl+数字、删除 Ctrl+Shift+数字）同样收组合 + 交还宿主。
+/// 联想态的候选热键（默认置顶 Ctrl+数字、删除 Ctrl+Shift+数字）同样收组合 + 交还宿主。
 /// 这组键被 TSF 用 RegisterHotKey 拦成系统热键，TSF 只在「交还宿主」类响应时才注入原键，
 /// 回 `Consumed` 就是丢键（浏览器 Ctrl+1 切标签没反应）。
 #[test]
@@ -1021,8 +1021,8 @@ fn assoc_shift_letter_direct_commits_when_configured() {
 // ─────────────────────────────────────────────────────────────────────────────
 // `select_keys_commit`：联想态让出二三候选键
 //
-// 出厂 `true`（照常选第 2/3 条，由 `select_keys_work_in_assoc` 钉）。`false` 时 `;` `'` 不选联想，
-// 收窗后按「联想窗不在」处理。判据拿同一个键在空闲态的应答来比，不写死某个标点（`;` 出厂另绑了
+// 默认 `true`（照常选第 2/3 条，由 `select_keys_work_in_assoc` 钉）。`false` 时 `;` `'` 不选联想，
+// 收窗后按「联想窗不在」处理。判据拿同一个键在空闲态的应答来比，不写死某个标点（`;` 默认另绑了
 // 快捷输入）。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1089,7 +1089,7 @@ fn assoc_yields_quote_when_select_keys_commit_off() {
     assert!(assoc_texts(&c).is_empty(), "联想窗该收起");
 }
 
-/// 同上，`;`（二选键）。出厂 `;` 另绑快捷输入引导，空闲态按它进模式——让出后也该进。
+/// 同上，`;`（二选键）。默认 `;` 另绑快捷输入引导，空闲态按它进模式——让出后也该进。
 #[test]
 fn assoc_yields_semicolon_when_select_keys_commit_off() {
     let dir = data_dir();

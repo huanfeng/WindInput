@@ -261,7 +261,7 @@ fn default_id_and_name_come_from_host_hint() {
         assert_eq!(display_name(&r.settings, &r.cfg.device_hint), shown);
         assert_eq!(r.status().device_name, shown);
         assert_eq!(r.state.id_source, source, "{id}");
-        // 只有同步设置里起的名字（或非出厂主机名）派生的号，同号才建议恢复
+        // 只有同步设置里起的名字（或非默认主机名）派生的号，同号才建议恢复
         let want = if source == Name {
             "restore"
         } else {

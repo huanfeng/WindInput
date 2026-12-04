@@ -3,7 +3,7 @@
 //! ## 只存用户碰过的字，不存整表
 //!
 //! ```text
-//! 出厂 data/schemas/common_chars.txt（8104 字）
+//! 默认 data/schemas/common_chars.txt（8104 字）
 //!   ↓ 用户目录整份覆盖（Config::resolve_schema_resource，高级用户手写，可选）
 //! 基表
 //!   ↓ 本表的稀疏覆盖（普通用户点右键）
@@ -11,8 +11,8 @@
 //! ```
 //!
 //! 与 [`crate::quick_format`] 同一条纪律：GUI 调整绝不回写 `common_chars.txt`，否则会抢走
-//! 高级用户手写文件的所有权，也让普通用户点两下右键就永久脱离出厂表的升版。
-//! 稀疏存储还让出厂新增的字自动跟随基表判定，无需「新字默认算哪边」的规则。
+//! 高级用户手写文件的所有权，也让普通用户点两下右键就永久脱离默认表的升版。
+//! 稀疏存储还让默认新增的字自动跟随基表判定，无需「新字默认算哪边」的规则。
 //!
 //! ## 键不带方案：这是全局字级属性
 //!
@@ -171,9 +171,9 @@ impl Store {
         Ok(written)
     }
 
-    /// 撤销某字的覆盖，回到出厂判定。`false` = 本就没有覆盖。
+    /// 撤销某字的覆盖，回到默认判定。`false` = 本就没有覆盖。
     ///
-    /// 与「设为常用字」**不是**一回事：出厂判生僻的字，撤销覆盖后仍是生僻。
+    /// 与「设为常用字」**不是**一回事：默认判生僻的字，撤销覆盖后仍是生僻。
     pub fn remove_common_char_override(&self, key: &str) -> anyhow::Result<bool> {
         let mut existed = false;
         self.modify_common(&mut |m| existed = m.remove(key).is_some())?;
@@ -194,7 +194,7 @@ impl Store {
             .collect())
     }
 
-    /// 清空全部覆盖（词库管理界面的「全部恢复出厂」）。返回清掉的条数。
+    /// 清空全部覆盖（词库管理界面的「全部恢复默认」）。返回清掉的条数。
     pub fn clear_common_char_overrides(&self) -> anyhow::Result<usize> {
         self.check_not_editing(self.common_doc().path())?;
         let n = self.common_map().len();

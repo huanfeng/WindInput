@@ -4,8 +4,8 @@
 //! 记录沿途累积、判据在真实候选链上成立、让位作用在显示序上。
 //!
 //! 档位统一走方案级 override（`override_with_level`）设，别用全局配置：方案级 `Some(_)` 恒覆盖
-//! 全局，哪天出厂方案声明了这一项，用全局设的档位会被静默覆盖、整组假绿。
-//! `factory_wubi86_does_not_yield` 是唯一不压方案值的用例，守「出厂即关」。
+//! 全局，哪天默认方案声明了这一项，用全局设的档位会被静默覆盖、整组假绿。
+//! `factory_wubi86_does_not_yield` 是唯一不压方案值的用例，守「默认即关」。
 //!
 //! 三条用例须合看：`full_code_yields_to_word`（主用例，`wqiy` 首选「你」→「仰泳」）、
 //! `disabled_keeps_dictionary_order`（反向对照，证明词库原序「你」在前）、
@@ -55,7 +55,7 @@ fn press(coord: &Coordinator, code: &str) {
     }
 }
 
-/// 全局配置不设档位——出厂全局是 0（关），各用例的档位由方案级 override 给出。
+/// 全局配置不设档位——默认全局是 0（关），各用例的档位由方案级 override 给出。
 fn wubi_config() -> Config {
     let mut cfg = Config::default();
     cfg.schema.available = vec!["wubi86".into()];
@@ -95,7 +95,7 @@ fn candidates_for(level: usize, code: &str) -> Option<Vec<String>> {
     Some(coord.debug_all_candidate_texts())
 }
 
-/// 出厂守门：什么都不配（全局出厂 0 + 无 override）时，wubi86 不让位。
+/// 默认守门：什么都不配（全局默认 0 + 无 override）时，wubi86 不让位。
 ///
 /// 唯一不经 override 的用例：缺了它，给 wubi86 方案补一行 `short_code_yield_level = 3`
 /// 不会有测试变红。config 侧对应守门是 `wubi86_schema_does_not_declare_short_code_yield`。
@@ -114,7 +114,7 @@ fn factory_wubi86_does_not_yield() {
     assert_eq!(
         all.first().map(|s| s.as_str()),
         Some("你"),
-        "出厂应不让位（全局 0，且出厂方案刻意不声明这一项），实际候选: {head:?}"
+        "默认应不让位（全局 0，且默认方案刻意不声明这一项），实际候选: {head:?}"
     );
 }
 

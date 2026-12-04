@@ -47,8 +47,8 @@ fn wubi_config(filter_mode: &str) -> Config {
     cfg.schema.active = "wubi86".into();
     cfg.input.default.chinese_mode = true;
     cfg.input.filter_mode = filter_mode.into();
-    // 含生僻字的词怎么处置，显式钉住出厂档（见 `rare_phrase_scope.rs`）。本族素材全是单字，两档
-    // 结果相同，若跟着 `Config::default()` 走，出厂档一变语义会静默换档而断言照绿。
+    // 含生僻字的词怎么处置，显式钉住默认档（见 `rare_phrase_scope.rs`）。本族素材全是单字，两档
+    // 结果相同，若跟着 `Config::default()` 走，默认档一变语义会静默换档而断言照绿。
     cfg.input.rare_phrase = "keep".into();
     cfg
 }

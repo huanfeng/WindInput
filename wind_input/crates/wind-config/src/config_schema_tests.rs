@@ -44,7 +44,7 @@ fn float_fields_accept_integer_toml_values() {
     assert_eq!(ct2.half_life, 4.5);
 }
 
-/// L1↔L2 同源：`ui.toolbar.items` 的出厂值在 Rust 默认值与 `data/config.toml` 里
+/// L1↔L2 同源：`ui.toolbar.items` 的默认值在 Rust 默认值与 `data/config.toml` 里
 /// 必须逐项相同（`config-design-rules.md` §R4）。顺序即渲染顺序，所以不能只比集合。
 ///
 /// 放在本 crate 是因为只有这里读得到 L2（`data_config_toml()`）；协调器侧同名意图的
@@ -61,19 +61,19 @@ fn toolbar_items_l1_matches_l2() {
         .iter()
         .map(|v| v.as_str().expect("items 元素须为字符串").to_string())
         .collect();
-    assert_eq!(l1, l2, "ui.toolbar.items 的 L1 默认值与 L2 出厂文件不一致");
+    assert_eq!(l1, l2, "ui.toolbar.items 的 L1 默认值与 L2 默认文件不一致");
     // 两侧都必须是登记过的键。先剥 `-` 前缀：那是值域自带的语法（「在这个位置但不显示」），
-    // 出厂的 `-s2t` 是合法条目，按裸键名比会误报。
+    // 默认的 `-s2t` 是合法条目，按裸键名比会误报。
     for k in &l2 {
         let key = k.strip_prefix('-').unwrap_or(k);
         assert!(
             crate::TOOLBAR_ITEM_KEYS.contains(&key),
-            "出厂 items 含未登记条目 {k:?}"
+            "默认 items 含未登记条目 {k:?}"
         );
     }
 }
 
-/// L1↔L2 同源：`ui.tooltip.sections` 的出厂段列表在 Rust 默认值与 `data/config.toml` 里
+/// L1↔L2 同源：`ui.tooltip.sections` 的默认段列表在 Rust 默认值与 `data/config.toml` 里
 /// 必须逐段、逐字段相同（`config-design-rules.md` §R4）。数组在预置文件里是整体覆盖，
 /// 不一致即「恢复默认」与新装用户看到的气泡不同。
 #[test]
@@ -89,12 +89,12 @@ fn tooltip_sections_l1_matches_l2() {
         .expect("ui.tooltip.sections 须能反序列化");
     assert_eq!(
         l1, l2,
-        "ui.tooltip.sections 的 L1 默认值与 L2 出厂文件不一致"
+        "ui.tooltip.sections 的 L1 默认值与 L2 默认文件不一致"
     );
 }
 
 /// L1↔L2 同源：气泡的单行上限与折行宽度（取值守门在 config.rs `test_tooltip_defaults`，
-/// 行为守门在协调器 `tooltip` 模块的出厂配置用例）。
+/// 行为守门在协调器 `tooltip` 模块的默认配置用例）。
 #[test]
 fn tooltip_limits_l1_matches_l2() {
     let l1 = crate::Config::default().ui.tooltip;
@@ -122,11 +122,11 @@ fn l2_bool(table: &str, key: &str) -> bool {
         .unwrap_or_else(|| panic!("data/config.toml 缺少布尔键 ui.{table}.{key}"))
 }
 
-/// L1↔L2 同源：悬停提示总开关（出厂开，设计 memory-footprint.md §9 D2「零回归」）。
+/// L1↔L2 同源：悬停提示总开关（默认开，设计 memory-footprint.md §9 D2「零回归」）。
 #[test]
 fn tooltip_enabled_l1_matches_l2() {
     let l1 = crate::Config::default().ui.tooltip.enabled;
-    assert!(l1, "ui.tooltip.enabled 出厂应为 true");
+    assert!(l1, "ui.tooltip.enabled 默认应为 true");
     assert_eq!(l2_bool("tooltip", "enabled"), l1);
 }
 
@@ -134,7 +134,7 @@ fn tooltip_enabled_l1_matches_l2() {
 #[test]
 fn ui_comment_l1_matches_l2() {
     let l1 = crate::Config::default().ui.comment;
-    assert!(l1.enabled, "ui.comment.enabled 出厂应为 true");
+    assert!(l1.enabled, "ui.comment.enabled 默认应为 true");
     assert_eq!(l2_bool("comment", "enabled"), l1.enabled);
     let comment = data_config_toml()
         .get("ui")
@@ -143,14 +143,14 @@ fn ui_comment_l1_matches_l2() {
         .expect("data/config.toml 缺少 [ui.comment]");
     let l2: crate::comment_lib::UiCommentConfig =
         comment.try_into().expect("[ui.comment] 须能反序列化");
-    assert_eq!(l2, l1, "[ui.comment] 的 L1 默认值与 L2 出厂文件不一致");
+    assert_eq!(l2, l1, "[ui.comment] 的 L1 默认值与 L2 默认文件不一致");
 }
 
-/// L1↔L2 同源：方案常驻策略（出厂关，设计 memory-footprint.md §9 D1）。
+/// L1↔L2 同源：方案常驻策略（默认关，设计 memory-footprint.md §9 D1）。
 #[test]
 fn keep_all_loaded_l1_matches_l2() {
     let l1 = crate::Config::default().schema.keep_all_loaded;
-    assert!(!l1, "schema.keep_all_loaded 出厂应为 false");
+    assert!(!l1, "schema.keep_all_loaded 默认应为 false");
     let l2 = data_config_toml()
         .get("schema")
         .and_then(|t| t.get("keep_all_loaded"))
@@ -159,11 +159,11 @@ fn keep_all_loaded_l1_matches_l2() {
     assert_eq!(l2, l1);
 }
 
-/// L1↔L2 同源：词库缓存策略（出厂锁定）。
+/// L1↔L2 同源：词库缓存策略（默认锁定）。
 #[test]
 fn dict_cache_policy_l1_matches_l2() {
     let l1 = crate::Config::default().schema.dict_cache_policy;
-    assert_eq!(l1, "lock", "schema.dict_cache_policy 出厂应为 lock");
+    assert_eq!(l1, "lock", "schema.dict_cache_policy 默认应为 lock");
     let l2 = data_config_toml()
         .get("schema")
         .and_then(|t| t.get("dict_cache_policy"))
@@ -173,10 +173,10 @@ fn dict_cache_policy_l1_matches_l2() {
     assert_eq!(l2, l1);
 }
 
-/// 出厂 `keys.key_actions` 里的动词必须真的编译得进热键表。
+/// 默认 `keys.key_actions` 里的动词必须真的编译得进热键表。
 ///
 /// 动词值域散在三处：`BoundAction::parse`、`hotkey::hotkey_action_entry`（组合键白名单）、
-/// 协调器的分派臂。只加第一处时出厂热键按下无反应，与「没绑」同形，只在日志留一行
+/// 协调器的分派臂。只加第一处时默认热键按下无反应，与「没绑」同形，只在日志留一行
 /// `组合键不支持动词 ... 忽略`。
 #[test]
 fn factory_combo_key_actions_are_accepted_by_the_hotkey_compiler() {
@@ -186,7 +186,7 @@ fn factory_combo_key_actions_are_accepted_by_the_hotkey_compiler() {
         .and_then(|v| v.as_table())
         .cloned()
     else {
-        return; // 出厂没配 key_actions 时无可校验
+        return; // 默认没配 key_actions 时无可校验
     };
     for (key, action) in &actions {
         let action = action.as_str().expect("key_actions 的值须为字符串").trim();
@@ -199,12 +199,12 @@ fn factory_combo_key_actions_are_accepted_by_the_hotkey_compiler() {
         }
         assert!(
             crate::hotkey::hotkey_action_entry(action).is_some(),
-            "出厂 keys.key_actions 的 {key:?} = {action:?} 不被组合键白名单接受，                 按下去会静默无反应（见 hotkey_action_entry）"
+            "默认 keys.key_actions 的 {key:?} = {action:?} 不被组合键白名单接受，                 按下去会静默无反应（见 hotkey_action_entry）"
         );
     }
 }
 
-/// 出厂 `[keys]` 段里的热键串必须真的解析得动。
+/// 默认 `[keys]` 段里的热键串必须真的解析得动。
 ///
 /// 写错一个字时 `parse_hotkey` 返回 `None`，那条静默不进热键表，日志无任何痕迹。
 /// 判据自动排除模板与非热键串：L1 默认值解析得动的字段，L2 也必须解析得动
@@ -231,7 +231,7 @@ fn factory_keys_hotkeys_are_parsable() {
         checked += 1;
         assert!(
             crate::hotkey::parse_hotkey(s2).is_some(),
-            "data/config.toml 的 keys.{name} = {s2:?} 解析不动，出厂绑定会静默失效"
+            "data/config.toml 的 keys.{name} = {s2:?} 解析不动，默认绑定会静默失效"
         );
     }
     // 一条都没校验到 = 判据本身失效（字段改名 / 段结构变了），那时它会假绿。
@@ -335,20 +335,20 @@ fn registry_covers_every_config_key() {
 /// 只有「写进去会造成实际危害」才够格加进这里。
 const ABSENT_FROM_DATA_CONFIG: &[&str] = &[
     "schema.mix_modes",
-    // 注释词库挂载列表：出厂为空数组（词典多有版权，由用户自行放置），写出来没有信息量，
+    // 注释词库挂载列表：默认为空数组（词典多有版权，由用户自行放置），写出来没有信息量，
     // 却会与预置层的整表覆盖语义纠缠。格式见文档站 customize/candidate-comment。
     "ui.comment_dicts",
-    // 工具栏自定义按钮：同上，出厂为空数组。格式与示例写在 `[ui.toolbar]` 段的注释里。
+    // 工具栏自定义按钮：同上，默认为空数组。格式与示例写在 `[ui.toolbar]` 段的注释里。
     "ui.toolbar.buttons",
-    // 候选注释的用户模板与分配：用户结构化内容，出厂为空。出厂模板与分配放在
-    // `system.comments.toml`——config.toml 的表逐键深合并，写进这里的出厂行会在用户
+    // 候选注释的用户模板与分配：用户结构化内容，默认为空。默认模板与分配放在
+    // `system.comments.toml`——config.toml 的表逐键深合并，写进这里的默认行会在用户
     // 删掉后下次加载又被合并回来。
     "ui.comment.templates",
     "ui.comment.assign.global",
     "ui.comment.assign.type",
     "ui.comment.assign.schema",
     "ui.comment.assign.mode",
-    // 扩展列表：同上，出厂为空数组，条目随用户安装的扩展增减。
+    // 扩展列表：同上，默认为空数组，条目随用户安装的扩展增减。
     "extensions.list",
     // 快捷加词占位组合：默认值随平台（Windows false，macOS true），写进预置层会盖掉平台默认。
     "input.caret.add_word_via_composition",
@@ -369,7 +369,7 @@ fn data_config_toml_covers_registry() {
     assert!(
         missing.is_empty(),
         "data/config.toml 缺少 {} 个已登记键（预置文件应完整列出全部可配置项，\
-             既是出厂默认值也是说明书）: {:?}",
+             既是默认值也是说明书）: {:?}",
         missing.len(),
         missing
     );
@@ -652,7 +652,7 @@ fn schema_override_sections_exist_in_schema() {
 /// 写盘闸的判据必须按「整值覆盖」而不是按 Map 分类。
 ///
 /// 设置端把数组也整份发送，只认 Map 会漏掉 `ui.toolbar.items` 等数组键：段降级时 base 是
-/// 出厂值，用户改一格保存，原有内容永久消失。逐变体断言是为了加新变体时
+/// 默认值，用户改一格保存，原有内容永久消失。逐变体断言是为了加新变体时
 /// `is_whole_value_leaf` 的穷举 match 逼作者回答「整体换掉还是只动一个值」。
 #[test]
 fn whole_value_leaf_covers_arrays_not_just_maps() {

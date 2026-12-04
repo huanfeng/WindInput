@@ -92,7 +92,7 @@ pub(crate) const QUICK_FORMAT: TableDefinition<&str, &[u8]> = TableDefinition::n
 /// 常用字表的用户覆盖：key = 单个字，value = 记录 JSON。
 ///
 /// 键不带方案——「某个字常不常用」是全局字级属性，与 [`SHADOW`]（按方案 + 输入码）
-/// 刻意分开。只存用户碰过的字，出厂那 8104 字仍在 `common_chars.txt` 里；为什么不整表
+/// 刻意分开。只存用户碰过的字，默认那 8104 字仍在 `common_chars.txt` 里；为什么不整表
 /// 进库见 [`crate::common_chars`] 的模块文档。
 /// 新表无需迁移：`init_tables` 在写事务里 `open_table` 即创建。
 pub(crate) const COMMON_CHARS: TableDefinition<&str, &[u8]> = TableDefinition::new("common_chars");

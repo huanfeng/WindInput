@@ -66,7 +66,7 @@ fn user_initiated_switch_still_goes_through() {
     }
 }
 
-/// 出厂关：宿主写入照常采纳（两个方向）。
+/// 默认关：宿主写入照常采纳（两个方向）。
 #[test]
 fn factory_default_honours_host_switch() {
     assert!(!Config::default().input.ignore_host_ime_switch);

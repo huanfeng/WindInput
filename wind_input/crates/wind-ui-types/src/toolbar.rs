@@ -20,7 +20,7 @@ pub enum ToolbarItem {
     /// 繁入简出（恒显「简」，开着时高亮）。
     ///
     /// 与 [`Self::S2t`] 的轮换刻意不同构：若也轮换，两格都关时会一起显「简」分不出谁是谁。
-    /// 恒显一个字、开合由格底表达，同软键盘格。本格出厂不显示（`-t2s`）。
+    /// 恒显一个字、开合由格底表达，同软键盘格。本格默认不显示（`-t2s`）。
     T2s,
     /// 软键盘（键盘图标，点击开关面板；开着时高亮）。
     SoftKeyboard,
@@ -40,7 +40,7 @@ pub enum ToolbarItem {
 
 /// 默认渲染顺序：`ui.toolbar.items` 留空 / 解析后为空时用它，语义是全部显示。
 ///
-/// 与 `wind_config::DEFAULT_TOOLBAR_SHOWN`（出厂排布）不同：那份答「出厂长什么样」，这份答
+/// 与 `wind_config::DEFAULT_TOOLBAR_SHOWN`（默认排布）不同：那份答「默认长什么样」，这份答
 /// 「手写空列表该理解成什么」。与 `wind_config::TOOLBAR_ITEM_KEYS` 逐项对应但刻意各存一份，
 /// 免得把配置 crate 拖进 headless / Android 的依赖图。
 pub const DEFAULT_TOOLBAR_ITEMS: [ToolbarItem; 7] = [
