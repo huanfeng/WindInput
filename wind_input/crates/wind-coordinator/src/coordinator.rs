@@ -728,6 +728,9 @@ pub(crate) struct State {
     /// 菜单目标候选（页内下标 + 文本），供候选词条操作/复制
     pub(crate) menu_target_page_local: usize,
     pub(crate) menu_target_text: String,
+    /// 展开态右键某一格时的全量绝对下标：菜单动作按它定位，不去动高亮与页（`Some` 时
+    /// `menu_target_page_local` 不用）。收起态与其它菜单为 `None`。
+    pub(crate) menu_target_abs: Option<usize>,
     /// 快捷加词模式（对齐 Go addWordState）：候选窗内从最近上屏字符选字组词加入用户词库。
     /// 与 `active`（独占输入模式）正交：加词模式不处理编码输入，仅 ↑↓ 调词长 / Enter 确认。
     pub(crate) add_word_active: bool,
@@ -2735,6 +2738,7 @@ impl Coordinator {
                 menu_touched_at: None,
                 menu_target_page_local: 0,
                 menu_target_text: String::new(),
+                menu_target_abs: None,
                 add_word_active: false,
                 add_word_chars: Vec::new(),
                 add_word_len: 0,
