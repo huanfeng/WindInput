@@ -2215,7 +2215,7 @@ void WaylandCandidatePanel::endStatusDrag(LayerSurf& ls)
         return;
     }
     ls.dragging = false;
-    WIND_INFO() << "状态气泡拖动结束：motion " << dragMotions_ << " 次，commit " << dragCommits_
+    WIND_DEBUG() << "状态气泡拖动结束：motion " << dragMotions_ << " 次，commit " << dragCommits_
                 << " 次，历时 "
                 << std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now() - dragT0_).count()
@@ -2657,7 +2657,7 @@ void WaylandCandidatePanel::endPanelDrag(LayerSurf& ls, bool report, bool restor
         return;
     }
     ls.dragging = false;
-    WIND_INFO() << "面板拖动结束：motion " << dragMotions_ << " 次，commit " << dragCommits_
+    WIND_DEBUG() << "面板拖动结束：motion " << dragMotions_ << " 次，commit " << dragCommits_
                 << " 次（累计 " << dragCommitUs_ << "us，帧 " << ls.frame.width << "x"
                 << ls.frame.height << "），历时 "
                 << std::chrono::duration_cast<std::chrono::milliseconds>(
