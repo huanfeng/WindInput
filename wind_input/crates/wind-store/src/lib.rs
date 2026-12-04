@@ -21,6 +21,7 @@ pub mod migrate_p2;
 pub mod migrate_p3;
 pub mod migrate_p4;
 pub mod migration;
+pub mod phrase_sets;
 pub mod phrase_text;
 pub mod phrases;
 pub mod quick_format;

@@ -1035,3 +1035,34 @@ fn universal_paths_classify_and_reload() {
         "两个路径合并成一项"
     );
 }
+
+/// 短语集的源文件与登记归 `TextPath::PhraseSets`，重载返回 `phrase_sets` 一项。
+#[test]
+fn phrase_set_paths_classify_and_reload() {
+    let base = std::path::Path::new("/u/data");
+    let p = |rel: &str| base.join(rel).to_string_lossy().into_owned();
+    for rel in ["phrase_sets/a.phrases.toml", "phrase_sets/index.toml"] {
+        assert!(
+            matches!(
+                classify_text_path(base, &p(rel), false).unwrap(),
+                TextPath::PhraseSets
+            ),
+            "{rel}"
+        );
+    }
+    assert!(classify_text_path(base, &p("phrase_sets/a.txt"), false).is_err());
+    assert!(classify_text_path(base, &p("phrase_sets/sub/a.phrases.toml"), false).is_err());
+
+    let s = Store::open(tmp("wind_uw_reload_pset.redb")).unwrap();
+    let f = crate::phrase_sets::source_path(s.user_text_dir(), "a");
+    let idx = crate::phrase_sets::dir(s.user_text_dir()).join(crate::phrase_sets::INDEX);
+    let paths = [
+        f.to_string_lossy().into_owned(),
+        idx.to_string_lossy().into_owned(),
+    ];
+    assert_eq!(
+        s.reload_user_text_paths(&paths).unwrap(),
+        vec![PHRASE_SETS_CHANGED.to_string()]
+    );
+    assert!(s.begin_edit(&paths[0]).is_err(), "不开放外部编辑");
+}

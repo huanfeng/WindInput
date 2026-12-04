@@ -185,6 +185,8 @@ pub struct Store {
     pub(crate) common_good: crate::last_good::LastGood<std::collections::BTreeMap<String, bool>>,
     /// 字符集用户层目录的上次指纹（`None` = 还没取过）。
     pub(crate) charsets_fp: Mutex<Option<String>>,
+    /// 短语集目录的上次指纹（`None` = 还没取过）。
+    pub(crate) phrase_sets_fp: Mutex<Option<String>>,
     /// 系统短语（来自 TOML，协调器交进来；P3 起不落库）。
     pub(crate) phrase_sys: std::sync::RwLock<std::sync::Arc<Vec<crate::phrases::SystemPhrase>>>,
     /// 用户短语文件表（首次访问时载入）。
@@ -341,6 +343,7 @@ impl Store {
             quick_good: Default::default(),
             common_good: Default::default(),
             charsets_fp: Mutex::new(None),
+            phrase_sets_fp: Mutex::new(None),
             phrase_table: std::sync::OnceLock::new(),
             edit_sessions: Mutex::new(Default::default()),
             edit_expired_hook: Mutex::new(None),

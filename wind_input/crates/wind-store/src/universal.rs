@@ -316,48 +316,50 @@ type LastIndex = HashMap<PathBuf, Vec<Registration>>;
 static LAST_INDEX: std::sync::LazyLock<std::sync::Mutex<LastIndex>> =
     std::sync::LazyLock::new(Default::default);
 
-#[derive(Default, serde::Deserialize)]
-struct Index {
-    #[serde(default)]
-    dict: Vec<Registration>,
+fn load_index(text_dir: &Path) -> Vec<Registration> {
+    load_index_at(&index_path(text_dir), "dict", "通用词库")
 }
 
-fn load_index(text_dir: &Path) -> Vec<Registration> {
-    let p = index_path(text_dir);
+/// 读登记文件 `p` 里 `key` 数组；`what` 只用于日志。通用词库与短语集共用。
+pub(crate) fn load_index_at(p: &Path, key: &str, what: &str) -> Vec<Registration> {
     let isolated = || {
-        issues::list_under(&p)
+        issues::list_under(p)
             .iter()
             .any(|i| i.path == p && i.kind == IssueKind::Isolated)
     };
     let mut last = LAST_INDEX.lock().unwrap_or_else(|e| e.into_inner());
-    match fold::read_text(&p) {
+    match fold::read_text(p) {
         Err(e) => {
-            tracing::warn!("{} 读取失败，通用词库沿用上次的登记：{e:#}", p.display());
-            last.get(&p).cloned().unwrap_or_default()
+            tracing::warn!("{} 读取失败，{what}沿用上次的登记：{e:#}", p.display());
+            last.get(p).cloned().unwrap_or_default()
         }
         Ok(None) => {
             if isolated() {
-                issues::clear(&p);
+                issues::clear(p);
             }
-            last.insert(p, Vec::new());
+            last.insert(p.to_path_buf(), Vec::new());
             Vec::new()
         }
         Ok(Some((b, _))) => {
             let parsed = std::str::from_utf8(&b)
                 .ok()
-                .and_then(|s| toml::from_str::<Index>(s).ok());
+                .and_then(|s| s.parse::<toml::Table>().ok())
+                .and_then(|mut t| match t.remove(key) {
+                    None => Some(Vec::new()),
+                    Some(v) => v.try_into::<Vec<Registration>>().ok(),
+                });
             match parsed {
-                Some(ix) => {
+                Some(list) => {
                     if isolated() {
-                        issues::clear(&p);
+                        issues::clear(p);
                     }
-                    last.insert(p, ix.dict.clone());
-                    ix.dict
+                    last.insert(p.to_path_buf(), list.clone());
+                    list
                 }
                 None => {
                     if !isolated() {
-                        tracing::warn!("{} 无法解析，通用词库按全未启用处理", p.display());
-                        issues::report(&p, IssueKind::Isolated);
+                        tracing::warn!("{} 无法解析，{what}按全未启用处理", p.display());
+                        issues::report(p, IssueKind::Isolated);
                     }
                     Vec::new()
                 }
@@ -450,7 +452,7 @@ fn parse_file(p: &Path) -> anyhow::Result<(UDict, Vec<u8>)> {
     Ok((parse(&s), b))
 }
 
-fn origin_value(o: &Origin) -> toml::Value {
+pub(crate) fn origin_value(o: &Origin) -> toml::Value {
     let mut t = toml::Table::new();
     for (k, v) in [
         ("kind", &o.kind),
@@ -464,12 +466,12 @@ fn origin_value(o: &Origin) -> toml::Value {
     toml::Value::Table(t)
 }
 
-fn id_of(v: &toml::Value) -> Option<&str> {
+pub(crate) fn id_of(v: &toml::Value) -> Option<&str> {
     v.get("id").and_then(|i| i.as_str())
 }
 
 /// 登记里取（没有就新建、未启用）某 id 的表。
-fn entry_mut<'a>(list: &'a mut Vec<toml::Value>, id: &str) -> &'a mut toml::Table {
+pub(crate) fn entry_mut<'a>(list: &'a mut Vec<toml::Value>, id: &str) -> &'a mut toml::Table {
     let i = list
         .iter()
         .position(|v| id_of(v) == Some(id))
@@ -484,14 +486,14 @@ fn entry_mut<'a>(list: &'a mut Vec<toml::Value>, id: &str) -> &'a mut toml::Tabl
 }
 
 /// 来源的 sha256 一律按落盘正文重算：调用方给的值不作数（否则能伪造「未修改」）。
-fn stamped(origin: Option<Origin>, text: &str) -> Option<Origin> {
+pub(crate) fn stamped(origin: Option<Origin>, text: &str) -> Option<Origin> {
     origin.map(|o| Origin {
         sha256: sha256_hex(text.as_bytes()),
         ..o
     })
 }
 
-fn set_origin(t: &mut toml::Table, origin: Option<&Origin>) {
+pub(crate) fn set_origin(t: &mut toml::Table, origin: Option<&Origin>) {
     match origin {
         Some(o) => {
             t.insert("origin".into(), origin_value(o));
@@ -518,6 +520,18 @@ impl Store {
         f: impl FnOnce(&mut Vec<toml::Value>) -> bool,
     ) -> anyhow::Result<()> {
         let p = index_path(self.user_text_dir());
+        self.modify_index_at(&p, "dict", INDEX_BANNER, f)
+    }
+
+    /// 改登记文件 `p` 里 `key` 数组，其余同 `modify_universal_index`；与短语集共用。
+    pub(crate) fn modify_index_at(
+        &self,
+        p: &Path,
+        key: &str,
+        banner: &str,
+        f: impl FnOnce(&mut Vec<toml::Value>) -> bool,
+    ) -> anyhow::Result<()> {
+        let p = p.to_path_buf();
         self.check_not_editing(&p)?;
         let (mut table, mut fp, corrupt) = match fold::read_text(&p)? {
             None => (toml::Table::new(), fold::fingerprint(None), false),
@@ -532,7 +546,7 @@ impl Store {
                 }
             }
         };
-        let mut list = match table.remove("dict") {
+        let mut list = match table.remove(key) {
             Some(toml::Value::Array(a)) => a,
             _ => Vec::new(),
         };
@@ -548,8 +562,8 @@ impl Store {
             );
             fp = fold::fingerprint(None);
         }
-        table.insert("dict".into(), toml::Value::Array(list));
-        let text = format!("{INDEX_BANNER}\n{}", toml::to_string(&table)?);
+        table.insert(key.into(), toml::Value::Array(list));
+        let text = format!("{banner}\n{}", toml::to_string(&table)?);
         fold::commit_text(&p, text.as_bytes(), Some(&fp))
     }
 
