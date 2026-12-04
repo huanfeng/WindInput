@@ -89,13 +89,9 @@ z_key_repeat = true
 # 属于方案级配置，按码表在自己的 [engine.codetable] 里开启，此处是全局基线。
 z_key_action = ""
 
-# 通配输入（万能键）：组码时通配键代替恰好一个码元，候选显示完整编码；通配结果不自动上屏、
-# 不顶字、不清空。属于方案级配置，按码表在自己的 [engine.codetable] 里开启，此处是全局基线。
-# 首位：符号通配键同样作通配（全局引导键让位，方案级 key_actions 显式绑定优先）；字母通配键
-# 若已绑定任何功能或模式（z_key_action、z_key_repeat、临拼/快捷输入等引导键、活码前缀），
-# 则让位给它。
-# 非首位：通配键若同时是选词、翻页、分隔或辅助码键，则让位给原功能（启动时告警）；已满码时按
-# 字面处理（照常顶字）。五笔拼音混输方案不参与通配。
+# 通配输入（万能键）：组码时通配键代替恰好一个码元，通配结果不自动上屏、不顶字、不清空。
+# 方案级配置，按码表在自己的 [engine.codetable] 里开启，此处是全局基线。
+# 通配键与已绑定的功能或选词、翻页等键冲突时让位给原功能（非首位冲突启动时告警）；五笔拼音混输方案不参与。
 wildcard = false
 # 通配键：单个字面字符（与 input_chars 同一词表），字母或 ASCII 符号，如 "z"、"?"、"`"；
 # 数字与空格不可用，非法值视为关闭。
@@ -128,13 +124,10 @@ input_chars = ""
 # 所以要数字作码元时，配 input_chars = "a-z0-9" 与 leading_chars = "a-z"。
 leading_chars = ""
 
-# 码表方案的英文候选混入：候选列表里捎带英文词库候选，打 hello 直接选到 hello，
-# 不必切英文方案或走临时英文。有中文候选时，默认只在整串恰好是一个英文词时混入，
-# 打 githu 不出 GitHub；想边打边补全，见 complete_min_length。
-# 与 [schema.pinyin.english_merge] 是两件独立的事，取值互不共享：码表用户常打命令行、
-# 变量名，开着有用；全拼的英文词与拼音串大面积重叠，是否要开另当别论。
-# 与 [schema.english]（英文方案自己的表现）也无关；混输另有 schema.mix 三项。
-# 方案可在自己的 [engine.codetable.english_merge] 段写同名字段逐项覆盖。
+# 码表方案的英文候选混入：候选列表里捎带英文词库候选，打 hello 直接选到 hello。
+# 有中文候选时默认只在整串恰是一个英文词时混入，想边打边补全见 complete_min_length。
+# 与 [schema.pinyin.english_merge]、[schema.english] 互相独立，取值不共享；
+# 方案可在 [engine.codetable.english_merge] 写同名字段逐项覆盖。
 [schema.codetable.english_merge]
 # 是否在码表方案里混入英文候选。
 enable = false
@@ -191,13 +184,9 @@ promote_prefix = "all"
 # 设置页上是两个独立控件。
 half_life = 0.0
 
-# 码表自动造词（滑窗草稿层），设计见 docs/design/auto-phrase-draft-layer.md。
-# 缓冲对象是最近落屏的文本流，逐字打还是选词组上屏都进流，按 min_phrase_len 到 max_phrase_len
-# 字的滑窗切开。词要走两跳才进用户词库：
-#   1. 滑窗切出的窗口全部记进草稿层（带有效期）；
-#   2. 用户真的用某条草稿上屏过一次，跃迁进临时词库；
-#   3. 此后再累计使用 promote_count 次，晋升进用户词库（永久，无容量上限）。
-# 草稿里杂词多是预期之内：过滤发生在使用端而不是产生端，没被用过的草稿到期自动丢弃。
+# 码表自动造词（滑窗草稿层，见 docs/design/auto-phrase-draft-layer.md）：最近落屏的文本按 min_phrase_len 到
+# max_phrase_len 字的滑窗切开，记进草稿层；草稿被上屏用过一次进临时词库，再用满 promote_count 次进用户词库。
+# 草稿里杂词多是预期之内，没被用过的到期自动丢弃。
 [schema.codetable.auto_phrase]
 # 是否启用自动造词。
 enabled = false
@@ -258,13 +247,9 @@ sentence_cycle_key = ""
 # 与 [schema.codetable] 那份相互独立，拼音方案不再单独配。
 single_char = false
 # 手动音节分隔符策略。取值：auto | quote | backtick | none
-#   auto  动态避让选词键：' 被占作选词键时改用反引号，反之用 '
-#   quote / backtick  固定使用该键
-#   none  不设分隔符
-# 桌面端 auto 在两个键都被占时（双拼：反引号归辅助码；五笔整句：反引号归临时拼音）不启用，
-# 要在这两处断词请显式写 quote 或 backtick。手机端触屏没人按 ; ' 选词，auto 会占用 ' 给分词键，写 none 可关。
-# 这是全局基线，方案可在 [engine.pinyin] 段（或 schema_overrides/<方案id>.toml）写 separator 覆盖，
-# 例如双拼把反引号给了辅助码，可写 separator = "none"。
+#   auto  动态避让选词键：' 被占作选词键时改用反引号，反之用 '；两个键都被占时不启用
+#   quote / backtick  固定使用该键；none  不设分隔符
+# 全局基线，方案可在 [engine.pinyin] 写 separator 覆盖。手机端 auto 会占用 '，要关写 none。
 separator = "auto"
 
 # 拼音方案的英文候选混入，口径同 [schema.codetable.english_merge]，但取值独立：
@@ -308,13 +293,8 @@ enabled = false
 # 词组长度上限：字数大于此值的词组不参与筛选；0 = 不限，单字恒参与。
 # 长词组（如 meishijian 下的「没时间看」）靠首字前缀会大量残留，设成 4 之类可把它们挡在筛选之外。
 max_phrase_len = 0
-# 直接辅助码（仅双拼）：不按引导键，任一音节后直接敲 1～2 位形码当该字的辅码，长句中间也可以
-# （小鹤：go + kqk → 「国情」）；末字 1 位照旧提前（uidu + y → 「试读」「释读」）。
-# 想按音节切分时手打 ' 分隔。只在 enabled 也开启时起作用，全拼方案写了不生效。
-# 开启会改变音节后字母的语义，所以默认关闭。常见写法同样是只在双拼开，写进 schema_overrides/shuangpin.toml：
-#     [engine.aux_code]
-#     enabled = true
-#     direct = true
+# 直接辅助码（仅双拼）：不按引导键，任一音节后直接敲 1～2 位形码当该字的辅码（小鹤：go + kqk → 「国情」）。
+# 需 enabled 也开启，全拼方案不生效；会改变音节后字母的语义，所以默认关闭，一般只在 schema_overrides/shuangpin.toml 里给双拼开。
 direct = false
 # 直接辅助码的风格，只在 direct 开启时起作用；方案可用同名键覆盖。
 #   true   连续：辅码可打在任一音节后，适合长句（go + kqk → 「国情」）
@@ -404,12 +384,9 @@ promote_count = 0
 # 覆盖所有选中方式（空格 / 数字键 / 次三选键 / 鼠标）与空格上屏原码；回车上屏原码不补。
 commit_space = false
 # 首候选是不是所打原文。取值：always | in_dict | off（旧配置的 true / false 仍可读，分别等于 always / off）
-#   always   恒是首候选。英文输入即内容，调频把某个词顶到首位后，想上屏原文就只剩回车；
-#            这档下空格永远上屏原文，词库词往后挪一位
-#   in_dict  仅当所打原文本身是词库里的词时才作首候选（钉最前，不受调频影响）；不是词库词就不产原文候选。
-#            判据按字面：打 usa 时词库里只有 USA，则不产原文候选、USA 成为首选，想上屏 usa 可按回车走「上屏原码」
+#   always   恒是首候选，空格永远上屏原文
+#   in_dict  仅当原文本身是词库里的词时才作首候选，否则不产原文候选
 #   off      不产原文候选，总是走词库补全
-# 本项为 off（或 in_dict 未命中）、case_variants 也关、词库又无命中时候选为空，此时空格上屏输入串。
 raw_candidate = "always"
 # 大小写变形候选（全小写 / 首字母大写 / 全大写）。
 # 与 [input.temp_english] 同名项默认相反：临时英文是中文里插英文词，人名专有名词要首字母大写；
@@ -478,14 +455,9 @@ top_code_override_pinyin = false
 min_pinyin_length = 2
 
 # 拼音否决（满码上屏 / 顶码上屏）分两级，两项叠加，任一命中即否决：
-# 满码自动上屏和顶码上屏遇拼音候选则否决（粗粒度：整串只要查得出拼音候选就让路拼音，不看拼音成不成词）。
-# 同时管顶码上屏，而 schema.codetable.top_code_commit 默认开启。
-# 例外：顶码上屏时若归属已判给码表（前 N 码是精确全码，且拼音 / 英文都主张不了整串），本项不再否决。
-# 如 cety（唯一全码「通往」）再打第 5 键，ce 是完整音节但 ty 不成音节，拼音只解释 2/5 键，照常顶码上屏「通往」。
-# 该例外在 enable_pinyin_abbrev 开启时失效。
-# 本项还是满码空码清空（schema.codetable.clear_on_empty_max）的总闸：开着时「已有拼音候选」或
-# 「拼音还没打完」都会拦下清空；关掉则满码只剩部分匹配的拼音候选时即清空（如 nunl：候选「嫩」只解释了前 3 码）。
-# 仍在打的词不受影响（wanl 有前缀补全候选 wanle → 完了，照常拦住清空）。
+# 粗粒度：满码自动上屏和顶码上屏遇拼音候选则否决，整串只要查得出拼音候选就让路拼音，不看成不成词。
+# 它同时是满码空码清空（schema.codetable.clear_on_empty_max）的总闸。
+# 顶码上屏时若归属已判给码表（前 N 码是精确全码、拼音与英文都主张不了整串）则不否决；enable_pinyin_abbrev 开启时此例外失效。
 auto_commit_block_on_pinyin = true
 # 细粒度：整串是强拼音词时否决五笔自动 / 顶码上屏，让拼音赢（wangba → 网吧 拦；aipu → 落实 无强词放行）。
 # 独立于 auto_commit_block_on_pinyin。
@@ -546,12 +518,8 @@ history_max = 1000
 # 与它只差一层的 [schema.codetable.frequency] 可以被方案覆盖，不要照那个类推。
 [schema.frequency]
 # 这些 Unicode 区块的候选不参与词频：既不记录选中，也不受已有记录影响。
-# 取值为区块名或预设组名，两种写法都收：
-#   emoji     预设组，跨 5 个区块（表情符号 / 杂项符号 / 装饰符号 / 杂项技术符号 / 区域指示符）
-#   符号      预设组，标点、数学、箭头、图形、带圈数字、全角形式等；与 emoji 组不重叠，想都排除就都写上
-#   区块名    如 表情符号、注音符号、平假名、带圈字母数字，名字见候选右键的「类型」列
-# 拼错的名字在启动日志里 warn 并跳过，不影响列表里的其余项。
-# 留空与不配置本项一致。典型用法 exclude_blocks = ["emoji"]：emoji 多是一次性点缀，参与调频会把常用字挤下去。
+# 取值为区块名或预设组名（emoji、符号），区块名见候选右键的「类型」列；拼错的名字启动日志 warn 并跳过。
+# 典型用法 exclude_blocks = ["emoji"]。
 exclude_blocks = []
 
 [input]
@@ -585,20 +553,14 @@ commit_newline = "keep"
 english_case_cycle_key = ""
 
 # 组合中按 Alt+数字 N 上屏第 N 个候选的拼音或注释而不是候选字，Alt+空格取高亮项。
-# 取值：off | pinyin | pinyin_plain | comment
-#   pinyin        带调拼音，音节间空格（nǐ hǎo）
-#   pinyin_plain  不带调拼音（ni hao）
-#   comment       候选右侧注释段的原文，按当前注释模板渲染，不截断
-# 只在中文且有候选时生效，其余时候 Alt 组合照常归程序；keys.key_actions 里已绑的 Alt 组合优先。
-# 候选没有可上屏内容时什么都不上屏、组合保留。comment 档下 ui.comment.enabled = false 时按 off 处理。
+# 取值：off | pinyin（带调拼音）| pinyin_plain（不带调）| comment（候选右侧注释原文）
+# 只在中文且有候选时生效；keys.key_actions 里已绑的 Alt 组合优先；comment 档在 ui.comment.enabled = false 时按 off 处理。
 alt_commit = "off"
 
-# 空码（打了码但没有任何候选）时，终结键如何处置这串码。
-# 废码是否上屏与按下的键是否出字符是两件事：
+# 空码（打了码但没有任何候选）时，终结键如何处置这串码：
 #   commit          废码上屏，键照常输出（标点跟在废码后）
 #   clear           废码丢弃，键照常输出
 #   clear_no_input  废码丢弃，键也不输出，仅标点支持
-# 回车和空格的 clear 本就不输出键本身，因此没有 clear_no_input。
 # 回车。取值：commit | clear
 enter_behavior = "commit"
 # 空格。取值：commit | clear | commit_space
@@ -609,15 +571,9 @@ space_on_empty_behavior = "commit"
 # 与 schema.codetable.punct_commit 不同：后者关闭时吞键但保留编码，clear_no_input 吞键并丢弃编码。
 punct_on_empty_behavior = "clear"
 
-# 组码中可直接进入输入缓冲的符号，逐字符匹配；留空 = 关闭。
-# 用于 sun-panel、e-mail 这类带连字符的英文：减号同时是翻页键（keys.page_keys 含 minus_equal），
-# 不配置时无法打出。
-# 仅当该键此刻没有别的身份时才入缓冲：翻页/移高亮/取消/辅助码、次选键、以词定字键、
-# key_actions 引导键、音节分隔符、英文分词符、数字选词等命中任一即让位。
-# 唯一例外是有候选且本次未翻过页时的上一页键，翻页后减号恢复翻页功能。
-# 无候选时不介入，减号仍按空码规则处理；但缓冲里已有这类符号时照收。
-# ⚠ 只在组码中生效；空闲时这些键仍走标点流程，否则任何程序里都打不出减号。
-# 不算码元，不参与码长与顶码判定；要当码元用请配 schema.codetable.input_chars，那条路会无条件夺取该键。
+# 组码中可直接进入输入缓冲的符号，逐字符匹配；留空 = 关闭。用于 sun-panel、e-mail 这类带连字符的英文。
+# 只在该键此刻没有别的功能时生效（翻页、选词、引导键、分隔符等占用即让位），且只在组码中生效；
+# 不算码元，要当码元用请配 schema.codetable.input_chars。详细规则见文档站「配置文件 → 输入」。
 buffer_symbol_chars = "-"
 
 # 小键盘数字键的行为。取值：direct | follow_main
@@ -845,17 +801,11 @@ english_mode = false
 # 不建议放配对符（([{"' 等）：英文模式下这些键被吃走后配对改由引擎处理，而 DLL 的跳出栈是空的，Tab 跳出会失效。
 english_chars = ".,?!:;"
 
-# 候选窗定位方式，内部配置，不在设置界面暴露。
-# 下列模式由热键激活、激活瞬间没有输入内容，却要立刻显示候选窗或预览窗，因此需要光标坐标：
-# 发一个占位 composition，TSF 侧据此 StartComposition 并写入一个空格撑开 range，再用 GetTextExt 取矩形。
-# 取值：true | false
-#   true   占位 composition 取坐标，最准；但选中着文字时那个空格会把选中内容替换掉
-#   false  协调器直接吃掉该键、不发 UpdateComposition，TSF 侧不建 composition，选中内容原样保留；
-#          坐标退到回退链（GUITHREADINFO → GetCaretPos → 上次已知位置 → 窗口中心估计），部分宿主上候选窗会错位
-# 很多应用的 GetTextExt 与其它 Win32 取坐标 API 给不出正确坐标，只有基于 TSF composition 的才准，所以不能一律关。
-# 只对直达热键进入的方式生效；引导键（\、z 等）进入时组合区本就有引导符，不受这些开关影响。
-# 默认值不统一：加词 false，其余三个 true。加词弹的是预览窗，对坐标精度不如候选列表敏感，
-# 关闭后位置仍然正确；其余三个弹候选列表，错位代价更大，故保持 true。
+# 候选窗定位方式，内部配置，设置界面不暴露。
+# 直达热键进入的模式（加词、临拼、特殊模式、生僻字）激活时没有输入内容，却要立刻显示候选窗，因此需要光标坐标。
+# 取值：true 发占位 composition 取坐标，最准，但会替换选中的文字；
+# false 不建 composition、保留选中内容，坐标走回退链，部分宿主上候选窗会错位。
+# 引导键进入的方式不受这些开关影响。
 [input.caret]
 # 加词（Ctrl+= 造词）是否用占位 composition 取坐标。
 # 本项不在默认文件里写，取程序默认：Windows false，macOS true
@@ -997,24 +947,16 @@ state_ttl_secs = 120
 commit_via_composition = false
 
 # 生僻字模式：用当前方案的编码输入，候选只留生僻字，用于找平时打不出来的字。
-# 本段没有 enabled 与 trigger_keys，不绑任何键即关闭，绑了即开。
-# 进入键在 [keys.key_actions]（全局）或方案文件的 [key_actions]（按方案分流）里绑，动词为 rare_char：
-#   backslash = "rare_char"        单个符号键作引导键，空缓冲时按下即进
-#   "ctrl+shift+r" = "rare_char"   组合键作直达热键，打字中途也能进（顶字重开）
-# 模式内只出单字不出词；严格过滤，没有就空着，不回补常用字；不参与词频；上屏即退出，Esc 也退出。
-# 也可在快捷输入的 mix_modes 的 members 里写 "$rare_char" 把它当候选来源（mix_modes 的定义在代码侧 default_mix_modes()，本文件不写）。
-# members 的顺序即优先级，候选按文本先到先得去重：排在 $primary_pinyin 之后时，同一个生僻字会先被拼音成员收走，看起来像没生效。
+# 没有 enabled 与 trigger_keys，不绑任何键即关闭。进入键在 [keys.key_actions] 或方案文件的 [key_actions] 里绑，
+# 动词为 rare_char，如 backslash = "rare_char"（引导键）、"ctrl+shift+r" = "rare_char"（直达热键）。
+# 模式内只出单字、严格过滤、不参与词频，上屏即退出。也可在快捷输入 mix_modes 的 members 里写 "$rare_char" 当候选来源。
 [input.rare_char]
 # 引导键，空码时按下即进入本模式。默认不绑任何键，即默认关闭。
 # 这里写的键会在加载时折算进 keys.key_actions（动词 rare_char），两处写了同一个键时以 key_actions 为准。
 trigger_keys = []
 
 # 额外纳入本模式的 Unicode 区块，取值为区块名或预设组名（与 [schema.frequency] 的 exclude_blocks 同一套）。
-# 生僻汉字本来就在，本项管的是默认字表管不着的字符，如 emoji、注音符号、假名、间架结构符 ⿰；不写出来就不会出现在候选里。
-#   emoji     预设组，跨 5 个区块，比只写「表情符号」多出 ⚽ ✅ ⌚ 🇨🇳
-#   符号      预设组，标点、数学、箭头、图形、带圈数字、全角形式等，与 emoji 组不重叠
-#   区块名    如 注音符号、平假名、表意文字描述符，名字见候选右键的「类型」列
-#   其它      兜底档，新版 Unicode 新增、本程序还不认识的区块全归这一档
+# 管的是默认字表管不着的字符，如 emoji、注音符号、假名、间架结构符。
 # 默认为空，只出生僻汉字；想连 emoji 一起找就写 ["emoji"]。
 include_blocks = []
 
@@ -1341,12 +1283,9 @@ select_key = "ignore"
 # 以词定字键超出词长时的处理。
 select_char_key = "ignore"
 # 翻页键翻不动时（首页按上翻、末页按下翻）的处理。取值：ignore | commit_and_input
-# commit_and_input 上屏高亮候选并输出该键的符号（与直接按标点同一条通路：中文标点、全角、
-# 自动配对照常生效）。只对能出字的翻页键生效（- = , . [ ]），PageUp / PageDown 不受影响；
-# 只在本批候选从未翻过页时生效，翻过页再翻回首页那一下仍是吞键。
-# 末页按下翻若触发了检索范围放宽（scope_relax.page_end_key），放宽优先、不上屏。
-# 与 input.buffer_symbol_chars 冲突：其中的符号在组码中先进缓冲，默认含 "-"，
-# 所以首页按 - 仍是接着打码；想让首页的 - 也顶屏出字，需把 buffer_symbol_chars 清空（= 号不受影响）。
+# commit_and_input 上屏高亮候选并输出该键的符号，只对能出字的翻页键生效（- = , . [ ]），
+# 且只在本批候选未翻过页时生效。
+# 与 input.buffer_symbol_chars 冲突：其中的符号在组码中先进缓冲，默认含 "-"，清空它才能让首页的 - 顶屏。
 page_key = "ignore"
 
 # 候选窗的显示时机、布局、编码栏、展开网格、注释条与定位。
@@ -1421,21 +1360,16 @@ comment_above = false
 # 词库自带 comment 列时自动当注释源，供 ${dict} 查询，无需手工挂载。
 # 只认显式写了 columns 且含 comment 的词库；派生出的条目可在设置页「注释词库」列表里单独开关和排序。
 auto_comment_dicts = true
-# 注释词库（供 ${dict} 变量查询）。随包只带英汉、汉英两个释义库（见 system.comments.toml），
-# 只能用 ${dict:en_zh} / ${dict:zh_en} 取，裸 ${dict} / ${dict_all} 不查；其余由用户自行放置。
-# 除 rime 词库形态外，也可放 OpenCC 文本词典（`词<Tab>值…`，无 YAML 头）：值首项重复词本身时自动丢弃，`---` 开头的行视为注释。
-# 本文件不预置条目，需要时在用户配置里按下面的形态增补：
+# 注释词库（供 ${dict} 变量查询）。随包带英汉、汉英两个释义库（见 system.comments.toml），
+# 用 ${dict:en_zh} / ${dict:zh_en} 取。本文件不预置条目，需要时在用户配置里增补，
+# 格式与更多说明见文档站「候选注释」：
 #
 #   [[ui.comment_dicts]]
-#   id = "emoji"                          # 稳定标识，日志与设置页定位用
+#   id = "emoji"                          # 稳定标识
 #   label = "Emoji 名称"
 #   path = "comments/emoji.dict.yaml"     # 相对 schemas/；用户目录优先，回落安装目录
 #   enabled = true
 #   schemas = []                          # 限定生效方案；留空表示全部方案
-#
-# path 以 schemas/ 为基准，随整机备份一起打包。数组顺序即优先级，同一个词多库都有注释时取靠前的。
-# 大词典可写 schemas = ["english"]，中文方案下就不加载。
-# 格式与更多示例：https://windinput.com/docs/settings/appearance/candidate-comment
 
 # 候选排列方向。
 layout = "horizontal"
@@ -1731,23 +1665,17 @@ vertical = false
 # 整条工具栏都不想要请用 visible = false，不要给每一项都加 - 前缀。
 items = ["mode", "punct", "full_width", "-s2t", "-t2s", "soft_keyboard", "settings"]
 
-# 自定义按钮（高级功能，默认没有）。按钮定义在 [[ui.toolbar.buttons]]，要显示还须在上面的 items 里写一条 custom:<id>，
-# items 是「显示哪些、排第几」的唯一依据。本文件不预置该数组表，照下面的样子写进你自己的 config.toml：
+# 自定义按钮（高级功能，默认没有）。按钮定义在 [[ui.toolbar.buttons]]，并在上面的 items 里写 custom:<id> 才显示。
+# 本文件不预置，照下面写进自己的 config.toml，action 的写法见文档站「工具栏」：
 #
 #   [ui.toolbar]
 #   items = ["mode", "punct", "full_width", "custom:sym", "settings"]
 #
 #   [[ui.toolbar.buttons]]
 #   id = "sym"                          # 稳定标识，被 items 里的 custom:sym 引用
-#   label = "符"                        # 格内文字：一个汉字，或两个字母（超出自动截断）
-#   action = 'proc.run("charmap.exe")'  # 点击执行，语法同短语与命令栏的动作
+#   label = "符"                        # 格内文字：一个汉字，或两个字母
+#   action = 'proc.run("charmap.exe")'  # 点击执行，语法同短语与命令栏的动作，含双引号时用单引号包起来
 #   enabled = true                      # 关掉即不显示，items 里那条留着记住位置
-#
-# action 的常用写法与短语里一样，需用单引号包起来（里面有双引号）：
-#   open("https://www.zdic.net")            打开网址、文件或程序
-#   proc.run("notepad.exe")                 启动程序，可带参数与 cwd=/verb=/show=
-#   wind.cli("schema switch wubi86")        调用本输入法的命令，如一键切方案
-#   key.tap("Ctrl+Shift+P")                 模拟一次按键组合
 
 # 语言栏图标，即 Windows 任务栏上显示「中 / 英 / 拼 / 五」的输入指示器（仅 Windows）。
 # 本段配置叠在主字上的状态角标：什么状态下画、画在哪个角、什么颜色、多大。
