@@ -25,6 +25,9 @@ pub(crate) fn default_tier() -> i32 {
     wind_dict::weight_tier::TIER_DEFAULT
 }
 
+/// 拼音主库按原始词频取锚点的缓存标记（`weight_tier` 与补缺省档共用，同一主库只扫一遍）。
+pub(crate) const PINYIN_TAG: &str = "pinyin|raw";
+
 /// 摘要 + 换算标记 → 锚点。
 static TIERS: Mutex<Option<HashMap<String, Option<WeightTier>>>> = Mutex::new(None);
 
@@ -81,7 +84,10 @@ impl EngineManager {
         } else {
             None
         };
-        let tag = format!("{ty}|{norm:?}");
+        let tag = match norm {
+            None if ty == "pinyin" => PINYIN_TAG.to_string(),
+            _ => format!("{ty}|{norm:?}"),
+        };
         tier_of_dict(&d, &tag, |w| norm.map_or(w, |n| n.apply(w)))
     }
 }

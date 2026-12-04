@@ -8416,12 +8416,15 @@ impl EngineManager {
                 enabled.len() - 1
             );
             let mut layers = vec![Self::load_rime_pinyin_dict(&main)?];
-            // 用户分库没写权重的行（权重 0）补缺省档，否则在拼音里近乎禁用（§7）。
-            let fill = enabled[1..]
-                .iter()
-                .any(|e| e.id.starts_with(wind_store::user_dicts::ID_PREFIX))
-                .then(|| Self::pinyin_default_fill(&layers[0]))
-                .flatten();
+            // 用户分库没写权重的行（权重 0，显式写 0 的同样）补缺省档，否则在拼音里近乎禁用（§7）。
+            // 只有这条全拼音分层路径补；混挂了别的类型而落到 combined 的方案不补。
+            // 主库整库定权时没有分布可依，不补。
+            let fill = (enabled[0].default_weight.is_none()
+                && enabled[1..]
+                    .iter()
+                    .any(|e| e.id.starts_with(wind_store::user_dicts::ID_PREFIX)))
+            .then(|| Self::pinyin_default_fill(&layers[0]))
+            .flatten();
             for e in &enabled[1..] {
                 let full = resolve(&e.path);
                 let lib_fill = fill.filter(|_| e.id.starts_with(wind_store::user_dicts::ID_PREFIX));
@@ -8779,7 +8782,7 @@ impl EngineManager {
 
     /// 拼音主库多字词分布上的缺省档权重（`TIER_DEFAULT`），主库无从分档时 `None`。
     fn pinyin_default_fill(main: &CachedDict) -> Option<i32> {
-        weight_tier::tier_of_dict(main, "pinyin|raw", |w| w)
+        weight_tier::tier_of_dict(main, weight_tier::PINYIN_TAG, |w| w)
             .map(|t| t.to_scheme(weight_tier::default_tier()))
             .filter(|w| *w > 0)
     }
