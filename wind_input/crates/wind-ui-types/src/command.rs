@@ -192,6 +192,8 @@ pub enum UiCommand {
     },
     /// 悬停提示激活延迟（毫秒）。来自 ui.tooltip.delay。
     SetTooltipDelay(i32),
+    /// 展开态气泡末尾是否附「按住 Ctrl 键固定此窗口」提示行。来自 ui.tooltip.pin_hint。
+    SetTooltipPinHint(bool),
     /// 候选窗在光标上方时反转候选顺序。来自 ui.candidate.flip_when_above。
     SetCandidateFlipWhenAbove(bool),
     /// 候选窗在光标上方时交换编码栏与候选栏位置。来自 ui.candidate.swap_preedit_when_above。

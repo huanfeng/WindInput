@@ -747,6 +747,70 @@ fn right_click_in_grid_targets_the_cell_without_moving_highlight() {
     assert_eq!(view(&c), before, "右键不选中：页与高亮不变");
 }
 
+/// 最后一帧里各候选有没有悬停提示内容。
+fn tip_flags(rx: &Receiver<UiCommand>) -> Vec<bool> {
+    rx.try_iter()
+        .filter_map(|cmd| match cmd {
+            UiCommand::UpdateCandidates { candidates, .. } => Some(
+                candidates
+                    .iter()
+                    .map(|i| !i.tooltip.is_empty())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .last()
+        .unwrap_or_default()
+}
+
+/// 悬停提示关着：鼠标悬停不渲染提示，只有提示键按出来的那一格有；鼠标一动就收。
+#[test]
+fn hover_tip_off_only_the_key_shows_it() {
+    let mut cfg = wind_config::Config::default();
+    cfg.input.default.chinese_mode = true;
+    cfg.ui.tooltip.hover = false;
+    cfg.keys
+        .session_actions
+        .insert("f2".into(), "toggle_tip".into());
+    cfg.ui.tooltip.sections = vec![wind_config::config::TooltipSection {
+        enabled: true,
+        label: String::new(),
+        template: "${unicode}".into(),
+        each: "char".into(),
+        promote: String::new(),
+        inline: false,
+    }];
+    let (c, rx) = Coordinator::new_headless_with_ui(cfg, None);
+    c.debug_mark_coords_ready();
+    seed(&c, 5);
+    c.handle_ui_event(UiEvent::Hover(1));
+    assert_eq!(tip_flags(&rx), vec![false; 5], "鼠标悬停不弹提示");
+    c.handle_key_event(&key(0x71));
+    assert_eq!(tip_flags(&rx), vec![true, false, false, false, false]);
+    c.handle_ui_event(UiEvent::Hover(2));
+    assert_eq!(tip_flags(&rx), vec![false; 5], "鼠标移开，按键开的提示收起");
+}
+
+/// 反向：悬停提示开着（默认）时鼠标悬停照常带出提示。
+#[test]
+fn hover_tip_on_shows_the_hovered_cell() {
+    let mut cfg = wind_config::Config::default();
+    cfg.input.default.chinese_mode = true;
+    cfg.ui.tooltip.sections = vec![wind_config::config::TooltipSection {
+        enabled: true,
+        label: String::new(),
+        template: "${unicode}".into(),
+        each: "char".into(),
+        promote: String::new(),
+        inline: false,
+    }];
+    let (c, rx) = Coordinator::new_headless_with_ui(cfg, None);
+    c.debug_mark_coords_ready();
+    seed(&c, 5);
+    c.handle_ui_event(UiEvent::Hover(1));
+    assert!(tip_flags(&rx).iter().all(|t| *t), "单行态每项都带提示内容");
+}
+
 fn data_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data")
 }

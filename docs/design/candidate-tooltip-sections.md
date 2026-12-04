@@ -46,6 +46,9 @@
 
 ```toml
 [ui.tooltip]
+enabled   = true    # 候选项提示总开关：关则不渲染气泡、不预载反查 / 拆字数据
+hover     = true    # 鼠标悬停弹提示；关则只高亮，delay 不起作用，提示只能按键出来
+pin_hint  = true    # 展开态气泡末尾附「按住 Ctrl 键固定此窗口」
 delay     = 200     # 不变
 max_chars = 200     # 新增：单行显示上限（按字素簇计，超出加 …），0 = 不限。仅影响显示，不影响复制/上屏
 wrap_width = 40     # 新增：折行宽度（显示列，全角计 2），0 = 不折行
@@ -398,6 +401,16 @@ pub struct TooltipHit { pub section: u16, pub raw_line: Option<u16> } // 点在�
   显示延时（`ui.tooltip.delay`）由 `render_tooltip_frame` 里的 `host_tip_gate_open` 补，与本地
   候选窗共用一个窗口级一次性闸门，到期经 `take_host_tip_due` 补推气泡帧。
 - 候选窗收起时宽限一律作废（`reset_hover` 清待发悬停，强制隐藏撤气泡侧定时器）。
+
+### 7.7 悬停开关、提示键与固定提示行
+
+- `hover = false` 时协调器只为「按键设的悬停目标」渲染气泡（`Coordinator::tip_by_key`，鼠标改动
+  悬停目标或悬停清除时复位）；鼠标悬停仍高亮、不弹气泡。UI 的首次显示延时随之按 0 下发
+  （`TooltipConfig::effective_delay`）。
+- 提示键不另设配置：绑 `keys.session_actions` 里的 `toggle_tip`（设置端的「提示按键」下拉直接读写
+  这张表）。
+- 展开态（Windows）气泡末尾附一行「按住 Ctrl 键固定此窗口」，由气泡渲染器附加、不属于
+  `TooltipDoc`，复制 / 上屏 / 右键命中都不含它。`pin_hint = false` 关掉（`UiCommand::SetTooltipPinHint`）。
 
 ## 8 迁移与零回归
 

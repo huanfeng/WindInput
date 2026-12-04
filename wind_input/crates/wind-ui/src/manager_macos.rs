@@ -622,6 +622,7 @@ impl Forwarder {
                 rows,
             ),
             UiCommand::SetTooltipDelay(d) => self.win.set_tooltip_delay(d),
+            UiCommand::SetTooltipPinHint(_) => {}
             UiCommand::SetCandidateFlipWhenAbove(v) => self.win.set_flip_when_above(v),
             UiCommand::SetCandidateSwapWhenAbove(v) => self.win.set_swap_preedit_when_above(v),
             UiCommand::SetCandidateOffset { x, y } => self.win.set_user_offset(x, y),

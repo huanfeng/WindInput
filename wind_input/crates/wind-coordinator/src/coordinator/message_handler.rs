@@ -569,8 +569,12 @@ impl MessageHandler for Coordinator {
         }
         // 按住 Ctrl 固定当前候选（本地候选窗在 `CandidateMouse::tip_pinned` 做同一件事；宿主里
         // 鼠标事件由 DLL 转来、不经它）。
+        // 提示根本不会显示（总开关关 / 悬停提示关且不是按键开出的）时没有东西可固定，不冻结高亮。
         #[cfg(windows)]
-        if (0..wind_ui_types::HOVER_PAGE_PREV).contains(&self.hover_target()) && ctrl_down() {
+        if (0..wind_ui_types::HOVER_PAGE_PREV).contains(&self.hover_target())
+            && self.tooltip_can_show()
+            && ctrl_down()
+        {
             return;
         }
         self.mouse_hover(target);

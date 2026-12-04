@@ -2254,6 +2254,10 @@ impl Coordinator {
             .hover_index
             .swap(ui_idx, std::sync::atomic::Ordering::Relaxed)
             != ui_idx;
+        if hover_moved {
+            self.tip_by_key
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         // 展开态下右键的是网格里的某一格：按全量绝对下标定位，不去动键盘高亮与页（右键只是
         // 在这一格上开菜单，不是选中它）。悬停落到这一格，底色即「菜单作用于谁」。
         let (idx, word, abs) = {

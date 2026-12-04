@@ -3876,3 +3876,11 @@ fn fuzzy_rides_into_engine_config_and_survives_scheme_fold() {
     assert_eq!(folded.sentence_count, 3);
     assert!(folded.fuzzy.enabled && folded.fuzzy.ch_c);
 }
+
+#[test]
+fn tooltip_delay_is_zero_when_hover_is_off() {
+    let mut t = Config::default().ui.tooltip;
+    assert_eq!(t.effective_delay(), t.delay);
+    t.hover = false;
+    assert_eq!(t.effective_delay(), 0);
+}

@@ -6527,12 +6527,19 @@ impl Default for UiThemeConfig {
 /// [`Config::migrate_tooltip_sections_value`] 迁移。设计见 `docs/design/candidate-tooltip-sections.md`。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TooltipConfig {
-    /// 悬停提示总开关（默认开）。关掉后不再逐候选渲染气泡，段列表也不再计入按需加载的
+    /// 候选项提示总开关（默认开）。关掉后不再逐候选渲染气泡，段列表也不再计入按需加载的
     /// 需求（悬停[编码]用的反查索引、用户层编码索引，拆字段用的拆字表随之可卸）。
     /// 段各自的 `enabled` 在它之下（设计 `docs/design/memory-footprint.md` §4.3）。
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// 提示延迟显示时间（毫秒）。
+    /// 鼠标悬停时是否弹出提示（默认开）。关掉后鼠标悬停只高亮、不弹气泡，`delay` 也不再起作用；
+    /// 提示只能由 `session_actions` 里绑的 `toggle_tip` 键按出来。
+    #[serde(default = "default_true")]
+    pub hover: bool,
+    /// 展开候选时，气泡末尾附「按住 Ctrl 键固定此窗口」提示行（默认开）；用熟了可关。
+    #[serde(default = "default_true")]
+    pub pin_hint: bool,
+    /// 提示延迟显示时间（毫秒）。只管鼠标悬停的首次显示；`hover` 关闭时不起作用。
     #[serde(default = "default_tooltip_delay")]
     pub delay: i32,
     /// 单行显示上限（按字素簇计，emoji 组合序列算一个），超出截断加 `…`；0 = 不限。只管显示，复制 / 上屏取原文。
@@ -6721,10 +6728,19 @@ fn default_tooltip_delay() -> i32 {
     200
 }
 
+impl TooltipConfig {
+    /// 鼠标悬停实际使用的首次显示延迟：悬停提示关着时为 0（延迟不起作用，按键显示即时）。
+    pub fn effective_delay(&self) -> i32 {
+        if self.hover { self.delay } else { 0 }
+    }
+}
+
 impl Default for TooltipConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            hover: true,
+            pin_hint: true,
             delay: default_tooltip_delay(),
             max_chars: default_tooltip_max_chars(),
             wrap_width: default_tooltip_wrap_width(),

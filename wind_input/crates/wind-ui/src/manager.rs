@@ -1098,6 +1098,9 @@ impl UiManager {
                             rows,
                         );
                     }
+                    UiCommand::SetTooltipPinHint(on) => {
+                        candidate_window.set_tooltip_pin_hint(on);
+                    }
                     UiCommand::SetTooltipDelay(delay) => {
                         candidate_window.set_tooltip_delay(delay);
                     }
