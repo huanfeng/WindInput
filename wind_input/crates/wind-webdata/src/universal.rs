@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 use wind_store::universal::{UDict, UEntry};
 use wind_store::user_words::UNIVERSAL_CHANGED;
 
-fn store<H: WebDataRpc + ?Sized>(h: &H) -> anyhow::Result<&wind_store::Store> {
+pub(super) fn store<H: WebDataRpc + ?Sized>(h: &H) -> anyhow::Result<&wind_store::Store> {
     h.user_store()
         .map(|s| s.as_ref())
         .ok_or_else(|| anyhow::anyhow!("无持久化存储"))
 }
 
 /// 写操作的前置：只读模式拒绝。
-fn writable<H: WebDataRpc + ?Sized>(h: &H) -> anyhow::Result<&wind_store::Store> {
+pub(super) fn writable<H: WebDataRpc + ?Sized>(h: &H) -> anyhow::Result<&wind_store::Store> {
     if let Some(r) = h.storage_readonly_reason() {
         anyhow::bail!("{r}");
     }
@@ -78,7 +78,7 @@ pub(super) fn list<H: WebDataRpc + ?Sized>(h: &H, _params: &Value) -> anyhow::Re
 }
 
 /// 缺省的 id：`name` 合法即用；否则去掉非法字符再校验，仍不行报错。
-fn derive_id(name: &str) -> anyhow::Result<String> {
+pub(super) fn derive_id(name: &str) -> anyhow::Result<String> {
     if wind_store::user_dicts::validate_name(name).is_ok() {
         return Ok(name.to_string());
     }
@@ -144,7 +144,7 @@ fn parse_content(content: &str, name: &str, universal: bool) -> anyhow::Result<U
 }
 
 /// 请求里的 `origin: {kind, marketId, version, url}`；`sha256` 由 core 按落盘正文算，这里不收。
-fn origin_param(params: &Value) -> Option<wind_store::universal::Origin> {
+pub(super) fn origin_param(params: &Value) -> Option<wind_store::universal::Origin> {
     let o = params.get("origin")?.as_object()?;
     let s = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     Some(wind_store::universal::Origin {
