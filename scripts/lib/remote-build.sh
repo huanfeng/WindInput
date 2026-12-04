@@ -45,9 +45,8 @@ WIND_BUILD_ROOT="${WIND_BUILD_ROOT%/}"
 WIND_BUILD_ROOT="${WIND_BUILD_ROOT%\\}"
 WIND_BUILD_PS="${WIND_BUILD_PS:-pwsh}"         # 编译机上跑 dev.ps1 的 PowerShell
 # 需要一并同步的伴生仓 (与产品仓平级的目录名), 空格分隔。
-# ⚠️ wind-setting 必须连 wind-ui-rust 一起 —— 它是 path 依赖 (windui = { path = "../wind-ui-rust" }),
-#    仓不在就直接「系统找不到指定的路径 (os error 3)」。
-WIND_BUILD_SIBLINGS="${WIND_BUILD_SIBLINGS:-wind-setting wind-ui-rust wind-portable wind-installer}"
+# wind-ui-rust 不在默认清单里: 各下游按 crates.io 版本号依赖 windui, 编译机不需要它的源码。
+WIND_BUILD_SIBLINGS="${WIND_BUILD_SIBLINGS:-wind-setting wind-portable wind-installer}"
 
 # ---------- worktree 槽位 ----------
 # 每个 linked worktree 在编译机上占一份【自己的父目录】, 否则多个 worktree 全映射到同一个
@@ -58,8 +57,8 @@ WIND_BUILD_SIBLINGS="${WIND_BUILD_SIBLINGS:-wind-setting wind-ui-rust wind-porta
 # ★★ 换的是【父目录】而不是主仓目录名: 伴生仓与主仓平级, 而 wind-setting/Cargo.toml 里
 #    写死了三条相对 path 依赖 (../WindInput/wind_input/crates/...)。只改主仓名, wind-setting
 #    仍会去 ../WindInput 取那三个 crate —— 取到的是【主树】代码, 编译照样成功, 错得毫无提示。
-#        默认     C:/build/{WindInput, wind-setting, wind-ui-rust, ...}
-#        槽位 fx  C:/build-fx/{WindInput, wind-setting, wind-ui-rust, ...}
+#        默认     C:/build/{WindInput, wind-setting, ...}
+#        槽位 fx  C:/build-fx/{WindInput, wind-setting, ...}
 #
 # 判据与 remote-build.ps1 一致: git-dir != git-common-dir 即 linked worktree。主树两者相同
 # (本仓虽是 repo 工具布局, 但在仓内 rev-parse 返回的都是相对 .git —— 已实测), 派生不出槽位,
@@ -198,11 +197,11 @@ rbuild_extra_dirs_for() {
 rbuild_siblings_for() {
     local need=""
     case "$1" in
-        1|d1)     need="wind-setting wind-ui-rust wind-portable" ;;
-        m3|dm3)   need="wind-setting wind-ui-rust" ;;
+        1|d1)     need="wind-setting wind-portable" ;;
+        m3|dm3)   need="wind-setting" ;;
         m4|dm4)   need="wind-portable" ;;
-        8|8s)     need="wind-setting wind-ui-rust wind-portable wind-installer" ;;
-        9|9s)     need="wind-setting wind-ui-rust wind-portable" ;;
+        8|8s)     need="wind-setting wind-portable wind-installer" ;;
+        9|9s)     need="wind-setting wind-portable" ;;
         *)        need="" ;;
     esac
     # 与配置清单取交集 —— 用户可能只列了其中一部分。

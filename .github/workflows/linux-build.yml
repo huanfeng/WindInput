@@ -109,17 +109,12 @@ jobs:
       VERSION: ${{ inputs.version }}
       DEB_VERSION: ${{ needs.prep.outputs.deb_version }}
     steps:
-      # 目录布局同其他平台:wind-setting 以 path 依赖引用 ../wind-ui-rust 与 ../WindInput。
+      # 目录布局同其他平台:wind-setting 以 path 依赖引用 ../WindInput(windui 走 crates.io,不再检出 wind-ui-rust)。
       - name: 检出 WindInput
         uses: actions/checkout@v7
         with:
           path: WindInput
           ref: ${{ inputs.ref || github.sha }}
-      - name: 检出 wind-ui-rust (wind-setting 的 path 依赖)
-        uses: actions/checkout@v7
-        with:
-          repository: huanfeng/wind-ui-rust
-          path: wind-ui-rust
       - name: 检出 wind-setting
         uses: actions/checkout@v7
         with:
@@ -142,7 +137,6 @@ jobs:
           # 与 build-deb.sh 的 SERVICE_TARGET / SETTING_TARGET 对应(默认 target/ 位置),缓存才命中
           workspaces: |
             WindInput/wind_input
-            wind-ui-rust
             wind-setting
 
       - name: 写入 docs/VERSION

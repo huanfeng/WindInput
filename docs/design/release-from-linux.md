@@ -1,7 +1,7 @@
 # 从 Linux 发版：流程与检查点
 
 > **状态（2026-09-13）**：**全流程已在 Linux 上端到端跑通一次**（v0.121.2，CI run
-> 34735825809），从五仓打 tag 一直到签名产物上传 Release、摘掉未签名横幅。本文命令
+> 34735825809），从四仓打 tag 一直到签名产物上传 Release、摘掉未签名横幅。本文命令
 > 均为实跑verbatim，非纸面翻译。
 
 开发主力迁到 Linux 后，`scripts/release.ps1` 跑不了了（它是 PowerShell，且 `sign-draft`
@@ -68,11 +68,10 @@ macOS 的 `.pkg` 由 CI 直接传进 Release，**不经过本流程**。
 
 ---
 
-## 2. 五仓的推送顺序（顺序错了会静默发出错误的包）
+## 2. 四仓的推送顺序（顺序错了会静默发出错误的包）
 
 | 仓 | 打 tag | 说明 |
 |---|---|---|
-| `wind-ui-rust` | ✗ 只推送 | 是 `wind-setting` 的 path 依赖（`windui = { path = "../wind-ui-rust" }`），必须先到位。`wind-installer` 走 crates.io 的 `windui = "0.8"`，不受影响 |
 | `wind-setting` | ✓ | |
 | `wind-portable` | ✓ | |
 | `wind-installer` | ✓ | |
@@ -105,8 +104,8 @@ macOS 的 `.pkg` 由 CI 直接传进 Release，**不经过本流程**。
 ```bash
 cd ~/develop/windinput
 
-# 1. 五仓都在目标分支、工作区干净、无未推送提交
-for r in wind-ui-rust wind-setting wind-portable wind-installer WindInput; do
+# 1. 四仓都在目标分支、工作区干净、无未推送提交
+for r in wind-setting wind-portable wind-installer WindInput; do
     printf '%-16s %s\n' "$r" "$(git -C $r status --short --branch | head -1)"
     git -C $r status --short | grep -q . && echo "    ⚠️ 工作区有改动"
 done
@@ -152,17 +151,14 @@ cd ~/develop/windinput
 V=0.121.3                      # 新版本号，不带 v
 BR=main
 
-# 1. 附属仓：先推 wind-ui-rust（不打 tag）
-git -C wind-ui-rust push origin $BR
-
-# 2. 三个附属仓：打 tag 并推
+# 1. 三个附属仓：打 tag 并推
 for r in wind-setting wind-portable wind-installer; do
     git -C $r tag -a "v$V" -m "v$V" || { echo "$r tag 失败"; break; }
     git -C $r push origin $BR
     git -C $r push origin "v$V"
 done
 
-# 3. 主仓最后（推 tag 会立刻触发 CI）
+# 2. 主仓最后（推 tag 会立刻触发 CI）
 git -C WindInput push origin $BR
 git -C WindInput tag -a "v$V" -m "v$V"
 git -C WindInput push origin "v$V"
@@ -174,7 +170,7 @@ git -C WindInput push origin "v$V"
 - 推完主仓 tag 后 CI 应在 1 分钟内起来：
   `gh run list --workflow release.yml --limit 3 -R huanfeng/WindInput`
 
-⚠️ 仓库可能装有 **pre-push hook**（`wind-ui-rust` 会跑 clippy + 全量测试），推送会变慢。
+⚠️ 仓库可能装有 **pre-push hook**（各仓可能会跑 clippy + 全量测试），推送会变慢。
 `release.ps1` 对此有专门处理，手工推时耐心等即可，别用 `--no-verify` 绕过。
 
 ---

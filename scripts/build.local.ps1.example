@@ -74,9 +74,8 @@ $WIND_REMOTE_ROOT = "C:\build\WindInput"
 
 # 需要一并同步的伴生仓 (与产品仓平级的目录名)。
 # dm1 / dm2 与细粒度 cargo 用不到; 只有 m3/m4 (setting/portable) 和 8/9 (打包) 才需要。
-# ⚠️ 列漏了不会有明确提示, 只会在编译机上报「系统找不到指定的路径 (os error 3)」——
-#    伴生仓之间还有 path 依赖: wind-setting 依赖 ../wind-ui-rust, 两个都得列。
-# $WIND_REMOTE_SIBLINGS = @("wind-setting", "wind-ui-rust", "wind-portable", "wind-installer")
+# wind-ui-rust 不用列: 各下游按 crates.io 版本号依赖 windui。
+# $WIND_REMOTE_SIBLINGS = @("wind-setting", "wind-portable", "wind-installer")
 
 # 哪些 dev.ps1 命令走远程。不设则用 dev.ps1 里的 $RemoteCommands 默认清单。
 # 只想让核心 exe 走远程、C++ 仍在本机编, 就把 dm1/m1 去掉。

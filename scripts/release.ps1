@@ -22,7 +22,7 @@
 #   .\scripts\release.ps1 minor            # 发布 Minor 版 (v0.110.0 → v0.111.0)
 #   .\scripts\release.ps1 current          # 用最新 tag 版本号重发布 (需 -Force 覆盖)
 #   .\scripts\release.ps1 status           # 只看本地状态, 不联网
-#   .\scripts\release.ps1 push             # 五仓同步推送, 不打 tag
+#   .\scripts\release.ps1 push             # 四仓同步推送, 不打 tag
 #   .\scripts\release.ps1 sign-draft       # 拉 CI 产物 → 本机签名 → 回传草稿 Release
 #   .\scripts\release.ps1 sign-draft -Version 0.120.2   # 指定草稿 (缺省取最新的)
 #   .\scripts\release.ps1 auto-sign        # 等 CI 跑完 → 自动接 sign-draft (可指定 -Version)
@@ -91,13 +91,9 @@ $VersionFile = Join-Path $ProductRoot "docs\VERSION"
 # ---------- 参与发布的仓库 ----------
 # 顺序即执行顺序: 依赖在前, WindInput 最后 (主仓 tag = 整套代码已就位的信号)。
 #   Tag=$true  打版本 tag
-#   Tag=$false 只保证推送 —— wind-ui-rust 是 wind-setting 的 path 依赖
-#              (wind-setting/Cargo.toml: windui = { path = "../wind-ui-rust" }),
-#              CI 会拉它的 main 参与构建; 但它是独立发 crates.io 的开源库,
-#              自有版本线, 不应打 WindInput 的版本 tag。
-#              (wind-installer 走 crates.io 的 windui = "0.8", 不受此影响)
+#   Tag=$false 只保证推送, 不打 tag (目前没有这样的仓库; wind-ui-rust 已不在此列:
+#              各下游按 crates.io 版本号依赖 windui, 它自有版本线, 产品发版不再碰它)。
 $Repos = @(
-    [pscustomobject]@{ Name = "wind-ui-rust";   Tag = $false }
     [pscustomobject]@{ Name = "wind-setting";   Tag = $true  }
     [pscustomobject]@{ Name = "wind-portable";  Tag = $true  }
     [pscustomobject]@{ Name = "wind-installer"; Tag = $true  }
@@ -629,7 +625,7 @@ function Invoke-Release {
             }
             # 预检已确保处于目标分支。无新提交(Ahead=0)时跳过 push ——
             # 远端已含 HEAD(Behind 已在预检拦截), 再 push 只是空操作, 却会触发 pre-push
-            # hook(如 wind-ui-rust 跑 clippy + 全量测试)白白变慢; 预检已 fetch 过, 无意义。
+            # hook(clippy + 全量测试)白白变慢; 预检已 fetch 过, 无意义。
             if ($st.Ahead -eq 0) {
                 Gray "  无新提交, 跳过 push (远端已是最新)"
             } else {
@@ -638,7 +634,7 @@ function Invoke-Release {
                 if ($dryRun) { $pushArgs += "--dry-run" }
                 Gray "  git push origin $branch$(if ($dryRun) { ' --dry-run' })"
                 $out = Invoke-GitOrDie $st.Path $pushArgs "推送分支"
-                # 仓库可能装有 pre-push hook (如 wind-ui-rust 会跑 clippy + 全量测试),
+                # 仓库可能装有 pre-push hook (会跑 clippy + 全量测试),
                 # 成功时其输出对发布无价值, 只保留末尾的 git 推送结果行。
                 # 失败路径不走这里 —— Invoke-GitOrDie 抛出的异常带完整输出。
                 if ($out) { Show-PushOutput $out }
@@ -1540,7 +1536,7 @@ function Show-Menu ([string]$branch) {
     Write-Host "  [5] 查看状态    " -NoNewline -ForegroundColor White
     Gray "各仓库分支 / HEAD / 脏文件, 不联网"
     Write-Host "  [6] 只推送      " -NoNewline -ForegroundColor White
-    Gray "五仓同步 push, 不打 tag (日常同步用)"
+    Gray "四仓同步 push, 不打 tag (日常同步用)"
     Write-Host "  [7] 签名回传    " -NoNewline -ForegroundColor White
     Gray "CI 已跑完: 拉产物 → 本机签名打包 → 覆盖草稿 Release (需签名会话)"
     Write-Host "  [8] 等CI+签名   " -NoNewline -ForegroundColor White

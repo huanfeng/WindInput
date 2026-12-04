@@ -11,7 +11,7 @@
 #   APP_VERSION    必填，产品版本（docs/VERSION 口径），注入设置程序与 addon
 #   SRC_DIR        WindInput 仓库根（脚本所在仓库）
 #   DATA_DIR       随包分发的词库/方案目录（<SRC_DIR>/build_dev/data）
-#   SETTING_DIR    设置程序仓库（<SRC_DIR>/../wind-setting）；它经 path 依赖引用 ../WindInput 与 ../wind-ui-rust
+#   SETTING_DIR    设置程序仓库（<SRC_DIR>/../wind-setting）；它经 path 依赖引用 ../WindInput（windui 走 crates.io）
 #   WORK_DIR       构建缓存与暂存（/tmp/windinput-deb-work）
 #   STAGE_DIR      安装树输出目录（<WORK_DIR>/stage/pkg；每次先清空）
 #   SERVICE_TARGET / SETTING_TARGET   两个 cargo target 目录（<WORK_DIR>/target、<WORK_DIR>/target-setting）。
@@ -30,9 +30,9 @@ SETTING_TARGET="${SETTING_TARGET:-$WORK_DIR/target-setting}"
 STAGE_DIR="${STAGE_DIR:-$WORK_DIR/stage/pkg}"
 mkdir -p "$WORK_DIR"
 
-# 不加 --locked，与 Windows / macOS 的发布构建一致：设置程序经 path 依赖引用 wind-ui-rust 等兄弟仓，
-# 它们升版本后锁文件常常没跟上，--locked 会让 Linux 一端单独在发版时失败。
-# 等这些依赖改走 crates.io、锁文件稳定下来，再三端统一加回 --locked。
+# 不加 --locked，与 Windows / macOS 的发布构建一致：设置程序经 path 依赖引用 ../WindInput，
+# 主仓升版本后锁文件可能没跟上，--locked 会让 Linux 一端单独在发版时失败。
+# 三端统一加回 --locked 前，先确认各仓锁文件在发版时都是最新的。
 
 # ── 服务 ──
 (cd "$SRC_DIR/wind_input" && CARGO_TARGET_DIR="$SERVICE_TARGET" \

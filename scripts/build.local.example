@@ -34,10 +34,8 @@ WIND_BUILD_ROOT="C:/build/WindInput"
 # WIND_BUILD_PS="powershell"
 
 # 需要一并同步的伴生仓 (与产品仓平级的目录名, 空格分隔)。
-# ⚠️ wind-setting 必须连 wind-ui-rust 一起列 —— 它是 path 依赖
-#    (windui = { path = "../wind-ui-rust" }), 仓不在就直接「系统找不到指定的路径
-#    (os error 3)」, 而且不会有任何更明确的提示。
-# WIND_BUILD_SIBLINGS="wind-setting wind-ui-rust wind-portable wind-installer"
+# wind-ui-rust 不用列: 各下游按 crates.io 版本号依赖 windui。
+# WIND_BUILD_SIBLINGS="wind-setting wind-portable wind-installer"
 
 # ── 临时覆盖 (环境变量, 不写进本文件) ──────────────────────────────────────
 #

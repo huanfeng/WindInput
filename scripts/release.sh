@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # WindInput 发版编排 (Linux 侧) —— docs/design/release-from-linux.md 第 4~8 节的固化。
 #
-#   ./scripts/release.sh status                  只读: 五仓状态一览
-#   ./scripts/release.sh check                   预检: 五仓 / gh / 编译机 / 签名会话
+#   ./scripts/release.sh status                  只读: 四仓状态一览
+#   ./scripts/release.sh check                   预检: 四仓 / gh / 编译机 / 签名会话
 #   ./scripts/release.sh push <版本|patch|minor> [--force]
-#                                             五仓按序打 tag 并推送 (主仓最后)
+#                                             四仓按序打 tag 并推送 (主仓最后)
 #                                             --force 覆盖同名 tag (仅限草稿 Release)
 #   ./scripts/release.sh wait [版本]             等 release.yml 跑完
 #   ./scripts/release.sh sign-draft [版本]       拉 CI 中转产物 → 编译机签名 → 回传 → 上传
@@ -75,13 +75,11 @@ fsize() { ls -lh "$1" 2>/dev/null | awk '{print $5}'; }
 #   用 actions/checkout 拉附属仓时没有指定 ref, 取的是各自默认分支的最新提交。附属仓没先
 #   到位, CI 就会拿旧代码构建出错误的发布包 —— 且全程不报错。
 #
-# ★ wind-ui-rust 只推送不打 tag: 它是 wind-setting 的 path 依赖 (windui = { path = ... }),
-#   必须先到位; 但它是独立发 crates.io 的开源库, 自有版本线, 不该被打上 WindInput 的版本
-#   tag。(wind-installer 走 crates.io 的 windui = "0.8", 不受影响)
+# ★ wind-ui-rust 不在此列: 四个下游都按 crates.io 版本号依赖 windui, 它自有版本线与发布流程
+#   (见 AGENTS.md「windui 按 crates.io 版本号依赖」), 产品发版不再碰它。
 #
 # ⚠️ 与 release.ps1 的 $Repos 逐条对齐, 改一处要改两处。
 RELEASE_REPOS=(
-    "wind-ui-rust:notag"
     "wind-setting:tag"
     "wind-portable:tag"
     "wind-installer:tag"
@@ -264,7 +262,7 @@ repo_state() {
 do_status() {
     local br r name rc=0 st
     br="$(manifest_branch)"
-    cyan "\n五仓状态 (目标分支: $br)"
+    cyan "\n四仓状态 (目标分支: $br)"
     for r in "${RELEASE_REPOS[@]}"; do
         name="${r%%:*}"
         repo_state "$name" "$br"; st=$?
@@ -279,7 +277,7 @@ do_check() {
     local rc=0 soft=0 br r name st out
     br="$(manifest_branch)"
 
-    cyan "\n[1/4] 五仓状态 (目标分支: $br)"
+    cyan "\n[1/4] 四仓状态 (目标分支: $br)"
     gray "  先 fetch 一遍, 否则 ahead/behind 是拿过期的 remote-tracking ref 算的"
     for r in "${RELEASE_REPOS[@]}"; do
         name="${r%%:*}"
@@ -335,7 +333,7 @@ do_check() {
 }
 
 # ============================================================================
-# push —— 第 5 节: 五仓按序打 tag 并推送
+# push —— 第 5 节: 四仓按序打 tag 并推送
 # ============================================================================
 
 # `--force` 重发前的把关: 目标版本的 Release 必须还是草稿, 或者根本还没有。
@@ -403,7 +401,7 @@ do_push() {
             gray "     重发同一个版本号请加 --force (仅当该版本的 Release 还是草稿)"
             return 1
         fi
-        say "  ✓ 五仓均无 $tag, 可以发布"
+        say "  ✓ 四仓均无 $tag, 可以发布"
     fi
 
     printf '\n'
@@ -428,7 +426,7 @@ do_push() {
             commit_version_file "$v" || { push_abort_hint "${done_list[@]}"; return 1; }
         fi
 
-        # ⚠️ 仓库可能装有 pre-push hook (wind-ui-rust 会跑 clippy + 全量测试), 推送会很慢。
+        # ⚠️ 仓库可能装有 pre-push hook (会跑 clippy + 全量测试), 推送会很慢。
         #    耐心等, 别用 --no-verify 绕过。
         gray "  push $br ... (仓内若有 pre-push hook 会跑测试, 可能要几分钟)"
         if ! git -C "$d" push origin "$br"; then
@@ -468,12 +466,12 @@ do_push() {
 
     printf '\n'
     if [ "$main_tag_kept" = 1 ]; then
-        warn "五仓推送完成, 但主仓的 tag 没有移动 —— 【不会】产生新的 release.yml run。"
+        warn "四仓推送完成, 但主仓的 tag 没有移动 —— 【不会】产生新的 release.yml run。"
         gray "  要重跑构建: gh run rerun <runId> -R $GH_REPO"
         gray "  (run 号: gh run list --workflow release.yml --branch $tag -R $GH_REPO)"
         return 0
     fi
-    say "五仓推送完成, CI 应在 1 分钟内起来。"
+    say "四仓推送完成, CI 应在 1 分钟内起来。"
     gray "  下一步: 菜单 [9] 等CI+签名 (挂机), 或 ./scripts/release.sh auto-sign $v"
     gray "          想分步走: wait $v 然后 sign-draft $v"
     return 0
@@ -1311,7 +1309,7 @@ show_menu() {
     printf '%b%s%b\n\n' "$C_CYAN" "$sep" "$C_RESET"
 
     printf '%b  发布 (按顺序走):%b\n' "$C_YELLOW" "$C_RESET"
-    printf '    1  预检        '; gray "五仓 / gh / 编译机 / 签名会话; 不做任何改动"
+    printf '    1  预检        '; gray "四仓 / gh / 编译机 / 签名会话; 不做任何改动"
     printf '    2  发布 Patch  '; say "v$MENU_BASE  →  v$(bump_version "$MENU_BASE" patch)"
     printf '    3  发布 Minor  '; say "v$MENU_BASE  →  v$(bump_version "$MENU_BASE" minor)"
     if [[ "$MENU_BASE" == *-* ]]; then
@@ -1332,7 +1330,7 @@ show_menu() {
     printf '    9  等CI+签名   '; gray "守着 CI 跑完再自动接 [7]; 推完 tag 就能走开 (需签名会话已建立)"
     printf '\n'
     printf '%b  其它:%b\n' "$C_YELLOW" "$C_RESET"
-    printf '    s  状态        '; gray "五仓分支 / 待推 / 脏文件 (不联网)"
+    printf '    s  状态        '; gray "四仓分支 / 待推 / 脏文件 (不联网)"
     printf '    w  撤回 beta   '; gray "撤回坏的测试版 (只清 beta, 不降级已升的用户; 正式版不受影响)"
     printf '    r  刷新        '; gray "重查远端 tag (上面几个值是进菜单时取的, 不会自己变)"
     printf '    h  帮助        '; gray "子命令用法"
@@ -1412,10 +1410,10 @@ usage() {
     cat <<'USAGE'
 WindInput 发版编排 (Linux 侧)
 
-  ./scripts/release.sh status                  五仓状态一览 (只读)
-  ./scripts/release.sh check                   预检: 五仓 / gh / 编译机 / 签名会话
+  ./scripts/release.sh status                  四仓状态一览 (只读)
+  ./scripts/release.sh check                   预检: 四仓 / gh / 编译机 / 签名会话
   ./scripts/release.sh push <版本|patch|minor> [--force]
-                                               五仓按序打 tag 并推送 (主仓最后);
+                                               四仓按序打 tag 并推送 (主仓最后);
                                                --force 覆盖已存在的同名 tag, 仅限草稿
   ./scripts/release.sh wait [版本]             等 release.yml 跑完
   ./scripts/release.sh sign-draft [版本]       拉 CI 产物 → 编译机签名 → 回传 → 上传

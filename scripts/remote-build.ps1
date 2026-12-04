@@ -134,8 +134,8 @@ $RRoot    = $WIND_REMOTE_ROOT.TrimEnd('\')
 #    (wind-ipc / wind-rpc / wind-config 均为 ../WindInput/wind_input/crates/...)。
 #    只改主仓目录名, wind-setting 仍会去 ..\WindInput 取那三个 crate —— 取到的是主树代码,
 #    编译照样成功, 错得毫无提示。整个父目录换槽位, 相对结构才保持自洽:
-#        默认     C:\build\{WindInput, wind-setting, wind-ui-rust, ...}
-#        槽位 fx  C:\build-fx\{WindInput, wind-setting, wind-ui-rust, ...}
+#        默认     C:\build\{WindInput, wind-setting, ...}
+#        槽位 fx  C:\build-fx\{WindInput, wind-setting, ...}
 #
 # ⚠️ 每个槽位各有一份 target\ (几十 GB)。开完记得 `remote-build.ps1 -Command <x> -Clean`
 #    或直接删掉编译机上的整个槽位目录。
@@ -510,17 +510,16 @@ function Get-OutDirFor ([string]$cmd) {
 # 命令 → 真正需要的伴生仓。dm1/dm2 (最常用) 和细粒度 cargo 完全用不到它们, 每次都同步
 # 三个仓纯属浪费; 只有构建 setting/portable 或打包时才需要。
 #
-# ⚠️ wind-setting 必须连 wind-ui-rust 一起同步: 它是 **path 依赖**
-# (windui = { path = "../wind-ui-rust" }), 仓不在就直接 "系统找不到指定的路径 (os error 3)"。
-# wind-portable / wind-installer 用的是 crates.io 版本 (均 0.11), 不需要本地仓。
+# wind-ui-rust 不用同步: wind-setting / wind-portable / wind-installer 都按 crates.io 版本号依赖 windui,
+# 不需要本地仓 (联调未发布的 windui 才临时切路径依赖, 不属于默认流程)。
 function Get-NeededSiblings ([string]$cmd) {
     if (-not $WIND_REMOTE_SIBLINGS) { return @() }
     $need = switch -Regex ($cmd) {
-        '^(1|release|d1|dev)$' { @('wind-setting', 'wind-ui-rust', 'wind-portable'); break }
-        '^(m3|dm3)$'           { @('wind-setting', 'wind-ui-rust'); break }
+        '^(1|release|d1|dev)$' { @('wind-setting', 'wind-portable'); break }
+        '^(m3|dm3)$'           { @('wind-setting'); break }
         '^(m4|dm4)$'           { @('wind-portable'); break }
-        '^(8|8s|d8|d8s)$'      { @('wind-setting', 'wind-ui-rust', 'wind-portable', 'wind-installer'); break }
-        '^(9|9s|d9|d9s)$'      { @('wind-setting', 'wind-ui-rust', 'wind-portable'); break }
+        '^(8|8s|d8|d8s)$'      { @('wind-setting', 'wind-portable', 'wind-installer'); break }
+        '^(9|9s|d9|d9s)$'      { @('wind-setting', 'wind-portable'); break }
         default                { @() }
     }
     # 与用户配置的清单取交集 —— 用户可能只列了其中一部分
