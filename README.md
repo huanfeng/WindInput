@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-brightgreen" alt="Platform">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-brightgreen" alt="Platform">
   <img src="https://img.shields.io/badge/macOS-12%2B-blue" alt="macOS">
   <img src="https://img.shields.io/badge/Linux-Fcitx5-orange" alt="Linux">
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License">
@@ -29,24 +29,33 @@
 
 ## 特性
 
-- **专为五笔和码表输入方案设计** — 五笔 86、五笔拼音混输，同时提供全拼和双拼
-- **方案驱动** — 通过方案文件灵活定义输入行为
+- **多种输入方案** — 五笔 86、码表、全拼、双拼与混合输入；支持辅助码、模糊音、拼音纠错
+- **方案驱动** — 通过方案文件灵活定义输入行为，第三方码表见 [WindInputCodeTable](https://github.com/huanfeng/WindInputCodeTable)
 - **图形设置** — 配套设置工具，配置可视化调整，修改即时生效
-- **亮暗主题** — 支持亮色和暗色主题，可随系统自动切换
+- **主题与外观** — 亮暗主题可随系统切换，支持异形皮肤与动画；主题与方案可在[市场](https://market.windinput.com)获取
+- **命令直通车与扩展程序** — 让短语执行动作（开网址、启程序、模拟按键），并可通过扩展程序按需增加外围功能
+- **多设备同步** — 官方同步，或自备 WebDAV / S3 兼容存储，端到端加密；默认关闭，输入法本身不联网
 - **轻量运行** — Rust 实现，资源占用低，启动迅速
-- **跨平台** — 同一套核心引擎，支持 Windows 10/11、macOS 12+ 与 Linux（Fcitx5）
+- **跨平台** — 同一套核心引擎，支持 Windows 10/11（x64 与 ARM64）、macOS 12+ 与 Linux（Fcitx5）；
+  另有 [Android 版](https://github.com/huanfeng/WindInputAndroid)
 
 ## 安装
 
 前往 [windinput.com/download](https://windinput.com/download) 下载对应平台的安装包：
 
-- **Windows 10/11（64 位）** — 安装版或便携版，安装后按 `Win + Space` 切换到清风输入法
+- **Windows 10/11（x64 / ARM64）** — 安装版或便携版，安装后按 `Win + Space` 切换到清风输入法；
+  ARM 设备（骁龙等）请下载文件名带 `-arm64` 的专用包，与 x64 包不通用。
+  也可用 `winget install WindInput.WindInput`，或 Scoop（`scoop bucket add huanfeng https://github.com/huanfeng/scoop-bucket`
+  后 `scoop install windinput-np`）
 - **macOS 12+** — `.pkg` 通用安装包（Apple Silicon / Intel），安装后在
-  「系统设置 → 键盘 → 文本输入 → 编辑」中添加清风输入法，再从输入法菜单切换
-- **Linux** — `.deb` 安装包（amd64 / arm64，Ubuntu 22.04+、Debian 系发行版），以
-  Fcitx5 输入法引擎的形式工作；`sudo apt install ./WindInput-*.deb` 安装后，在「Fcitx5 配置」中
-  把清风输入法加入输入法列表。系统输入法框架需为 Fcitx5，KDE Plasma 等桌面的额外设置与已知限制见
-  [wind_linux/README.md](wind_linux/README.md)。Arch 系发行版可用社区维护的 AUR 包
+  「系统设置 → 键盘 → 文本输入 → 编辑」中添加清风输入法，再从输入法菜单切换；
+  macOS 版未做苹果签名与公证，首次运行要在「隐私与安全性」里放行，并授权「辅助功能」，
+  见 [macOS 版文档](https://windinput.com/docs/reference/macos)
+- **Linux** — `.deb` 安装包（amd64 / arm64，Ubuntu 22.04+、Deepin 25 等 Debian 系发行版），以
+  Fcitx5 输入法引擎的形式工作，X11 与 Wayland 会话均可；`sudo apt install ./WindInput-*.deb` 安装后，在「Fcitx5 配置」中
+  把清风输入法加入输入法列表。系统输入法框架需为 Fcitx5，GNOME / KDE Plasma 等桌面的额外设置与已知限制见
+  [Linux 版文档](https://windinput.com/docs/reference/linux)与
+  [wind_linux/README.md](wind_linux/README.md)。Fedora / openSUSE 有实验性的 `.rpm`（x86_64 / aarch64）。Arch 系发行版可用社区维护的 AUR 包
   [`fcitx5-windinput-bin`](https://aur.archlinux.org/packages/fcitx5-windinput-bin)
   （**第三方维护，非官方发布**，问题请先向包维护者反馈）
 - **Linux（Nix / NixOS）** — 仓库自带 flake：NixOS 把 `windinput` 包加进
@@ -82,6 +91,9 @@ Gatekeeper 拦下时到「系统设置 → 隐私与安全性」放行。
 | [wind-portable](https://github.com/huanfeng/wind-portable) | Rust | Windows 便携版（绿色版）启动器，免安装就地运行 | 已开源 |
 | [wind-ui-rust](https://github.com/huanfeng/wind-ui-rust) | Rust | 跨平台轻量 GUI 库，安装器 / 便携版 / 设置程序的界面基础 | 已开源 |
 | [wind-setting](https://github.com/huanfeng/wind-setting) | Rust | 图形设置程序 | 已开源 |
+| [WindInputAndroid](https://github.com/huanfeng/WindInputAndroid) | Kotlin + Rust | Android 版，与电脑版共用 Rust 核心 | 已开源 |
+| [WindInputExtensions](https://github.com/huanfeng/WindInputExtensions) | — | 扩展程序（外围功能）与协议文档 | 已开源 |
+| [WindInputDocs](https://github.com/huanfeng/WindInputDocs) | MDX | 文档站（[windinput.com](https://windinput.com)） | 已开源 |
 
 其中 wind-installer 与 wind-portable 只用于 Windows；macOS 的 `.pkg` 安装包由本仓库的
 `scripts/mac/dev.sh pkg` 直接打包，Linux 的 `.deb` 由 `scripts/linux/package-deb.sh` 打包，均无需额外仓库。
@@ -89,9 +101,8 @@ Gatekeeper 拦下时到「系统设置 → 隐私与安全性」放行。
 这些配套项目都是可选的：与本仓库放在同级目录时构建脚本会一并构建，缺失则自动跳过，
 核心输入法本身可独立构建和运行。完整成品请从[下载页](https://windinput.com/download)获取。
 
-wind-installer 与 wind-portable 通过 crates.io 上发布的 `windui` 使用 GUI 库，无需本地检出
-wind-ui-rust；只有 wind-setting 是 path 依赖（`windui = { path = "../wind-ui-rust" }`），
-构建它时才需要把 wind-ui-rust 一并放到同级目录。
+wind-installer、wind-portable、wind-setting 都通过 crates.io 上发布的 `windui` 使用 GUI 库，
+无需本地检出 wind-ui-rust；只有要联调尚未发布的 windui 改动时，才用 `--config` 临时指向本地副本。
 
 ## 从源码构建
 
