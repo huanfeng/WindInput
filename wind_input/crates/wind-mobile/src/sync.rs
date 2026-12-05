@@ -28,7 +28,9 @@ pub use wind_sync_host::DeviceHint;
 use wind_sync_host::clip::{ClipWriter, LanEnv, SendError, SendWhat};
 use wind_sync_host::secrets;
 use wind_sync_host::{BackendFactory, Config, CoreLink, Input, NetFactory, Runner, Timing};
-use wind_sync_ipc::{ClipNotice, FromSync, Op, Status, SyncSettings, ToSync};
+use wind_sync_ipc::{
+    ClipNotice, ClipNotify, FromSync, Op, Status, SyncSettings, ToSync, TransferKind,
+};
 
 use crate::MobileCore;
 
@@ -73,6 +75,40 @@ pub trait ClipSink: Send + Sync {
     fn write_image(&self, png: &[u8]) -> Result<(), String>;
     /// 给用户的一句提示（图片只在局域网同步、超过上限等），不含内容。
     fn notice(&self, text: &str);
+    /// 互传收妥。文件类已落在宿主给的接收目录（应用私有）里的 `path`，由宿主转存并提示；
+    /// `to_clipboard` 为短文本，已经 [`Self::write_clipboard`] 写进剪贴板，`path` 为空。`kind` 见 [`TRANSFER_KIND_FILE`] 等。
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_done(
+        &self,
+        id: &str,
+        from_name: &str,
+        name: &str,
+        size: u64,
+        kind: u8,
+        path: &str,
+        to_clipboard: bool,
+    );
+    /// 互传没收成；`reason` 可直接展示，不含内容。
+    fn transfer_failed(&self, from_name: &str, reason: &str);
+}
+
+/// [`ClipSink::transfer_done`] 的 `kind`。
+pub const TRANSFER_KIND_FILE: u8 = 0;
+pub const TRANSFER_KIND_IMAGE: u8 = 1;
+pub const TRANSFER_KIND_TEXT: u8 = 2;
+
+fn kind_code(k: TransferKind) -> u8 {
+    match k {
+        TransferKind::File => TRANSFER_KIND_FILE,
+        TransferKind::Image => TRANSFER_KIND_IMAGE,
+        TransferKind::Text => TRANSFER_KIND_TEXT,
+    }
+}
+
+/// 手机上接收目录只由宿主给（应用私有），设置里的 `clip.recv_dir` 不认。
+fn mobile_settings(mut s: SyncSettings) -> SyncSettings {
+    s.clip.recv_dir.clear();
+    s
 }
 
 fn now_unix() -> i64 {
@@ -132,7 +168,7 @@ impl Shared {
     fn after_import(&self, r: Result<Value, String>) -> Result<Value, String> {
         match wind_sync_ipc::load_settings_file(&self.settings_file) {
             Ok(s) => {
-                *lock(&self.settings) = s;
+                *lock(&self.settings) = mobile_settings(s);
                 r
             }
             Err(e) => {
@@ -290,8 +326,37 @@ impl CoreLink for InProcLink {
                     s.notice(&text);
                 }
             }
-            // 互传结果交给宿主另行接入
-            FromSync::TransferDone { .. } | FromSync::TransferFailed { .. } => {}
+            FromSync::TransferDone {
+                id,
+                from_name,
+                name,
+                size,
+                kind,
+                path,
+                to_clipboard,
+            } => {
+                // 短文本已写进剪贴板：不提示时宿主无事可做；文件总要交给宿主转存
+                if to_clipboard && lock(&self.shared.settings).clip.notify == ClipNotify::Off {
+                    return;
+                }
+                tracing::info!("互传收妥 {id}（{size} 字节）");
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_done(
+                        &id,
+                        &from_name,
+                        &name,
+                        size,
+                        kind_code(kind),
+                        &path,
+                        to_clipboard,
+                    );
+                }
+            }
+            FromSync::TransferFailed { from_name, reason } => {
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_failed(&from_name, &reason);
+                }
+            }
         }
     }
 }
@@ -441,12 +506,17 @@ impl MobileSync {
     ///   放进用户目录会把私有状态与机密当用户文件同步出去。
     /// - `device`：宿主取的设备名与型号。设置里没填设备名时设备名作显示名；新设备的设备号优先由型号
     ///   派生（已有同步状态的设备不改号）。
+    /// - `receive_dir`：互传文件先落在这里（应用私有，免权限），收妥后由宿主转存；传输记录放 `state_dir/sync/`。
     pub fn new(
         user_dir: &Path,
         state_dir: &Path,
         core: Arc<MobileCore>,
         device: DeviceHint,
+        receive_dir: &Path,
     ) -> Arc<MobileSync> {
+        let log = state_dir
+            .join("sync")
+            .join(wind_sync_host::transfer::record::LOG_FILE);
         Self::with_parts(
             user_dir,
             state_dir,
@@ -454,11 +524,15 @@ impl MobileSync {
             device,
             Box::new(NetFactory::default()),
             Some(mobile_lan_env()),
+            Some(receive_dir.to_string_lossy().into_owned()),
+            Some(log.to_string_lossy().into_owned()),
         )
     }
 
     /// 可替换存储后端与局域网（测试用内存后端、假网络；`lan` 为 None 则没有剪贴板同步与配对）。
+    /// `receive_dir` / `transfer_log` 填进 `lan`：互传接收目录与传输记录文件，None 为没有。
     /// 目录要求同 [`Self::new`]：`state_dir` 不得位于 `user_dir` 之内。
+    #[allow(clippy::too_many_arguments)]
     pub fn with_parts(
         user_dir: &Path,
         state_dir: &Path,
@@ -466,6 +540,8 @@ impl MobileSync {
         device: DeviceHint,
         factory: Box<dyn BackendFactory>,
         lan: Option<LanEnv>,
+        receive_dir: Option<String>,
+        transfer_log: Option<String>,
     ) -> Arc<MobileSync> {
         let sync_dir = state_dir.join("sync");
         let settings_file = sync_dir.join(wind_sync_ipc::SETTINGS_FILE);
@@ -473,6 +549,7 @@ impl MobileSync {
             tracing::warn!("{e}，按默认值处理");
             SyncSettings::default()
         });
+        let settings = mobile_settings(settings);
         let shared = Arc::new(Shared {
             status: Mutex::default(),
             pending: Mutex::default(),
@@ -508,6 +585,8 @@ impl MobileSync {
             // 本机复制由宿主送来（Android 只有输入法在前台时才读得到剪贴板），写入交给宿主
             env.watcher = None;
             env.writer = Arc::new(SinkWriter(shared.clone()));
+            env.receive_dir = receive_dir.map(PathBuf::from);
+            env.transfer_log = transfer_log.map(PathBuf::from);
             // 键盘收起时不监听：等 clip_start
             runner.set_clip_paused(true);
             runner.set_lan(env);
@@ -564,6 +643,7 @@ impl MobileSync {
         let mut s: SyncSettings =
             serde_json::from_value(raw.clone()).map_err(|e| format!("同步设置格式不对: {e}"))?;
         s.normalize();
+        let s = mobile_settings(s);
         // 查标志到写盘、下发都在这把锁里：之间插不进导入或清除，下发也排在它们的命令之前
         let exclusive = lock(&self.shared.exclusive);
         if let Some(why) = busy_reason(&exclusive, None) {

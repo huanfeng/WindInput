@@ -73,6 +73,8 @@ fn mobile_with(
         device,
         Box::new(MemFactory(remote.clone())),
         None,
+        None,
+        None,
     );
     (sync, core, user)
 }
@@ -291,6 +293,8 @@ fn slow_import_reports_unknown_then_settings_catch_up() {
         DeviceHint::default(),
         Box::new(Gate(remote.clone(), gate.clone())),
         None,
+        None,
+        None,
     );
     b.import_timeout_ms.store(100, Ordering::Relaxed);
     let e = b
@@ -337,6 +341,8 @@ fn settings_changes_are_refused_while_importing() {
         core,
         DeviceHint::default(),
         Box::new(Gate(remote.clone(), gate.clone())),
+        None,
+        None,
         None,
     );
     let call = {
@@ -771,6 +777,8 @@ fn unknown_backend_settings_are_kept_until_reconfigured() {
         core,
         DeviceHint::default(),
         Box::new(MemFactory(MemBackend::new())),
+        None,
+        None,
         None,
     );
     let got: Value = serde_json::from_str(&sync.get_settings()).unwrap();

@@ -9,6 +9,8 @@ use wind_sync_ipc::ClipSettings;
 
 /// 收到的图片预告：(id, 来源, 大小, 缩略图长度, 是否提示)。
 type ImageGot = (String, String, u32, usize, bool);
+/// 互传收妥：(id, 来源, 名字, 大小, 种类, 路径, 进剪贴板)。
+type DoneGot = (String, String, String, u64, u8, String, bool);
 
 /// 宿主侧记录：收到了什么、提示了几次、写过哪些系统剪贴板。
 #[derive(Default)]
@@ -18,6 +20,8 @@ struct Sink {
     images: Mutex<Vec<ImageGot>>,
     image_writes: Mutex<Vec<Vec<u8>>>,
     notices: Mutex<Vec<String>>,
+    dones: Mutex<Vec<DoneGot>>,
+    fails: Mutex<Vec<(String, String)>>,
     /// 模拟 Android：写入系统剪贴板会立刻触发本机的复制监听。
     echo_to: Mutex<Option<std::sync::Weak<MobileSync>>>,
 }
@@ -52,6 +56,29 @@ impl ClipSink for Sink {
     }
     fn notice(&self, text: &str) {
         lock(&self.notices).push(text.into());
+    }
+    fn transfer_done(
+        &self,
+        id: &str,
+        from_name: &str,
+        name: &str,
+        size: u64,
+        kind: u8,
+        path: &str,
+        to_clipboard: bool,
+    ) {
+        lock(&self.dones).push((
+            id.into(),
+            from_name.into(),
+            name.into(),
+            size,
+            kind,
+            path.into(),
+            to_clipboard,
+        ));
+    }
+    fn transfer_failed(&self, from_name: &str, reason: &str) {
+        lock(&self.fails).push((from_name.into(), reason.into()));
     }
 }
 
@@ -96,6 +123,9 @@ struct Phone {
     dev: String,
     dek: Dek,
     user: PathBuf,
+    /// 宿主给的互传接收目录。
+    recv: PathBuf,
+    state: PathBuf,
 }
 
 /// 无存储、只开剪贴板的手机，接在假网络上。
@@ -103,6 +133,7 @@ fn phone(tag: &str, net: &FakeNet, auto_write: bool) -> Phone {
     let (core, user) = core(tag);
     let state = local_dir(&user);
     let _ = std::fs::remove_dir_all(&state);
+    let recv = state.join("transfer");
     let sync = MobileSync::with_parts(
         &user,
         &state,
@@ -110,6 +141,14 @@ fn phone(tag: &str, net: &FakeNet, auto_write: bool) -> Phone {
         DeviceHint::default(),
         Box::new(MemFactory(MemBackend::new())),
         Some(LanEnv::fake(net.clone())),
+        Some(recv.to_string_lossy().into_owned()),
+        Some(
+            state
+                .join("sync")
+                .join(wind_sync_host::transfer::record::LOG_FILE)
+                .to_string_lossy()
+                .into_owned(),
+        ),
     );
     let sink = Arc::new(Sink::default());
     sync.set_clip_sink(sink.clone());
@@ -128,6 +167,8 @@ fn phone(tag: &str, net: &FakeNet, auto_write: bool) -> Phone {
         dev,
         dek,
         user,
+        recv,
+        state,
     }
 }
 
@@ -571,4 +612,80 @@ fn share_result_covers_every_send_error() {
     for (r, want) in cases {
         assert_eq!(ShareResult::from(r), want);
     }
+}
+
+/// 桌面「发送到」手机：图片落在宿主给的接收目录并交给宿主转存；设置里的 `recv_dir` 在手机上不认；
+/// 短文本写剪贴板后告知宿主，不提示时不告知。
+#[test]
+fn transfer_lands_in_host_receive_dir() {
+    let net = FakeNet::new();
+    let p = phone("transfer_recv", &net, false);
+    let elsewhere = p.user.with_extension("elsewhere");
+    let _ = std::fs::remove_dir_all(&elsewhere);
+    p.sync
+        .set_settings(
+            &json!({ "clip": { "enabled": true, "recv_dir": elsewhere.to_string_lossy() } })
+                .to_string(),
+        )
+        .unwrap();
+    let got: Value = serde_json::from_str(&p.sync.get_settings()).unwrap();
+    assert!(got["settings"]["clip"].get("recv_dir").is_none());
+    let (mut desk, _) = desktop(&net, &p.dek);
+    let cache_dir = p.user.with_extension("deskcache");
+    desk.set_image_share(wind_sync_host::clip::image_share::ImageShare::new(Some(
+        wind_sync_host::clip::image_cache::ImageCache::new(
+            cache_dir.clone(),
+            1 << 30,
+            Duration::from_secs(3600),
+        ),
+    )));
+    p.sync.clip_start();
+    until("桌面发现手机", || !desk.peer_list().is_empty());
+    let key = desk.peer_list()[0].key.clone();
+
+    let img = test_png(7);
+    assert_eq!(desk.send_to(&key, SendWhat::Image(img.clone())), Ok(()));
+    until("手机收妥", || !lock(&p.sink.dones).is_empty());
+    let (_, from, name, size, kind, path, to_clip) = lock(&p.sink.dones)[0].clone();
+    assert_eq!(
+        (from.as_str(), size, kind, to_clip),
+        ("desk", img.len() as u64, TRANSFER_KIND_IMAGE, false)
+    );
+    assert!(name.ends_with(".png"), "{name}");
+    let path = PathBuf::from(path);
+    assert_eq!(path.parent(), Some(p.recv.as_path()));
+    assert_eq!(std::fs::read(&path).unwrap(), img);
+    assert!(!elsewhere.exists(), "设置里的接收目录不该被用");
+    assert!(
+        p.state
+            .join("sync")
+            .join(wind_sync_host::transfer::record::LOG_FILE)
+            .is_file()
+    );
+
+    // 短文本：写剪贴板，再告知宿主（path 为空）
+    assert_eq!(desk.send_to(&key, SendWhat::Text("一句话".into())), Ok(()));
+    until("写进剪贴板", || {
+        lock(&p.sink.writes).iter().any(|t| t == "一句话")
+    });
+    until("告知宿主", || lock(&p.sink.dones).len() == 2);
+    let d = lock(&p.sink.dones)[1].clone();
+    assert_eq!((d.4, d.5.as_str(), d.6), (TRANSFER_KIND_TEXT, "", true));
+
+    // 不提示：照写剪贴板，不再告知
+    p.sync
+        .set_settings(&json!({ "clip": { "enabled": true, "notify": "off" } }).to_string())
+        .unwrap();
+    until("新设置生效后再发", || {
+        desk.send_to(&key, SendWhat::Text("第二句".into())).is_ok()
+    });
+    until("写进剪贴板", || {
+        lock(&p.sink.writes).iter().any(|t| t == "第二句")
+    });
+    never("不提示时仍告知宿主", || {
+        lock(&p.sink.dones).len() > 2
+    });
+    drop(p.sync);
+    cleanup(&p.user);
+    let _ = std::fs::remove_dir_all(cache_dir);
 }
