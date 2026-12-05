@@ -17,6 +17,7 @@ pub mod runner;
 pub mod secrets;
 mod statefile;
 pub mod testing;
+pub mod transfer;
 mod usage;
 mod watch;
 
