@@ -202,6 +202,7 @@ fn image_data_larger_than_offer_is_rejected() {
             ts: 1,
             size: 10,
             thumb_png: Vec::new(),
+            direct: false,
         }),
     );
     wait_until("c 发现 a", || sees(&c.e, "pc-a"));
@@ -338,6 +339,7 @@ fn offer_of(id: &str, size: u32) -> Msg {
         ts: 1,
         size,
         thumb_png: Vec::new(),
+        direct: false,
     })
 }
 
@@ -697,6 +699,7 @@ fn inject_offer(n: &mut Node, from: &str, id: &str, size: u32) {
             ts: 1,
             size,
             thumb_png: Vec::new(),
+            direct: false,
         }),
     );
 }

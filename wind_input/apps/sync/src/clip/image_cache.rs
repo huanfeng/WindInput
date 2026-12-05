@@ -6,6 +6,7 @@
 //! 新建缓存时一并清掉。
 
 use std::collections::VecDeque;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -23,11 +24,28 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(24 * 3600);
 
 const NONCE_LEN: usize = 12;
 
+/// 缓存里一张图给谁取。随条目一起淘汰，所以不会出现「图还在、限制没了」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Audience {
+    /// 本机复制的图片：同圈设备凭预告的 id 取（图片同步开着时）。
+    Circle,
+    /// 「发送到」的图片：只给目标设备取，不看图片开关。`ip` 只在同圈有同号设备时记下，用来区分它们；
+    /// 不撞号时只认设备号（对端可能从另一块网卡连过来）。
+    Only {
+        dev: String,
+        inst: String,
+        ip: Option<IpAddr>,
+    },
+    /// 收到的「发送到」图片，预取到本机：只供本机点选，不对外给。
+    Received,
+}
+
 struct Entry {
     id: String,
     file: PathBuf,
     size: u64,
     at: Instant,
+    aud: Audience,
 }
 
 pub struct ImageCache {
@@ -94,8 +112,13 @@ impl ImageCache {
         self.max_total
     }
 
-    /// 存一张；超过单张上限或写盘失败返回错误。同 id 再存会替换。
+    /// 存一张本机复制的图片（[`Audience::Circle`]）；超过单张上限或写盘失败返回错误。同 id 再存会替换。
     pub fn put(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        self.put_for(id, bytes, Audience::Circle)
+    }
+
+    /// 同 [`ImageCache::put`]，指定给谁取。
+    pub fn put_for(&mut self, id: &str, bytes: &[u8], aud: Audience) -> Result<(), String> {
         if bytes.len() > self.max_file {
             return Err(format!("图片超过 {} MB", self.max_file >> 20));
         }
@@ -121,8 +144,21 @@ impl ImageCache {
             file,
             size,
             at: Instant::now(),
+            aud,
         });
         Ok(())
+    }
+
+    /// 这张图给谁取；没有或已过期为 None。
+    pub fn audience(&self, id: &str) -> Option<Audience> {
+        let e = self.entries.iter().find(|e| e.id == id)?;
+        (e.at.elapsed() < self.ttl).then(|| e.aud.clone())
+    }
+
+    /// 条目数（测试看撤回）。
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
     }
 
     /// 取原图；没有、已过期或文件读不回来为 None。
@@ -161,7 +197,8 @@ impl ImageCache {
         }
     }
 
-    fn remove(&mut self, id: &str) {
+    /// 删掉一张（没有就什么都不做）。
+    pub fn remove(&mut self, id: &str) {
         if let Some(i) = self.entries.iter().position(|e| e.id == id)
             && let Some(e) = self.entries.remove(i)
         {
