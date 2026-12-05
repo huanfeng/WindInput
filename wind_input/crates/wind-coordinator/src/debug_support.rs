@@ -402,6 +402,12 @@ impl Coordinator {
         )
     }
 
+    /// 首显「上屏后」标记（余码新组合的首显是否要避开上屏前的旧坐标）。
+    pub fn debug_first_show_after_commit(&self) -> bool {
+        self.first_show_after_commit
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// 当前输入缓冲（测试/诊断用）。通配用例要断言「键进没进缓冲」，组合区文本会混入已上屏前缀。
     pub fn debug_input_buffer(&self) -> String {
         self.state

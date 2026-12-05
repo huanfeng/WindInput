@@ -4347,6 +4347,12 @@ impl Coordinator {
         let preedit = state.preedit.clone();
         // 顶码后宿主光标已前移：复位首显延迟，使余码候选窗在 reflow 后的新坐标首显（对齐 Go）。
         self.reset_first_show();
+        // 余码新组合的首显不能用上屏前的旧坐标：打上「上屏后」标记，兜底到期不记为临时坐标，
+        // 随后到的权威坐标才会把候选窗挪到新插入点（否则偏差在容差内被吞，窗口停在前一字处）。
+        if !remainder.is_empty() {
+            self.first_show_after_commit
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.notify_ui_update(state);
         let has_comp = !remainder.is_empty();
         // direct_commit：真提交顶出文本，余码新组合延迟到触发键 keyup 才开（仅有余码时分叉）。

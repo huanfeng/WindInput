@@ -86,6 +86,10 @@ fn pushes_first_candidate_and_keeps_last_code() {
     assert_eq!(inserted(&act), Some("阵"), "实际 {act:?}");
     assert_eq!(c.debug_input_buffer(), "a", "末码留下续打");
     assert!(
+        c.debug_first_show_after_commit(),
+        "余码新组合的首显要避开上屏前的旧坐标，候选窗才会跟到新插入点"
+    );
+    assert!(
         c.debug_page_texts().iter().any(|t| t == "工"),
         "余码 a 的候选应出现，实际 {:?}",
         c.debug_page_texts()
@@ -137,4 +141,24 @@ fn does_not_push_when_previous_segment_has_no_candidates() {
         "余码 a 再打 a = aa，有候选，不顶，实际 {act:?}"
     );
     assert_eq!(c.debug_input_buffer(), "aa");
+}
+
+/// 普通顶码（超满码长）同样要打「上屏后」首显标记，否则余码候选窗停在上屏前的位置。
+#[test]
+fn overflow_top_code_also_marks_first_show_after_commit() {
+    if !has_data() {
+        eprintln!("跳过：缺 build_dev 词库");
+        return;
+    }
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["wubi86".into()];
+    cfg.schema.active = "wubi86".into();
+    cfg.input.default.chinese_mode = true;
+    cfg.schema.codetable.top_code_commit = true;
+    let c = Coordinator::new_headless(cfg, Some(&data_dir()));
+    type_str(&c, "ffff");
+    assert!(!c.debug_first_show_after_commit());
+    let act = press(&c, (b'A' as u32) & 0xFF);
+    assert!(inserted(&act).is_some(), "前提：顶码上屏，实际 {act:?}");
+    assert!(c.debug_first_show_after_commit());
 }
