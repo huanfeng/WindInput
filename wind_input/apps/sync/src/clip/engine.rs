@@ -17,10 +17,16 @@
 //! 选定的一台同圈设备发 [`FileOffer`]，正文进图片缓存只给它取（取数沿用 `ImageGet`/`ImageChunk`）；
 //! 经发送线程同步取结果（[`ClipSender::send_to`]），不进待补发队列、不广播，不看「同步图片」开关。
 //!
+//! 接收端收到 [`FileOffer`] 即回 Ack，再交给预取线程取数：≤ 16 KiB 的文本写系统剪贴板，其余逐块写进
+//! 接收目录里的 `.part`，收齐后以不覆盖的方式改成最终名（见 [`PartFile`]）。
+//!
 //! 日志只记 id 与长度，绝不记正文。
 
 use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -28,10 +34,10 @@ use std::time::{Duration, Instant};
 
 use wind_lan::{
     Announce, BrowseFilter, ClipItem, Discovery, FileKind, FileOffer, ImageOffer, LanError, LanPsk,
-    Msg, Peer, SecureChannel, ServiceKind, group_tag,
+    MAX_FILE, Msg, Peer, SecureChannel, ServiceKind, group_tag,
 };
 use wind_sync::crypto::Dek;
-use wind_sync_ipc::{ClipNotice, ClipSettings, FromSync};
+use wind_sync_ipc::{ClipNotice, ClipSettings, FromSync, TransferKind};
 
 use super::backlog::ClipBacklog;
 use super::filter::{self, CopyFlags, MAX_TEXT};
@@ -42,7 +48,8 @@ use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
 use crate::log::{debug_log, log};
-use crate::transfer::name::{ext_for_mime, sniff_image_mime};
+use crate::transfer::name::{ext_for_mime, sanitize, sniff_image_mime, unique_path, with_ext};
+use crate::transfer::record::{Direction, TransferLog, TransferRecord, TransferState};
 
 /// 预取排队上限（不含在途的一张）；满了丢弃，点选时再取。
 const PREFETCH_QUEUE: usize = 4;
@@ -171,8 +178,8 @@ struct Inbox {
     inflight: Inflight,
     /// 只计次数的运行计数（耗电排查用，停掉时以调试级记一行）。
     stats: ClipStats,
-    /// 收到定向预告时交给预取线程的 id（至多排 [`PREFETCH_QUEUE`] 条）；引擎停掉时置空，预取线程随之退出。
-    prefetch: Mutex<Option<SyncSender<String>>>,
+    /// 交给预取线程的工作（定向图片预取、互传接收，至多排 [`PREFETCH_QUEUE`] 条）；引擎停掉时置空，预取线程随之退出。
+    prefetch: Mutex<Option<SyncSender<Job>>>,
     /// 正在预取的 id；预取结束时清掉并叫醒在等它的点选。
     prefetching: Mutex<Option<String>>,
     prefetch_done: Condvar,
@@ -180,6 +187,38 @@ struct Inbox {
     prefetch_queued: Mutex<HashSet<String>>,
     /// 预取重试的首次间隔（测试用短值）。
     prefetch_retry: Mutex<Duration>,
+    /// 互传的接收目录与传输记录。
+    transfer: Mutex<TransferCfg>,
+}
+
+/// 互传落盘的配置：没有接收目录时文件类内容收不了；没有记录文件时不记。
+#[derive(Default)]
+struct TransferCfg {
+    dir: Option<PathBuf>,
+    log: Option<Arc<TransferLog>>,
+}
+
+/// 预取线程的工作。
+enum Job {
+    /// 定向图片预取（id）。
+    Prefetch(String),
+    /// 互传接收。
+    Receive(Incoming),
+}
+
+/// 一次互传接收：记录模板（`ts` 固定为开始时刻）、来源与落点。
+struct Incoming {
+    rec: TransferRecord,
+    from: String,
+    kind: FileKind,
+    to: Target,
+}
+
+enum Target {
+    /// 短文本：内存收齐后写系统剪贴板。
+    Clipboard,
+    /// 存进接收目录。
+    Dir(PathBuf),
 }
 
 /// 引擎各线程醒来 / 干活的次数。空闲时（没有连接、没有复制）各项都不该增长。
@@ -246,7 +285,16 @@ impl Inbox {
                 self.accept(item);
                 Verdict::Reply(Msg::Ack { id })
             }
-            Msg::FileOffer(_) => Verdict::Ignore,
+            Msg::FileOffer(o) => {
+                if !self.valid_file_offer(from, &o) {
+                    log!("拒收来自 {from} 的文件预告（格式不符）");
+                    return Verdict::Reject;
+                }
+                let id = o.id.clone();
+                // 先回执、后取数：回执不等下载
+                self.accept_file(o);
+                Verdict::Reply(Msg::Ack { id })
+            }
             Msg::ImageOffer(o) => {
                 if !self.valid_offer(from, &o) {
                     log!("拒收来自 {from} 的图片预告（格式不符）");
@@ -290,10 +338,131 @@ impl Inbox {
             && o.size as usize <= MAX_IMAGE
     }
 
+    /// 互传预告：来源与通道一致、id 与大小在协议限额内（名与 mime 的长度解码时已校验）。
+    /// 文本不按 [`MAX_TEXT`] 拦：更长的存 `.txt`，与文件一样受单张上限约束（见 [`Inbox::accept_file`]）。
+    fn valid_file_offer(&self, from: &str, o: &FileOffer) -> bool {
+        o.from == from
+            && !o.id.is_empty()
+            && o.id.len() <= MAX_ID
+            && o.size > 0
+            && o.size <= MAX_FILE
+    }
+
+    /// 收下互传预告（已回执）：总开关关着只回执；超过本机单张上限的提示后丢弃；同 id 只收一次。
+    /// ≤ 16 KiB 的文本写剪贴板，其余要有可用的接收目录，否则报失败、不取数。取数交给预取线程。
+    fn accept_file(&self, o: FileOffer) {
+        let settings = lock(&self.state).settings.clone();
+        if !settings.enabled {
+            return;
+        }
+        let to_clip = o.kind == FileKind::Text && o.size as usize <= MAX_TEXT;
+        let name = landing_name(&o);
+        let mut rec = TransferRecord {
+            id: o.id.clone(),
+            dir: Direction::In,
+            peer: display_name(&o.from),
+            name,
+            size: o.size,
+            ts: now_ms(),
+            state: TransferState::Active,
+            path: String::new(),
+        };
+        // 一步还没有确认界面：文件、图片与长文本都按单张上限拦
+        if !to_clip && o.size > settings.image_limit() as u64 {
+            let max_mb = (settings.image_limit() >> 20) as u32;
+            log!(
+                "来自 {} 的文件预告 {}（{} 字节）超过本机上限 {max_mb} MB，不接收",
+                o.from,
+                o.id,
+                o.size
+            );
+            if settings.notify != wind_sync_ipc::ClipNotify::Off {
+                self.link.send(FromSync::ClipNotice {
+                    kind: ClipNotice::IncomingTooLarge { max_mb },
+                });
+            }
+            rec.state = TransferState::Rejected;
+            self.record(&rec);
+            return;
+        }
+        if !self.backlog().first_sight(&o.id) {
+            log!("重复的文件预告 {}，已忽略", o.id);
+            return;
+        }
+        log!(
+            "收到文件预告 {}（来自 {}，{} 字节，{:?}）",
+            o.id,
+            o.from,
+            o.size,
+            o.kind
+        );
+        let to = if to_clip {
+            Target::Clipboard
+        } else {
+            match self.receive_dir() {
+                Some(d) => Target::Dir(d),
+                None => {
+                    self.fail_receive(&rec, "无法使用接收目录");
+                    return;
+                }
+            }
+        };
+        self.record(&rec);
+        let job = Job::Receive(Incoming {
+            rec,
+            from: o.from,
+            kind: o.kind,
+            to,
+        });
+        let sent = match lock(&self.prefetch).as_ref() {
+            Some(tx) => tx.try_send(job).map_err(|e| match e {
+                TrySendError::Full(j) | TrySendError::Disconnected(j) => j,
+            }),
+            None => Err(job),
+        };
+        if let Err(Job::Receive(inc)) = sent {
+            self.fail_receive(&inc.rec, "接收队列已满，请稍后重发");
+        }
+    }
+
+    /// 可用的接收目录（不存在就建）；没配置、建不了或不是目录为 None。
+    fn receive_dir(&self) -> Option<PathBuf> {
+        let dir = lock(&self.transfer).dir.clone()?;
+        if let Err(e) = fs::create_dir_all(&dir) {
+            log!("接收目录 {} 不可用: {e}", dir.display());
+            return None;
+        }
+        dir.is_dir().then_some(dir)
+    }
+
+    /// 追加一条传输记录；没配记录文件时不记，写失败只记日志。
+    fn record(&self, r: &TransferRecord) {
+        let Some(log) = lock(&self.transfer).log.clone() else {
+            return;
+        };
+        if let Err(e) = log.append(r) {
+            log!("写传输记录 {} 失败: {e}", r.id);
+        }
+    }
+
+    /// 接收失败：记为失败并告诉 core。
+    fn fail_receive(&self, rec: &TransferRecord, reason: &str) {
+        log!("互传 {} 接收失败: {reason}", rec.id);
+        self.record(&TransferRecord {
+            state: TransferState::Failed,
+            path: String::new(),
+            ..rec.clone()
+        });
+        self.link.send(FromSync::TransferFailed {
+            from_name: rec.peer.clone(),
+            reason: reason.into(),
+        });
+    }
+
     /// 记下预告并交给 core 列出；图片开关关着、或超过本机设的单张上限时只回执、不列出（对方不必重发，
     /// 本机也不会去取），后者提示一次（接收提示设为关闭时不提示）。不拉取原图。
     fn accept_offer(&self, o: ImageOffer) {
-        let settings = lock(&self.state).settings;
+        let settings = lock(&self.state).settings.clone();
         if !settings.images {
             return;
         }
@@ -329,7 +498,7 @@ impl Inbox {
         {
             // 先登记再入队：预取线程出队时会注销
             lock(&self.prefetch_queued).insert(o.id.clone());
-            if let Err(e) = tx.try_send(o.id.clone()) {
+            if let Err(e) = tx.try_send(Job::Prefetch(o.id.clone())) {
                 lock(&self.prefetch_queued).remove(&o.id);
                 if matches!(e, TrySendError::Full(_)) {
                     log!("预取队列已满，定向图片 {} 不预取（点选时再取）", o.id);
@@ -528,7 +697,7 @@ impl ClipSender {
     /// 不受图片开关限制，受单张上限限制。
     pub fn send_to(&self, target: &str, what: SendWhat) -> Result<(), SendError> {
         let end = Instant::now() + *lock(&self.inbox.deliver_deadline);
-        let settings = lock(&self.inbox.state).settings;
+        let settings = lock(&self.inbox.state).settings.clone();
         if !settings.enabled {
             return Err(SendError::Disabled);
         }
@@ -612,11 +781,22 @@ impl ClipSender {
         );
         // 名字只是建议：接收方另行清洗；时间按 UTC
         let ext = ext_for_mime(mime).unwrap_or("bin");
+        let name = format!("{prefix}-{}.{ext}", crate::backup::stamp(ts / 1000));
+        let mut rec = TransferRecord {
+            id: id.clone(),
+            dir: Direction::Out,
+            peer: display_name(&peer.dev),
+            name: sanitize(&name),
+            size: bytes.len() as u64,
+            ts,
+            state: TransferState::Done,
+            path: String::new(),
+        };
         let msg = Msg::FileOffer(FileOffer {
             id,
             from: self.dev.clone(),
             ts,
-            name: format!("{prefix}-{}.{ext}", crate::backup::stamp(ts / 1000)),
+            name,
             size: bytes.len() as u64,
             mime: mime.into(),
             kind,
@@ -647,7 +827,10 @@ impl ClipSender {
             if let Some(c) = lock(&self.inbox.share().cache).as_mut() {
                 c.remove(&id);
             }
+            rec.state = TransferState::Failed;
         }
+        // 成功 = 对方已回执预告（取数由对方随后进行）
+        self.inbox.record(&rec);
         r
     }
 }
@@ -709,6 +892,7 @@ impl ClipEngine {
         backlog: Option<Arc<ClipBacklog>>,
         hs_deadline: Duration,
     ) -> ClipEngine {
+        let enabled = settings.enabled;
         let inbox = Arc::new(Inbox {
             dev: dev.clone(),
             link,
@@ -731,6 +915,7 @@ impl ClipEngine {
             prefetch_done: Condvar::new(),
             prefetch_queued: Mutex::new(HashSet::new()),
             prefetch_retry: Mutex::new(PREFETCH_RETRY),
+            transfer: Mutex::new(TransferCfg::default()),
         });
         let mut e = ClipEngine {
             dev,
@@ -743,7 +928,7 @@ impl ClipEngine {
             hs_deadline,
             started: None,
         };
-        if settings.enabled {
+        if enabled {
             e.start(e.psk.clone());
         }
         e
@@ -826,24 +1011,45 @@ impl ClipEngine {
 
     /// 起预取线程：收到定向预告就把原图取进本机缓存。阻塞等 id，空闲不醒；引擎停掉时发送端被丢弃，线程退出。
     fn start_prefetch(&mut self) {
-        let (tx, rx) = mpsc::sync_channel::<String>(PREFETCH_QUEUE);
+        let (tx, rx) = mpsc::sync_channel::<Job>(PREFETCH_QUEUE);
         let fetcher = self.image_fetcher();
-        // 只有这一个线程预取：同时至多一张在途（自然也就每个来源至多一张）
+        // 只有这一个线程预取与互传接收：同时至多一份在途（自然也就每个来源至多一份）
         let spawned = std::thread::Builder::new()
             .name("sync-clip-prefetch".into())
             .spawn(move || {
-                while let Ok(id) = rx.recv() {
-                    lock(&fetcher.inbox.prefetch_queued).remove(&id);
-                    if fetcher.inbox.stopped.load(Ordering::SeqCst) {
-                        break;
+                // 停掉后发送端被丢弃：排着的照样取出，互传的逐条报失败，然后退出
+                while let Ok(job) = rx.recv() {
+                    let stopped = fetcher.inbox.stopped.load(Ordering::SeqCst);
+                    match job {
+                        Job::Prefetch(id) => {
+                            lock(&fetcher.inbox.prefetch_queued).remove(&id);
+                            if !stopped {
+                                fetcher.run_prefetch(&id);
+                            }
+                        }
+                        Job::Receive(inc) if stopped => {
+                            fetcher.inbox.fail_receive(&inc.rec, "剪贴板同步已停止");
+                        }
+                        Job::Receive(inc) => fetcher.run_receive(inc),
                     }
-                    fetcher.run_prefetch(&id);
                 }
             });
         match spawned {
             Ok(_) => *lock(&self.inbox.prefetch) = Some(tx),
             Err(e) => log!("剪贴板预取线程启动失败（定向图片改为点选时取）: {e}"),
         }
+    }
+
+    /// 互传的接收目录与传输记录文件（建引擎后调用）。没有接收目录时文件类内容报失败、不取数；
+    /// 记录文件打开时压缩一次（只留最近的有效条目）。
+    pub fn set_transfer(&mut self, dir: Option<PathBuf>, log: Option<PathBuf>) {
+        let log = log.map(|p| Arc::new(TransferLog::open(p)));
+        if let Some(l) = &log
+            && let Err(e) = l.compact(now_ms())
+        {
+            log!("压缩传输记录失败: {e}");
+        }
+        *lock(&self.inbox.transfer) = TransferCfg { dir, log };
     }
 
     /// 设置变了（自动写入、单张上限等），即时生效。开关本身由宿主重建引擎。
@@ -1356,8 +1562,32 @@ fn recv_image(
     max: u64,
     end: Instant,
 ) -> Result<Vec<u8>, LanError> {
-    let timed_out = || LanError::Io(std::io::ErrorKind::TimedOut.into());
     let mut buf: Vec<u8> = Vec::new();
+    recv_chunks(ch, id, max, false, end, &mut |total, bytes| {
+        if buf.is_empty() {
+            buf.reserve_exact(total as usize);
+        }
+        buf.extend_from_slice(bytes);
+        Ok(())
+    })?;
+    Ok(buf)
+}
+
+/// 收到一块时的去处：`(total, bytes)`。
+type ChunkSink<'a> = dyn FnMut(u64, &[u8]) -> Result<(), LanError> + 'a;
+
+/// 逐块收：块须按序衔接、每块的 `total` 一致且不超过 `max`（`exact` 时须恰等于 `max`）、收齐恰好
+/// `total` 字节；每块交给 `put`。任何不符即报错，过了 `end` 也报错。回收到的总字节数。
+fn recv_chunks(
+    ch: &mut SecureChannel,
+    id: &str,
+    max: u64,
+    exact: bool,
+    end: Instant,
+    put: &mut ChunkSink<'_>,
+) -> Result<u64, LanError> {
+    let timed_out = || LanError::Io(std::io::ErrorKind::TimedOut.into());
+    let mut got_len = 0u64;
     let mut want: Option<u64> = None;
     // 总时限落到每次读：慢吐字节的对端拖不过 `end`
     ch.set_deadline(end, CHUNK_IO_TIMEOUT);
@@ -1376,20 +1606,18 @@ fn recv_image(
             _ => return Err(LanError::Frame),
         };
         let total_ok = match want {
-            None => total > 0 && total <= max,
+            None => total > 0 && total <= max && (!exact || total == max),
             Some(t) => t == total,
         };
-        if got != id || !total_ok || offset != buf.len() as u64 {
+        if got != id || !total_ok || offset != got_len {
             return Err(LanError::Frame);
         }
-        if want.is_none() {
-            want = Some(total);
-            buf.reserve_exact(total as usize);
-        }
+        want = Some(total);
         // 解码时已保证 offset + len ≤ total
-        buf.extend_from_slice(&bytes);
-        if buf.len() as u64 == total {
-            return Ok(buf);
+        put(total, &bytes)?;
+        got_len += bytes.len() as u64;
+        if got_len == total {
+            return Ok(got_len);
         }
     }
 }
@@ -1674,6 +1902,17 @@ impl ImageFetcher {
     }
 
     fn get(&self, peer: &Peer, id: &str, size: u64, end: Instant) -> Result<Vec<u8>, LanError> {
+        let (mut ch, _reg) = self.open_get(peer, id, end)?;
+        recv_image(&mut ch, id, size, end)
+    }
+
+    /// 连上 `peer`、握手并发出取 `id` 的请求。连接登记在 [`Inflight`] 里：引擎停掉时被直接关掉。
+    fn open_get(
+        &self,
+        peer: &Peer,
+        id: &str,
+        end: Instant,
+    ) -> Result<(SecureChannel, Reg), LanError> {
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(LanError::Io(std::io::ErrorKind::TimedOut.into()));
@@ -1681,6 +1920,7 @@ impl ImageFetcher {
         // 连接、握手与之后的收发都受 `end` 约束：冒充的对端在握手阶段慢吐或不应答也占不住取图名额
         let s = TcpStream::connect_timeout(&peer.addr, CONNECT_TIMEOUT.min(left))?;
         let _ = s.set_nodelay(true);
+        let reg = Reg::new(&self.inbox, &s)?;
         let mut ch = SecureChannel::connect_within(s, &self.psk, &self.dev, end, IO_TIMEOUT)?;
         // 发现到的设备号须与握手认证的一致：同圈的别台设备不能冒名应答
         if ch.peer_dev() != peer.dev {
@@ -1692,7 +1932,123 @@ impl ImageFetcher {
             return Err(LanError::Frame);
         }
         ch.send(&Msg::ImageGet { id: id.into() })?;
-        recv_image(&mut ch, id, size, end)
+        Ok((ch, reg))
+    }
+
+    /// 互传接收一份并报结果（记录、TransferDone / TransferFailed）。
+    fn run_receive(&self, inc: Incoming) {
+        match self.receive(&inc) {
+            Ok(path) => {
+                let path = path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let name = Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| inc.rec.name.clone());
+                let rec = TransferRecord {
+                    state: TransferState::Done,
+                    name,
+                    path,
+                    ..inc.rec
+                };
+                if rec.path.is_empty() {
+                    log!("互传 {} 已写入剪贴板（{} 字节）", rec.id, rec.size);
+                } else {
+                    log!("互传 {} 已存到 {}（{} 字节）", rec.id, rec.path, rec.size);
+                }
+                self.inbox.record(&rec);
+                self.inbox.link.send(FromSync::TransferDone {
+                    to_clipboard: rec.path.is_empty(),
+                    id: rec.id,
+                    from_name: rec.peer,
+                    name: rec.name,
+                    size: rec.size,
+                    kind: transfer_kind(inc.kind),
+                    path: rec.path,
+                });
+            }
+            Err(e) => {
+                bump(&self.inbox.stats.prefetch_failures);
+                self.inbox.fail_receive(&inc.rec, &e);
+            }
+        }
+    }
+
+    /// 取数并落到目标：剪贴板回 None，文件回最终路径。失败时 `.part` 已删（[`PartFile`] 的 drop）。
+    fn receive(&self, inc: &Incoming) -> Result<Option<PathBuf>, String> {
+        let mut landing = match &inc.to {
+            Target::Clipboard => Landing::Memory(Vec::new()),
+            Target::Dir(d) => Landing::Disk(
+                PartFile::create(d, &inc.rec.name).map_err(|e| format!("无法创建文件: {e}"))?,
+            ),
+        };
+        let mut pause = *lock(&self.inbox.prefetch_retry);
+        let mut tries = 0;
+        loop {
+            match self.pull_into(inc, &mut landing) {
+                Ok(()) => break,
+                Err(e) if e.busy && tries < PREFETCH_RETRIES => {
+                    tries += 1;
+                    if !self.sleep_unless_stopped(pause) {
+                        return Err("剪贴板同步已停止".into());
+                    }
+                    pause *= 2;
+                    landing.reset().map_err(|e| format!("写入文件失败: {e}"))?;
+                }
+                Err(e) => return Err(e.msg),
+            }
+        }
+        if self.inbox.stopped.load(Ordering::SeqCst) {
+            return Err("剪贴板同步已停止".into());
+        }
+        match landing {
+            Landing::Memory(buf) => {
+                let text = String::from_utf8(buf).map_err(|_| "收到的文本不是 UTF-8")?;
+                // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
+                self.inbox.backlog().note_received(filter::text_hash(&text));
+                self.inbox
+                    .writer
+                    .write_text(&text)
+                    .map_err(|e| format!("写入剪贴板失败: {e}"))?;
+                Ok(None)
+            }
+            Landing::Disk(part) => part
+                .finish()
+                .map(Some)
+                .map_err(|e| format!("保存文件失败: {e}")),
+        }
+    }
+
+    /// 向来源设备取一份互传正文写进 `landing`：每块 `total` 须等于预告的大小、收齐恰好这么多；
+    /// 每块写前看引擎是否已停。
+    fn pull_into(&self, inc: &Incoming, landing: &mut Landing) -> Result<(), PullError> {
+        let size = inc.rec.size;
+        let deadline = self
+            .deadline
+            .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(size));
+        let end = Instant::now() + deadline;
+        let peer = self.wait_peer(&inc.from, end).ok_or("对方设备不在线")?;
+        let id = inc.rec.id.as_str();
+        let busy = |e: &LanError| matches!(e, LanError::Busy);
+        let r = self.open_get(&peer, id, end).and_then(|(mut ch, _reg)| {
+            recv_chunks(&mut ch, id, size, true, end, &mut |_, bytes| {
+                if self.inbox.stopped.load(Ordering::SeqCst) {
+                    return Err(interrupted());
+                }
+                landing.put(bytes).map_err(LanError::Io)
+            })
+        });
+        match r {
+            Ok(_) => Ok(()),
+            Err(e) if busy(&e) => Err(PullError {
+                busy: true,
+                msg: "对方正忙，请稍后重发".into(),
+            }),
+            Err(LanError::Frame) => Err("对方发来的内容与预告不符".into()),
+            Err(e) => Err(format!("接收中断: {e}").into()),
+        }
     }
 
     /// 改发原图的总时限（测试用短值看慢读的对端被断开）。
@@ -1720,6 +2076,176 @@ impl ImageFetcher {
         self.peer_wait = d;
         self
     }
+}
+
+/// 互传的落盘名：图片 / 文件按 mime 补扩展名，文本一律 `.txt`；都已清洗。
+fn landing_name(o: &FileOffer) -> String {
+    match o.kind {
+        FileKind::Text => {
+            let n = sanitize(&o.name);
+            if n.to_ascii_lowercase().ends_with(".txt") {
+                n
+            } else {
+                sanitize(&format!("{n}.txt"))
+            }
+        }
+        FileKind::Image | FileKind::File => with_ext(&o.name, &o.mime),
+    }
+}
+
+fn transfer_kind(k: FileKind) -> TransferKind {
+    match k {
+        FileKind::File => TransferKind::File,
+        FileKind::Image => TransferKind::Image,
+        FileKind::Text => TransferKind::Text,
+    }
+}
+
+/// 互传正文的落点：内存（短文本）或磁盘上的 `.part`。
+enum Landing {
+    Memory(Vec<u8>),
+    Disk(PartFile),
+}
+
+impl Landing {
+    fn put(&mut self, b: &[u8]) -> std::io::Result<()> {
+        match self {
+            Landing::Memory(v) => {
+                v.extend_from_slice(b);
+                Ok(())
+            }
+            Landing::Disk(p) => p.write(b),
+        }
+    }
+
+    /// 重来（对方回忙后重试）：清空已收的。
+    fn reset(&mut self) -> std::io::Result<()> {
+        match self {
+            Landing::Memory(v) => {
+                v.clear();
+                Ok(())
+            }
+            Landing::Disk(p) => p.reset(),
+        }
+    }
+}
+
+/// 改名不覆盖时，目标被占后至多另挑几次名字。
+const PLACE_TRIES: usize = 8;
+
+/// 接收目录里正在写的 `<名>.part`：`create_new` 建（同名并发各拿各的，见 [`unique_path`]），
+/// [`PartFile::finish`] 收尾改成最终名；没收尾就 drop（出错、中断、停引擎）时删掉。
+struct PartFile {
+    dir: PathBuf,
+    name: String,
+    /// 挑名时对应的最终路径（`.part` 去掉后缀）。
+    want: PathBuf,
+    part: PathBuf,
+    file: Option<File>,
+}
+
+impl PartFile {
+    /// `name` 须已清洗。
+    fn create(dir: &Path, name: &str) -> std::io::Result<PartFile> {
+        for _ in 0..PLACE_TRIES {
+            let want = unique_path(dir, name)?;
+            let mut part = want.clone().into_os_string();
+            part.push(".part");
+            let part = PathBuf::from(part);
+            match OpenOptions::new().write(true).create_new(true).open(&part) {
+                Ok(f) => {
+                    return Ok(PartFile {
+                        dir: dir.to_path_buf(),
+                        name: name.to_string(),
+                        want,
+                        part,
+                        file: Some(f),
+                    });
+                }
+                // 挑名与创建之间被别人抢先：重挑
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+
+    fn file(&mut self) -> std::io::Result<&mut File> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("文件已关闭"))
+    }
+
+    fn write(&mut self, b: &[u8]) -> std::io::Result<()> {
+        self.file()?.write_all(b)
+    }
+
+    fn reset(&mut self) -> std::io::Result<()> {
+        use std::io::Seek;
+        let f = self.file()?;
+        f.set_len(0)?;
+        f.rewind().map(|_| ())
+    }
+
+    /// 落盘并改成最终名（不覆盖）：先试挑名时的名字，被占了就在最后一刻重挑。回最终路径。
+    fn finish(mut self) -> std::io::Result<PathBuf> {
+        if let Some(f) = self.file.take() {
+            f.sync_all()?;
+        }
+        let mut target = self.want.clone();
+        for _ in 0..PLACE_TRIES {
+            match put_no_replace(&self.part, &target, true) {
+                Ok(()) => return Ok(target),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    target = unique_path(&self.dir, &self.name)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        self.file.take();
+        // 改名成功后 `.part` 已不在，删除失败无妨
+        if self.part.symlink_metadata().is_ok()
+            && let Err(e) = fs::remove_file(&self.part)
+        {
+            log!("删除未完成的文件 {} 失败: {e}", self.part.display());
+        }
+    }
+}
+
+/// 把 `part` 改名为 `target`，`target` 已存在时报 `AlreadyExists`、绝不覆盖。
+///
+/// `std::fs::rename` 不能用：Unix 的 rename(2) 与 Windows 的 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`
+/// 都会静默替换已有文件。这里先建硬链接（目标已存在即失败，原子），再删 `.part`；文件系统不支持硬链接
+/// （FAT、exFAT、部分网络盘）或 `link` 为假（测试）时，退回「`create_new` 占住目标名，再把 `.part`
+/// 改名覆盖到自己占的这个空文件上」——占名一步同样原子，被覆盖的只会是自己刚建的空文件。
+fn put_no_replace(part: &Path, target: &Path, link: bool) -> std::io::Result<()> {
+    if link {
+        match fs::hard_link(part, target) {
+            Ok(()) => {
+                if let Err(e) = fs::remove_file(part) {
+                    log!("删除 {} 失败: {e}", part.display());
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
+    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    if let Err(e) = fs::rename(part, target) {
+        let _ = fs::remove_file(target);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn msg_id(m: &Msg) -> &str {
@@ -2104,3 +2630,7 @@ mod send_to_tests;
 #[cfg(test)]
 #[path = "engine_prefetch_tests.rs"]
 mod prefetch_tests;
+
+#[cfg(test)]
+#[path = "engine_transfer_tests.rs"]
+mod transfer_tests;

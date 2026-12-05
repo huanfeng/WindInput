@@ -11,6 +11,7 @@ const ON: ClipSettings = ClipSettings {
     images: false,
     notify: wind_sync_ipc::ClipNotify::Full,
     image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
+    recv_dir: String::new(),
 };
 const PLAIN: CopyFlags = CopyFlags { excluded: false };
 

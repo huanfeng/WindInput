@@ -12,6 +12,7 @@ pub mod pairing;
 mod peers;
 pub mod watch;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -40,6 +41,10 @@ pub struct LanEnv {
     pub watcher: Option<watch::WatcherFactory>,
     /// 单张图片上限的封顶（MB）：设置里更大的值按它算。None = 只按设置（桌面）。
     pub image_cap_mb: Option<u32>,
+    /// 互传接收目录；None 时文件类内容收不了（报失败），短文本照常写剪贴板。
+    pub receive_dir: Option<PathBuf>,
+    /// 传输记录文件（JSON Lines）；None 不记。
+    pub transfer_log: Option<PathBuf>,
 }
 
 impl LanEnv {
@@ -50,6 +55,8 @@ impl LanEnv {
             writer: Arc::new(NoWriter),
             watcher: Some(Arc::new(watch::new_watcher)),
             image_cap_mb: None,
+            receive_dir: None,
+            transfer_log: None,
         }
     }
 
@@ -67,6 +74,8 @@ impl LanEnv {
             writer: Arc::new(NoWriter),
             watcher: None,
             image_cap_mb: None,
+            receive_dir: None,
+            transfer_log: None,
         }
     }
 }

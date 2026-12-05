@@ -855,8 +855,8 @@ fn image_cap_of_env_bounds_clip_settings() {
         image_max_mb: 200,
         ..ClipSettings::default()
     };
-    assert_eq!(capped_clip(c, Some(50)).image_max_mb, 50);
-    assert_eq!(capped_clip(c, None).image_max_mb, 200);
+    assert_eq!(capped_clip(c.clone(), Some(50)).image_max_mb, 50);
+    assert_eq!(capped_clip(c.clone(), None).image_max_mb, 200);
     let small = ClipSettings {
         image_max_mb: 8,
         ..c
@@ -1213,4 +1213,63 @@ fn locked_joiner_with_other_key_keeps_key_and_flag() {
     let import = e.find("配置文本").expect(&e);
     assert!(!e.contains("重置同步"), "{e}");
     assert!(e.find("关闭文件同步").is_some_and(|i| i > import), "{e}");
+}
+
+/// 局域网能力里给的接收目录与记录文件交到引擎：别的设备发来的图片落进该目录、记一条。
+#[test]
+fn transfer_lands_in_env_receive_dir() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut b, core_b, _rx) = device(d.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    let mut env = LanEnv::fake(net.clone());
+    let recv = d.path().join("收件");
+    let log = d.path().join("transfer.jsonl");
+    env.receive_dir = Some(recv.clone());
+    env.transfer_log = Some(log.clone());
+    b.set_lan(env);
+    let mut a = crate::clip::ClipEngine::new(
+        "pc-a".into(),
+        &dek,
+        wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        Box::new(net.node()),
+        Arc::new(FakeCore::default()),
+    );
+    a.set_image_share(crate::clip::image_share::ImageShare::new(Some(
+        crate::clip::image_cache::ImageCache::new(
+            d.path().join("a-img"),
+            crate::clip::image_cache::DEFAULT_MAX_TOTAL,
+            crate::clip::image_cache::DEFAULT_TTL,
+        ),
+    )));
+    wait_until("a 发现 b", || !a.peer_list().is_empty());
+    let key = a.peer_list()[0].key.clone();
+    let mut jpg = b"\xff\xd8\xff\xe0".to_vec();
+    jpg.extend([9u8; 300]);
+    assert_eq!(
+        a.send_to(&key, crate::clip::SendWhat::Image(jpg.clone())),
+        Ok(())
+    );
+    wait_until("b 收妥", || {
+        core_b
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, FromSync::TransferDone { .. }))
+    });
+    let names: Vec<_> = std::fs::read_dir(&recv).unwrap().flatten().collect();
+    assert_eq!(names.len(), 1);
+    assert_eq!(std::fs::read(names[0].path()).unwrap(), jpg);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let recs = crate::transfer::record::TransferLog::open(log).list(now);
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].state, crate::transfer::record::TransferState::Done);
 }

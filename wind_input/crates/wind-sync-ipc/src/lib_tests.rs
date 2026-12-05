@@ -989,3 +989,61 @@ fn clip_messages_roundtrip_and_debug_hides_content() {
     roundtrip(o.clone());
     assert!(!format!("{o:?}").contains("80, 78, 71"));
 }
+
+#[test]
+fn recv_dir_default_empty_not_written_and_round_trips() {
+    let s = SyncSettings {
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(s.clip.recv_dir.is_empty());
+    let t = toml::to_string(&s).unwrap();
+    assert!(!t.contains("recv_dir"), "{t}");
+    let s = SyncSettings {
+        clip: ClipSettings {
+            recv_dir: "D:\\收件".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let t = toml::to_string(&s).unwrap();
+    assert!(t.contains("recv_dir"), "{t}");
+    assert_eq!(toml::from_str::<SyncSettings>(&t).unwrap(), s);
+    let j = serde_json::to_value(&s).unwrap();
+    assert_eq!(j["clip"]["recv_dir"], "D:\\收件");
+    assert_eq!(serde_json::from_value::<SyncSettings>(j).unwrap(), s);
+}
+
+#[test]
+fn transfer_messages_round_trip() {
+    for (kind, wire) in [
+        (TransferKind::File, "file"),
+        (TransferKind::Image, "image"),
+        (TransferKind::Text, "text"),
+    ] {
+        let m = FromSync::TransferDone {
+            id: "ph-1-abcd".into(),
+            from_name: "手机".into(),
+            name: "图片.jpg".into(),
+            size: 1234,
+            kind,
+            path: "/home/u/下载/清风接收/图片.jpg".into(),
+            to_clipboard: kind == TransferKind::Text,
+        };
+        roundtrip(m.clone());
+        let j = serde_json::to_value(&m).unwrap();
+        assert_eq!(j["type"], "transfer_done");
+        assert_eq!(j["kind"], wire);
+        let d = format!("{m:?}");
+        assert!(d.contains("ph-1-abcd") && d.contains("图片.jpg"), "{d}");
+    }
+    let f = FromSync::TransferFailed {
+        from_name: "手机".into(),
+        reason: "无法使用接收目录".into(),
+    };
+    roundtrip(f.clone());
+    assert_eq!(serde_json::to_value(&f).unwrap()["type"], "transfer_failed");
+}

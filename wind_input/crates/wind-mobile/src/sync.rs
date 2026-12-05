@@ -290,6 +290,8 @@ impl CoreLink for InProcLink {
                     s.notice(&text);
                 }
             }
+            // 互传结果交给宿主另行接入
+            FromSync::TransferDone { .. } | FromSync::TransferFailed { .. } => {}
         }
     }
 }

@@ -448,7 +448,7 @@ impl SyncHost {
     /// 提示方式按设置：完整 / 只说来源 / 不提示。
     /// `written`：同步进程报告已写进系统剪贴板（开了自动写入且写成功）。
     fn toast_clip_received(&self, from: String, image: bool, written: bool) {
-        let clip = lock(&self.inner).settings.clip;
+        let clip = lock(&self.inner).settings.clip.clone();
         if clip.notify == wind_sync_ipc::ClipNotify::Off {
             return;
         }
@@ -839,6 +839,8 @@ impl SyncHost {
                 self.clip_to_core(id, String::new(), from_name, from_dev, Some(image), false);
             }
             FromSync::ClipNotice { kind } => self.notify_now(SyncNotice::Clip(kind)),
+            // 互传提示另行接入
+            FromSync::TransferDone { .. } | FromSync::TransferFailed { .. } => {}
         }
     }
 

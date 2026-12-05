@@ -8,8 +8,12 @@ use crate::testing::FakeCore;
 use wind_lan::{FakeDiscovery, FakeNet, FileKind, FileOffer};
 
 pub(super) const TEXT_ON: ClipSettings = ClipSettings {
+    enabled: true,
+    auto_write: false,
     images: false,
-    ..IMG
+    notify: wind_sync_ipc::ClipNotify::Full,
+    image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
+    recv_dir: String::new(),
 };
 
 pub(super) fn wait_until(what: &str, mut f: impl FnMut() -> bool) {

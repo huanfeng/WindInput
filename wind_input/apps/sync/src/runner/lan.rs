@@ -89,7 +89,7 @@ impl Runner {
                         let mut engine = ClipEngine::build(
                             dev.clone(),
                             &dek,
-                            capped_clip(self.settings.clip, env.image_cap_mb),
+                            capped_clip(self.settings.clip.clone(), env.image_cap_mb),
                             (env.discovery)(),
                             self.cfg.link.clone(),
                             writer,
@@ -97,6 +97,7 @@ impl Runner {
                             crate::clip::engine::HANDSHAKE_DEADLINE,
                         );
                         engine.set_image_share(self.clip_images().clone());
+                        engine.set_transfer(env.receive_dir.clone(), env.transfer_log.clone());
                         self.clip = Some(engine);
                         self.clip_key = Some((dev, b64));
                         if !std::mem::replace(&mut self.clip_state_saved, true) {
@@ -108,7 +109,7 @@ impl Runner {
             }
         } else if let Some(e) = &mut self.clip {
             let cap = self.lan.as_ref().and_then(|l| l.image_cap_mb);
-            e.set_settings(capped_clip(self.settings.clip, cap));
+            e.set_settings(capped_clip(self.settings.clip.clone(), cap));
             if let Some(w) = &self.clip_watch {
                 w.set_images(self.settings.clip.images);
             }

@@ -1,0 +1,756 @@
+//! 互传接收端：FileOffer 回执后后台取数，短文本写剪贴板、其余存进接收目录（docs/design/sync-transfer.md §4、§5）。
+//! 清洗文件名、绝不覆盖、大小不符 / 中断 / 停引擎都删 `.part`、写传输记录。
+
+use super::image_tests::{IMG, offers, share_in};
+use super::send_to_tests::{key_of, wait_peers, wait_until};
+use super::*;
+use crate::clip::image_cache::Audience;
+use crate::testing::FakeCore;
+use crate::transfer::record::{Direction, TransferLog, TransferState};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use wind_lan::{FakeDiscovery, FakeNet, FileKind, FileOffer};
+use wind_sync_ipc::TransferKind;
+
+/// 记下写进剪贴板的文字；`check` 在写入那一刻被调用（看防回弹是否已登记）。
+#[derive(Default)]
+struct TextRec {
+    texts: Mutex<Vec<String>>,
+    #[allow(clippy::type_complexity)]
+    check: OnceLock<Box<dyn Fn(&str) + Send + Sync>>,
+}
+
+impl ClipWriter for TextRec {
+    fn write_text(&self, t: &str) -> Result<(), String> {
+        if let Some(f) = self.check.get() {
+            f(t);
+        }
+        self.texts.lock().unwrap().push(t.into());
+        Ok(())
+    }
+}
+
+struct TNode {
+    e: ClipEngine,
+    core: Arc<FakeCore>,
+    w: Arc<TextRec>,
+    /// 接收目录的上一级（看有没有东西逃出接收目录）。
+    root: tempfile::TempDir,
+    recv: PathBuf,
+    log: PathBuf,
+    _img: tempfile::TempDir,
+}
+
+/// 接收目录为 `<root>/recv`（还不存在，引擎按需建），记录为 `<root>/log.jsonl`。
+fn tnode(net: &FakeNet, dev: &str, dek: &Dek, s: ClipSettings) -> TNode {
+    let core = Arc::new(FakeCore::default());
+    let w = Arc::new(TextRec::default());
+    let mut e = ClipEngine::with_writer(
+        dev.into(),
+        dek,
+        s,
+        Box::new(net.node()),
+        core.clone(),
+        w.clone(),
+    );
+    let img = tempfile::tempdir().unwrap();
+    e.set_image_share(share_in(&img));
+    let root = tempfile::tempdir().unwrap();
+    let recv = root.path().join("recv");
+    let log = root.path().join("log.jsonl");
+    e.set_transfer(Some(recv.clone()), Some(log.clone()));
+    TNode {
+        e,
+        core,
+        w,
+        root,
+        recv,
+        log,
+        _img: img,
+    }
+}
+
+fn pair(net: &FakeNet, dek: &Dek) -> (TNode, TNode) {
+    let a = tnode(net, "pc-a", dek, IMG);
+    let b = tnode(net, "pc-b", dek, IMG);
+    wait_peers(&a.e, 1);
+    wait_peers(&b.e, 1);
+    (a, b)
+}
+
+/// 目录里的文件名（排序）；目录不存在为空。
+fn files(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn dones(n: &TNode) -> Vec<FromSync> {
+    n.core
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| matches!(m, FromSync::TransferDone { .. }))
+        .cloned()
+        .collect()
+}
+
+fn failed(n: &TNode) -> Vec<String> {
+    n.core
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            FromSync::TransferFailed { reason, .. } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wait_done(n: &TNode, k: usize) {
+    wait_until("收妥", || dones(n).len() >= k);
+}
+
+fn jpeg(seed: u8, len: usize) -> Vec<u8> {
+    let mut b = b"\xff\xd8\xff\xe0".to_vec();
+    b.extend((0..len as u32).map(|i| (i as u8).wrapping_mul(seed) ^ (i >> 8) as u8));
+    b
+}
+
+/// 在 `a` 的缓存里放一份只给 `b_dev` 的正文，再把预告直接注入 `b`（绕开发送端的大小与名字规则）。
+#[allow(clippy::too_many_arguments)]
+fn inject_offer(
+    a: &TNode,
+    b: &mut TNode,
+    id: &str,
+    body: &[u8],
+    kind: FileKind,
+    mime: &str,
+    name: &str,
+    size: u64,
+) -> Option<Msg> {
+    {
+        let share = a.e.inbox.share();
+        let mut c = lock(&share.cache);
+        let aud = Audience::Only {
+            dev: "pc-b".into(),
+            inst: String::new(),
+            ip: None,
+        };
+        let c = c.as_mut().unwrap();
+        if c.audience(id).is_none() {
+            c.put_for(id, body, aud).unwrap();
+        }
+    }
+    b.e.on_inbound(
+        "pc-a",
+        Msg::FileOffer(FileOffer {
+            id: id.into(),
+            from: "pc-a".into(),
+            ts: 1,
+            name: name.into(),
+            size,
+            mime: mime.into(),
+            kind,
+            thumb_png: Vec::new(),
+        }),
+    )
+}
+
+fn acked(r: Option<Msg>, id: &str) {
+    assert_eq!(r, Some(Msg::Ack { id: id.into() }));
+}
+
+#[test]
+fn jpeg_lands_as_file_with_same_bytes() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, b) = pair(&net, &dek);
+    let body = jpeg(3, 3 * 1024 * 1024);
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(a.e.send_to(&key, SendWhat::Image(body.clone())), Ok(()));
+    wait_done(&b, 1);
+    let got = files(&b.recv);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].ends_with(".jpg"), "{got:?}");
+    assert_eq!(std::fs::read(b.recv.join(&got[0])).unwrap(), body);
+    let FromSync::TransferDone {
+        to_clipboard,
+        kind,
+        path,
+        size,
+        name,
+        from_name,
+        ..
+    } = dones(&b).remove(0)
+    else {
+        unreachable!()
+    };
+    assert!(!to_clipboard);
+    assert_eq!(kind, TransferKind::Image);
+    assert_eq!(size, body.len() as u64);
+    assert_eq!(name, got[0]);
+    assert_eq!(from_name, "pc-a");
+    assert_eq!(PathBuf::from(path), b.recv.join(&got[0]));
+    // 不当剪贴板图片预告列出，也不进图片缓存
+    assert!(offers(&b.core).is_empty());
+    assert_eq!(lock(&b.e.inbox.share().cache).as_ref().unwrap().len(), 0);
+    assert!(b.w.texts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn same_name_twice_and_existing_file_are_not_overwritten() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    std::fs::create_dir_all(&b.recv).unwrap();
+    std::fs::write(b.recv.join("a.jpg"), b"old").unwrap();
+    let (x, y) = (jpeg(5, 1000), jpeg(7, 1200));
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-0001",
+        &x,
+        FileKind::Image,
+        "image/jpeg",
+        "a.jpg",
+        1004,
+    );
+    acked(r, "pc-a-1-0001");
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-0002",
+        &y,
+        FileKind::Image,
+        "image/jpeg",
+        "a.jpg",
+        1204,
+    );
+    acked(r, "pc-a-1-0002");
+    wait_done(&b, 2);
+    assert_eq!(files(&b.recv), ["a (2).jpg", "a (3).jpg", "a.jpg"]);
+    assert_eq!(std::fs::read(b.recv.join("a.jpg")).unwrap(), b"old");
+    assert_eq!(std::fs::read(b.recv.join("a (2).jpg")).unwrap(), x);
+    assert_eq!(std::fs::read(b.recv.join("a (3).jpg")).unwrap(), y);
+}
+
+#[test]
+fn duplicate_offer_id_lands_once() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    let x = jpeg(9, 500);
+    for _ in 0..2 {
+        let r = inject_offer(
+            &a,
+            &mut b,
+            "pc-a-1-0003",
+            &x,
+            FileKind::Image,
+            "image/jpeg",
+            "d.jpg",
+            504,
+        );
+        acked(r, "pc-a-1-0003");
+    }
+    wait_done(&b, 1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(files(&b.recv), ["d.jpg"]);
+    assert_eq!(a.e.images_served(), 1);
+    assert_eq!(dones(&b).len(), 1);
+}
+
+#[test]
+fn text_of_16k_goes_to_clipboard_not_disk() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, b) = pair(&net, &dek);
+    let text = "字".repeat(MAX_TEXT / 3) + &"x".repeat(MAX_TEXT % 3);
+    assert_eq!(text.len(), MAX_TEXT);
+    // 写剪贴板那一刻防回弹已登记
+    let bl = b.e.inbox.backlog();
+    b.w.check
+        .set(Box::new(move |t| {
+            assert!(bl.remembers(filter::text_hash(t)), "写入前须先登记");
+        }))
+        .ok();
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(a.e.send_to(&key, SendWhat::Text(text.clone())), Ok(()));
+    wait_done(&b, 1);
+    assert_eq!(*b.w.texts.lock().unwrap(), std::slice::from_ref(&text));
+    assert!(files(&b.recv).is_empty());
+    let FromSync::TransferDone {
+        to_clipboard,
+        kind,
+        path,
+        ..
+    } = dones(&b).remove(0)
+    else {
+        unreachable!()
+    };
+    assert!(to_clipboard);
+    assert_eq!(kind, TransferKind::Text);
+    assert!(path.is_empty());
+    // 互传不进 cojt
+    assert!(
+        !b.core
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, FromSync::ClipReceived { .. }))
+    );
+}
+
+#[test]
+fn text_over_16k_is_saved_as_txt() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    let text = "y".repeat(MAX_TEXT + 1);
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-0004",
+        text.as_bytes(),
+        FileKind::Text,
+        "text/plain",
+        "长文本",
+        text.len() as u64,
+    );
+    acked(r, "pc-a-1-0004");
+    wait_done(&b, 1);
+    assert_eq!(files(&b.recv), ["长文本.txt"]);
+    assert_eq!(
+        std::fs::read(b.recv.join("长文本.txt")).unwrap(),
+        text.as_bytes()
+    );
+    assert!(b.w.texts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn empty_text_offer_is_rejected() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-0005",
+        b"",
+        FileKind::Text,
+        "text/plain",
+        "t.txt",
+        0,
+    );
+    assert_eq!(r, None);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(a.e.images_served(), 0);
+}
+
+#[test]
+fn hostile_names_stay_inside_receive_dir() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    let long = "长".repeat(300) + ".png";
+    let names = [
+        ("..\\..\\x", "x.jpg"),
+        ("../../evil.jpg", "evil.jpg"),
+        ("C:\\x.jpg", "x (2).jpg"),
+        ("CON.txt", "_CON.txt"),
+        ("a.txt.", "a.txt"),
+        ("\u{202e}gpj.exe", "gpj.exe"),
+        ("...", "未命名.jpg"),
+        (long.as_str(), ""),
+    ];
+    for (i, (raw, _)) in names.iter().enumerate() {
+        let id = format!("pc-a-1-1{i:03}");
+        let body = jpeg(i as u8 + 1, 100);
+        let r = inject_offer(
+            &a,
+            &mut b,
+            &id,
+            &body,
+            FileKind::Image,
+            "image/jpeg",
+            raw,
+            104,
+        );
+        acked(r, &id);
+        wait_done(&b, i + 1);
+    }
+    let got = files(&b.recv);
+    assert_eq!(got.len(), names.len(), "{got:?}");
+    for (_, want) in names.iter().filter(|(_, w)| !w.is_empty()) {
+        assert!(got.iter().any(|g| g == want), "缺 {want}: {got:?}");
+    }
+    let long_got = got.iter().find(|g| g.starts_with('长')).unwrap();
+    assert!(long_got.ends_with(".png") && long_got.chars().count() <= 120);
+    // 上一级只有接收目录与记录，没有逃出来的
+    assert_eq!(files(b.root.path()), ["log.jsonl", "recv"]);
+    for d in dones(&b) {
+        let FromSync::TransferDone { path, .. } = d else {
+            unreachable!()
+        };
+        assert_eq!(Path::new(&path).parent(), Some(b.recv.as_path()));
+    }
+}
+
+#[test]
+fn declared_size_mismatch_leaves_nothing() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    let body = jpeg(11, 1000);
+    // 声明多于实际、少于实际
+    for (i, size) in [(0, 1004 + 10), (1, 1004 - 10)] {
+        let id = format!("pc-a-1-200{i}");
+        let r = inject_offer(
+            &a,
+            &mut b,
+            &id,
+            &body,
+            FileKind::Image,
+            "image/jpeg",
+            "m.jpg",
+            size,
+        );
+        acked(r, &id);
+        wait_until("失败", || failed(&b).len() > i);
+    }
+    assert!(files(&b.recv).is_empty(), "{:?}", files(&b.recv));
+    assert!(dones(&b).is_empty());
+    let recs = TransferLog::open(b.log.clone()).list(now_ms());
+    assert_eq!(recs.len(), 2);
+    assert!(
+        recs.iter()
+            .all(|r| r.state == TransferState::Failed && r.path.is_empty())
+    );
+}
+
+#[test]
+fn unusable_receive_dir_fails_without_fetching() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    // 接收目录指向一个文件
+    std::fs::write(&b.recv, b"not a dir").unwrap();
+    let body = jpeg(13, 100);
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-3001",
+        &body,
+        FileKind::Image,
+        "image/jpeg",
+        "u.jpg",
+        104,
+    );
+    acked(r, "pc-a-1-3001");
+    wait_until("失败", || !failed(&b).is_empty());
+    assert_eq!(failed(&b), ["无法使用接收目录"]);
+    // 没给接收目录（移动端未接入时）也一样
+    b.e.set_transfer(None, None);
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-3002",
+        &body,
+        FileKind::Image,
+        "image/jpeg",
+        "u.jpg",
+        104,
+    );
+    acked(r, "pc-a-1-3002");
+    wait_until("失败", || failed(&b).len() == 2);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(a.e.images_served(), 0);
+}
+
+#[test]
+fn disabled_engine_only_acks() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    b.e.set_settings(ClipSettings {
+        enabled: false,
+        ..IMG
+    });
+    let body = jpeg(15, 100);
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-4001",
+        &body,
+        FileKind::Image,
+        "image/jpeg",
+        "o.jpg",
+        104,
+    );
+    acked(r, "pc-a-1-4001");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(files(&b.recv).is_empty());
+    assert_eq!(a.e.images_served(), 0);
+    assert!(dones(&b).is_empty() && failed(&b).is_empty());
+}
+
+#[test]
+fn image_over_limit_is_acked_and_dropped_with_notice() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    b.e.set_settings(ClipSettings {
+        image_max_mb: 1,
+        ..IMG
+    });
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-5001",
+        b"x",
+        FileKind::Image,
+        "image/jpeg",
+        "big.jpg",
+        (1 << 20) + 1,
+    );
+    acked(r, "pc-a-1-5001");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(b.core.sent.lock().unwrap().iter().any(|m| matches!(
+        m,
+        FromSync::ClipNotice {
+            kind: ClipNotice::IncomingTooLarge { max_mb: 1 }
+        }
+    )));
+    assert_eq!(a.e.images_served(), 0);
+    assert!(files(&b.recv).is_empty());
+}
+
+#[test]
+fn both_sides_keep_a_record() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, b) = pair(&net, &dek);
+    let body = jpeg(17, 2000);
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(a.e.send_to(&key, SendWhat::Image(body.clone())), Ok(()));
+    wait_done(&b, 1);
+    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0].dir, Direction::Out);
+    assert_eq!(out[0].state, TransferState::Done);
+    assert_eq!(out[0].peer, "pc-b");
+    assert_eq!(out[0].size, body.len() as u64);
+    wait_until("记录落定", || {
+        TransferLog::open(b.log.clone()).list(now_ms())[0].state == TransferState::Done
+    });
+    let inn = TransferLog::open(b.log.clone()).list(now_ms());
+    assert_eq!(inn.len(), 1, "{inn:?}");
+    assert_eq!(inn[0].dir, Direction::In);
+    assert_eq!(inn[0].id, out[0].id);
+    assert_eq!(inn[0].peer, "pc-a");
+    assert_eq!(PathBuf::from(&inn[0].path), b.recv.join(&inn[0].name));
+    // 发送失败也记一条
+    drop(b);
+    wait_until("b 下线", || a.e.peer_list().is_empty());
+    a.e.peers.apply(wind_lan::PeerEvent::Up(Peer {
+        dev: "pc-b".into(),
+        addr: SocketAddr::from(([127, 0, 0, 1], 9)),
+        kind: ServiceKind::Clip {
+            tag: group_tag(&dek.lan_psk()),
+        },
+        inst: "gone".into(),
+    }));
+    a.e.set_deliver_deadline(Duration::from_millis(500));
+    assert_eq!(
+        a.e.send_to("gone", SendWhat::Text("hi".into())),
+        Err(SendError::Failed)
+    );
+    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].state, TransferState::Failed);
+    assert_eq!(out[0].dir, Direction::Out);
+}
+
+/// 假发送方的行为：先发 `.0` 这几块，然后 `.1` 为真就关连接，否则一直挂着。
+fn fake_sender(
+    net: &FakeNet,
+    dek: &Dek,
+    dev: &str,
+    chunks: Vec<(u64, u64, Vec<u8>)>,
+    close: bool,
+) -> FakeDiscovery {
+    let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (psk, me) = (dek.lan_psk(), dev.to_string());
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (psk, me, chunks) = (psk.clone(), me.clone(), chunks.clone());
+            std::thread::spawn(move || {
+                let Ok(mut ch) = SecureChannel::accept(s, &psk, &me) else {
+                    return;
+                };
+                let Ok(Msg::ImageGet { id }) = ch.recv() else {
+                    return;
+                };
+                for (offset, total, bytes) in chunks {
+                    let _ = ch.send(&Msg::ImageChunk {
+                        id: id.clone(),
+                        offset,
+                        total,
+                        bytes,
+                    });
+                }
+                if !close {
+                    // 挂着不动，直到对端断开
+                    let _ = ch.recv();
+                }
+            });
+        }
+    });
+    let mut node = net.node();
+    node.announce(&Announce {
+        dev: dev.into(),
+        port,
+        kind: ServiceKind::Clip {
+            tag: group_tag(&dek.lan_psk()),
+        },
+    })
+    .unwrap();
+    node
+}
+
+fn file_offer(id: &str, from: &str, size: u64) -> Msg {
+    Msg::FileOffer(FileOffer {
+        id: id.into(),
+        from: from.into(),
+        ts: 1,
+        name: "p.jpg".into(),
+        size,
+        mime: "image/jpeg".into(),
+        kind: FileKind::Image,
+        thumb_png: Vec::new(),
+    })
+}
+
+#[test]
+fn sender_dropping_midway_cleans_part() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let _s = fake_sender(&net, &dek, "pc-x", vec![(0, 1000, vec![7; 400])], true);
+    let mut b = tnode(&net, "pc-b", &dek, IMG);
+    wait_peers(&b.e, 1);
+    acked(
+        b.e.on_inbound("pc-x", file_offer("pc-x-1-0001", "pc-x", 1000)),
+        "pc-x-1-0001",
+    );
+    wait_until("失败", || !failed(&b).is_empty());
+    assert!(files(&b.recv).is_empty(), "{:?}", files(&b.recv));
+    let recs = TransferLog::open(b.log.clone()).list(now_ms());
+    assert_eq!(recs[0].state, TransferState::Failed);
+}
+
+#[test]
+fn chunk_total_differs_from_declared_size() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    // 第一块 total 与预告一致，第二块改口
+    let chunks = vec![(0, 1000, vec![1; 500]), (500, 1200, vec![2; 500])];
+    let _s = fake_sender(&net, &dek, "pc-x", chunks, true);
+    let mut b = tnode(&net, "pc-b", &dek, IMG);
+    wait_peers(&b.e, 1);
+    acked(
+        b.e.on_inbound("pc-x", file_offer("pc-x-1-0002", "pc-x", 1000)),
+        "pc-x-1-0002",
+    );
+    wait_until("失败", || !failed(&b).is_empty());
+    assert!(files(&b.recv).is_empty());
+    assert!(dones(&b).is_empty());
+}
+
+#[test]
+fn engine_stop_midway_cleans_part_and_reports() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let _s = fake_sender(&net, &dek, "pc-x", vec![(0, 1000, vec![7; 400])], false);
+    let mut b = tnode(&net, "pc-b", &dek, IMG);
+    wait_peers(&b.e, 1);
+    acked(
+        b.e.on_inbound("pc-x", file_offer("pc-x-1-0003", "pc-x", 1000)),
+        "pc-x-1-0003",
+    );
+    wait_until(".part 出现", || {
+        files(&b.recv).iter().any(|f| f.ends_with(".part"))
+    });
+    let TNode {
+        e, core, recv, log, ..
+    } = b;
+    // 留着 root 免得目录先被删
+    let root = b.root;
+    drop(e);
+    wait_until("停后报失败", || {
+        core.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, FromSync::TransferFailed { .. }))
+    });
+    wait_until(".part 删掉", || files(&recv).is_empty());
+    let recs = TransferLog::open(log).list(now_ms());
+    assert_eq!(recs[0].state, TransferState::Failed);
+    drop(root);
+}
+
+#[test]
+fn place_never_overwrites() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for link in [true, false] {
+        std::fs::write(d.join("t.bin"), b"mine").unwrap();
+        let part = d.join("t.bin.x.part");
+        std::fs::write(&part, b"new").unwrap();
+        let e = put_no_replace(&part, &d.join("t.bin"), link).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(d.join("t.bin")).unwrap(), b"mine");
+        assert!(part.exists());
+        put_no_replace(&part, &d.join("u.bin"), link).unwrap();
+        assert_eq!(std::fs::read(d.join("u.bin")).unwrap(), b"new");
+        assert!(!part.exists());
+        std::fs::remove_file(d.join("u.bin")).unwrap();
+    }
+}
+
+#[test]
+fn part_file_picks_free_name_and_cleans_up_on_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("a.jpg"), b"x").unwrap();
+    let mut p = PartFile::create(d, "a.jpg").unwrap();
+    // 另一个同名接收拿到不同的 .part
+    let q = PartFile::create(d, "a.jpg").unwrap();
+    assert_ne!(p.part, q.part);
+    drop(q);
+    p.write(b"hello").unwrap();
+    let got = p.finish().unwrap();
+    assert_eq!(got, d.join("a (2).jpg"));
+    assert_eq!(std::fs::read(&got).unwrap(), b"hello");
+    assert_eq!(files(d), ["a (2).jpg", "a.jpg"]);
+    // 最终名在收的过程中被别人占了：另挑一个，不覆盖
+    let mut r = PartFile::create(d, "b.jpg").unwrap();
+    std::fs::write(d.join("b.jpg"), b"other").unwrap();
+    r.write(b"mine").unwrap();
+    let got = r.finish().unwrap();
+    assert_ne!(got, d.join("b.jpg"));
+    assert_eq!(std::fs::read(d.join("b.jpg")).unwrap(), b"other");
+    assert_eq!(std::fs::read(&got).unwrap(), b"mine");
+    assert!(files(d).iter().all(|f| !f.ends_with(".part")));
+}

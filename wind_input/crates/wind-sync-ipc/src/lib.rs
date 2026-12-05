@@ -258,7 +258,7 @@ pub fn clip_fetch_deadline(size: u64) -> std::time::Duration {
 pub const CLIP_FETCH_MAX: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// 剪贴板同步设置（局域网，设计稿 sync-clipboard.md）。默认全关。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipSettings {
     /// 同步剪贴板总开关。
@@ -277,6 +277,9 @@ pub struct ClipSettings {
         skip_serializing_if = "is_default_image_max_mb"
     )]
     pub image_max_mb: u32,
+    /// 互传接收目录；空 = 默认目录（docs/design/sync-transfer.md §4），空时不写出。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub recv_dir: String,
 }
 
 impl Default for ClipSettings {
@@ -287,6 +290,7 @@ impl Default for ClipSettings {
             images: false,
             notify: ClipNotify::default(),
             image_max_mb: CLIP_IMAGE_DEFAULT_MB,
+            recv_dir: String::new(),
         }
     }
 }
@@ -968,6 +972,31 @@ pub enum FromSync {
     ClipNotice {
         kind: ClipNotice,
     },
+    /// 互传收妥：存成了文件（`path`），或短文本已写进系统剪贴板（`to_clipboard`，`path` 为空）。
+    /// `name` 是清洗后的文件名；不含内容。
+    TransferDone {
+        id: String,
+        from_name: String,
+        name: String,
+        size: u64,
+        kind: TransferKind,
+        path: String,
+        to_clipboard: bool,
+    },
+    /// 互传没收成（接收目录不可用、中断、大小不符等）。
+    TransferFailed {
+        from_name: String,
+        reason: String,
+    },
+}
+
+/// 互传内容的种类（与 `wind_lan::FileKind` 同形）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferKind {
+    File,
+    Image,
+    Text,
 }
 
 impl std::fmt::Debug for FromSync {
@@ -1017,6 +1046,29 @@ impl std::fmt::Debug for FromSync {
             FromSync::ClipNotice { kind } => {
                 f.debug_struct("ClipNotice").field("kind", kind).finish()
             }
+            FromSync::TransferDone {
+                id,
+                from_name,
+                name,
+                size,
+                kind,
+                path,
+                to_clipboard,
+            } => f
+                .debug_struct("TransferDone")
+                .field("id", id)
+                .field("from_name", from_name)
+                .field("name", name)
+                .field("size", size)
+                .field("kind", kind)
+                .field("path", path)
+                .field("to_clipboard", to_clipboard)
+                .finish(),
+            FromSync::TransferFailed { from_name, reason } => f
+                .debug_struct("TransferFailed")
+                .field("from_name", from_name)
+                .field("reason", reason)
+                .finish(),
         }
     }
 }

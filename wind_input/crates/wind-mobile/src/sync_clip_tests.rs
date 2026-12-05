@@ -73,8 +73,19 @@ impl CoreLink for PeerLink {
         match msg {
             FromSync::ClipReceived { text, .. } => lock(&self.0).push(text),
             FromSync::ClipImageOffer { id, .. } => lock(&self.0).push(format!("[图片 {id}]")),
+            FromSync::TransferDone {
+                to_clipboard: true, ..
+            } => lock(&self.0).push("[互传入剪贴板]".into()),
             _ => {}
         }
+    }
+}
+
+/// 桌面写系统剪贴板也记进来（互传的短文本写剪贴板）。
+impl wind_sync_host::clip::ClipWriter for PeerLink {
+    fn write_text(&self, text: &str) -> Result<(), String> {
+        lock(&self.0).push(text.into());
+        Ok(())
     }
 }
 
@@ -122,7 +133,7 @@ fn phone(tag: &str, net: &FakeNet, auto_write: bool) -> Phone {
 
 fn desktop(net: &FakeNet, dek: &Dek) -> (ClipEngine, Arc<PeerLink>) {
     let link = Arc::new(PeerLink::default());
-    let e = ClipEngine::new(
+    let e = ClipEngine::with_writer(
         "desk".into(),
         dek,
         ClipSettings {
@@ -130,6 +141,7 @@ fn desktop(net: &FakeNet, dek: &Dek) -> (ClipEngine, Arc<PeerLink>) {
             ..ClipSettings::default()
         },
         Box::new(net.node()),
+        link.clone(),
         link.clone(),
     );
     (e, link)
@@ -483,7 +495,7 @@ fn share_session_end_stops_engine_unless_keyboard_wants_it() {
 fn clip_send_to_maps_errors() {
     let net = FakeNet::new();
     let p = phone("share_send", &net, false);
-    let (desk, _link) = desktop(&net, &p.dek);
+    let (desk, link) = desktop(&net, &p.dek);
     let text = |s: &str| ShareWhat::Text(s.into());
 
     // 没有会话、键盘也没显示：引擎没跑
@@ -514,7 +526,13 @@ fn clip_send_to_maps_errors() {
         p.sync.clip_send_to("不存在的实例", text("你好")),
         ShareResult::Offline
     );
-    // 发送已改走 FileOffer，桌面接收端落盘接上后再补回「发到桌面并收到」这一步
+    // 短文本经 FileOffer 发出，桌面取回后写进剪贴板
+    assert_eq!(
+        p.sync.clip_send_to(&peers[0].key, text("你好")),
+        ShareResult::Ok
+    );
+    until("桌面收到", || link.has("[互传入剪贴板]"));
+    assert!(link.has("你好"));
 
     // 关掉同步剪贴板：Disabled
     p.sync
