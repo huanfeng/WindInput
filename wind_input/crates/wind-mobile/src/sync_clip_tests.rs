@@ -418,3 +418,143 @@ fn mobile_lan_env_caps_image_size() {
     );
     assert_eq!(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB, 50);
 }
+
+/// 分享会话不依赖键盘：键盘收起时也能把引擎拉起来，会话结束就停。
+#[test]
+fn share_session_runs_engine_without_keyboard() {
+    let net = FakeNet::new();
+    let p = phone("share_no_kbd", &net, false);
+    let (desk, _) = desktop(&net, &p.dek);
+    never("没有会话时被发现", || desk.peers().contains(&p.dev));
+
+    p.sync.clip_share_session_start();
+    until("分享会话期间被发现", || {
+        desk.peers().contains(&p.dev)
+    });
+    p.sync.clip_share_session_end();
+    until("会话结束后下线", || !desk.peers().contains(&p.dev));
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
+/// 引用计数式：wanted = 键盘 || 分享。会话结束不能误停键盘还在用的引擎，反过来也一样。
+#[test]
+fn share_session_end_stops_engine_unless_keyboard_wants_it() {
+    let net = FakeNet::new();
+    let p = phone("share_refcount", &net, false);
+    let (desk, _) = desktop(&net, &p.dek);
+
+    p.sync.clip_start();
+    until("键盘显示时被发现", || desk.peers().contains(&p.dev));
+    p.sync.clip_share_session_start();
+    p.sync.clip_share_session_end();
+    never("键盘仍显示，会话结束不该停", || {
+        !desk.peers().contains(&p.dev)
+    });
+
+    // 键盘先收起：会话还在，引擎保持
+    p.sync.clip_share_session_start();
+    p.sync.clip_stop();
+    never("会话还在，键盘收起不该停", || {
+        !desk.peers().contains(&p.dev)
+    });
+    p.sync.clip_share_session_end();
+    until("都不要了才停", || !desk.peers().contains(&p.dev));
+
+    // 两个会话叠加：先结束一个不停；多调一次 end 不会把计数减成负数
+    p.sync.clip_share_session_start();
+    p.sync.clip_share_session_start();
+    until("再次被发现", || desk.peers().contains(&p.dev));
+    p.sync.clip_share_session_end();
+    never("还剩一个会话", || !desk.peers().contains(&p.dev));
+    p.sync.clip_share_session_end();
+    p.sync.clip_share_session_end();
+    until("全部结束后下线", || !desk.peers().contains(&p.dev));
+    p.sync.clip_share_session_start();
+    until("多余的 end 不影响下一次会话", || {
+        desk.peers().contains(&p.dev)
+    });
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
+/// 发送：文字到达目标；引擎侧的各种失败映射成 ShareResult。
+#[test]
+fn clip_send_to_maps_errors() {
+    let net = FakeNet::new();
+    let p = phone("share_send", &net, false);
+    let (desk, link) = desktop(&net, &p.dek);
+    let text = |s: &str| ShareWhat::Text(s.into());
+
+    // 没有会话、键盘也没显示：引擎没跑
+    assert_eq!(
+        p.sync.clip_send_to("x", text("你好")),
+        ShareResult::NotRunning
+    );
+    assert!(p.sync.clip_share_peers().is_empty());
+
+    p.sync.clip_share_session_start();
+    // 没发现任何设备（桌面还没被手机浏览到之前的瞬间不稳，先看空白与超长这类不看设备的校验）
+    assert_eq!(p.sync.clip_send_to("x", text("  ")), ShareResult::Empty);
+    assert_eq!(
+        p.sync.clip_send_to("x", text(&"字".repeat(20_000))),
+        ShareResult::TooLong { max_kb: 16 }
+    );
+    assert_eq!(
+        p.sync.clip_send_to("x", ShareWhat::Image(vec![1, 2, 3])),
+        ShareResult::Failed
+    );
+
+    until("发现桌面", || !p.sync.clip_share_peers().is_empty());
+    let peers = p.sync.clip_share_peers();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].name, "desk");
+    assert!(peers[0].online);
+    assert_eq!(
+        p.sync.clip_send_to("不存在的实例", text("你好")),
+        ShareResult::Offline
+    );
+    assert_eq!(
+        p.sync.clip_send_to(&peers[0].key, text("你好")),
+        ShareResult::Ok
+    );
+    until("桌面收到", || link.has("你好"));
+
+    // 关掉同步剪贴板：Disabled
+    p.sync
+        .set_settings(&json!({ "clip": { "enabled": false } }).to_string())
+        .unwrap();
+    until("引擎停掉", || !desk.peers().contains(&p.dev));
+    assert_eq!(
+        p.sync.clip_send_to(&peers[0].key, text("你好")),
+        ShareResult::Disabled
+    );
+    p.sync.clip_share_session_end();
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
+#[test]
+fn share_result_covers_every_send_error() {
+    use wind_sync_host::clip::SendError as E;
+    let cases = [
+        (Ok(()), ShareResult::Ok),
+        (Err(E::NoPeer), ShareResult::NoPeer),
+        (Err(E::Offline), ShareResult::Offline),
+        (
+            Err(E::TooLarge { max_mb: 7 }),
+            ShareResult::TooLarge { max_mb: 7 },
+        ),
+        (
+            Err(E::TooLong { max_kb: 16 }),
+            ShareResult::TooLong { max_kb: 16 },
+        ),
+        (Err(E::Disabled), ShareResult::Disabled),
+        (Err(E::NotRunning), ShareResult::NotRunning),
+        (Err(E::Empty), ShareResult::Empty),
+        (Err(E::Failed), ShareResult::Failed),
+    ];
+    for (r, want) in cases {
+        assert_eq!(ShareResult::from(r), want);
+    }
+}

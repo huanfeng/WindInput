@@ -80,6 +80,18 @@ pub enum Input {
     ClipWrittenByUs(String),
     /// 剪贴板引擎是否该运行（移动端：键盘显示期间为真）。
     ClipActive(bool),
+    /// 分享会话是否在进行（移动端「发送到」页打开期间为真）：引擎该运行 = 键盘显示 || 分享会话。
+    ShareActive(bool),
+    /// 「发送到」：在引擎上发一条，结果经 `reply` 交回（发送在独立线程里等回执，不占主循环）。
+    ClipSend {
+        target: String,
+        what: crate::clip::SendWhat,
+        reply: Sender<Result<(), crate::clip::SendError>>,
+    },
+    /// 当前在线的同圈设备（引擎没在运行为空）。
+    ClipPeers {
+        reply: Sender<Vec<crate::clip::PeerInfo>>,
+    },
     /// 配对加入的握手结束（工作线程送来）。
     PairJoined {
         cmd: u64,
@@ -117,6 +129,11 @@ impl std::fmt::Debug for Input {
                 .field("text_len", &text.len())
                 .finish(),
             Input::ClipActive(on) => f.debug_tuple("ClipActive").field(on).finish(),
+            Input::ShareActive(on) => f.debug_tuple("ShareActive").field(on).finish(),
+            Input::ClipSend { target, .. } => {
+                f.debug_struct("ClipSend").field("target", target).finish()
+            }
+            Input::ClipPeers { .. } => f.write_str("ClipPeers"),
             Input::PairGranted { .. } => f.write_str("PairGranted"),
             Input::PairJoined { cmd, result } => f
                 .debug_struct("PairJoined")
@@ -319,6 +336,8 @@ pub struct Runner {
     lan: Option<LanEnv>,
     /// 剪贴板引擎暂停（移动端键盘收起时）：引擎不运行，配对照常可用。
     clip_paused: bool,
+    /// 分享会话进行中：键盘收起（暂停）时引擎仍为「发送到」运行。
+    share_active: bool,
     /// 图片缓存与收到的预告，跨引擎重建保留（见 `lan::clip_images`）。
     clip_images: Option<Arc<crate::clip::image_share::ImageShare>>,
     /// 本进程已把引擎所用的设备号落过盘：移动端每次弹出键盘都重建引擎，不必每次写盘。
@@ -838,6 +857,7 @@ impl Runner {
             login_seq: 0,
             lan: None,
             clip_paused: false,
+            share_active: false,
             clip_images: None,
             clip_state_saved: false,
             clip: None,
@@ -1330,6 +1350,43 @@ impl Runner {
                 }
             }
             Input::ClipActive(on) => self.clip_paused = !on,
+            Input::ShareActive(on) => self.share_active = on,
+            Input::ClipSend {
+                target,
+                what,
+                reply,
+            } => match &self.clip {
+                Some(e) => {
+                    let sender = e.sender();
+                    let spawned = std::thread::Builder::new()
+                        .name("sync-clip-send".into())
+                        .spawn({
+                            let reply = reply.clone();
+                            move || {
+                                let _ = reply.send(sender.send_to(&target, what));
+                            }
+                        });
+                    if spawned.is_err() {
+                        let _ = reply.send(Err(crate::clip::SendError::Failed));
+                    }
+                }
+                None => {
+                    let why = if self.settings.clip.enabled {
+                        crate::clip::SendError::NotRunning
+                    } else {
+                        crate::clip::SendError::Disabled
+                    };
+                    let _ = reply.send(Err(why));
+                }
+            },
+            Input::ClipPeers { reply } => {
+                let _ = reply.send(
+                    self.clip
+                        .as_ref()
+                        .map(|e| e.peer_list())
+                        .unwrap_or_default(),
+                );
+            }
             Input::Core(_) | Input::Eof => {}
         }
         // 设置、密钥、设备号都可能变了：按现状启停剪贴板引擎

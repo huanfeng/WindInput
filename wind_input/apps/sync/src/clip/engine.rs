@@ -482,6 +482,132 @@ pub struct ClipEngine {
     started: Option<Instant>,
 }
 
+/// 「发送到」的句柄，见 [`ClipEngine::sender`]。引擎停掉后再用回 `NotRunning` 或 `Failed`。
+#[derive(Clone)]
+pub struct ClipSender {
+    dev: String,
+    inbox: Arc<Inbox>,
+    peers: PeerTable,
+    outbox: Option<Sender<Out>>,
+}
+
+impl ClipSender {
+    /// 把一条文字或一张图片只发给实例号为 `target` 的同圈设备（「发送到」），等它回执；至多阻塞推送时限
+    /// （[`DELIVER_DEADLINE`]）。文字不进待补发队列，图片缓存后只向目标预告、只给目标取。不受图片开关限制，
+    /// 受单张上限限制。
+    pub fn send_to(&self, target: &str, what: SendWhat) -> Result<(), SendError> {
+        let end = Instant::now() + *lock(&self.inbox.deliver_deadline);
+        let settings = lock(&self.inbox.state).settings;
+        if !settings.enabled {
+            return Err(SendError::Disabled);
+        }
+        let Some(outbox) = &self.outbox else {
+            return Err(SendError::NotRunning);
+        };
+        match &what {
+            SendWhat::Text(t) if t.trim().is_empty() => return Err(SendError::Empty),
+            SendWhat::Text(t) if t.len() > MAX_TEXT => {
+                return Err(SendError::TooLong {
+                    max_kb: (MAX_TEXT / 1024) as u32,
+                });
+            }
+            SendWhat::Image(b) if b.is_empty() => return Err(SendError::Empty),
+            SendWhat::Image(b) if b.len() > settings.image_limit() => {
+                return Err(SendError::TooLarge {
+                    max_mb: (settings.image_limit() >> 20) as u32,
+                });
+            }
+            SendWhat::Image(b) if !is_png(b) => return Err(SendError::Failed),
+            _ => {}
+        }
+        let online = self.peers.clip();
+        if online.is_empty() {
+            return Err(SendError::NoPeer);
+        }
+        // 同圈另有同号设备时才按地址区分；不撞号只认设备号（对端可能从别的网卡来取）
+        let twins = online
+            .iter()
+            .filter(|p| p.inst != target)
+            .map(|p| &p.dev)
+            .collect::<Vec<_>>();
+        let peer = online
+            .iter()
+            .find(|p| p.inst == target)
+            .cloned()
+            .ok_or(SendError::Offline)?;
+        let ip = twins.contains(&&peer.dev).then(|| peer.addr.ip());
+        let ts = now_ms();
+        let id = new_id(&self.dev, ts);
+        let backlog = self.inbox.backlog();
+        // 本机剪贴板里若也是这份内容（分享时系统顺带复制了），监听报上来时不再广播
+        let msg = match what {
+            SendWhat::Text(text) => {
+                backlog.note_written(filter::text_hash(&text));
+                log!("发送到 {}：剪贴板 {id}（{} 字节）", peer.dev, text.len());
+                Msg::Clip(ClipItem {
+                    id,
+                    from: self.dev.clone(),
+                    ts,
+                    text,
+                })
+            }
+            SendWhat::Image(png) => {
+                let share = self.inbox.share();
+                {
+                    let mut cache = lock(&share.cache);
+                    let Some(cache) = cache.as_mut() else {
+                        return Err(SendError::Failed);
+                    };
+                    cache.purge_expired(Instant::now());
+                    let aud = Audience::Only {
+                        dev: peer.dev.clone(),
+                        inst: peer.inst.clone(),
+                        ip,
+                    };
+                    if let Err(e) = cache.put_for(&id, &png, aud) {
+                        log!("图片 {id} 未能缓存，不发: {e}");
+                        return Err(SendError::Failed);
+                    }
+                }
+                backlog.note_written(bytes_hash(&png));
+                log!("发送到 {}：图片预告 {id}（{} 字节）", peer.dev, png.len());
+                Msg::ImageOffer(ImageOffer {
+                    id,
+                    from: self.dev.clone(),
+                    ts,
+                    size: png.len() as u32,
+                    thumb_png: thumbnail(&png),
+                    direct: true,
+                })
+            }
+        };
+        // 绕回来的同一 id 当重复
+        let id = msg_id(&msg).to_string();
+        backlog.first_sight(&id);
+        let image = matches!(msg, Msg::ImageOffer(_));
+        let (tx, rx) = mpsc::channel();
+        let r = match outbox.send(Out::To {
+            peer,
+            msg,
+            end,
+            reply: tx,
+        }) {
+            Ok(()) => rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()) + REPLY_GRACE)
+                .unwrap_or(Err(SendError::Failed)),
+            Err(_) => Err(SendError::NotRunning),
+        };
+        // 没发成的图片不留：对方没收到预告，留着只占缓存
+        if image
+            && r.is_err()
+            && let Some(c) = lock(&self.inbox.share().cache).as_mut()
+        {
+            c.remove(&id);
+        }
+        r
+    }
+}
+
 /// 用户点选图片后取原图：可移到工作线程里用（取图要几秒，不占 Runner 主循环）。
 #[derive(Clone)]
 pub struct ImageFetcher {
@@ -769,119 +895,19 @@ impl ClipEngine {
         let _ = outbox.send(Out::Msg(Msg::ImageOffer(offer)));
     }
 
-    /// 把一条文字或一张图片只发给实例号为 `target` 的同圈设备（「发送到」），等它回执；至多阻塞推送时限
-    /// （[`DELIVER_DEADLINE`]）。文字不进待补发队列，图片缓存后只向目标预告、只给目标取。不受图片开关限制，
-    /// 受单张上限限制。
+    /// 「发送到」用的句柄：可移到工作线程里用（发送要等回执，最长约 8.5 秒，不占 Runner 主循环）。
+    pub fn sender(&self) -> ClipSender {
+        ClipSender {
+            dev: self.dev.clone(),
+            inbox: self.inbox.clone(),
+            peers: self.peers.clone(),
+            outbox: self.outbox.clone(),
+        }
+    }
+
+    /// 同 [`ClipSender::send_to`]。
     pub fn send_to(&self, target: &str, what: SendWhat) -> Result<(), SendError> {
-        let end = Instant::now() + *lock(&self.inbox.deliver_deadline);
-        let settings = lock(&self.inbox.state).settings;
-        if !settings.enabled {
-            return Err(SendError::Disabled);
-        }
-        let Some(outbox) = &self.outbox else {
-            return Err(SendError::NotRunning);
-        };
-        match &what {
-            SendWhat::Text(t) if t.trim().is_empty() => return Err(SendError::Empty),
-            SendWhat::Text(t) if t.len() > MAX_TEXT => {
-                return Err(SendError::TooLong {
-                    max_kb: (MAX_TEXT / 1024) as u32,
-                });
-            }
-            SendWhat::Image(b) if b.is_empty() => return Err(SendError::Empty),
-            SendWhat::Image(b) if b.len() > settings.image_limit() => {
-                return Err(SendError::TooLarge {
-                    max_mb: (settings.image_limit() >> 20) as u32,
-                });
-            }
-            SendWhat::Image(b) if !is_png(b) => return Err(SendError::Failed),
-            _ => {}
-        }
-        let online = self.peers.clip();
-        if online.is_empty() {
-            return Err(SendError::NoPeer);
-        }
-        // 同圈另有同号设备时才按地址区分；不撞号只认设备号（对端可能从别的网卡来取）
-        let twins = online
-            .iter()
-            .filter(|p| p.inst != target)
-            .map(|p| &p.dev)
-            .collect::<Vec<_>>();
-        let peer = online
-            .iter()
-            .find(|p| p.inst == target)
-            .cloned()
-            .ok_or(SendError::Offline)?;
-        let ip = twins.contains(&&peer.dev).then(|| peer.addr.ip());
-        let ts = now_ms();
-        let id = new_id(&self.dev, ts);
-        let backlog = self.inbox.backlog();
-        // 本机剪贴板里若也是这份内容（分享时系统顺带复制了），监听报上来时不再广播
-        let msg = match what {
-            SendWhat::Text(text) => {
-                backlog.note_written(filter::text_hash(&text));
-                log!("发送到 {}：剪贴板 {id}（{} 字节）", peer.dev, text.len());
-                Msg::Clip(ClipItem {
-                    id,
-                    from: self.dev.clone(),
-                    ts,
-                    text,
-                })
-            }
-            SendWhat::Image(png) => {
-                let share = self.inbox.share();
-                {
-                    let mut cache = lock(&share.cache);
-                    let Some(cache) = cache.as_mut() else {
-                        return Err(SendError::Failed);
-                    };
-                    cache.purge_expired(Instant::now());
-                    let aud = Audience::Only {
-                        dev: peer.dev.clone(),
-                        inst: peer.inst.clone(),
-                        ip,
-                    };
-                    if let Err(e) = cache.put_for(&id, &png, aud) {
-                        log!("图片 {id} 未能缓存，不发: {e}");
-                        return Err(SendError::Failed);
-                    }
-                }
-                backlog.note_written(bytes_hash(&png));
-                log!("发送到 {}：图片预告 {id}（{} 字节）", peer.dev, png.len());
-                Msg::ImageOffer(ImageOffer {
-                    id,
-                    from: self.dev.clone(),
-                    ts,
-                    size: png.len() as u32,
-                    thumb_png: thumbnail(&png),
-                    direct: true,
-                })
-            }
-        };
-        // 绕回来的同一 id 当重复
-        let id = msg_id(&msg).to_string();
-        backlog.first_sight(&id);
-        let image = matches!(msg, Msg::ImageOffer(_));
-        let (tx, rx) = mpsc::channel();
-        let r = match outbox.send(Out::To {
-            peer,
-            msg,
-            end,
-            reply: tx,
-        }) {
-            Ok(()) => rx
-                .recv_timeout(end.saturating_duration_since(Instant::now()) + REPLY_GRACE)
-                .unwrap_or(Err(SendError::Failed)),
-            Err(_) => Err(SendError::NotRunning),
-        };
-        // 没发成的图片不留：对方没收到预告，留着只占缓存
-        if image
-            && r.is_err()
-            && let Some(c) = lock(&self.inbox.share().cache).as_mut()
-        {
-            c.remove(&id);
-        }
-        r
+        self.sender().send_to(target, what)
     }
 
     /// 取原图用的句柄。

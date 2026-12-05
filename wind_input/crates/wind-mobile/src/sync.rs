@@ -25,7 +25,7 @@ use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_coordinator::external_files;
 use wind_sync::DeviceClass;
 pub use wind_sync_host::DeviceHint;
-use wind_sync_host::clip::{ClipWriter, LanEnv};
+use wind_sync_host::clip::{ClipWriter, LanEnv, SendError, SendWhat};
 use wind_sync_host::secrets;
 use wind_sync_host::{BackendFactory, Config, CoreLink, Input, NetFactory, Runner, Timing};
 use wind_sync_ipc::{ClipNotice, FromSync, Op, Status, SyncSettings, ToSync};
@@ -368,6 +368,55 @@ impl InProcLink {
     }
 }
 
+/// 「发送到」页里可选的设备。`key` 是实例号（设备号可能撞），发送时原样传回。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharePeer {
+    pub key: String,
+    pub name: String,
+    /// 列表只含在线设备；设备下线后下一次刷新就不在了。
+    pub online: bool,
+}
+
+/// 「发送到」的内容。图片须是 PNG，别的格式由宿主先转好（否则回 `Failed`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareWhat {
+    Text(String),
+    Image(Vec<u8>),
+}
+
+/// 「发送到」的结果，与引擎的 `SendError` 一一对应。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareResult {
+    Ok,
+    NoPeer,
+    Offline,
+    TooLarge { max_mb: u32 },
+    TooLong { max_kb: u32 },
+    Disabled,
+    NotRunning,
+    Empty,
+    Failed,
+}
+
+impl From<Result<(), SendError>> for ShareResult {
+    fn from(r: Result<(), SendError>) -> Self {
+        match r {
+            Ok(()) => Self::Ok,
+            Err(SendError::NoPeer) => Self::NoPeer,
+            Err(SendError::Offline) => Self::Offline,
+            Err(SendError::TooLarge { max_mb }) => Self::TooLarge { max_mb },
+            Err(SendError::TooLong { max_kb }) => Self::TooLong { max_kb },
+            Err(SendError::Disabled) => Self::Disabled,
+            Err(SendError::NotRunning) => Self::NotRunning,
+            Err(SendError::Empty) => Self::Empty,
+            Err(SendError::Failed) => Self::Failed,
+        }
+    }
+}
+
+/// 等引擎回「发送到」结果的上限：引擎自己最迟约 8.5 秒交回，再留一点余量。
+const SHARE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// 进程内数据同步。构造即起 Runner 线程（空闲时只阻塞等输入），[`Self::shutdown`] 或丢弃时收尾。
 pub struct MobileSync {
     shared: Arc<Shared>,
@@ -379,6 +428,8 @@ pub struct MobileSync {
     next_id: AtomicU64,
     /// 上次由 [`Self::sync_if_due`] 起一轮的时刻（unix 秒），失败后也据此限频。
     last_attempt: Mutex<Option<i64>>,
+    /// 进行中的分享会话数；锁住它的同时下发 `ShareActive`，开关顺序不会乱。
+    share_sessions: Mutex<u32>,
 }
 
 impl MobileSync {
@@ -473,6 +524,7 @@ impl MobileSync {
             handle: Mutex::new(handle),
             next_id: AtomicU64::new(1),
             last_attempt: Mutex::new(None),
+            share_sessions: Mutex::new(0),
         });
         // 在 `cojt` 里选中同步来的图片：后台线程去取，失败提示一句
         let weak = Arc::downgrade(&me);
@@ -674,6 +726,66 @@ impl MobileSync {
     /// 配对窗口与加入方浏览不受影响。
     pub fn clip_stop(&self) {
         let _ = self.tx.send(Input::ClipActive(false));
+    }
+
+    /// 「发送到」页打开：键盘没显示也拉起引擎（需开着同步剪贴板且有同步密钥）。可叠加，
+    /// 引擎在 键盘显示 或 还有会话 时保持运行。不阻塞。
+    pub fn clip_share_session_start(&self) {
+        let mut n = lock(&self.share_sessions);
+        *n += 1;
+        if *n == 1 {
+            let _ = self.tx.send(Input::ShareActive(true));
+        }
+    }
+
+    /// 「发送到」页关闭。多调无害；键盘仍显示时引擎继续运行。
+    pub fn clip_share_session_end(&self) {
+        let mut n = lock(&self.share_sessions);
+        if *n == 0 {
+            return;
+        }
+        *n -= 1;
+        if *n == 0 {
+            let _ = self.tx.send(Input::ShareActive(false));
+        }
+    }
+
+    /// 当前在线的同圈设备；引擎没在运行为空。阻塞到同步线程回话（毫秒级），不等网络。
+    pub fn clip_share_peers(&self) -> Vec<SharePeer> {
+        let (reply, rx) = mpsc::channel();
+        if self.tx.send(Input::ClipPeers { reply }).is_err() {
+            return Vec::new();
+        }
+        rx.recv_timeout(Duration::from_secs(2))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| SharePeer {
+                key: p.key,
+                name: p.name,
+                online: true,
+            })
+            .collect()
+    }
+
+    /// 把文字或 PNG 图片只发给 `key` 指的设备，等它回执（最多约 8.5 秒），宿主应在后台线程调用。
+    /// 不持任何锁等待；正文不落盘、不写日志。
+    pub fn clip_send_to(&self, key: &str, what: ShareWhat) -> ShareResult {
+        let what = match what {
+            ShareWhat::Text(t) => SendWhat::Text(t),
+            ShareWhat::Image(b) => SendWhat::Image(b),
+        };
+        let (reply, rx) = mpsc::channel();
+        let input = Input::ClipSend {
+            target: key.to_string(),
+            what,
+            reply,
+        };
+        if self.tx.send(input).is_err() {
+            return ShareResult::NotRunning;
+        }
+        rx.recv_timeout(SHARE_TIMEOUT)
+            .unwrap_or(Err(SendError::Failed))
+            .into()
     }
 
     /// 本机复制了这段文本；`excluded` 为来源标了敏感（密码管理器等），不发送。

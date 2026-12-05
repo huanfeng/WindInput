@@ -64,7 +64,9 @@ impl Runner {
     /// 首次建起时把设备号落盘（无存储时也一样）。
     pub(super) fn reconcile_clip(&mut self) {
         let want = match (&self.lan, &self.secrets.dek) {
-            (Some(_), Some(dek)) if self.settings.clip.enabled && !self.clip_paused => {
+            (Some(_), Some(dek))
+                if self.settings.clip.enabled && (!self.clip_paused || self.share_active) =>
+            {
                 Some((self.state.device.clone(), dek.clone()))
             }
             _ => None,
