@@ -169,6 +169,10 @@ fn acked(r: Option<Msg>, id: &str) {
     assert_eq!(r, Some(Msg::Ack { id: id.into() }));
 }
 
+fn busy(r: Option<Msg>, id: &str) {
+    assert_eq!(r, Some(Msg::Busy { id: id.into() }));
+}
+
 #[test]
 fn jpeg_lands_as_file_with_same_bytes() {
     let net = FakeNet::new();
@@ -507,7 +511,7 @@ fn unusable_receive_dir_fails_without_fetching() {
 }
 
 #[test]
-fn disabled_engine_only_acks() {
+fn disabled_engine_refuses_with_busy() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let (a, mut b) = pair(&net, &dek);
@@ -526,7 +530,7 @@ fn disabled_engine_only_acks() {
         "o.jpg",
         104,
     );
-    acked(r, "pc-a-1-4001");
+    busy(r, "pc-a-1-4001");
     std::thread::sleep(Duration::from_millis(300));
     assert!(files(&b.recv).is_empty());
     assert_eq!(a.e.images_served(), 0);
@@ -534,7 +538,7 @@ fn disabled_engine_only_acks() {
 }
 
 #[test]
-fn image_over_limit_is_acked_and_dropped_with_notice() {
+fn image_over_limit_is_refused_with_notice() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let (a, mut b) = pair(&net, &dek);
@@ -552,7 +556,7 @@ fn image_over_limit_is_acked_and_dropped_with_notice() {
         "big.jpg",
         (1 << 20) + 1,
     );
-    acked(r, "pc-a-1-5001");
+    busy(r, "pc-a-1-5001");
     std::thread::sleep(Duration::from_millis(200));
     assert!(b.core.sent.lock().unwrap().iter().any(|m| matches!(
         m,
@@ -946,7 +950,7 @@ fn over_limit_notice_once_per_id() {
             "big.jpg",
             (1 << 20) + 1,
         );
-        acked(r, "pc-a-1-8001");
+        busy(r, "pc-a-1-8001");
     }
     let n = b
         .core
@@ -1019,4 +1023,100 @@ fn configured_recv_dir_overrides_default() {
     wait_until("b 收妥", || !dones(&b).is_empty());
     assert_eq!(files(&custom).len(), 1);
     assert!(files(&b.recv).is_empty());
+}
+
+/// 对方回执后算在途，取完归零；同 id 取完后再减无事发生。
+#[test]
+fn pending_outgoing_counts_until_fetched() {
+    use super::send_to_tests::{capture_peer, fetch_as};
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = tnode(&net, "pc-a", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    wait_peers(&a.e, 1);
+    let sender = a.e.sender();
+    assert_eq!(sender.pending_outgoing(), 0);
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(a.e.send_to(&key, SendWhat::Text("取我".into())), Ok(()));
+    assert_eq!(a.e.pending_outgoing(), 1);
+    assert_eq!(sender.pending_outgoing(), 1);
+    let id = b.offers()[0].id.clone();
+    assert_eq!(
+        fetch_as(&a.e, &dek, "pc-b", &id).unwrap(),
+        "取我".as_bytes()
+    );
+    wait_until("取完归零", || a.e.pending_outgoing() == 0);
+    a.e.inbox.outgoing_done(&id);
+    assert_eq!(a.e.pending_outgoing(), 0);
+}
+
+/// 对方接收端真实落盘：收妥后发送方归零。
+#[test]
+fn pending_outgoing_zero_after_real_receive() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, b) = pair(&net, &dek);
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(a.e.send_to(&key, SendWhat::Image(jpeg(21, 5000))), Ok(()));
+    wait_done(&b, 1);
+    wait_until("归零", || a.e.pending_outgoing() == 0);
+}
+
+/// 对方一直不来取：到时限自动归零；引擎停掉清零。
+#[test]
+fn pending_outgoing_expires_and_clears_on_stop() {
+    use super::send_to_tests::capture_peer;
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = tnode(&net, "pc-a", &dek, IMG);
+    let _b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    wait_peers(&a.e, 1);
+    let key = key_of(&a.e, "pc-b");
+    a.e.set_outgoing_ttl(Duration::from_millis(300));
+    assert_eq!(a.e.send_to(&key, SendWhat::Text("没人取".into())), Ok(()));
+    assert_eq!(a.e.pending_outgoing(), 1);
+    wait_until("到期归零", || a.e.pending_outgoing() == 0);
+    a.e.set_outgoing_ttl(Duration::from_secs(60));
+    assert_eq!(a.e.send_to(&key, SendWhat::Text("又一条".into())), Ok(()));
+    let sender = a.e.sender();
+    assert_eq!(sender.pending_outgoing(), 1);
+    drop(a.e);
+    assert_eq!(sender.pending_outgoing(), 0);
+}
+
+/// 对方回忙（总开关关着）或发不出去：不计在途，发送方即刻失败。
+#[test]
+fn refused_or_failed_send_is_not_pending() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (mut a, mut b) = pair(&net, &dek);
+    b.e.set_settings(ClipSettings {
+        enabled: false,
+        ..IMG
+    });
+    let key = key_of(&a.e, "pc-b");
+    let t = Instant::now();
+    assert_eq!(
+        a.e.send_to(&key, SendWhat::Text("关着".into())),
+        Err(SendError::Failed)
+    );
+    assert!(t.elapsed() < Duration::from_secs(3));
+    assert_eq!(a.e.pending_outgoing(), 0);
+    // 超限也回忙
+    b.e.set_settings(ClipSettings {
+        image_max_mb: 1,
+        ..IMG
+    });
+    a.e.set_settings(ClipSettings {
+        image_max_mb: 5,
+        ..IMG
+    });
+    assert_eq!(
+        a.e.send_to(&key, SendWhat::Image(jpeg(23, 2 << 20))),
+        Err(SendError::Failed)
+    );
+    assert_eq!(a.e.pending_outgoing(), 0);
+    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    assert!(out.iter().all(|r| r.state == TransferState::Failed));
+    drop(b);
 }

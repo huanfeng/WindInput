@@ -192,7 +192,14 @@ struct Inbox {
     transfer: Mutex<TransferCfg>,
     /// 回执前就拒掉的互传 id（发送方换连接重发时仍拒，不误回执）。
     refused: Mutex<std::collections::VecDeque<String>>,
+    /// 「发送到」发出、对方还没取完的 id → 最晚算到何时（见 [`ClipSender::pending_outgoing`]）。
+    outgoing: Mutex<HashMap<String, Instant>>,
+    /// 一份未取完的发送最多算多久（测试用短值）。
+    outgoing_ttl: Mutex<Duration>,
 }
+
+/// 一份「发送到」对方迟迟不取时最多算多久在途。
+const OUTGOING_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// 记住的被拒互传 id 数。
 const RECENT_REFUSED: usize = 32;
@@ -322,6 +329,28 @@ impl Inbox {
         }
     }
 
+    /// 在途发送 +1（重复登记同一 id 只算一次）。
+    fn outgoing_add(&self, id: &str) {
+        let until = Instant::now() + *lock(&self.outgoing_ttl);
+        lock(&self.outgoing).insert(id.to_string(), until);
+    }
+
+    /// 在途发送 −1：取完、发不成或已无从可取时调用；不在册的 id 无事发生（幂等）。
+    fn outgoing_done(&self, id: &str) {
+        lock(&self.outgoing).remove(id);
+    }
+
+    /// 在途发送数：过了时限的先清掉；引擎已停为 0。
+    fn outgoing_count(&self) -> usize {
+        if self.stopped.load(Ordering::SeqCst) {
+            return 0;
+        }
+        let now = Instant::now();
+        let mut m = lock(&self.outgoing);
+        m.retain(|_, until| now < *until);
+        m.len()
+    }
+
     fn share(&self) -> Arc<ImageShare> {
         lock(&self.images).clone()
     }
@@ -366,13 +395,13 @@ impl Inbox {
             && o.size <= MAX_FILE
     }
 
-    /// 收下互传预告，回是否回执（假 = 回「忙」）。总开关关着只回执；同 id 只收一次（先前拒过的再来仍拒）；
-    /// 超过本机单张上限的提示后丢弃（仍回执）。≤ 16 KiB 的文本写剪贴板，其余要有可用的接收目录；
+    /// 收下互传预告，回是否回执（假 = 回「忙」，发送方即按失败返回）。总开关关着回忙；同 id 只收一次
+    /// （先前拒过的再来仍拒）；超过本机单张上限的提示一次后回忙。≤ 16 KiB 的文本写剪贴板，其余要有可用的接收目录；
     /// 接收目录不可用、排不进接收队列时报失败、不取数、不回执。`ip` 是预告来源地址（撞号时取数用）。
     fn accept_file(&self, o: FileOffer, ip: Option<IpAddr>) -> bool {
         let settings = lock(&self.state).settings.clone();
         if !settings.enabled {
-            return true;
+            return false;
         }
         if !self.backlog().first_sight(&o.id) {
             let refused = lock(&self.refused).contains(&o.id);
@@ -406,7 +435,8 @@ impl Inbox {
             }
             rec.state = TransferState::Rejected;
             self.record(&rec);
-            return true;
+            self.remember_refused(&o.id);
+            return false;
         }
         log!(
             "收到文件预告 {}（来自 {}，{} 字节，{:?}）",
@@ -450,14 +480,16 @@ impl Inbox {
 
     /// 回执前就收不成：记下 id（同 id 重发仍拒），报失败。
     fn refuse(&self, rec: &TransferRecord, reason: &str) {
-        {
-            let mut r = lock(&self.refused);
-            if r.len() >= RECENT_REFUSED {
-                r.pop_front();
-            }
-            r.push_back(rec.id.clone());
-        }
+        self.remember_refused(&rec.id);
         self.fail_receive(rec, reason);
+    }
+
+    fn remember_refused(&self, id: &str) {
+        let mut r = lock(&self.refused);
+        if r.len() >= RECENT_REFUSED {
+            r.pop_front();
+        }
+        r.push_back(id.to_string());
     }
 
     /// 可用的接收目录（不存在就建）：设置里配了用设置（运行中改了即时生效），否则用宿主给的默认目录；
@@ -559,6 +591,8 @@ impl Inbox {
         let direct = match aud {
             None => {
                 log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
+                // 已无从可取：不再算在途
+                self.outgoing_done(&id);
                 return Verdict::Reject;
             }
             Some(Audience::Received) => {
@@ -600,6 +634,7 @@ impl Inbox {
             }
             None => {
                 log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
+                self.outgoing_done(&id);
                 Verdict::Reject
             }
         }
@@ -729,6 +764,15 @@ pub struct ClipSender {
 }
 
 impl ClipSender {
+    /// 「发送到」发出、对方还没取完的份数，供宿主决定是否保活引擎（手机分享页）。
+    ///
+    /// 发出时 +1（对方没回执、回忙或发送失败的随即撤销，不计）；对方的取数连接发完或中断、或正文已不在
+    /// 缓存（过期）时 −1，每个 id 只减一次；对方一直不来取，单份最多算 [`OUTGOING_TTL`]（5 分钟）。
+    /// 引擎停掉后为 0。
+    pub fn pending_outgoing(&self) -> usize {
+        self.inbox.outgoing_count()
+    }
+
     /// 把一条文字或一张图片只发给实例号为 `target` 的同圈设备（「发送到」），等它回执；至多阻塞推送时限
     /// （[`DELIVER_DEADLINE`]）。正文缓存后只向目标发 [`FileOffer`]、只给目标取，不进待补发队列。
     /// 不受图片开关限制，受单张上限限制。
@@ -848,6 +892,8 @@ impl ClipSender {
         // 绕回来的同一 id 当重复
         let id = msg_id(&msg).to_string();
         backlog.first_sight(&id);
+        // 先登记再发：对方可能在本机收到回执前就已取完
+        self.inbox.outgoing_add(&id);
         let (tx, rx) = mpsc::channel();
         let r = match outbox.send(Out::To {
             peer,
@@ -870,6 +916,7 @@ impl ClipSender {
                 c.remove(&id);
             }
             rec.state = TransferState::Failed;
+            self.inbox.outgoing_done(&id);
         }
         // 成功 = 对方已回执预告（取数由对方随后进行）
         self.inbox.record(&rec);
@@ -959,6 +1006,8 @@ impl ClipEngine {
             prefetch_retry: Mutex::new(PREFETCH_RETRY),
             transfer: Mutex::new(TransferCfg::default()),
             refused: Mutex::new(Default::default()),
+            outgoing: Mutex::new(HashMap::new()),
+            outgoing_ttl: Mutex::new(OUTGOING_TTL),
         });
         let mut e = ClipEngine {
             dev,
@@ -1205,6 +1254,17 @@ impl ClipEngine {
         }
     }
 
+    /// 同 [`ClipSender::pending_outgoing`]。
+    pub fn pending_outgoing(&self) -> usize {
+        self.inbox.outgoing_count()
+    }
+
+    /// 改在途发送的最长计时（测试用短值）。
+    #[cfg(test)]
+    pub(crate) fn set_outgoing_ttl(&self, d: Duration) {
+        *lock(&self.inbox.outgoing_ttl) = d;
+    }
+
     /// 同 [`ClipSender::send_to`]。
     pub fn send_to(&self, target: &str, what: SendWhat) -> Result<(), SendError> {
         self.sender().send_to(target, what)
@@ -1292,6 +1352,7 @@ impl ClipEngine {
 impl Drop for ClipEngine {
     fn drop(&mut self) {
         self.inbox.stopped.store(true, Ordering::SeqCst);
+        lock(&self.inbox.outgoing).clear();
         // 预取线程握着 inbox：丢掉发送端它才退出
         lock(&self.inbox.prefetch).take();
         if let Some(tx) = self.outbox.take() {
@@ -1550,6 +1611,8 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, hs: &HsGua
                 // 取图连接只为这一张：发完（或发不动、停了、超时）就关，名额随之归还
                 let r = send_image(&mut ch, inbox, &id, &bytes, direct);
                 drop(slot);
+                // 发完或发不成都不再算在途：接收方中断后不会重取
+                inbox.outgoing_done(&id);
                 if let Err(e) = r {
                     log!("向 {peer} 发送图片 {id} 中断: {e}");
                 }
