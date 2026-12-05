@@ -48,7 +48,7 @@ use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
 use crate::log::{debug_log, log};
-use crate::transfer::name::{ext_for_mime, sanitize, sniff_image_mime, unique_path, with_ext};
+use crate::transfer::name::{ext_for_mime, sanitize, sniff_image_mime, unique_path};
 use crate::transfer::record::{Direction, TransferLog, TransferRecord, TransferState};
 
 /// 预取排队上限（不含在途的一张）；满了丢弃，点选时再取。
@@ -189,7 +189,12 @@ struct Inbox {
     prefetch_retry: Mutex<Duration>,
     /// 互传的接收目录与传输记录。
     transfer: Mutex<TransferCfg>,
+    /// 回执前就拒掉的互传 id（发送方换连接重发时仍拒，不误回执）。
+    refused: Mutex<std::collections::VecDeque<String>>,
 }
+
+/// 记住的被拒互传 id 数。
+const RECENT_REFUSED: usize = 32;
 
 /// 互传落盘的配置：没有接收目录时文件类内容收不了；没有记录文件时不记。
 #[derive(Default)]
@@ -210,6 +215,8 @@ enum Job {
 struct Incoming {
     rec: TransferRecord,
     from: String,
+    /// 预告的来源地址：同圈有同号设备时据此挑取数对象。
+    ip: Option<IpAddr>,
     kind: FileKind,
     to: Target,
 }
@@ -291,9 +298,12 @@ impl Inbox {
                     return Verdict::Reject;
                 }
                 let id = o.id.clone();
-                // 先回执、后取数：回执不等下载
-                self.accept_file(o);
-                Verdict::Reply(Msg::Ack { id })
+                // 先回执、后取数：回执不等下载；回执前已知收不成的回「忙」，发送方即按失败返回
+                if self.accept_file(o, ip) {
+                    Verdict::Reply(Msg::Ack { id })
+                } else {
+                    Verdict::Reply(Msg::Busy { id })
+                }
             }
             Msg::ImageOffer(o) => {
                 if !self.valid_offer(from, &o) {
@@ -339,35 +349,47 @@ impl Inbox {
     }
 
     /// 互传预告：来源与通道一致、id 与大小在协议限额内（名与 mime 的长度解码时已校验）。
-    /// 文本不按 [`MAX_TEXT`] 拦：更长的存 `.txt`，与文件一样受单张上限约束（见 [`Inbox::accept_file`]）。
+    /// 图片的 mime 须是认得的图片类型（扩展名只从它来）；任意文件这一步还没有发送方，不收。
+    /// 文本不按 [`MAX_TEXT`] 拦：更长的存 `.txt`，受单张上限约束（见 [`Inbox::accept_file`]）。
     fn valid_file_offer(&self, from: &str, o: &FileOffer) -> bool {
-        o.from == from
+        let kind_ok = match o.kind {
+            FileKind::Image => image_ext(&o.mime).is_some(),
+            FileKind::Text => true,
+            FileKind::File => false,
+        };
+        kind_ok
+            && o.from == from
             && !o.id.is_empty()
             && o.id.len() <= MAX_ID
             && o.size > 0
             && o.size <= MAX_FILE
     }
 
-    /// 收下互传预告（已回执）：总开关关着只回执；超过本机单张上限的提示后丢弃；同 id 只收一次。
-    /// ≤ 16 KiB 的文本写剪贴板，其余要有可用的接收目录，否则报失败、不取数。取数交给预取线程。
-    fn accept_file(&self, o: FileOffer) {
+    /// 收下互传预告，回是否回执（假 = 回「忙」）。总开关关着只回执；同 id 只收一次（先前拒过的再来仍拒）；
+    /// 超过本机单张上限的提示后丢弃（仍回执）。≤ 16 KiB 的文本写剪贴板，其余要有可用的接收目录；
+    /// 接收目录不可用、排不进接收队列时报失败、不取数、不回执。`ip` 是预告来源地址（撞号时取数用）。
+    fn accept_file(&self, o: FileOffer, ip: Option<IpAddr>) -> bool {
         let settings = lock(&self.state).settings.clone();
         if !settings.enabled {
-            return;
+            return true;
+        }
+        if !self.backlog().first_sight(&o.id) {
+            let refused = lock(&self.refused).contains(&o.id);
+            log!("重复的文件预告 {}，已忽略", o.id);
+            return !refused;
         }
         let to_clip = o.kind == FileKind::Text && o.size as usize <= MAX_TEXT;
-        let name = landing_name(&o);
         let mut rec = TransferRecord {
             id: o.id.clone(),
             dir: Direction::In,
             peer: display_name(&o.from),
-            name,
+            name: landing_name(&o),
             size: o.size,
             ts: now_ms(),
             state: TransferState::Active,
             path: String::new(),
         };
-        // 一步还没有确认界面：文件、图片与长文本都按单张上限拦
+        // 一步还没有确认界面：图片与长文本都按单张上限拦
         if !to_clip && o.size > settings.image_limit() as u64 {
             let max_mb = (settings.image_limit() >> 20) as u32;
             log!(
@@ -383,11 +405,7 @@ impl Inbox {
             }
             rec.state = TransferState::Rejected;
             self.record(&rec);
-            return;
-        }
-        if !self.backlog().first_sight(&o.id) {
-            log!("重复的文件预告 {}，已忽略", o.id);
-            return;
+            return true;
         }
         log!(
             "收到文件预告 {}（来自 {}，{} 字节，{:?}）",
@@ -402,8 +420,8 @@ impl Inbox {
             match self.receive_dir() {
                 Some(d) => Target::Dir(d),
                 None => {
-                    self.fail_receive(&rec, "无法使用接收目录");
-                    return;
+                    self.refuse(&rec, "无法使用接收目录");
+                    return false;
                 }
             }
         };
@@ -411,18 +429,34 @@ impl Inbox {
         let job = Job::Receive(Incoming {
             rec,
             from: o.from,
+            ip,
             kind: o.kind,
             to,
         });
         let sent = match lock(&self.prefetch).as_ref() {
             Some(tx) => tx.try_send(job).map_err(|e| match e {
-                TrySendError::Full(j) | TrySendError::Disconnected(j) => j,
+                TrySendError::Full(j) => (j, "接收队列已满，请稍后重发"),
+                TrySendError::Disconnected(j) => (j, "无法接收（接收线程未运行）"),
             }),
-            None => Err(job),
+            None => Err((job, "无法接收（接收线程未运行）")),
         };
-        if let Err(Job::Receive(inc)) = sent {
-            self.fail_receive(&inc.rec, "接收队列已满，请稍后重发");
+        if let Err((Job::Receive(inc), why)) = sent {
+            self.refuse(&inc.rec, why);
+            return false;
         }
+        true
+    }
+
+    /// 回执前就收不成：记下 id（同 id 重发仍拒），报失败。
+    fn refuse(&self, rec: &TransferRecord, reason: &str) {
+        {
+            let mut r = lock(&self.refused);
+            if r.len() >= RECENT_REFUSED {
+                r.pop_front();
+            }
+            r.push_back(rec.id.clone());
+        }
+        self.fail_receive(rec, reason);
     }
 
     /// 可用的接收目录（不存在就建）；没配置、建不了或不是目录为 None。
@@ -757,28 +791,6 @@ impl ClipSender {
                 (b, t)
             }
         };
-        {
-            let share = self.inbox.share();
-            let mut cache = lock(&share.cache);
-            let Some(cache) = cache.as_mut() else {
-                return Err(SendError::Failed);
-            };
-            cache.purge_expired(Instant::now());
-            let aud = Audience::Only {
-                dev: peer.dev.clone(),
-                inst: peer.inst.clone(),
-                ip,
-            };
-            if let Err(e) = cache.put_for(&id, &bytes, aud) {
-                log!("{id} 未能缓存，不发: {e}");
-                return Err(SendError::Failed);
-            }
-        }
-        log!(
-            "发送到 {}：文件预告 {id}（{mime}，{} 字节）",
-            peer.dev,
-            bytes.len()
-        );
         // 名字只是建议：接收方另行清洗；时间按 UTC
         let ext = ext_for_mime(mime).unwrap_or("bin");
         let name = format!("{prefix}-{}.{ext}", crate::backup::stamp(ts / 1000));
@@ -792,6 +804,33 @@ impl ClipSender {
             state: TransferState::Done,
             path: String::new(),
         };
+        let cached = {
+            let share = self.inbox.share();
+            let mut cache = lock(&share.cache);
+            match cache.as_mut() {
+                None => Err("没有缓存".to_string()),
+                Some(cache) => {
+                    cache.purge_expired(Instant::now());
+                    let aud = Audience::Only {
+                        dev: peer.dev.clone(),
+                        inst: peer.inst.clone(),
+                        ip,
+                    };
+                    cache.put_for(&id, &bytes, aud)
+                }
+            }
+        };
+        if let Err(e) = cached {
+            log!("{id} 未能缓存，不发: {e}");
+            rec.state = TransferState::Failed;
+            self.inbox.record(&rec);
+            return Err(SendError::Failed);
+        }
+        log!(
+            "发送到 {}：文件预告 {id}（{mime}，{} 字节）",
+            peer.dev,
+            bytes.len()
+        );
         let msg = Msg::FileOffer(FileOffer {
             id,
             from: self.dev.clone(),
@@ -916,6 +955,7 @@ impl ClipEngine {
             prefetch_queued: Mutex::new(HashSet::new()),
             prefetch_retry: Mutex::new(PREFETCH_RETRY),
             transfer: Mutex::new(TransferCfg::default()),
+            refused: Mutex::new(Default::default()),
         });
         let mut e = ClipEngine {
             dev,
@@ -1864,7 +1904,7 @@ impl ImageFetcher {
             .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(size as u64));
         let end = start + deadline;
         let peer = self
-            .wait_peer(&from, end)
+            .wait_peer(&from, None, end)
             .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
         let bytes = self.get(&peer, id, size as u64, end).map_err(|e| match e {
             LanError::Busy => PullError {
@@ -1888,11 +1928,22 @@ impl ImageFetcher {
     }
 
     /// 预告方可能刚因引擎重建还没被重新发现：在总时限内至多等 [`FETCH_PEER_WAIT`]。
-    fn wait_peer(&self, from: &str, end: Instant) -> Option<Peer> {
+    /// 给了 `ip` 时优先挑同号设备里地址相符的那台（撞号），没有再按设备号。
+    fn wait_peer(&self, from: &str, ip: Option<IpAddr>, end: Instant) -> Option<Peer> {
         let until = end.min(Instant::now() + self.peer_wait);
         loop {
-            if let Some(p) = self.peers.clip().into_iter().find(|p| p.dev == from) {
-                return Some(p);
+            let online: Vec<Peer> = self
+                .peers
+                .clip()
+                .into_iter()
+                .filter(|p| p.dev == from)
+                .collect();
+            let hit = online
+                .iter()
+                .find(|p| Some(p.addr.ip()) == ip)
+                .or(online.first());
+            if let Some(p) = hit {
+                return Some(p.clone());
             }
             if Instant::now() >= until {
                 return None;
@@ -2029,7 +2080,9 @@ impl ImageFetcher {
             .deadline
             .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(size));
         let end = Instant::now() + deadline;
-        let peer = self.wait_peer(&inc.from, end).ok_or("对方设备不在线")?;
+        let peer = self
+            .wait_peer(&inc.from, inc.ip, end)
+            .ok_or("对方设备不在线")?;
         let id = inc.rec.id.as_str();
         let busy = |e: &LanError| matches!(e, LanError::Busy);
         let r = self.open_get(&peer, id, end).and_then(|(mut ch, _reg)| {
@@ -2078,19 +2131,28 @@ impl ImageFetcher {
     }
 }
 
-/// 互传的落盘名：图片 / 文件按 mime 补扩展名，文本一律 `.txt`；都已清洗。
+/// 互传的落盘名：只取对方名字的主干（清洗后去掉扩展名），扩展名由本机定——图片按 mime 表，
+/// 文本一律 `.txt`。对方写的 `.exe`、`.lnk` 之类不会留下。
 fn landing_name(o: &FileOffer) -> String {
-    match o.kind {
-        FileKind::Text => {
-            let n = sanitize(&o.name);
-            if n.to_ascii_lowercase().ends_with(".txt") {
-                n
-            } else {
-                sanitize(&format!("{n}.txt"))
-            }
-        }
-        FileKind::Image | FileKind::File => with_ext(&o.name, &o.mime),
+    let ext = match o.kind {
+        FileKind::Text => "txt",
+        FileKind::Image | FileKind::File => image_ext(&o.mime).unwrap_or("bin"),
+    };
+    let n = sanitize(&o.name);
+    let stem = match n.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => n.as_str(),
+    };
+    sanitize(&format!("{stem}.{ext}"))
+}
+
+/// 认得的图片 mime 的扩展名；不是图片类型为 None。
+fn image_ext(mime: &str) -> Option<&'static str> {
+    let m = mime.trim().to_ascii_lowercase();
+    if !m.starts_with("image/") {
+        return None;
     }
+    ext_for_mime(&m)
 }
 
 fn transfer_kind(k: FileKind) -> TransferKind {

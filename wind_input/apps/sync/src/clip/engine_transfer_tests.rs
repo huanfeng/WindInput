@@ -367,9 +367,9 @@ fn hostile_names_stay_inside_receive_dir() {
         ("..\\..\\x", "x.jpg"),
         ("../../evil.jpg", "evil.jpg"),
         ("C:\\x.jpg", "x (2).jpg"),
-        ("CON.txt", "_CON.txt"),
-        ("a.txt.", "a.txt"),
-        ("\u{202e}gpj.exe", "gpj.exe"),
+        ("CON.txt", "_CON.jpg"),
+        ("a.txt.", "a.jpg"),
+        ("\u{202e}gpj.exe", "gpj.jpg"),
         ("...", "未命名.jpg"),
         (long.as_str(), ""),
     ];
@@ -395,7 +395,7 @@ fn hostile_names_stay_inside_receive_dir() {
         assert!(got.iter().any(|g| g == want), "缺 {want}: {got:?}");
     }
     let long_got = got.iter().find(|g| g.starts_with('长')).unwrap();
-    assert!(long_got.ends_with(".png") && long_got.chars().count() <= 120);
+    assert!(long_got.ends_with(".jpg") && long_got.chars().count() <= 120);
     // 上一级只有接收目录与记录，没有逃出来的
     assert_eq!(files(b.root.path()), ["log.jsonl", "recv"]);
     for d in dones(&b) {
@@ -456,9 +456,33 @@ fn unusable_receive_dir_fails_without_fetching() {
         "u.jpg",
         104,
     );
-    acked(r, "pc-a-1-3001");
+    // 回执前已知收不成：回忙，不回执
+    assert_eq!(
+        r,
+        Some(Msg::Busy {
+            id: "pc-a-1-3001".into()
+        })
+    );
     wait_until("失败", || !failed(&b).is_empty());
     assert_eq!(failed(&b), ["无法使用接收目录"]);
+    // 发送方换连接重发同一条：仍拒，不误回执、不重复报失败
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-3001",
+        &body,
+        FileKind::Image,
+        "image/jpeg",
+        "u.jpg",
+        104,
+    );
+    assert_eq!(
+        r,
+        Some(Msg::Busy {
+            id: "pc-a-1-3001".into()
+        })
+    );
+    assert_eq!(failed(&b).len(), 1);
     // 没给接收目录（移动端未接入时）也一样
     b.e.set_transfer(None, None);
     let r = inject_offer(
@@ -471,7 +495,12 @@ fn unusable_receive_dir_fails_without_fetching() {
         "u.jpg",
         104,
     );
-    acked(r, "pc-a-1-3002");
+    assert_eq!(
+        r,
+        Some(Msg::Busy {
+            id: "pc-a-1-3002".into()
+        })
+    );
     wait_until("失败", || failed(&b).len() == 2);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(a.e.images_served(), 0);
@@ -589,7 +618,28 @@ fn fake_sender(
     chunks: Vec<(u64, u64, Vec<u8>)>,
     close: bool,
 ) -> FakeDiscovery {
-    let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = serve_chunks([127, 0, 0, 1], dek, dev, chunks, close);
+    let mut node = net.node();
+    node.announce(&Announce {
+        dev: dev.into(),
+        port,
+        kind: ServiceKind::Clip {
+            tag: group_tag(&dek.lan_psk()),
+        },
+    })
+    .unwrap();
+    node
+}
+
+/// 在 `ip` 上起假发送方（不公告），回端口；行为同 [`fake_sender`]。
+fn serve_chunks(
+    ip: [u8; 4],
+    dek: &Dek,
+    dev: &str,
+    chunks: Vec<(u64, u64, Vec<u8>)>,
+    close: bool,
+) -> u16 {
+    let l = TcpListener::bind(SocketAddr::from((ip, 0))).unwrap();
     let port = l.local_addr().unwrap().port();
     let (psk, me) = (dek.lan_psk(), dev.to_string());
     std::thread::spawn(move || {
@@ -617,16 +667,7 @@ fn fake_sender(
             });
         }
     });
-    let mut node = net.node();
-    node.announce(&Announce {
-        dev: dev.into(),
-        port,
-        kind: ServiceKind::Clip {
-            tag: group_tag(&dek.lan_psk()),
-        },
-    })
-    .unwrap();
-    node
+    port
 }
 
 fn file_offer(id: &str, from: &str, size: u64) -> Msg {
@@ -753,4 +794,185 @@ fn part_file_picks_free_name_and_cleans_up_on_drop() {
     assert_eq!(std::fs::read(d.join("b.jpg")).unwrap(), b"other");
     assert_eq!(std::fs::read(&got).unwrap(), b"mine");
     assert!(files(d).iter().all(|f| !f.ends_with(".part")));
+}
+
+/// 对方给的扩展名一律不用：图片按 mime 定扩展名，`.exe/.lnk/.url` 之类留不下来。
+#[test]
+fn image_extension_comes_from_mime_only() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    let cases = [
+        ("evil.exe", "image/jpeg", "evil.jpg"),
+        ("快捷方式.lnk", "image/png", "快捷方式.png"),
+        ("站点.url", "image/webp", "站点.webp"),
+        ("photo.jpg.exe", "image/gif", "photo.jpg.gif"),
+    ];
+    for (i, (raw, mime, want)) in cases.iter().enumerate() {
+        let id = format!("pc-a-1-6{i:03}");
+        let r = inject_offer(&a, &mut b, &id, b"xyz", FileKind::Image, mime, raw, 3);
+        acked(r, &id);
+        wait_done(&b, i + 1);
+        assert!(
+            files(&b.recv).iter().any(|f| f == want),
+            "{want}: {:?}",
+            files(&b.recv)
+        );
+    }
+    // 不认得的 mime、任意文件：不合规，拒收
+    for (i, (kind, mime)) in [
+        (FileKind::Image, "application/x-msdownload"),
+        (FileKind::Image, "image/x-unknown"),
+        (FileKind::File, "application/pdf"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("pc-a-1-7{i:03}");
+        assert_eq!(
+            inject_offer(&a, &mut b, &id, b"xyz", kind, mime, "f.exe", 3),
+            None
+        );
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(files(&b.recv).len(), cases.len());
+}
+
+/// 接收队列满：回忙，发送方立即得到失败、记 Out 失败；接收方报失败、不报收妥。
+#[test]
+fn full_queue_refuses_and_sender_fails_fast() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let _s = fake_sender(&net, &dek, "pc-x", vec![(0, 1000, vec![7; 400])], false);
+    let a = tnode(&net, "pc-a", &dek, IMG);
+    let mut b = tnode(&net, "pc-b", &dek, IMG);
+    wait_peers(&a.e, 2);
+    wait_peers(&b.e, 2);
+    // 一份卡在途中，再排满队列
+    for i in 0..=PREFETCH_QUEUE {
+        let id = format!("pc-x-1-{i:04}");
+        acked(b.e.on_inbound("pc-x", file_offer(&id, "pc-x", 1000)), &id);
+        if i == 0 {
+            wait_until(".part 出现", || {
+                files(&b.recv).iter().any(|f| f.ends_with(".part"))
+            });
+        }
+    }
+    let key = key_of(&a.e, "pc-b");
+    let t = Instant::now();
+    assert_eq!(
+        a.e.send_to(&key, SendWhat::Text("满了".into())),
+        Err(SendError::Failed)
+    );
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].state, TransferState::Failed);
+    wait_until("接收方报失败", || {
+        failed(&b).iter().any(|r| r.contains("队列已满"))
+    });
+    assert!(dones(&b).is_empty());
+    assert!(b.w.texts.lock().unwrap().is_empty());
+}
+
+/// 撞号：两台同号对端，只有预告来源地址上的那台有这份；按来源地址挑，不按设备号随便挑。
+#[test]
+fn twin_devices_fetch_from_offer_address() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let body = vec![5u8; 600];
+    let wrong = serve_chunks([127, 0, 0, 1], &dek, "pc-x", Vec::new(), true);
+    let right = serve_chunks(
+        [127, 0, 0, 2],
+        &dek,
+        "pc-x",
+        vec![(0, 600, body.clone())],
+        true,
+    );
+    let b = tnode(&net, "pc-b", &dek, IMG);
+    super::send_to_tests::inject(&b.e, &dek, "pc-x", [127, 0, 0, 1], wrong, "x1");
+    super::send_to_tests::inject(&b.e, &dek, "pc-x", [127, 0, 0, 2], right, "x2");
+    let r = b.e.inbox.handle(
+        "pc-x",
+        Some(IpAddr::from([127, 0, 0, 2])),
+        file_offer("pc-x-1-0009", "pc-x", 600),
+    );
+    assert!(matches!(r, Verdict::Reply(Msg::Ack { .. })));
+    wait_until("收妥或失败", || {
+        !dones(&b).is_empty() || !failed(&b).is_empty()
+    });
+    assert!(failed(&b).is_empty(), "{:?}", failed(&b));
+    assert_eq!(std::fs::read(b.recv.join("p.jpg")).unwrap(), body);
+}
+
+#[test]
+fn send_to_cache_failure_records_out_failed() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, _b) = pair(&net, &dek);
+    // 缓存单张上限压到很小：缓存失败
+    if let Some(c) = lock(&a.e.inbox.share().cache).as_mut() {
+        c.set_single_limit(1);
+    }
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(
+        a.e.send_to(&key, SendWhat::Text("放不进缓存".into())),
+        Err(SendError::Failed)
+    );
+    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].state, TransferState::Failed);
+    assert_eq!(out[0].dir, Direction::Out);
+}
+
+/// 超限只提示一次：同 id 重发不再提示（先去重再看上限）。
+#[test]
+fn over_limit_notice_once_per_id() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    b.e.set_settings(ClipSettings {
+        image_max_mb: 1,
+        ..IMG
+    });
+    for _ in 0..2 {
+        let r = inject_offer(
+            &a,
+            &mut b,
+            "pc-a-1-8001",
+            b"x",
+            FileKind::Image,
+            "image/jpeg",
+            "big.jpg",
+            (1 << 20) + 1,
+        );
+        acked(r, "pc-a-1-8001");
+    }
+    let n = b
+        .core
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| matches!(m, FromSync::ClipNotice { .. }))
+        .count();
+    assert_eq!(n, 1);
+}
+
+/// 接收线程不在（引擎没起）：报「无法接收」，不说队列满。
+#[test]
+fn no_receiver_thread_reports_cannot_receive() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (_a, mut b) = pair(&net, &dek);
+    lock(&b.e.inbox.prefetch).take();
+    let r =
+        b.e.on_inbound("pc-a", file_offer("pc-a-1-9001", "pc-a", 100));
+    assert_eq!(
+        r,
+        Some(Msg::Busy {
+            id: "pc-a-1-9001".into()
+        })
+    );
+    assert_eq!(failed(&b), ["无法接收（接收线程未运行）"]);
 }
