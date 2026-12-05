@@ -12,6 +12,9 @@
 //! 图片（§7）：本机复制的图片进 [`ImageCache`]，只向在线同圈设备发预告（缩略图）；接收方交给 core 列出，
 //! 用户点选后才经 [`ImageFetcher`] 建一条连接取原图、写进系统剪贴板。图片绝不自动拉取。
 //!
+//! 「发送到」（docs/design/sync-clipboard-cloud-share.md §2）：一条文字或一张图片只推给选定的一台同圈设备，
+//! 经发送线程同步取结果（[`ClipEngine::send_to`]）；不进待补发队列、不广播，不受「同步图片」开关限制。
+//!
 //! 日志只记 id 与长度，绝不记正文。
 
 use std::collections::HashMap;
@@ -199,6 +202,8 @@ enum Verdict {
         id: String,
         bytes: Vec<u8>,
         slot: SendSlot,
+        /// 「发送到」发出的：不受图片开关限制。
+        direct: bool,
     },
     Ignore,
     /// 取图请求但发送名额已满：回一条「忙」再关连接（不解密、不分配）。
@@ -299,11 +304,18 @@ impl Inbox {
     }
 
     /// 同圈设备（通道已认证）来取原图：只给缓存里有的；图片开关关了或没有该 id 就关连接。
+    /// 「发送到」发出的图片只给目标设备，不看图片开关。
     fn serve_image(&self, from: &str, id: String) -> Verdict {
-        if !lock(&self.state).settings.images {
-            return Verdict::Reject;
-        }
         let share = self.share();
+        let direct = share.direct_target(&id);
+        match &direct {
+            Some(to) if to != from => {
+                log!("{from} 要发给 {to} 的图片 {id}，拒绝");
+                return Verdict::Reject;
+            }
+            None if !lock(&self.state).settings.images => return Verdict::Reject,
+            _ => {}
+        }
         // 先占名额再解密：满了不把整张图读进内存
         let Some(slot) = SendSlot::take(&share) else {
             log!("{from} 要图片 {id}，但已有多张在发送，回忙");
@@ -314,7 +326,12 @@ impl Inbox {
             Some(bytes) => {
                 self.served.fetch_add(1, Ordering::SeqCst);
                 log!("向 {from} 发送图片 {id}（{} 字节）", bytes.len());
-                Verdict::Image { id, bytes, slot }
+                Verdict::Image {
+                    id,
+                    bytes,
+                    slot,
+                    direct: direct.is_some(),
+                }
             }
             None => {
                 log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
@@ -374,9 +391,53 @@ enum Out {
     Flush(Option<String>),
     /// 一条不进队列的消息（图片预告），推给当时在线的同圈设备。
     Msg(Msg),
+    /// 「发送到」：只推给 `peer`，`end` 前推不成即失败；结果经 `reply` 交回调用方。不先补积压、不看退避。
+    To {
+        peer: Peer,
+        msg: Msg,
+        end: Instant,
+        reply: Sender<Result<(), SendError>>,
+    },
     /// 引擎停掉：发送线程退出（设备表线程还握着发送端，通道不会自己关）。
     Stop,
 }
+
+/// 「发送到」的内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendWhat {
+    Text(String),
+    /// PNG；别的格式由调用方先转好。
+    Image(Vec<u8>),
+}
+
+/// 「发送到」失败的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendError {
+    /// 没有在线的同圈设备。
+    NoPeer,
+    /// 选定的设备已不在线。
+    Offline,
+    /// 图片超过本机设的单张上限。
+    TooLarge { max_mb: u32 },
+    /// 文字超过单条上限。
+    TooLong { max_kb: u32 },
+    /// 本机没开同步剪贴板（引擎没在跑）。
+    Disabled,
+    /// 文字为空白或图片为空。
+    Empty,
+    /// 连接、握手或等回执失败、超时；不是 PNG、缓存不了也算。
+    Failed,
+}
+
+/// 在线的同圈设备：`key` 是实例号（设备号可能撞），`name` 是清洗过的设备号（见 [`display_name`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerInfo {
+    pub key: String,
+    pub name: String,
+}
+
+/// 「发送到」等发送线程交回结果时，比推送时限多等的余量（结果在时限到时才交回的情形）。
+const REPLY_GRACE: Duration = Duration::from_millis(500);
 
 pub struct ClipEngine {
     dev: String,
@@ -655,6 +716,94 @@ impl ClipEngine {
         let _ = outbox.send(Out::Msg(Msg::ImageOffer(offer)));
     }
 
+    /// 把一条文字或一张图片只发给实例号为 `target` 的同圈设备（「发送到」），等它回执；至多阻塞推送时限
+    /// （[`DELIVER_DEADLINE`]）。文字不进待补发队列，图片缓存后只向目标预告、只给目标取。不受图片开关限制，
+    /// 受单张上限限制。
+    pub fn send_to(&self, target: &str, what: SendWhat) -> Result<(), SendError> {
+        let end = Instant::now() + *lock(&self.inbox.deliver_deadline);
+        let settings = lock(&self.inbox.state).settings;
+        let Some(outbox) = self.outbox.as_ref().filter(|_| settings.enabled) else {
+            return Err(SendError::Disabled);
+        };
+        match &what {
+            SendWhat::Text(t) if t.trim().is_empty() => return Err(SendError::Empty),
+            SendWhat::Text(t) if t.len() > MAX_TEXT => {
+                return Err(SendError::TooLong {
+                    max_kb: (MAX_TEXT / 1024) as u32,
+                });
+            }
+            SendWhat::Image(b) if b.is_empty() => return Err(SendError::Empty),
+            SendWhat::Image(b) if b.len() > settings.image_limit() => {
+                return Err(SendError::TooLarge {
+                    max_mb: (settings.image_limit() >> 20) as u32,
+                });
+            }
+            SendWhat::Image(b) if !is_png(b) => return Err(SendError::Failed),
+            _ => {}
+        }
+        let online = self.peers.clip();
+        if online.is_empty() {
+            return Err(SendError::NoPeer);
+        }
+        let peer = online
+            .into_iter()
+            .find(|p| p.inst == target)
+            .ok_or(SendError::Offline)?;
+        let ts = now_ms();
+        let id = new_id(&self.dev, ts);
+        let backlog = self.inbox.backlog();
+        // 本机剪贴板里若也是这份内容（分享时系统顺带复制了），监听报上来时不再广播
+        let msg = match what {
+            SendWhat::Text(text) => {
+                backlog.note_written(filter::text_hash(&text));
+                log!("发送到 {}：剪贴板 {id}（{} 字节）", peer.dev, text.len());
+                Msg::Clip(ClipItem {
+                    id,
+                    from: self.dev.clone(),
+                    ts,
+                    text,
+                })
+            }
+            SendWhat::Image(png) => {
+                let share = self.inbox.share();
+                {
+                    let mut cache = lock(&share.cache);
+                    let Some(cache) = cache.as_mut() else {
+                        return Err(SendError::Failed);
+                    };
+                    cache.purge_expired(Instant::now());
+                    if let Err(e) = cache.put(&id, &png) {
+                        log!("图片 {id} 未能缓存，不发: {e}");
+                        return Err(SendError::Failed);
+                    }
+                }
+                share.note_direct(&id, &peer.dev);
+                backlog.note_written(bytes_hash(&png));
+                log!("发送到 {}：图片预告 {id}（{} 字节）", peer.dev, png.len());
+                Msg::ImageOffer(ImageOffer {
+                    id,
+                    from: self.dev.clone(),
+                    ts,
+                    size: png.len() as u32,
+                    thumb_png: thumbnail(&png),
+                })
+            }
+        };
+        // 绕回来的同一 id 当重复
+        backlog.first_sight(msg_id(&msg));
+        let (tx, rx) = mpsc::channel();
+        outbox
+            .send(Out::To {
+                peer,
+                msg,
+                end,
+                reply: tx,
+            })
+            .map_err(|_| SendError::Failed)?;
+        rx.recv_timeout(end.saturating_duration_since(Instant::now()) + REPLY_GRACE)
+            .unwrap_or(Err(SendError::Failed))
+    }
+
     /// 取原图用的句柄。
     pub fn image_fetcher(&self) -> ImageFetcher {
         ImageFetcher {
@@ -708,6 +857,18 @@ impl ClipEngine {
     /// 在线的同圈设备号。
     pub fn peers(&self) -> Vec<String> {
         self.peers.clip().into_iter().map(|p| p.dev).collect()
+    }
+
+    /// 在线的同圈设备，按实例区分（「发送到」选目标用）。
+    pub fn peer_list(&self) -> Vec<PeerInfo> {
+        self.peers
+            .clip()
+            .into_iter()
+            .map(|p| PeerInfo {
+                name: display_name(&p.dev),
+                key: p.inst,
+            })
+            .collect()
     }
 
     /// 监听端口；没在监听为 None。
@@ -965,9 +1126,14 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, hs: &HsGua
                     break;
                 }
             }
-            Verdict::Image { id, bytes, slot } => {
+            Verdict::Image {
+                id,
+                bytes,
+                slot,
+                direct,
+            } => {
                 // 取图连接只为这一张：发完（或发不动、停了、超时）就关，名额随之归还
-                let r = send_image(&mut ch, inbox, &id, &bytes);
+                let r = send_image(&mut ch, inbox, &id, &bytes, direct);
                 drop(slot);
                 if let Err(e) = r {
                     log!("向 {peer} 发送图片 {id} 中断: {e}");
@@ -985,12 +1151,13 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, hs: &HsGua
 }
 
 /// 逐块发出原图。整张受总时限约束（按大小定，慢读的对端占不住线程与内存里的明文图）；
-/// 每块发出前看引擎是否已停、剪贴板 / 图片同步是否已关，是就中断。
+/// 每块发出前看引擎是否已停、剪贴板 / 图片同步是否已关（`direct` 的不看图片开关），是就中断。
 fn send_image(
     ch: &mut SecureChannel,
     inbox: &Inbox,
     id: &str,
     bytes: &[u8],
+    direct: bool,
 ) -> Result<(), LanError> {
     let total_time = lock(&inbox.send_deadline)
         .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(bytes.len() as u64));
@@ -1000,7 +1167,7 @@ fn send_image(
     for part in bytes.chunks(IMAGE_CHUNK) {
         let on = {
             let st = lock(&inbox.state);
-            st.settings.enabled && st.settings.images
+            st.settings.enabled && (st.settings.images || direct)
         };
         if inbox.stopped.load(Ordering::SeqCst) || !on {
             return Err(LanError::Io(std::io::ErrorKind::Interrupted.into()));
@@ -1235,6 +1402,40 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
         backoff.base = *lock(&inbox.backoff_base);
         let online = peers.clip();
         chans.retain(|a, _| online.iter().any(|p| &p.addr == a));
+        let job = match job {
+            Out::To {
+                peer,
+                msg,
+                end,
+                reply,
+            } => {
+                let mut conn = chans.remove(&peer.addr);
+                let r = if Instant::now() >= end {
+                    Err(timed_out())
+                } else {
+                    deliver_until(&mut conn, &peer, &msg, &psk, &dev, &inbox, end)
+                };
+                if let Some(c) = conn {
+                    chans.insert(peer.addr, c);
+                }
+                let r = match r {
+                    Ok(()) => {
+                        backoff.ok(&peer.addr);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        bump(&inbox.stats.push_failures);
+                        log!("发送到 {} 的 {} 失败: {e}", peer.dev, msg_id(&msg));
+                        backoff.failed(&peer, Instant::now());
+                        Err(SendError::Failed)
+                    }
+                };
+                // 调用方已超时不等了：发送端随之丢弃
+                let _ = reply.send(r);
+                continue;
+            }
+            job => job,
+        };
         // 指名补发只来自发现到它上线：之前的失败不再算数
         let target = match &job {
             Out::Flush(Some(d)) => {
@@ -1254,7 +1455,7 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
                 .iter()
                 .map(|p| (p.clone(), chans.remove(&p.addr)))
                 .collect();
-            let done = fan_out(work, |p, conn| send_to(&job, p, conn, &psk, &dev, &inbox));
+            let done = fan_out(work, |p, conn| push_job(&job, p, conn, &psk, &dev, &inbox));
             for (p, conn, outcome) in done {
                 if let Some(c) = conn {
                     chans.insert(p.addr, c);
@@ -1308,7 +1509,7 @@ where
 }
 
 /// 把一个工作推给一台设备，先补它欠的积压：`Some(true)` 推成、`Some(false)` 失败、`None` 没有要推的。
-fn send_to(
+fn push_job(
     job: &Out,
     p: &Peer,
     conn: &mut Option<Conn>,
@@ -1332,7 +1533,7 @@ fn send_to(
         sent = Some(true);
     }
     match job {
-        Out::Flush(_) | Out::Stop => sent,
+        Out::Flush(_) | Out::Stop | Out::To { .. } => sent,
         Out::Msg(m) => match deliver(conn, p, m, psk, dev, inbox) {
             Ok(()) => Some(true),
             Err(e) => {
@@ -1461,6 +1662,19 @@ fn deliver(
     inbox: &Arc<Inbox>,
 ) -> Result<(), LanError> {
     let end = Instant::now() + *lock(&inbox.deliver_deadline);
+    deliver_until(conn, p, item, psk, dev, inbox, end)
+}
+
+/// 同 [`deliver`]，总时限截到 `end`。
+fn deliver_until(
+    conn: &mut Option<Conn>,
+    p: &Peer,
+    item: &Msg,
+    psk: &LanPsk,
+    dev: &str,
+    inbox: &Arc<Inbox>,
+    end: Instant,
+) -> Result<(), LanError> {
     if let Some(mut c) = conn.take()
         && c.used.elapsed() < REUSE_FOR
     {
@@ -1534,3 +1748,7 @@ mod backlog_tests;
 #[cfg(test)]
 #[path = "engine_send_tests.rs"]
 mod send_tests;
+
+#[cfg(test)]
+#[path = "engine_send_to_tests.rs"]
+mod send_to_tests;

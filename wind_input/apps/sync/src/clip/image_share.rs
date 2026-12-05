@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::image_cache::ImageCache;
+use crate::local::lock;
 
 /// 收到的图片预告至多记这么多条，满了丢最旧的。
 pub const MAX_OFFERS: usize = 32;
@@ -72,7 +73,12 @@ pub struct ImageShare {
     pub(crate) fetching: AtomicBool,
     /// 正在向对端发送的原图数（每张整张解密在内存里），至多 [`MAX_IMAGE_SENDS`]。
     sending: AtomicUsize,
+    /// 「发送到」发出的图片：id → 目标设备号，最近 [`MAX_DIRECT`] 张。只给目标取，不受「同步图片」开关限制。
+    direct: Mutex<VecDeque<(String, String)>>,
 }
+
+/// 记住的「发送到」图片张数。
+const MAX_DIRECT: usize = 16;
 
 /// 同时向对端发送原图的上限：入站连接至多 16 条，每条一张大图会把内存堆到几 GB。
 pub const MAX_IMAGE_SENDS: usize = 2;
@@ -107,7 +113,25 @@ impl ImageShare {
             lan_only_noted: AtomicBool::new(false),
             fetching: AtomicBool::new(false),
             sending: AtomicUsize::new(0),
+            direct: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// 登记一张「发送到」`dev` 的图片。
+    pub fn note_direct(&self, id: &str, dev: &str) {
+        let mut d = lock(&self.direct);
+        d.push_back((id.to_string(), dev.to_string()));
+        while d.len() > MAX_DIRECT {
+            d.pop_front();
+        }
+    }
+
+    /// 这张图是「发送到」谁的；不是定向发出的为 None。
+    pub fn direct_target(&self, id: &str) -> Option<String> {
+        lock(&self.direct)
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, d)| d.clone())
     }
 
     /// 第一次调用回真，之后都回假：「仅局域网」提示每进程只给一次。

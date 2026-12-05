@@ -18,7 +18,9 @@ use std::time::Instant;
 use wind_lan::{Discovery, FakeNet, MdnsDiscovery};
 
 pub use backlog::ClipBacklog;
-pub use engine::{ClipEngine, ClipWriter, NoWriter, RECENT_IDS, display_name};
+pub use engine::{
+    ClipEngine, ClipWriter, NoWriter, PeerInfo, RECENT_IDS, SendError, SendWhat, display_name,
+};
 pub use filter::CopyFlags;
 pub use pairing::{Clock, PairWindow, WindowState};
 pub use peers::PeerTable;

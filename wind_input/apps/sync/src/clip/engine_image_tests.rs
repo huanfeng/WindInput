@@ -26,8 +26,8 @@ pub(super) fn png(seed: u8) -> Vec<u8> {
 
 /// 记下写进剪贴板的图片；`check` 在写入那一刻被调用（看防回弹是否已登记）。
 #[derive(Default)]
-struct ImgRecorder {
-    images: Mutex<Vec<Vec<u8>>>,
+pub(super) struct ImgRecorder {
+    pub(super) images: Mutex<Vec<Vec<u8>>>,
     /// 模拟 X11：一次能写入的上限。
     max: Mutex<Option<usize>>,
     #[allow(clippy::type_complexity)]
@@ -52,8 +52,8 @@ impl ClipWriter for ImgRecorder {
 
 pub(super) struct Node {
     pub(super) e: ClipEngine,
-    core: Arc<FakeCore>,
-    w: Arc<ImgRecorder>,
+    pub(super) core: Arc<FakeCore>,
+    pub(super) w: Arc<ImgRecorder>,
     _dir: tempfile::TempDir,
 }
 
@@ -87,7 +87,7 @@ fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
 }
 
 /// 收到的图片预告：(来源, id, 大小, 缩略图)。
-fn offers(core: &FakeCore) -> Vec<(String, String, u32, Vec<u8>)> {
+pub(super) fn offers(core: &FakeCore) -> Vec<(String, String, u32, Vec<u8>)> {
     core.sent
         .lock()
         .unwrap()
