@@ -1,10 +1,11 @@
 //! 「发送到」：只发给选定的一台同圈设备，不广播、不进待补发队列（设计 docs/design/sync-clipboard-cloud-share.md §2）。
+//! 发出的是 [`FileOffer`]，正文由目标按 id 取（docs/design/sync-transfer.md）；接收端落盘另有用例。
 
 use super::image_tests::{IMG, Node, node, offers, png};
 use super::*;
 use crate::clip::image_cache::Audience;
 use crate::testing::FakeCore;
-use wind_lan::{FakeDiscovery, FakeNet};
+use wind_lan::{FakeDiscovery, FakeNet, FileKind, FileOffer};
 
 pub(super) const TEXT_ON: ClipSettings = ClipSettings {
     images: false,
@@ -93,25 +94,129 @@ pub(super) fn inject(e: &ClipEngine, dek: &Dek, dev: &str, ip: [u8; 4], port: u1
     }));
 }
 
+/// 只收 [`FileOffer`] 并回执的假对端：不取正文（接收端落盘不在这里测），收到的预告记下来。
+pub(super) struct Capture {
+    pub(super) got: Arc<Mutex<Vec<FileOffer>>>,
+    pub(super) port: u16,
+    _node: Option<FakeDiscovery>,
+}
+
+impl Capture {
+    pub(super) fn offers(&self) -> Vec<FileOffer> {
+        self.got.lock().unwrap().clone()
+    }
+}
+
+/// 在 `ip` 上起一台假对端；给了 `net` 就以 `dev` 公告（只在 127.0.0.1 上用），否则由调用方 [`inject`]。
+pub(super) fn capture_peer(net: Option<&FakeNet>, dek: &Dek, dev: &str, ip: [u8; 4]) -> Capture {
+    let l = TcpListener::bind(SocketAddr::from((ip, 0))).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let (g, psk, me) = (got.clone(), dek.lan_psk(), dev.to_string());
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (g, psk, me) = (g.clone(), psk.clone(), me.clone());
+            std::thread::spawn(move || {
+                let Ok(mut ch) = SecureChannel::accept(s, &psk, &me) else {
+                    return;
+                };
+                while let Ok(m) = ch.recv() {
+                    if let Msg::FileOffer(o) = m {
+                        let id = o.id.clone();
+                        g.lock().unwrap().push(o);
+                        if ch.send(&Msg::Ack { id }).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let node = net.map(|net| {
+        let mut node = net.node();
+        node.announce(&Announce {
+            dev: dev.into(),
+            port,
+            kind: ServiceKind::Clip {
+                tag: group_tag(&dek.lan_psk()),
+            },
+        })
+        .unwrap();
+        node
+    });
+    Capture {
+        got,
+        port,
+        _node: node,
+    }
+}
+
+/// 以 `dev` 的身份（从 127.0.0.1）向 `a` 取 `id` 的正文；被拒（关连接）为 None。
+pub(super) fn fetch_as(a: &ClipEngine, dek: &Dek, dev: &str, id: &str) -> Option<Vec<u8>> {
+    let s = TcpStream::connect(("127.0.0.1", a.port().unwrap())).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), dev).unwrap();
+    ch.send(&Msg::ImageGet { id: id.into() }).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    recv_image(&mut ch, id, MAX_IMAGE as u64, end).ok()
+}
+
+/// 名字形如 `<前缀><yyyyMMdd-HHmmss>.<ext>`。
+fn stamped(name: &str, prefix: &str, ext: &str) -> bool {
+    let Some(mid) = name
+        .strip_prefix(prefix)
+        .and_then(|r| r.strip_suffix(&format!(".{ext}")))
+    else {
+        return false;
+    };
+    let b = mid.as_bytes();
+    b.len() == 15
+        && b[8] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 8 || c.is_ascii_digit())
+}
+
+/// 最小的 JPEG 头加垃圾：嗅探认得、解不出缩略图。
+fn jpeg(seed: u8) -> Vec<u8> {
+    let mut b = b"\xff\xd8\xff\xe0".to_vec();
+    b.extend((0..2000u32).map(|i| (i as u8).wrapping_mul(seed)));
+    b
+}
+
 #[test]
 fn send_to_text_reaches_only_target() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, TEXT_ON);
-    let b = node(&net, "pc-b", &dek, TEXT_ON);
-    let c = node(&net, "pc-c", &dek, TEXT_ON);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    let c = capture_peer(Some(&net), &dek, "pc-c", [127, 0, 0, 1]);
     wait_peers(&a.e, 2);
     let key = key_of(&a.e, "pc-b");
     // 返回 Ok 即目标已回 Ack
     assert_eq!(a.e.send_to(&key, SendWhat::Text("给 b 的".into())), Ok(()));
-    assert_eq!(texts(&b.core), ["给 b 的"]);
+    let got = b.offers();
+    assert_eq!(got.len(), 1);
+    let o = &got[0];
+    assert_eq!(o.kind, FileKind::Text);
+    assert_eq!(o.mime, "text/plain");
+    assert_eq!(o.from, "pc-a");
+    assert_eq!(o.size, "给 b 的".len() as u64);
+    assert!(stamped(&o.name, "文本-", "txt"), "{}", o.name);
+    assert!(o.thumb_png.is_empty());
+    // 正文经取数路径给目标，别的设备拿着 id 也取不到
+    assert_eq!(
+        fetch_as(&a.e, &dek, "pc-b", &o.id),
+        Some("给 b 的".as_bytes().to_vec())
+    );
+    assert_eq!(fetch_as(&a.e, &dek, "pc-c", &o.id), None);
     std::thread::sleep(Duration::from_millis(300));
-    assert!(texts(&c.core).is_empty(), "别的设备不该收到");
+    assert!(c.offers().is_empty(), "别的设备不该收到");
     // 不进待补发队列：后上线的设备也不补发
-    let d = node(&net, "pc-d", &dek, TEXT_ON);
+    let d = capture_peer(Some(&net), &dek, "pc-d", [127, 0, 0, 1]);
     wait_peers(&a.e, 3);
     std::thread::sleep(Duration::from_millis(300));
-    assert!(texts(&d.core).is_empty(), "定向发送不该补发给新上线的设备");
+    assert!(d.offers().is_empty(), "定向发送不该补发给新上线的设备");
 }
 
 #[test]
@@ -119,7 +224,7 @@ fn send_to_rejects_empty_and_overlong_text() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, TEXT_ON);
-    let b = node(&net, "pc-b", &dek, TEXT_ON);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
     wait_peers(&a.e, 1);
     let key = key_of(&a.e, "pc-b");
     assert_eq!(
@@ -137,30 +242,98 @@ fn send_to_rejects_empty_and_overlong_text() {
         Err(SendError::Empty)
     );
     std::thread::sleep(Duration::from_millis(200));
-    assert!(texts(&b.core).is_empty());
+    assert!(b.offers().is_empty());
+    assert_eq!(cache_len(&a), 0);
 }
 
+/// 恰好到单条上限的文字照发：缓存的单张上限不误拒。
 #[test]
-fn send_to_image_offer_only_target() {
+fn send_to_max_text_is_cached_and_served() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = node(&net, "pc-a", &dek, TEXT_ON);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    wait_peers(&a.e, 1);
+    let text = "a".repeat(MAX_TEXT);
+    assert_eq!(
+        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Text(text.clone())),
+        Ok(())
+    );
+    let o = &b.offers()[0];
+    assert_eq!(o.size, MAX_TEXT as u64);
+    assert_eq!(
+        cached(&a, &o.id),
+        Some(Audience::Only {
+            dev: "pc-b".into(),
+            inst: key_of(&a.e, "pc-b"),
+            ip: None,
+        })
+    );
+    assert_eq!(fetch_as(&a.e, &dek, "pc-b", &o.id), Some(text.into_bytes()));
+}
+
+/// 图片按魔数认格式，原样发出：JPEG 不转 PNG，名字按格式给扩展名；解不出缩略图就不带。
+#[test]
+fn send_to_jpeg_offers_sniffed_mime() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, IMG);
-    let b = node(&net, "pc-b", &dek, IMG);
-    let c = node(&net, "pc-c", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    let c = capture_peer(Some(&net), &dek, "pc-c", [127, 0, 0, 1]);
     wait_peers(&a.e, 2);
-    wait_until("b 发现 a", || b.e.peer_list().len() == 2);
-    let img = png(31);
-    let key = key_of(&a.e, "pc-b");
-    assert_eq!(a.e.send_to(&key, SendWhat::Image(img.clone())), Ok(()));
-    let got = offers(&b.core);
+    let img = jpeg(3);
+    assert_eq!(
+        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Image(img.clone())),
+        Ok(())
+    );
+    let got = b.offers();
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].2 as usize, img.len());
+    let o = &got[0];
+    assert_eq!(o.kind, FileKind::Image);
+    assert_eq!(o.mime, "image/jpeg");
+    assert!(stamped(&o.name, "图片-", "jpg"), "{}", o.name);
+    assert_eq!(o.size, img.len() as u64);
+    assert!(o.thumb_png.is_empty());
+    assert_eq!(fetch_as(&a.e, &dek, "pc-b", &o.id), Some(img));
     std::thread::sleep(Duration::from_millis(300));
-    assert!(offers(&c.core).is_empty(), "别的设备不该收到预告");
-    // 目标点选后能取到原图
-    wait_prefetched(&b, &got[0].1);
-    assert_eq!(b.e.image_fetcher().fetch(&got[0].1), Ok(img.len()));
-    assert_eq!(*b.w.images.lock().unwrap(), [img]);
+    assert!(c.offers().is_empty(), "别的设备不该收到预告");
+}
+
+/// PNG 能解码：带缩略图。
+#[test]
+fn send_to_png_offer_has_thumbnail() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = node(&net, "pc-a", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    wait_peers(&a.e, 1);
+    let img = png(31);
+    assert_eq!(
+        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Image(img.clone())),
+        Ok(())
+    );
+    let o = &b.offers()[0];
+    assert_eq!(o.mime, "image/png");
+    assert!(stamped(&o.name, "图片-", "png"), "{}", o.name);
+    assert!(!o.thumb_png.is_empty());
+    assert_eq!(fetch_as(&a.e, &dek, "pc-b", &o.id), Some(img));
+}
+
+/// 认不出的字节不发：不预告、不留缓存。
+#[test]
+fn send_to_unknown_image_bytes_failed() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = node(&net, "pc-a", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    wait_peers(&a.e, 1);
+    assert_eq!(
+        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Image(vec![1, 2, 3, 4])),
+        Err(SendError::Failed)
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(b.offers().is_empty());
+    assert_eq!(cache_len(&a), 0);
 }
 
 /// 定向发出的图片只给目标取：同圈别的设备拿着 id 来要也不给。
@@ -169,18 +342,14 @@ fn send_to_image_is_served_only_to_target() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, IMG);
-    let b = node(&net, "pc-b", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
     wait_peers(&a.e, 1);
     let key = key_of(&a.e, "pc-b");
     assert_eq!(a.e.send_to(&key, SendWhat::Image(png(32))), Ok(()));
-    let id = offers(&b.core)[0].1.clone();
-    wait_prefetched(&b, &id);
-    assert_eq!(a.e.images_served(), 1);
-    let s = TcpStream::connect(("127.0.0.1", a.e.port().unwrap())).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "pc-c").unwrap();
-    ch.send(&Msg::ImageGet { id }).unwrap();
-    assert!(ch.recv().is_err());
+    let id = b.offers()[0].id.clone();
+    assert_eq!(fetch_as(&a.e, &dek, "pc-c", &id), None);
+    assert_eq!(a.e.images_served(), 0);
+    assert_eq!(fetch_as(&a.e, &dek, "pc-b", &id), Some(png(32)));
     assert_eq!(a.e.images_served(), 1);
 }
 
@@ -236,7 +405,7 @@ fn send_to_too_large_image_err() {
         ..IMG
     };
     let a = node(&net, "pc-a", &dek, one);
-    let b = node(&net, "pc-b", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
     wait_peers(&a.e, 1);
     let mut big = png(33);
     big.resize((1 << 20) + 1, 7);
@@ -246,7 +415,8 @@ fn send_to_too_large_image_err() {
         Err(SendError::TooLarge { max_mb: 1 })
     );
     std::thread::sleep(Duration::from_millis(200));
-    assert!(offers(&b.core).is_empty());
+    assert!(b.offers().is_empty());
+    assert_eq!(cache_len(&a), 0);
 }
 
 /// 「同步图片」关着也能发（明确操作），目标也取得到原图。
@@ -255,15 +425,13 @@ fn send_to_ignores_images_toggle() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, TEXT_ON);
-    let b = node(&net, "pc-b", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
     wait_peers(&a.e, 1);
-    wait_until("b 发现 a", || b.e.peer_list().len() == 1);
     let img = png(34);
     let key = key_of(&a.e, "pc-b");
     assert_eq!(a.e.send_to(&key, SendWhat::Image(img.clone())), Ok(()));
-    let id = offers(&b.core)[0].1.clone();
-    wait_prefetched(&b, &id);
-    assert_eq!(b.e.image_fetcher().fetch(&id), Ok(img.len()));
+    let id = b.offers()[0].id.clone();
+    assert_eq!(fetch_as(&a.e, &dek, "pc-b", &id), Some(img));
 }
 
 #[test]
@@ -287,29 +455,54 @@ fn send_to_disabled_err() {
 }
 
 /// 两台设备号相同的设备（同型号手机）：按实例定位，只有选中的那台收到。同号同地址在设备表里会合并成一项，
-/// 所以第二台放在 127.0.0.2、直接记进设备表（两台不在 a 的假网络上）。
+/// 所以第二台放在 127.0.0.2、直接记进设备表。
 #[test]
 #[cfg_attr(target_vendor = "apple", ignore = "macOS 回环默认只有 127.0.0.1")]
 fn send_to_same_dev_id_picks_instance() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, TEXT_ON);
-    let other = FakeNet::new();
-    let p1 = node(&other, "phone", &dek, TEXT_ON);
-    let p2 = node(&other, "phone", &dek, TEXT_ON);
-    let up = |n: &Node, ip: [u8; 4], inst: &str| {
-        inject(&a.e, &dek, "phone", ip, n.e.port().unwrap(), inst);
-    };
-    up(&p1, [127, 0, 0, 1], "i1");
-    up(&p2, [127, 0, 0, 2], "i2");
+    let p1 = capture_peer(None, &dek, "phone", [127, 0, 0, 1]);
+    let p2 = capture_peer(None, &dek, "phone", [127, 0, 0, 2]);
+    inject(&a.e, &dek, "phone", [127, 0, 0, 1], p1.port, "i1");
+    inject(&a.e, &dek, "phone", [127, 0, 0, 2], p2.port, "i2");
     let l = a.e.peer_list();
     assert_eq!(l.len(), 2);
     assert!(l.iter().all(|p| p.name == "phone"));
     assert_eq!(a.e.send_to("i2", SendWhat::Text("给二".into())), Ok(()));
-    assert_eq!(texts(&p2.core), ["给二"]);
+    assert_eq!(p2.offers().len(), 1);
+    assert!(p1.offers().is_empty());
     assert_eq!(a.e.send_to("i1", SendWhat::Text("给一".into())), Ok(()));
-    assert_eq!(texts(&p1.core), ["给一"]);
-    assert_eq!(texts(&p2.core), ["给二"]);
+    assert_eq!(p1.offers().len(), 1);
+    assert_eq!(p2.offers().len(), 1);
+}
+
+/// 定向图片预告（`direct`）：发送端已改走 [`FileOffer`]，这里直接把原图放进 `a` 的缓存、把预告注入 `b`。
+fn direct_offer(a: &Node, b: &mut Node, img: &[u8]) -> String {
+    let id = new_id("pc-a", now_ms());
+    let aud = Audience::Only {
+        dev: "pc-b".into(),
+        inst: key_of(&a.e, "pc-b"),
+        ip: None,
+    };
+    lock(&a.e.inbox.share().cache)
+        .as_mut()
+        .unwrap()
+        .put_for(&id, img, aud)
+        .unwrap();
+    let r = b.e.on_inbound(
+        "pc-a",
+        Msg::ImageOffer(ImageOffer {
+            id: id.clone(),
+            from: "pc-a".into(),
+            ts: 1,
+            size: img.len() as u32,
+            thumb_png: Vec::new(),
+            direct: true,
+        }),
+    );
+    assert!(matches!(r, Some(Msg::Ack { .. })));
+    id
 }
 
 /// 接收方收到定向预告即在后台把原图取到本机缓存：发送方随后停掉，点选照样写得进剪贴板。
@@ -318,15 +511,11 @@ fn direct_offer_is_prefetched_and_fetchable_after_sender_stops() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, IMG);
-    let b = node(&net, "pc-b", &dek, IMG);
+    let mut b = node(&net, "pc-b", &dek, IMG);
     wait_peers(&a.e, 1);
     wait_peers(&b.e, 1);
     let img = png(41);
-    assert_eq!(
-        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Image(img.clone())),
-        Ok(())
-    );
-    let id = offers(&b.core)[0].1.clone();
+    let id = direct_offer(&a, &mut b, &img);
     wait_prefetched(&b, &id);
     assert!(b.w.images.lock().unwrap().is_empty(), "预取不写剪贴板");
     drop(a);
@@ -340,14 +529,10 @@ fn prefetched_image_is_not_served_onwards() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, IMG);
-    let b = node(&net, "pc-b", &dek, IMG);
+    let mut b = node(&net, "pc-b", &dek, IMG);
     wait_peers(&a.e, 1);
     wait_peers(&b.e, 1);
-    assert_eq!(
-        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Image(png(42))),
-        Ok(())
-    );
-    let id = offers(&b.core)[0].1.clone();
+    let id = direct_offer(&a, &mut b, &png(42));
     wait_prefetched(&b, &id);
     let s = TcpStream::connect(("127.0.0.1", b.e.port().unwrap())).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -379,12 +564,9 @@ fn direct_offer_ignored_when_receiver_images_off() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, IMG);
-    let b = node(&net, "pc-b", &dek, TEXT_ON);
+    let mut b = node(&net, "pc-b", &dek, TEXT_ON);
     wait_peers(&a.e, 1);
-    assert_eq!(
-        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Image(png(44))),
-        Ok(())
-    );
+    direct_offer(&a, &mut b, &png(44));
     std::thread::sleep(Duration::from_millis(300));
     assert!(offers(&b.core).is_empty());
     assert_eq!(cache_len(&b), 0);
@@ -429,42 +611,19 @@ fn direct_image_not_served_to_same_dev_other_instance() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, IMG);
-    let other = FakeNet::new();
-    let p1 = node(&other, "phone", &dek, IMG);
-    let p2 = node(&other, "phone", &dek, IMG);
-    inject(
-        &a.e,
-        &dek,
-        "phone",
-        [127, 0, 0, 1],
-        p1.e.port().unwrap(),
-        "i1",
-    );
-    inject(
-        &a.e,
-        &dek,
-        "phone",
-        [127, 0, 0, 2],
-        p2.e.port().unwrap(),
-        "i2",
-    );
+    let p1 = capture_peer(None, &dek, "phone", [127, 0, 0, 1]);
+    let p2 = capture_peer(None, &dek, "phone", [127, 0, 0, 2]);
+    inject(&a.e, &dek, "phone", [127, 0, 0, 1], p1.port, "i1");
+    inject(&a.e, &dek, "phone", [127, 0, 0, 2], p2.port, "i2");
     assert_eq!(a.e.send_to("i2", SendWhat::Image(png(45))), Ok(()));
-    let id = offers(&p2.core)[0].1.clone();
-    // p1 的连接从 127.0.0.1 来，设备号同为 phone
-    let s = TcpStream::connect(("127.0.0.1", a.e.port().unwrap())).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "phone").unwrap();
-    ch.send(&Msg::ImageGet { id }).unwrap();
-    assert!(ch.recv().is_err());
+    let id = p2.offers()[0].id.clone();
+    // 取数连接从 127.0.0.1 来，设备号同为 phone
+    assert_eq!(fetch_as(&a.e, &dek, "phone", &id), None);
     assert_eq!(a.e.images_served(), 0);
     // 发给 127.0.0.1 那台的，从 127.0.0.1 来取：给
     assert_eq!(a.e.send_to("i1", SendWhat::Image(png(48))), Ok(()));
-    let id = offers(&p1.core)[0].1.clone();
-    let s = TcpStream::connect(("127.0.0.1", a.e.port().unwrap())).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "phone").unwrap();
-    ch.send(&Msg::ImageGet { id }).unwrap();
-    assert!(matches!(ch.recv(), Ok(Msg::ImageChunk { .. })));
+    let id = p1.offers()[0].id.clone();
+    assert_eq!(fetch_as(&a.e, &dek, "phone", &id), Some(png(48)));
     assert_eq!(a.e.images_served(), 1);
 }
 
@@ -474,40 +633,32 @@ fn direct_image_not_served_to_same_dev_other_instance() {
 fn direct_image_served_to_unique_target_from_other_address() {
     let dek = Dek::generate();
     let a = node(&FakeNet::new(), "pc-a", &dek, IMG);
-    let b = node(&FakeNet::new(), "pc-b", &dek, IMG);
-    inject(
-        &a.e,
-        &dek,
-        "pc-b",
-        [127, 0, 0, 2],
-        b.e.port().unwrap(),
-        "ib",
-    );
-    inject(
-        &b.e,
-        &dek,
-        "pc-a",
-        [127, 0, 0, 1],
-        a.e.port().unwrap(),
-        "ia",
-    );
+    let b = capture_peer(None, &dek, "pc-b", [127, 0, 0, 2]);
+    inject(&a.e, &dek, "pc-b", [127, 0, 0, 2], b.port, "ib");
     assert_eq!(a.e.send_to("ib", SendWhat::Image(png(46))), Ok(()));
-    let id = offers(&b.core)[0].1.clone();
-    wait_prefetched(&b, &id);
+    let id = b.offers()[0].id.clone();
+    // 取数连接从 127.0.0.1 来
+    assert_eq!(fetch_as(&a.e, &dek, "pc-b", &id), Some(png(46)));
     assert_eq!(a.e.images_served(), 1);
 }
 
-/// 图片发送失败：缓存条目与定向登记一并撤回。
+/// 发送失败：缓存条目一并撤回（图片与文字都是）。
 #[test]
-fn failed_image_send_rolls_back_cache() {
+fn failed_send_rolls_back_cache() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let a = node(&net, "pc-a", &dek, IMG);
     a.e.set_deliver_deadline(Duration::from_millis(500));
     let _mute = mute_peer(&net, &dek, "mute");
     wait_peers(&a.e, 1);
+    let key = key_of(&a.e, "mute");
     assert_eq!(
-        a.e.send_to(&key_of(&a.e, "mute"), SendWhat::Image(png(47))),
+        a.e.send_to(&key, SendWhat::Image(png(47))),
+        Err(SendError::Failed)
+    );
+    assert_eq!(cache_len(&a), 0);
+    assert_eq!(
+        a.e.send_to(&key, SendWhat::Text("撤回".into())),
         Err(SendError::Failed)
     );
     assert_eq!(cache_len(&a), 0);

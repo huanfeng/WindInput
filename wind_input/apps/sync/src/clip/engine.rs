@@ -11,11 +11,11 @@
 //!
 //! 图片（§7）：本机复制的图片进 [`ImageCache`]，只向在线同圈设备发预告（缩略图）；接收方交给 core 列出，
 //! 用户点选后才经 [`ImageFetcher`] 建一条连接取原图、写进系统剪贴板。广播的图片绝不自动拉取；唯一的例外是
-//! 「发送到」的定向预告：接收方（开着图片同步时）收到即在后台预取原图进本机缓存，不写剪贴板。
+//! 定向预告（`ImageOffer.direct`，本机已不再发出）：接收方（开着图片同步时）收到即在后台预取原图进本机缓存，不写剪贴板。
 //!
-//! 「发送到」（docs/design/sync-clipboard.md §5.5）：一条文字或一张图片只推给选定的一台同圈设备，
-//! 经发送线程同步取结果（[`ClipSender::send_to`]）；不进待补发队列、不广播，不看发送方的「同步图片」开关
-//! （接收方的照样生效）。
+//! 「发送到」（docs/design/sync-clipboard.md §5.5、docs/design/sync-transfer.md）：一条文字或一张图片只向
+//! 选定的一台同圈设备发 [`FileOffer`]，正文进图片缓存只给它取（取数沿用 `ImageGet`/`ImageChunk`）；
+//! 经发送线程同步取结果（[`ClipSender::send_to`]），不进待补发队列、不广播，不看「同步图片」开关。
 //!
 //! 日志只记 id 与长度，绝不记正文。
 
@@ -27,8 +27,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use wind_lan::{
-    Announce, BrowseFilter, ClipItem, Discovery, ImageOffer, LanError, LanPsk, Msg, Peer,
-    SecureChannel, ServiceKind, group_tag,
+    Announce, BrowseFilter, ClipItem, Discovery, FileKind, FileOffer, ImageOffer, LanError, LanPsk,
+    Msg, Peer, SecureChannel, ServiceKind, group_tag,
 };
 use wind_sync::crypto::Dek;
 use wind_sync_ipc::{ClipNotice, ClipSettings, FromSync};
@@ -42,6 +42,7 @@ use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
 use crate::log::{debug_log, log};
+use crate::transfer::name::{ext_for_mime, sniff_image_mime};
 
 /// 预取排队上限（不含在途的一张）；满了丢弃，点选时再取。
 const PREFETCH_QUEUE: usize = 4;
@@ -464,7 +465,7 @@ enum Out {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendWhat {
     Text(String),
-    /// PNG；别的格式由调用方先转好。
+    /// 原样发出的图片：PNG / JPEG / GIF / WebP / BMP（按魔数认）。
     Image(Vec<u8>),
 }
 
@@ -485,7 +486,7 @@ pub enum SendError {
     NotRunning,
     /// 文字为空白或图片为空。
     Empty,
-    /// 连接、握手或等回执失败、超时；不是 PNG、缓存不了也算。
+    /// 连接、握手或等回执失败、超时；认不出的图片格式、缓存不了也算。
     Failed,
 }
 
@@ -523,8 +524,8 @@ pub struct ClipSender {
 
 impl ClipSender {
     /// 把一条文字或一张图片只发给实例号为 `target` 的同圈设备（「发送到」），等它回执；至多阻塞推送时限
-    /// （[`DELIVER_DEADLINE`]）。文字不进待补发队列，图片缓存后只向目标预告、只给目标取。不受图片开关限制，
-    /// 受单张上限限制。
+    /// （[`DELIVER_DEADLINE`]）。正文缓存后只向目标发 [`FileOffer`]、只给目标取，不进待补发队列。
+    /// 不受图片开关限制，受单张上限限制。
     pub fn send_to(&self, target: &str, what: SendWhat) -> Result<(), SendError> {
         let end = Instant::now() + *lock(&self.inbox.deliver_deadline);
         let settings = lock(&self.inbox.state).settings;
@@ -547,9 +548,15 @@ impl ClipSender {
                     max_mb: (settings.image_limit() >> 20) as u32,
                 });
             }
-            SendWhat::Image(b) if !is_png(b) => return Err(SendError::Failed),
             _ => {}
         }
+        let (kind, mime, prefix) = match &what {
+            SendWhat::Text(_) => (FileKind::Text, "text/plain", "文本"),
+            SendWhat::Image(b) => match sniff_image_mime(b) {
+                Some(m) => (FileKind::Image, m, "图片"),
+                None => return Err(SendError::Failed),
+            },
+        };
         let online = self.peers.clip();
         if online.is_empty() {
             return Err(SendError::NoPeer);
@@ -574,50 +581,51 @@ impl ClipSender {
             SendWhat::Text(t) => filter::text_hash(t),
             SendWhat::Image(b) => bytes_hash(b),
         };
-        let msg = match what {
-            SendWhat::Text(text) => {
-                log!("发送到 {}：剪贴板 {id}（{} 字节）", peer.dev, text.len());
-                Msg::Clip(ClipItem {
-                    id,
-                    from: self.dev.clone(),
-                    ts,
-                    text,
-                })
-            }
-            SendWhat::Image(png) => {
-                let share = self.inbox.share();
-                {
-                    let mut cache = lock(&share.cache);
-                    let Some(cache) = cache.as_mut() else {
-                        return Err(SendError::Failed);
-                    };
-                    cache.purge_expired(Instant::now());
-                    let aud = Audience::Only {
-                        dev: peer.dev.clone(),
-                        inst: peer.inst.clone(),
-                        ip,
-                    };
-                    if let Err(e) = cache.put_for(&id, &png, aud) {
-                        log!("图片 {id} 未能缓存，不发: {e}");
-                        return Err(SendError::Failed);
-                    }
-                }
-                log!("发送到 {}：图片预告 {id}（{} 字节）", peer.dev, png.len());
-                Msg::ImageOffer(ImageOffer {
-                    id,
-                    from: self.dev.clone(),
-                    ts,
-                    size: png.len() as u32,
-                    thumb_png: thumbnail(&png),
-                    direct: true,
-                })
+        let (bytes, thumb_png) = match what {
+            SendWhat::Text(t) => (t.into_bytes(), Vec::new()),
+            SendWhat::Image(b) => {
+                let t = thumbnail(&b);
+                (b, t)
             }
         };
+        {
+            let share = self.inbox.share();
+            let mut cache = lock(&share.cache);
+            let Some(cache) = cache.as_mut() else {
+                return Err(SendError::Failed);
+            };
+            cache.purge_expired(Instant::now());
+            let aud = Audience::Only {
+                dev: peer.dev.clone(),
+                inst: peer.inst.clone(),
+                ip,
+            };
+            if let Err(e) = cache.put_for(&id, &bytes, aud) {
+                log!("{id} 未能缓存，不发: {e}");
+                return Err(SendError::Failed);
+            }
+        }
+        log!(
+            "发送到 {}：文件预告 {id}（{mime}，{} 字节）",
+            peer.dev,
+            bytes.len()
+        );
+        // 名字只是建议：接收方另行清洗；时间按 UTC
+        let ext = ext_for_mime(mime).unwrap_or("bin");
+        let msg = Msg::FileOffer(FileOffer {
+            id,
+            from: self.dev.clone(),
+            ts,
+            name: format!("{prefix}-{}.{ext}", crate::backup::stamp(ts / 1000)),
+            size: bytes.len() as u64,
+            mime: mime.into(),
+            kind,
+            thumb_png,
+        });
         let added = backlog.note_written(echo);
         // 绕回来的同一 id 当重复
         let id = msg_id(&msg).to_string();
         backlog.first_sight(&id);
-        let image = matches!(msg, Msg::ImageOffer(_));
         let (tx, rx) = mpsc::channel();
         let r = match outbox.send(Out::To {
             peer,
@@ -635,8 +643,8 @@ impl ClipSender {
             if added {
                 backlog.forget_written(echo);
             }
-            // 没发成的图片不留：对方没收到预告，留着只占缓存
-            if image && let Some(c) = lock(&self.inbox.share().cache).as_mut() {
+            // 没发成的不留：对方没收到预告，留着只占缓存
+            if let Some(c) = lock(&self.inbox.share().cache).as_mut() {
                 c.remove(&id);
             }
         }
