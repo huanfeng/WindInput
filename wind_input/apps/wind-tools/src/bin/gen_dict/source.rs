@@ -59,8 +59,10 @@ fn get(cols: &[String], idx: Option<usize>) -> &str {
 
 /// 读源仓文件：头部须有单行 `columns: [a, b, …]`，正文 TAB 分隔，`##` 为分组行，`#` 为注释。
 fn read_file(path: &Path) -> anyhow::Result<RawFile> {
-    let text = std::fs::read_to_string(path)
+    let raw = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("读取源文件失败 {}: {e}", path.display()))?;
+    let normalized = wind_utils::text::normalize_input(&raw);
+    let text: &str = normalized.as_ref();
     let mut columns = Vec::new();
     let mut rows = Vec::new();
     let mut in_body = false;

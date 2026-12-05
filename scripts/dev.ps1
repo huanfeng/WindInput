@@ -915,6 +915,7 @@ function Verify-DistData ([string]$outdir = $BuildDir) {
         @{ Path = "schemas\wubi86\wubi86_jidian.dict.yaml";       Min = 1000000 },
         @{ Path = "schemas\wubi86\wubi86_jidian_extra.dict.yaml"; Min = 10000 },
         @{ Path = "schemas\wubi86\wubi86_frost.dict.yaml";        Min = 100 },
+        @{ Path = "schemas\wubi86\wubi86_rare.dict.yaml";         Min = 50000 },
         @{ Path = "schemas\wubi86\wubi86_jidian_emoji.dict.yaml"; Min = 1000 },
         @{ Path = "schemas\wubi86\wubi86_jidian_extra_district.dict.yaml"; Min = 10000 },
         # 辅助码表同为生成物、同样不入库。功能虽默认关闭, 缺表的后果仍是「用户在设置里

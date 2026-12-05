@@ -1106,6 +1106,7 @@ verify_dist_data() {
     _check_min "schemas/wubi86/wubi86_jidian.dict.yaml"                1000000
     _check_min "schemas/wubi86/wubi86_jidian_extra.dict.yaml"          10000
     _check_min "schemas/wubi86/wubi86_frost.dict.yaml"                 100
+    _check_min "schemas/wubi86/wubi86_rare.dict.yaml"                  50000
     _check_min "schemas/wubi86/wubi86_jidian_emoji.dict.yaml"          1000
     _check_min "schemas/wubi86/wubi86_jidian_extra_district.dict.yaml" 10000
     # 笔画方案词库同为 gen_aux_code 生成物; 全拼默认辅助码经 schema:stroke 引用它

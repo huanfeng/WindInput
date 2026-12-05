@@ -69,6 +69,16 @@ type = "rime_codetable"
 default_enabled = false
 base_order = 4
 
+[[dictionaries]]
+id = "wubi86_rare"
+label = "生僻字"
+description = "GB18030-2000 中 GBK 与通用规范汉字表以外的字（主要是 CJK 扩展 A），默认关闭"
+path = "wubi86/wubi86_rare.dict.yaml"
+type = "rime_codetable"
+default_enabled = false
+# 整库权重 1，同码时恒在主库与扩展库之后。
+base_order = 5
+
 [encoder]
 max_word_length = 10
 

@@ -1441,6 +1441,7 @@ verify_dist_data() {
         "schemas/wubi86/wubi86_jidian.dict.yaml|1000000"
         "schemas/wubi86/wubi86_jidian_extra.dict.yaml|10000"
         "schemas/wubi86/wubi86_frost.dict.yaml|100"
+        "schemas/wubi86/wubi86_rare.dict.yaml|50000"
         "schemas/wubi86/wubi86_jidian_emoji.dict.yaml|1000"
         "schemas/wubi86/wubi86_jidian_extra_district.dict.yaml|10000"
         # 笔画方案词库同为 gen_aux_code 生成物（实测约 1MB）；全拼默认辅助码经 schema:stroke

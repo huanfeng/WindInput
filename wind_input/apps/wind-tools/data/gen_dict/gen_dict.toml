@@ -19,6 +19,8 @@ output_name = "wubi86_jidian"
 
 # 行政区域：条目顺序即行政区划层级，按源文件原序写出，不重排
 district_output = "wubi86_jidian_extra_district.dict.yaml"
+# 生僻字（GB18030-2000 中 GBK 与通规表以外的字）：单独成库、方案里默认关闭
+rare_output = "wubi86_rare.dict.yaml"
 
 # ── 人工维护的补充数据（相对本配置文件）─────────────────
 custom_words_path = "custom_words.txt"
@@ -188,3 +190,4 @@ main_chars = [
     "schemes/wubi86/chars/level3.dict.yaml",
     "schemes/wubi86/chars/gbk.dict.yaml",
 ]
+rare_chars = ["schemes/wubi86/chars/gb18030.dict.yaml"]
