@@ -123,3 +123,24 @@ schemes/wubi86/         方案专属：text<TAB>code<TAB>weight[<TAB>stem]
 - 新仓名、产物新文件名（S4）由维护者最终定；本文暂用 `WindInputDicts`、`wubi86_rare`。
 - 新仓校验工具用什么语言实现（倾向复用 WindInput 的 wind-tools，新仓 CI 只拉二进制或只做轻量脚本）。
 - `words/` 何时补拼音列，跟随通用词库进度决定。
+
+## 10 实施记录（2026-12-05）
+
+- 新仓 `WindInputDicts`（暂未发布到 GitHub）：迁移、单字补全、校验脚本与 CI 已完成。目录与本文 §4 一致，
+  另有 `schemes/wubi86/extra_codes.dict.yaml`（扩展词的替换码，只存「文字 + 编码」）。
+- **规范序**：编码升序 → 空权重最前 → 权重降序 → 单字先于词组 → 读入序。对拍验证：同一份上游数据下，
+  主表、emoji、english、symbols、白霜补充库逐字节一致；行政区域正文一致（文件头与空行不同）。
+- **词组出码用全码**（每字最长码，同长取权重高者），不是首选码：「为」的首选是一级简码 o。
+- **补进的单字权重写 1**：与同码原有条目同为保底权重时排在后面，也不抢原有单字的简码位。
+  实测原有各码首选无一变化。
+- **有意的数据清理**：去掉 extra 里的错码「远焦 fqwg」、主表重复的「一键」「瞻仰」各一行、emoji 同码重复 53 条。
+- **产物命名**（S4）：`wubi86.dict.yaml`（主库）、`wubi86_extra` / `wubi86_emoji` / `wubi86_english` /
+  `wubi86_symbols` / `wubi86_district` / `wubi86_frost` / `wubi86_rare`；库 id 不变。
+- **覆盖**：通规 8105、GBK 100%；GB18030-2000 余 6 个扩展 B 部首字（𠂇𠂉𠃌𡗗𢦏𤇾）待人工整理。
+
+**待办**
+
+- 新仓发布到 GitHub 后：`wind_linux/nix/data.nix` 改为按固定提交取新仓（算 FOD 哈希），分支再合入 main。
+- Android assets 随下个版本同步新文件名；wind-setting 的 mock 数据里还有旧文件名标签，可顺手改。
+- jidian 有些字用 PUA 码位表示（如 wqvg 上的 `\ue81b`），补进标准字（「㑇」）后两者并存，后续可改成标准码位。
+
