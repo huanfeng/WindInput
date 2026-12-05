@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    // 输入（相对 --cache）
-    pub jidian_path: String,
+    // 输入：词频相对 --cache；五笔源数据相对 --source（WindInputDicts 仓根）
     pub unigram_path: String,
+    pub source: SourceFiles,
 
     // 输出（相对 --out）
     pub output_path: String,
@@ -58,12 +58,55 @@ pub struct Config {
     /// 写入主词库头部的 `import_tables` 段；当前发行方案为空
     /// （emoji/extra/district 都作为独立 `[[dictionaries]]` 声明）。
     pub import_tables: Vec<String>,
+    /// 行政区域产物文件名（相对 --out）。条目顺序即行政区划层级，原序写出、不重排。
+    pub district_output: String,
+    /// 生僻字产物文件名（相对 --out）；空 = 不写。
+    pub rare_output: String,
+}
 
-    /// 上游原样词库（相对 `--cache`）：不重排，只复制到输出目录并清洗头部的 `sort:` 键。
-    ///
-    /// 用于 district 这类**条目顺序本身即数据**的词库（按行政区划层级排列），
-    /// 按词频重排会破坏其语义。
-    pub passthrough: Vec<String>,
+/// 源数据仓里各文件的位置（相对 --source）。见 WindInputDicts 的 README。
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SourceFiles {
+    /// 进主库的单字分级（默认启用档）
+    pub main_chars: Vec<String>,
+    /// 方案无关的词组，按规则出码
+    pub main_words: Vec<String>,
+    /// 规则推不出的主表条目：容错码、简码词、非汉字
+    pub main_overrides: Vec<String>,
+    /// 扩展词（方案无关），按规则出码，`extra_codes` 里有的用其编码
+    pub extra_words: String,
+    pub extra_codes: String,
+    /// 自带编码的扩展条目（emoji/english/symbols），按文件序接在扩展词之后
+    pub extra_coded: Vec<String>,
+    pub district_words: String,
+    /// 生僻字分级：单独成库，默认关
+    pub rare_chars: Vec<String>,
+}
+
+impl Default for SourceFiles {
+    fn default() -> Self {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+        Self {
+            main_chars: s(&[
+                "schemes/wubi86/chars/level1.dict.yaml",
+                "schemes/wubi86/chars/level2.dict.yaml",
+                "schemes/wubi86/chars/level3.dict.yaml",
+                "schemes/wubi86/chars/gbk.dict.yaml",
+            ]),
+            main_words: s(&["words/base.dict.yaml"]),
+            main_overrides: s(&["schemes/wubi86/overrides.dict.yaml"]),
+            extra_words: "words/extra.dict.yaml".into(),
+            extra_codes: "schemes/wubi86/extra_codes.dict.yaml".into(),
+            extra_coded: s(&[
+                "schemes/wubi86/emoji.dict.yaml",
+                "schemes/wubi86/english.dict.yaml",
+                "schemes/wubi86/symbols.dict.yaml",
+            ]),
+            district_words: "words/district.dict.yaml".into(),
+            rare_chars: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,7 +159,6 @@ pub struct UpstreamOrderConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ExtraConfig {
     pub enabled: bool,
-    pub input_path: String,
     pub default_weight: i64,
     /// 扩展库 CJK 桶的权重上限：补权后线性压缩到 `[weight_min, 本值]`。
     ///
@@ -173,8 +215,8 @@ pub struct DropRule {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            jidian_path: String::new(),
             unigram_path: String::new(),
+            source: SourceFiles::default(),
             output_path: String::new(),
             output_name: "wubi86_jidian".into(),
             custom_words_path: String::new(),
@@ -199,7 +241,8 @@ impl Default for Config {
             protected_codes: ProtectedCodesConfig::default(),
             drop_rules: Vec::new(),
             import_tables: Vec::new(),
-            passthrough: Vec::new(),
+            district_output: String::new(),
+            rare_output: String::new(),
         }
     }
 }
@@ -255,7 +298,6 @@ impl Default for ExtraConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            input_path: String::new(),
             default_weight: 100,
             // 119 = 主库最低档 priority_10(120) - 1：扩展库整库恒排在主库之后。
             weight_max: 119,
@@ -300,12 +342,11 @@ impl Default for FilterConfig {
 
 /// 配置里的相对路径按各自的基准目录解析后的结果。
 pub struct Paths {
-    pub jidian: PathBuf,
+    pub source_root: PathBuf,
     pub unigram: PathBuf,
-    pub extra_input: Option<PathBuf>,
     pub output: PathBuf,
-    /// (源文件, 输出文件) 对
-    pub passthrough: Vec<(PathBuf, PathBuf)>,
+    pub district_output: Option<PathBuf>,
+    pub rare_output: Option<PathBuf>,
     pub custom_words: Option<PathBuf>,
     pub custom_emoji: Option<PathBuf>,
     pub custom_emoji_named: Option<PathBuf>,
@@ -331,8 +372,8 @@ impl Config {
     /// 尤其是 `regular_weight_max >= level3_base_weight`：普通词条会窜进简码权重区间，
     /// 结果是简码不再稳定占首选——这种错误在输出里看不出来，只有实际打字才发现。
     fn validate(&self) -> anyhow::Result<()> {
-        if self.jidian_path.is_empty() {
-            anyhow::bail!("jidian_path 不可为空");
+        if self.source.main_chars.is_empty() {
+            anyhow::bail!("source.main_chars 不可为空");
         }
         if self.unigram_path.is_empty() {
             anyhow::bail!("unigram_path 不可为空");
@@ -412,11 +453,12 @@ impl Config {
 
     /// 按 CLI 给的目录把配置里的相对路径展开。
     ///
-    /// 三个基准各不相同：输入相对 `--cache`、输出相对 `--out`、人工数据相对配置文件
+    /// 四个基准各不相同：源数据相对 `--source`、词频相对 `--cache`、输出相对 `--out`、人工数据相对配置文件
     /// 自身所在目录（它们与配置同属版本控制，跟着配置走才不会因调用位置不同而失效）。
     pub fn resolve_paths(
         &self,
         config_dir: &Path,
+        source_dir: &Path,
         cache_dir: &Path,
         out_dir: &Path,
         report_dir: Option<&Path>,
@@ -429,24 +471,11 @@ impl Config {
             }
         };
         Paths {
-            jidian: cache_dir.join(&self.jidian_path),
+            source_root: source_dir.to_path_buf(),
             unigram: cache_dir.join(&self.unigram_path),
-            extra_input: if self.extra.enabled {
-                opt(&self.extra.input_path, cache_dir)
-            } else {
-                None
-            },
             output: out_dir.join(&self.output_path),
-            passthrough: self
-                .passthrough
-                .iter()
-                .map(|rel| {
-                    let src = cache_dir.join(rel);
-                    // 输出保持与源同名：这些文件被方案按文件名引用
-                    let name = Path::new(rel).file_name().unwrap_or_default();
-                    (src, out_dir.join(name))
-                })
-                .collect(),
+            district_output: opt(&self.district_output, out_dir),
+            rare_output: opt(&self.rare_output, out_dir),
             custom_words: opt(&self.custom_words_path, config_dir),
             custom_emoji: opt(&self.custom_emoji_path, config_dir),
             custom_emoji_named: opt(&self.custom_emoji_named_path, config_dir),

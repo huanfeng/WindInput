@@ -1,10 +1,10 @@
 //! gen_dict：五笔主词库生成与扩展词库拆分。
 //!
-//! 从极点五笔 rime-wubi86-jidian 原始词库出发，结合 unigram 真实词频重新赋权排序，
-//! 输出 WindInput 所用的 rime YAML 词库。
+//! 从自维护的五笔源数据仓（WindInputDicts，派生自 rime-wubi86-jidian）出发，结合 unigram
+//! 真实词频重新赋权排序，输出 WindInput 所用的 rime YAML 词库。
 //!
 //! 用法：
-//!   gen_dict --cache <.cache 目录> --out <词库输出目录> [--report <报告目录>]
+//!   gen_dict --source <WindInputDicts> --cache <.cache 目录> --out <词库输出目录> [--report <报告目录>]
 //!            [--config <gen_dict.toml>] [--version-date YYYY-MM-DD]
 //!
 //! 由 WindInput-Go 的 `tools/dictgen` 移植而来。权重与排序的每个数值都会直接改变
@@ -19,6 +19,7 @@ mod order_report;
 mod parse;
 mod reverse;
 mod shortcode;
+mod source;
 mod upstream_order;
 mod weight;
 mod writer;
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 struct Args {
     config: PathBuf,
+    source: PathBuf,
     cache: PathBuf,
     out: PathBuf,
     report: Option<PathBuf>,
@@ -38,6 +40,7 @@ struct Args {
 fn parse_args() -> anyhow::Result<Args> {
     let argv: Vec<String> = std::env::args().collect();
     let mut config = None;
+    let mut source = None;
     let mut cache = None;
     let mut out = None;
     let mut report = None;
@@ -53,6 +56,10 @@ fn parse_args() -> anyhow::Result<Args> {
         match argv[i].as_str() {
             "--config" => {
                 config = Some(PathBuf::from(need(i)?));
+                i += 2;
+            }
+            "--source" => {
+                source = Some(PathBuf::from(need(i)?));
                 i += 2;
             }
             "--cache" => {
@@ -85,6 +92,7 @@ fn parse_args() -> anyhow::Result<Args> {
     });
     Ok(Args {
         config,
+        source: source.ok_or_else(|| anyhow::anyhow!("缺少 --source <目录>（-h 查看用法）"))?,
         cache: cache.ok_or_else(|| anyhow::anyhow!("缺少 --cache <目录>（-h 查看用法）"))?,
         out: out.ok_or_else(|| anyhow::anyhow!("缺少 --out <目录>（-h 查看用法）"))?,
         report,
@@ -97,10 +105,11 @@ fn print_usage() {
         "gen_dict：生成五笔主词库并拆分扩展词库\n\
          \n\
          用法:\n  \
-           gen_dict --cache <dir> --out <dir> [选项]\n\
+           gen_dict --source <dir> --cache <dir> --out <dir> [选项]\n\
          \n\
          必需:\n  \
-           --cache <dir>          源数据目录（含 rime-wubi/ 与 pinyin-frost/）\n  \
+           --source <dir>         五笔源数据仓根目录（WindInputDicts）\n  \
+           --cache <dir>          上游数据目录（含 pinyin-frost/ 与 rime-frost/）\n  \
            --out <dir>            词库输出目录\n\
          \n\
          选项:\n  \
@@ -114,11 +123,17 @@ fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
     let cfg = Config::load(&args.config)?;
     let config_dir = args.config.parent().unwrap_or(Path::new("."));
-    let paths = cfg.resolve_paths(config_dir, &args.cache, &args.out, args.report.as_deref());
+    let paths = cfg.resolve_paths(
+        config_dir,
+        &args.source,
+        &args.cache,
+        &args.out,
+        args.report.as_deref(),
+    );
     let version = args.version_date.clone().unwrap_or_else(writer::today_utc);
 
     eprintln!("已加载配置: {}", args.config.display());
-    eprintln!("  jidian   : {}", paths.jidian.display());
+    eprintln!("  源数据   : {}", paths.source_root.display());
     eprintln!("  unigram  : {}", paths.unigram.display());
     eprintln!("  输出路径 : {}", paths.output.display());
     eprintln!("  版本戳   : {version}");
@@ -151,12 +166,19 @@ fn run(cfg: &Config, paths: &config::Paths, version: &str, cache: &Path) -> anyh
     let unigram = weight::load_unigram(&paths.unigram)?;
     eprintln!("      加载完成: {} 条词频记录", unigram.len());
 
-    // ── 2. jidian ─────────────────────────────────────
-    eprintln!("[2/4] 加载 jidian 词典...");
-    let jidian = parse::parse_jidian(&paths.jidian)?;
-    eprintln!("      {}: {} 条", paths.jidian.display(), jidian.len());
+    // ── 2. 源数据 ─────────────────────────────────────
+    eprintln!("[2/4] 加载源数据...");
+    let src = source::load_source(&paths.source_root, &cfg.source)?;
+    let jidian = src.main;
+    eprintln!(
+        "      主表 {} 条  扩展 {} 条  行政区域 {} 行  生僻字 {} 条",
+        jidian.len(),
+        src.extra.len(),
+        src.district.len(),
+        src.rare.len()
+    );
     if jidian.is_empty() {
-        anyhow::bail!("jidian 词库为空，检查 --cache 路径与源数据是否完整");
+        anyhow::bail!("主表为空，检查 --source 路径与源数据是否完整");
     }
 
     // 单字→首选编码反查表：供自定义词反查与 extra 非法编码修正复用
@@ -369,14 +391,18 @@ fn run(cfg: &Config, paths: &config::Paths, version: &str, cache: &Path) -> anyh
     eprintln!("      完成: {} 条，{size_kb} KB", kept.len());
 
     if cfg.extra.enabled {
-        let input = paths
-            .extra_input
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("extra.input_path 未配置"))?;
-        if !input.is_file() {
-            anyhow::bail!("五笔扩展词库不存在: {}", input.display());
+        if src.extra.is_empty() {
+            anyhow::bail!("扩展词库为空，检查源数据的 extra 文件");
         }
-        process_extra(cfg, paths, &unigram, log_median, &char_codes, version)?;
+        process_extra(
+            cfg,
+            paths,
+            src.extra,
+            &unigram,
+            log_median,
+            &char_codes,
+            version,
+        )?;
         let extra_path = extra::extra_output_path(&paths.output, &cfg.output_name, "extra");
         let existing_extra = parse::parse_jidian(&extra_path)?;
         let source = cache
@@ -394,23 +420,19 @@ fn run(cfg: &Config, paths: &config::Paths, version: &str, cache: &Path) -> anyh
         );
     }
 
-    // 原样透传的词库：只清洗头部，条目顺序即数据，不得重排
-    for (src, dst) in &paths.passthrough {
-        if !src.exists() {
-            eprintln!("      [警告] 透传源不存在，跳过: {}", src.display());
-            continue;
-        }
-        match writer::passthrough_stripping_sort(src, dst) {
-            Ok(stripped) => {
-                let note = if stripped {
-                    "，已清除 sort: 键"
-                } else {
-                    ""
-                };
-                eprintln!("      [透传] {} → {}{note}", src.display(), dst.display());
-            }
-            Err(e) => eprintln!("      [警告] 透传失败 {}: {e}", src.display()),
-        }
+    if let Some(dst) = &paths.rare_output {
+        writer::write_rare_dict(dst, &src.rare, version)?;
+        eprintln!("      [生僻字] {} 条 → {}", src.rare.len(), dst.display());
+    }
+
+    // 行政区域：条目顺序即数据，原序写出
+    if let Some(dst) = &paths.district_output {
+        writer::write_district_dict(dst, &src.district, version)?;
+        eprintln!(
+            "      [行政区域] {} 行 → {}",
+            src.district.len(),
+            dst.display()
+        );
     }
 
     if cfg.shortcodes.enabled {
@@ -529,23 +551,14 @@ fn apply_protected_codes(entries: &mut [Entry], unigram: &weight::Unigram, cfg: 
 fn process_extra(
     cfg: &Config,
     paths: &config::Paths,
+    entries: Vec<Entry>,
     unigram: &weight::Unigram,
     log_median: f64,
     char_codes: &reverse::CharCodes,
     version: &str,
 ) -> anyhow::Result<()> {
-    let Some(input) = &paths.extra_input else {
-        anyhow::bail!("extra.input_path 未配置");
-    };
-    if !input.exists() {
-        eprintln!("\n[extra] 跳过：输入文件不存在 ({})", input.display());
-        return Ok(());
-    }
-
-    eprintln!("\n[extra] 处理扩展词库: {}", input.display());
+    eprintln!("\n[extra] 处理扩展词库: {} 条", entries.len());
     let mut log = |s: String| eprintln!("{s}");
-    let entries = parse::parse_extra_dict(input, char_codes, &mut log)?;
-    eprintln!("      读取 {} 条原始条目", entries.len());
 
     let mut buckets: Vec<(extra::Category, Vec<Entry>)> = extra::Category::ALL
         .iter()

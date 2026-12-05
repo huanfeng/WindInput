@@ -183,7 +183,6 @@ fn output_path_derives_sibling_names() {
 #[test]
 fn cjk_bucket_falls_back_by_priority_when_unigram_misses() {
     let cfg = Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         extra: ExtraConfig {
@@ -209,7 +208,6 @@ fn cjk_bucket_falls_back_by_priority_when_unigram_misses() {
 #[test]
 fn cjk_bucket_compressed_below_main_dict_floor() {
     let cfg = Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         ..Default::default()
@@ -241,7 +239,6 @@ fn cjk_bucket_compressed_below_main_dict_floor() {
 #[test]
 fn cjk_bucket_uniform_weights_do_not_divide_by_zero() {
     let cfg = Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         ..Default::default()
@@ -261,7 +258,6 @@ fn cjk_bucket_uniform_weights_do_not_divide_by_zero() {
 #[test]
 fn non_cjk_buckets_keep_original_weight() {
     let cfg = Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         ..Default::default()

@@ -43,7 +43,6 @@ fn regular_max_capped_by_shortcodes() {
 #[test]
 fn rejects_regular_max_overlapping_shortcode_band() {
     let c = Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         regular_weight_max: 9000, // == level3_base_weight

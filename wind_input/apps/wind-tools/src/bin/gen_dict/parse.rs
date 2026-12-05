@@ -1,14 +1,12 @@
 //! rime `.dict.yaml` 词库解析。
 //!
-//! 两个来源的列布局不同，故分两个函数：
-//! - jidian 主库：头部声明 `columns:`，按列名定位（无声明时退回 `[text, code, weight]`）
-//! - extra 扩展库：无 `columns:` 声明，固定 `text<TAB>code[<TAB>weight]`
+//! 头部声明 `columns:` 时按列名定位，无声明时退回 `[text, code, weight]`。
+//! 现在只用于回读本工具写出的扩展库产物（白霜补充库要据此去重）。
 //!
 //! 列名缺省顺序是 librime 的规定（见记忆 reference_rime_dict_yaml_format），
 //! **不是**猜的——按行内容猜列序正是本仓踩过的坑。
 
-use crate::entry::{Entry, is_valid_code};
-use crate::reverse::{CharCodes, encode_phrase};
+use crate::entry::Entry;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
@@ -91,74 +89,6 @@ pub fn parse_jidian(path: &Path) -> anyhow::Result<Vec<Entry>> {
         };
         let pos = entries.len();
         entries.push(Entry::new(text.to_string(), code.to_string(), weight, pos));
-    }
-    Ok(entries)
-}
-
-/// 解析 extra 扩展词库。
-///
-/// 源数据偶有 code 列被错填（如 `白狐<TAB>白狐<TAB>5` 把词本身填进编码列）。这类行
-/// 会用单字反查表按五笔词组取码规则重新合成；合成不出来（缺字）才丢弃。纯 a-z 编码
-/// （含英文桶里的 z 码如 `brz`）视为合法直接放行，不做五笔 a-y 校验。
-pub fn parse_extra_dict(
-    path: &Path,
-    char_codes: &CharCodes,
-    log: &mut dyn FnMut(String),
-) -> anyhow::Result<Vec<Entry>> {
-    let f = std::fs::File::open(path)
-        .map_err(|e| anyhow::anyhow!("打开 extra 失败 {}: {e}", path.display()))?;
-
-    let mut in_header = true;
-    let mut entries = Vec::new();
-    let mut pos = 0usize;
-
-    for line in BufReader::new(f).lines() {
-        let line = line?;
-        if in_header {
-            if line.trim() == "..." {
-                in_header = false;
-            }
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        // 按原始行切分（与 Go 一致）：行首若有缩进，text 由后续 trim 兜住
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 2 {
-            continue;
-        }
-        let text = parts[0].trim().to_string();
-        // 容错：源数据偶有大写 code（如 "api<TAB>API"）
-        let mut code = parts[1].trim().to_lowercase();
-        if text.is_empty() || code.is_empty() {
-            continue;
-        }
-
-        if !code.chars().all(|c| c.is_ascii_lowercase()) {
-            match encode_phrase(&text, char_codes) {
-                Some(fixed) if is_valid_code(&fixed) => {
-                    log(format!(
-                        "      [extra] 修正非法编码: {text:?}  {code:?} → {fixed:?}"
-                    ));
-                    code = fixed;
-                }
-                _ => {
-                    log(format!(
-                        "      [extra] 跳过非法编码行: {text:?} (code={code:?}，无法按五笔规律合成)"
-                    ));
-                    continue;
-                }
-            }
-        }
-
-        let weight = parts
-            .get(2)
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .unwrap_or(0);
-        entries.push(Entry::new(text, code, weight, pos));
-        pos += 1;
     }
     Ok(entries)
 }

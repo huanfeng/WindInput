@@ -76,7 +76,7 @@ pub fn write_main_dict(
         writeln!(w, "# WindInput 五笔86词库")?;
         writeln!(
             w,
-            "# 来源: rime-wubi86-jidian (https://github.com/KyleBing/rime-wubi86-jidian)"
+            "# 来源: WindInputDicts（https://github.com/huanfeng/WindInputDicts，派生自 rime-wubi86-jidian）"
         )?;
         writeln!(
             w,
@@ -132,7 +132,7 @@ pub fn write_extra_dict(
         )?;
         writeln!(
             w,
-            "# 来源: rime-wubi86-jidian extra，由 gen_dict 按字符类型拆分"
+            "# 来源: WindInputDicts 扩展词与 emoji/english/symbols，由 gen_dict 按字符类型拆分"
         )?;
         writeln!(w, "# 生成: {version}")?;
         writeln!(w, "---")?;
@@ -262,7 +262,7 @@ pub fn write_order_report(
     summary: &Summary,
 ) -> anyhow::Result<()> {
     atomic_write(path, |w| {
-        writeln!(w, "# 候选顺序变化: 上游 rime-wubi86-jidian → gen_dict 产物")?;
+        writeln!(w, "# 候选顺序变化: 源数据（WindInputDicts）→ gen_dict 产物")?;
         writeln!(
             w,
             "# 可比码={} 顺序变化={} 首选变化={} 其中违逆上游明确优先级={}",
@@ -304,57 +304,84 @@ pub fn write_order_report(
     })
 }
 
-/// 透传上游原样词库：内容一字不改，只清洗头部的 `sort:` 键。
+/// 写出生僻字词库：单独成库、默认关闭，权重一律为 1，与主库同码时恒排在后面。
 ///
-/// 用于 district 这类无需重排的词库——它的条目顺序本身就是数据（按行政区划层级排列），
-/// 重排反而破坏语义。但头部的 `sort:` 仍要清掉，否则加载时会触发 `parse_sort_header`
-/// 告警，且与另外 5 个库的头部不一致。
+/// 不经词频赋权：这些字在 unigram 里几乎都查不到，赋权只会得到同一个保底值。
+pub fn write_rare_dict(path: &Path, entries: &[Entry], version: &str) -> anyhow::Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".dict.yaml"))
+        .unwrap_or("rare");
+    atomic_write(path, |w| {
+        writeln!(w, "# Rime dictionary")?;
+        writeln!(w, "# encoding: utf-8")?;
+        writeln!(w, "#")?;
+        writeln!(
+            w,
+            "# WindInput 五笔86 生僻字（GB18030-2000 中 GBK 与通规表以外的字）"
+        )?;
+        writeln!(w, "# 来源: WindInputDicts schemes/wubi86/chars/gb18030")?;
+        writeln!(w, "# 生成: wind-tools/gen_dict  版本: {version}")?;
+        writeln!(w, "---")?;
+        writeln!(w, "name: {name}")?;
+        writeln!(w, "version: \"{version}\"")?;
+        for line in SORT_NOTE {
+            writeln!(w, "{line}")?;
+        }
+        writeln!(w, "columns:")?;
+        writeln!(w, "  - code")?;
+        writeln!(w, "  - text")?;
+        writeln!(w, "  - weight")?;
+        writeln!(w, "...")?;
+        for e in entries {
+            writeln!(w, "{}\t{}\t1", e.code, e.text)?;
+        }
+        Ok(())
+    })
+}
+
+/// 写出行政区域词库：按源文件原序（行序即行政区划层级），保留 `##` 分组行与行政代码列。
 ///
-/// 返回是否确实清掉了 `sort:` 键（false 说明上游已经没有这个键了）。
-pub fn passthrough_stripping_sort(src: &Path, dst: &Path) -> anyhow::Result<bool> {
-    let text = std::fs::read_to_string(src)
-        .map_err(|e| anyhow::anyhow!("读取 {} 失败: {e}", src.display()))?;
-
-    let mut out = String::with_capacity(text.len());
-    let mut in_header = true;
-    let mut stripped = false;
-    // 上游在 `sort:` 下面跟了一行解释取值的注释，删了键就要一起删，否则留下孤儿注释
-    let mut drop_next_sort_comment = false;
-
-    // 用 split_inclusive 而非 lines()：后者会吃掉 CRLF 的 \r、并给无末尾换行的文件
-    // 补上一个换行。透传的承诺是"内容一字不改"，这两处都会破坏它。
-    for seg in text.split_inclusive('\n') {
-        let content = seg.trim_end_matches(['\n', '\r']);
-        let eol = &seg[content.len()..]; // 该行原本的行尾（可能为空）
-
-        if in_header {
-            let t = content.trim();
-            if t == "..." {
-                in_header = false;
-                out.push_str(seg);
-                continue;
-            }
-            if t.starts_with("sort:") {
-                for note in SORT_NOTE {
-                    out.push_str(note);
-                    out.push_str(if eol.is_empty() { "\n" } else { eol });
-                }
-                stripped = true;
-                drop_next_sort_comment = true;
-                continue;
-            }
-            if drop_next_sort_comment {
-                drop_next_sort_comment = false;
-                if t.starts_with('#') && t.contains("排序方式") {
-                    continue;
-                }
+/// 不声明 `columns:`：rime 缺省列序 text/code/weight，第 4 列行政代码只作注释。
+pub fn write_district_dict(
+    path: &Path,
+    rows: &[crate::source::DistrictRow],
+    version: &str,
+) -> anyhow::Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".dict.yaml"))
+        .unwrap_or("district");
+    atomic_write(path, |w| {
+        writeln!(w, "# Rime dictionary")?;
+        writeln!(w, "# encoding: utf-8")?;
+        writeln!(w, "#")?;
+        writeln!(w, "# WindInput 五笔86 行政区域词库（省市县区）")?;
+        writeln!(
+            w,
+            "# 来源: WindInputDicts words/district，编码按五笔86规则生成"
+        )?;
+        writeln!(w, "# 生成: wind-tools/gen_dict  版本: {version}")?;
+        writeln!(w, "---")?;
+        writeln!(w, "name: {name}")?;
+        writeln!(w, "version: \"{version}\"")?;
+        writeln!(w, "dict_grouped: true")?;
+        for line in SORT_NOTE {
+            writeln!(w, "{line}")?;
+        }
+        writeln!(w, "...")?;
+        for r in rows {
+            if r.code.is_empty() {
+                writeln!(w, "{}", r.text)?;
+            } else {
+                let line = format!("{}\t{}\t{}\t{}", r.text, r.code, r.weight, r.comment);
+                writeln!(w, "{}", line.trim_end_matches('\t'))?;
             }
         }
-        out.push_str(seg);
-    }
-
-    atomic_write(dst, |w| w.write_all(out.as_bytes()))?;
-    Ok(stripped)
+        Ok(())
+    })
 }
 
 // ── 版本日期 ──────────────────────────────────────────

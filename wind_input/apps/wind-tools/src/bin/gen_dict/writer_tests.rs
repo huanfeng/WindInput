@@ -22,7 +22,6 @@ fn main_dict_header_declares_column_order() {
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("out.dict.yaml");
     let cfg = Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         output_name: "test_dict".into(),
@@ -64,97 +63,52 @@ fn extra_dict_sorted_by_code_then_weight_desc() {
 }
 
 #[test]
-fn passthrough_strips_sort_key_and_its_comment() {
-    let dir = std::env::temp_dir().join("gen_dict_writer_test");
+fn district_keeps_groups_order_and_admin_code() {
+    use crate::source::DistrictRow;
+    let dir = std::env::temp_dir().join(format!("gen_dict_district_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("district_src.yaml");
-    let dst = dir.join("district_dst.yaml");
-    // 复刻上游 district 的头部形状
-    std::fs::write(
-        &src,
-        "---\nname: d\nversion: \"2022-12-16\"\ndict_grouped: true\n\
-             sort: original\n# 码表的排序方式: by_weight 权重，original 原始顺序\n\
-             \n# 内容格式说明\n...\n甲\taaaa\t1\n乙\tbbbb\t2\n",
-    )
-    .unwrap();
-
-    assert!(passthrough_stripping_sort(&src, &dst).unwrap());
-    let s = std::fs::read_to_string(&dst).unwrap();
-    assert!(!s.contains("sort: original"), "sort: 键须被清掉");
-    assert!(
-        !s.contains("码表的排序方式"),
-        "其解释注释须一并清掉，不留孤儿注释"
-    );
-    assert!(s.contains("base_order 定库间分档"), "须换上统一的说明注释");
-    assert!(s.contains("# 内容格式说明"), "其余头部注释保持原样");
+    let dst = dir.join("wubi86_district.dict.yaml");
+    let row = |t: &str, c: &str, k: &str| DistrictRow {
+        text: t.into(),
+        code: c.into(),
+        weight: String::new(),
+        comment: k.into(),
+    };
+    let rows = vec![
+        row("## 北京市", "", ""),
+        row("北京市", "uyym", "110000"),
+        row("东城区", "afaq", "110101"),
+        row("莒县", "akeg", ""),
+    ];
+    write_district_dict(&dst, &rows, "2026-12-05").unwrap();
+    let text = std::fs::read_to_string(&dst).unwrap();
+    assert!(text.contains("name: wubi86_district\n"));
+    assert!(!text.contains("sort:"), "不得写 sort: 键");
+    let body = text.split("...\n").nth(1).unwrap();
     assert_eq!(
-        s.split_once("\n...\n").unwrap().1,
-        "甲\taaaa\t1\n乙\tbbbb\t2\n",
-        "数据行必须一字不改"
+        body,
+        "## 北京市\n北京市\tuyym\t\t110000\n东城区\tafaq\t\t110101\n莒县\takeg\n"
     );
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
-fn passthrough_preserves_missing_trailing_newline() {
-    // 上游 district 末尾没有换行；补一个就不再是"一字不改"
-    let dir = std::env::temp_dir().join("gen_dict_writer_test");
+fn rare_dict_uses_flat_weight_one() {
+    let dir = std::env::temp_dir().join(format!("gen_dict_rare_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("noeol_src.yaml");
-    let dst = dir.join("noeol_dst.yaml");
-    std::fs::write(&src, "---\nname: d\nsort: original\n...\n甲\taaaa\t1").unwrap();
-    passthrough_stripping_sort(&src, &dst).unwrap();
-    let s = std::fs::read_to_string(&dst).unwrap();
-    assert!(s.ends_with("甲\taaaa\t1"), "末尾不得凭空多出换行: {s:?}");
-}
-
-#[test]
-fn passthrough_preserves_crlf_line_endings() {
-    let dir = std::env::temp_dir().join("gen_dict_writer_test");
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("crlf_src.yaml");
-    let dst = dir.join("crlf_dst.yaml");
-    std::fs::write(
-        &src,
-        "---\r\nname: d\r\nsort: original\r\n...\r\n甲\taaaa\t1\r\n",
-    )
-    .unwrap();
-    passthrough_stripping_sort(&src, &dst).unwrap();
-    let s = std::fs::read_to_string(&dst).unwrap();
-    assert!(s.contains("甲\taaaa\t1\r\n"), "CRLF 须保留，不得静默转 LF");
-    assert!(!s.contains("sort: original"));
-}
-
-#[test]
-fn passthrough_is_idempotent_when_no_sort_key() {
-    let dir = std::env::temp_dir().join("gen_dict_writer_test");
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("nosort_src.yaml");
-    let dst = dir.join("nosort_dst.yaml");
-    std::fs::write(&src, "---\nname: d\n...\n甲\taaaa\t1\n").unwrap();
-    assert!(
-        !passthrough_stripping_sort(&src, &dst).unwrap(),
-        "本就没有 sort: 键"
-    );
+    let dst = dir.join("wubi86_rare.dict.yaml");
+    let entries = vec![
+        Entry::new("㐀".into(), "ajjb".into(), 10, 0),
+        Entry::new("㐁".into(), "bmkg".into(), 30, 1),
+    ];
+    write_rare_dict(&dst, &entries, "2026-12-05").unwrap();
+    let text = std::fs::read_to_string(&dst).unwrap();
+    assert!(text.contains("name: wubi86_rare\n"));
     assert_eq!(
-        std::fs::read_to_string(&dst).unwrap(),
-        "---\nname: d\n...\n甲\taaaa\t1\n"
+        text.split("...\n").nth(1).unwrap(),
+        "ajjb\t㐀\t1\nbmkg\t㐁\t1\n"
     );
-}
-
-#[test]
-fn passthrough_ignores_sort_like_lines_in_body() {
-    // 数据区里恰好有以 sort: 开头的词条时不得被当成头部键删掉
-    let dir = std::env::temp_dir().join("gen_dict_writer_test");
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("body_src.yaml");
-    let dst = dir.join("body_dst.yaml");
-    std::fs::write(&src, "---\nname: d\n...\nsort:x\tabcd\t1\n").unwrap();
-    assert!(!passthrough_stripping_sort(&src, &dst).unwrap());
-    assert!(
-        std::fs::read_to_string(&dst)
-            .unwrap()
-            .contains("sort:x\tabcd\t1")
-    );
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -163,7 +117,6 @@ fn atomic_write_leaves_no_tmp_behind() {
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("atomic.dict.yaml");
     let cfg = Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         ..Default::default()

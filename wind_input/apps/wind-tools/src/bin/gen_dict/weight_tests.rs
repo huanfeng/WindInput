@@ -3,7 +3,6 @@ use crate::entry::Entry;
 
 fn cfg() -> Config {
     Config {
-        jidian_path: "a".into(),
         unigram_path: "b".into(),
         output_path: "c".into(),
         ..Default::default()

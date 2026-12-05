@@ -1,26 +1,24 @@
 # gen_dict 配置：五笔主词库生成与扩展词库拆分
 #
 # 只放算法参数与输入/输出文件名；目录由命令行给出：
-#   --cache <dir>   源数据目录（对应 .cache/）
+#   --source <dir>  五笔源数据仓根目录（WindInputDicts）
+#   --cache <dir>   词频等其它上游数据目录（对应 .cache/）
 #   --out   <dir>   词库输出目录（对应 data/schemas/wubi86/）
 #   --report <dir>  分析报告输出目录，省略则不写报告
 #
 # 本文件由 WindInput-Go 的 tools/dictgen/dictgen.yaml 移植而来，
 # 所有数值参数与原版保持一致——改动会直接改变发行词库的候选顺序。
 
-# ── 输入（相对 --cache）─────────────────────────────────
-jidian_path = "rime-wubi/wubi86_jidian.dict.yaml"
-unigram_path = "pinyin-frost/unigram.txt"
+# ── 输入 ─────────────────────────────────────────────
+unigram_path = "pinyin-frost/unigram.txt" # 相对 --cache
 
 # ── 输出（相对 --out）───────────────────────────────────
 # 扩展库文件名由 output_name 派生：wubi86_jidian_{extra,emoji,english,symbols}.dict.yaml
 output_path = "wubi86_jidian.dict.yaml"
 output_name = "wubi86_jidian"
 
-# ── 原样透传（相对 --cache，输出同名到 --out）───────────
-# 这类词库的条目顺序本身就是数据（district 按行政区划层级排列），按词频重排会毁掉它。
-# 故只复制 + 清洗头部的 sort: 键，内容一字不改。
-passthrough = ["rime-wubi/wubi86_jidian_extra_district.dict.yaml"]
+# 行政区域：条目顺序即行政区划层级，按源文件原序写出，不重排
+district_output = "wubi86_jidian_extra_district.dict.yaml"
 
 # ── 人工维护的补充数据（相对本配置文件）─────────────────
 custom_words_path = "custom_words.txt"
@@ -119,7 +117,6 @@ max_gap_ratio_word = 0.65     # 词组：gap/首字权重 > 此比例则保留
 # 中文条目（CJK 桶）按 unigram 加权；emoji/english/symbols 桶保留原权重。
 [extra]
 enabled = true
-input_path = "rime-wubi/wubi86_jidian_extra.dict.yaml" # 相对 --cache
 default_weight = 100 # emoji/english/symbols 桶里无原始权重时的兜底值
 # CJK 桶权重上限：补权后线性压缩到 [weight_min, 本值]，使扩展库整库排在主库之后
 # （须 < [fallback].priority_10，由 validate 强制）。
@@ -180,4 +177,14 @@ except_codes = [
     "cogw", # 驜
     "coqh", # 驎
     "coaw", # 鸡米花
+]
+
+# ── 源数据仓文件清单（相对 --source）──────────────────────
+# 省略的键取内置默认（与 WindInputDicts 的目录结构一致）。
+[source]
+main_chars = [
+    "schemes/wubi86/chars/level1.dict.yaml",
+    "schemes/wubi86/chars/level2.dict.yaml",
+    "schemes/wubi86/chars/level3.dict.yaml",
+    "schemes/wubi86/chars/gbk.dict.yaml",
 ]
