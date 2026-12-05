@@ -48,6 +48,7 @@ use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
 use crate::log::{debug_log, log};
+use crate::transfer::dir::configured_dir;
 use crate::transfer::name::{ext_for_mime, sanitize, sniff_image_mime, unique_path};
 use crate::transfer::record::{Direction, TransferLog, TransferRecord, TransferState};
 
@@ -459,9 +460,11 @@ impl Inbox {
         self.fail_receive(rec, reason);
     }
 
-    /// 可用的接收目录（不存在就建）；没配置、建不了或不是目录为 None。
+    /// 可用的接收目录（不存在就建）：设置里配了用设置（运行中改了即时生效），否则用宿主给的默认目录；
+    /// 都没有、建不了或不是目录为 None。
     fn receive_dir(&self) -> Option<PathBuf> {
-        let dir = lock(&self.transfer).dir.clone()?;
+        let configured = configured_dir(&lock(&self.state).settings.recv_dir);
+        let dir = configured.or_else(|| lock(&self.transfer).dir.clone())?;
         if let Err(e) = fs::create_dir_all(&dir) {
             log!("接收目录 {} 不可用: {e}", dir.display());
             return None;
@@ -1080,7 +1083,8 @@ impl ClipEngine {
         }
     }
 
-    /// 互传的接收目录与传输记录文件（建引擎后调用）。没有接收目录时文件类内容报失败、不取数；
+    /// 互传的默认接收目录与传输记录文件（建引擎后调用）。设置里配了接收目录时以设置为准；
+    /// 两者都没有时文件类内容报失败、不取数；
     /// 记录文件打开时压缩一次（只留最近的有效条目）。
     pub fn set_transfer(&mut self, dir: Option<PathBuf>, log: Option<PathBuf>) {
         let log = log.map(|p| Arc::new(TransferLog::open(p)));

@@ -47,3 +47,11 @@ fn xdg_user_dirs_parse() {
     // 指向 $HOME 本身的视为未设置（xdg 约定）
     assert_eq!(parse_user_dirs("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", home), None);
 }
+
+#[test]
+fn configured_dir_only_takes_absolute() {
+    assert_eq!(configured_dir(""), None);
+    assert_eq!(configured_dir("rel"), None);
+    let abs = std::env::temp_dir();
+    assert_eq!(configured_dir(&abs.to_string_lossy()), Some(abs));
+}

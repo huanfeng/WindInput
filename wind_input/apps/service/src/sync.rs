@@ -839,8 +839,28 @@ impl SyncHost {
                 self.clip_to_core(id, String::new(), from_name, from_dev, Some(image), false);
             }
             FromSync::ClipNotice { kind } => self.notify_now(SyncNotice::Clip(kind)),
-            // 互传提示另行接入
-            FromSync::TransferDone { .. } | FromSync::TransferFailed { .. } => {}
+            // 互传只弹提示：不进 core 剪贴板历史（不出 cojt 候选）。文件已落盘，迟到的也照报
+            FromSync::TransferDone {
+                id,
+                name,
+                path,
+                to_clipboard,
+                ..
+            } => {
+                let notify = lock(&self.inner).settings.clip.notify;
+                if notify != wind_sync_ipc::ClipNotify::Off {
+                    self.notify_now(SyncNotice::TransferDone {
+                        name,
+                        path,
+                        to_clipboard,
+                    });
+                } else {
+                    info!("互传 {id} 已收妥（提示已关）");
+                }
+            }
+            FromSync::TransferFailed { reason, .. } => {
+                self.notify_now(SyncNotice::TransferFailed(reason))
+            }
         }
     }
 

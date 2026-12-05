@@ -41,7 +41,8 @@ pub struct LanEnv {
     pub watcher: Option<watch::WatcherFactory>,
     /// 单张图片上限的封顶（MB）：设置里更大的值按它算。None = 只按设置（桌面）。
     pub image_cap_mb: Option<u32>,
-    /// 互传接收目录；None 时文件类内容收不了（报失败），短文本照常写剪贴板。
+    /// 互传的默认接收目录（设置 `clip.recv_dir` 配了时以设置为准）；两者都没有时文件类内容收不了（报失败），
+    /// 短文本照常写剪贴板。
     pub receive_dir: Option<PathBuf>,
     /// 传输记录文件（JSON Lines）；None 不记。
     pub transfer_log: Option<PathBuf>,

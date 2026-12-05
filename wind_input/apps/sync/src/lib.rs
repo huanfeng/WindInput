@@ -111,8 +111,17 @@ pub fn run_process() -> i32 {
         device_hint: Default::default(),
         on_demand: false,
     };
+    let transfer_log = cfg.state_dir.join(transfer::record::LOG_FILE);
     let mut runner = Runner::new(cfg, tx);
-    runner.set_lan(clip::LanEnv::real());
+    runner.set_lan(desktop_lan_env(transfer_log));
     runner.run(rx);
     0
+}
+
+/// 桌面的局域网能力：真实 mDNS，互传落到默认接收目录（设置里配了目录时引擎以设置为准）。
+fn desktop_lan_env(transfer_log: PathBuf) -> clip::LanEnv {
+    let mut env = clip::LanEnv::real();
+    env.receive_dir = transfer::dir::default_receive_dir();
+    env.transfer_log = Some(transfer_log);
+    env
 }

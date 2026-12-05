@@ -27,6 +27,14 @@ pub enum SyncNotice {
     /// 选中的图片已写进系统剪贴板。
     ClipImageReady,
     ClipImageFailed(String),
+    /// 互传收妥（只带文件名与存放路径，不带内容）。提示设为关时不产生。
+    TransferDone {
+        name: String,
+        path: String,
+        to_clipboard: bool,
+    },
+    /// 互传没收成。
+    TransferFailed(String),
 }
 
 pub fn notice_text(n: &SyncNotice) -> String {
@@ -81,6 +89,12 @@ pub fn notice_text(n: &SyncNotice) -> String {
             format!("图片已放入剪贴板，可按 {paste} 粘贴")
         }
         SyncNotice::ClipImageFailed(e) => format!("图片获取失败：{e}"),
+        SyncNotice::TransferDone {
+            name,
+            path,
+            to_clipboard,
+        } => wind_sync_ipc::transfer_done_text(name, path, *to_clipboard),
+        SyncNotice::TransferFailed(r) => wind_sync_ipc::transfer_failed_text(r),
     }
 }
 

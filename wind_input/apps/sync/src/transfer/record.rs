@@ -9,6 +9,9 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+/// 记录文件名（放在本机同步数据目录下）。
+pub const LOG_FILE: &str = "transfer-log.jsonl";
+
 /// 最多保留条数。
 pub const MAX_RECORDS: usize = 200;
 /// 最长保留时间：90 天。

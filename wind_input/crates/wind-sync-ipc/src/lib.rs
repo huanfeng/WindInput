@@ -928,6 +928,23 @@ pub fn incoming_too_large_text(max_mb: u32) -> String {
     format!("收到的图片超过本机上限 {max_mb} MB，未接收")
 }
 
+/// 互传收妥的提示文案（桌面 toast 与移动端提示共用，不含内容）：存成文件时说名字与所在目录名，
+/// 短文本进了剪贴板时只说已放入。
+pub fn transfer_done_text(name: &str, path: &str, to_clipboard: bool) -> String {
+    if to_clipboard {
+        return "已收到文本，已放入剪贴板".into();
+    }
+    // 路径来自本机，两种分隔符都认，桌面与移动共用
+    let mut parts = path.rsplit(['/', '\\']).filter(|p| !p.is_empty());
+    let folder = parts.nth(1).unwrap_or("接收目录");
+    format!("已收到 {name}，保存在 {folder}")
+}
+
+/// 互传没收成的提示文案。
+pub fn transfer_failed_text(reason: &str) -> String {
+    format!("接收失败：{reason}")
+}
+
 /// 撞号提示文案（桌面 toast 与移动端提示共用）。
 pub const ID_CONFLICT_TEXT: &str = "局域网里另有一台设备与本机设备号相同，剪贴板会收不全；在其中一台上「加入设备」加入另一台即可自动换号";
 

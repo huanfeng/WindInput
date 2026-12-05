@@ -2460,3 +2460,63 @@ fn fetch_clip_image_forwards_and_toasts_result() {
         assert!(text.starts_with(want), "{text}");
     }
 }
+
+fn transfer_done(id: &str, to_clipboard: bool) -> FromSync {
+    FromSync::TransferDone {
+        id: id.into(),
+        from_name: "手机".into(),
+        name: if to_clipboard {
+            "文本.txt"
+        } else {
+            "图片.jpg"
+        }
+        .into(),
+        size: 10,
+        kind: if to_clipboard {
+            wind_sync_ipc::TransferKind::Text
+        } else {
+            wind_sync_ipc::TransferKind::Image
+        },
+        path: if to_clipboard {
+            String::new()
+        } else {
+            "/home/u/下载/清风接收/图片.jpg".into()
+        },
+        to_clipboard,
+    }
+}
+
+/// 互传收妥 / 失败成为提示，不进 core 剪贴板历史（不出 cojt 候选、不取图）；提示关掉时收妥不弹，失败照弹。
+#[test]
+fn transfer_results_become_toasts_not_clip_entries() {
+    use wind_sync_ipc::ClipNotify;
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    r.stub.send(transfer_done("t1", false));
+    r.stub.send(transfer_done("t2", true));
+    r.stub.send(FromSync::TransferFailed {
+        from_name: "手机".into(),
+        reason: "对方发来的内容与预告不符".into(),
+    });
+    flush(&mut r);
+    assert!(received_entries(&got).is_empty(), "互传不进 cojt");
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(
+        texts,
+        [
+            "已收到 图片.jpg，保存在 清风接收",
+            "已收到文本，已放入剪贴板",
+            "接收失败：对方发来的内容与预告不符"
+        ]
+    );
+
+    let (mut r, got) = rig_with_clip_hook(clip_with(ClipNotify::Off, false));
+    r.stub.send(transfer_done("t1", false));
+    r.stub.send(FromSync::TransferFailed {
+        from_name: "手机".into(),
+        reason: "无法使用接收目录".into(),
+    });
+    flush(&mut r);
+    assert!(received_entries(&got).is_empty());
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(texts, ["接收失败：无法使用接收目录"]);
+}

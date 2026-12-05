@@ -1273,3 +1273,68 @@ fn transfer_lands_in_env_receive_dir() {
     assert_eq!(recs.len(), 1);
     assert_eq!(recs[0].state, crate::transfer::record::TransferState::Done);
 }
+
+/// 运行中改了接收目录设置即时生效（不重建引擎）；清空后回到默认目录（LanEnv 给的）。
+#[test]
+fn changed_recv_dir_takes_effect_while_running() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut b, core_b, _rx) = device(d.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    let mut env = LanEnv::fake(net.clone());
+    let default = d.path().join("默认");
+    env.receive_dir = Some(default.clone());
+    b.set_lan(env);
+    let mut a = crate::clip::ClipEngine::new(
+        "pc-a".into(),
+        &dek,
+        wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        Box::new(net.node()),
+        Arc::new(FakeCore::default()),
+    );
+    a.set_image_share(crate::clip::image_share::ImageShare::new(Some(
+        crate::clip::image_cache::ImageCache::new(
+            d.path().join("a-img"),
+            crate::clip::image_cache::DEFAULT_MAX_TOTAL,
+            crate::clip::image_cache::DEFAULT_TTL,
+        ),
+    )));
+    wait_until("a 发现 b", || !a.peer_list().is_empty());
+    let key = a.peer_list()[0].key.clone();
+    let done = |n: usize| {
+        core_b
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, FromSync::TransferDone { .. }))
+            .count()
+            >= n
+    };
+    let count = |p: &std::path::Path| std::fs::read_dir(p).map_or(0, |r| r.count());
+    let send = |n: usize, byte: u8| {
+        let mut jpg = b"\xff\xd8\xff\xe0".to_vec();
+        jpg.extend([byte; 300]);
+        assert_eq!(a.send_to(&key, crate::clip::SendWhat::Image(jpg)), Ok(()));
+        wait_until("b 收妥", || done(n));
+    };
+
+    let custom = d.path().join("自选");
+    let mut s = b.settings.clone();
+    s.clip.recv_dir = custom.to_string_lossy().into_owned();
+    b.handle(Input::Core(ToSync::Settings(s.clone())));
+    assert!(b.clip.is_some());
+    send(1, 1);
+    assert_eq!(count(&custom), 1);
+    assert_eq!(count(&default), 0);
+
+    s.clip.recv_dir.clear();
+    b.handle(Input::Core(ToSync::Settings(s)));
+    send(2, 2);
+    assert_eq!(count(&custom), 1);
+    assert_eq!(count(&default), 1);
+}

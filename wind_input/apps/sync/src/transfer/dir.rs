@@ -13,12 +13,13 @@ pub fn default_receive_dir() -> Option<PathBuf> {
 
 /// 配置（去首尾空白后）是绝对路径就用配置；空或相对路径视为无效，用默认。
 pub fn resolve(configured: &str) -> Option<PathBuf> {
+    configured_dir(configured).or_else(default_receive_dir)
+}
+
+/// 配置里有效的接收目录（去首尾空白后的绝对路径）；空或相对路径为 None。
+pub fn configured_dir(configured: &str) -> Option<PathBuf> {
     let c = PathBuf::from(configured.trim());
-    if c.is_absolute() {
-        Some(c)
-    } else {
-        default_receive_dir()
-    }
+    c.is_absolute().then_some(c)
 }
 
 #[cfg(windows)]

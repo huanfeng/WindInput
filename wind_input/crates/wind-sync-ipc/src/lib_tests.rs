@@ -1047,3 +1047,37 @@ fn transfer_messages_round_trip() {
     roundtrip(f.clone());
     assert_eq!(serde_json::to_value(&f).unwrap()["type"], "transfer_failed");
 }
+
+#[test]
+fn transfer_done_text_names_file_and_folder() {
+    assert_eq!(
+        transfer_done_text("图片.jpg", "/home/u/下载/清风接收/图片.jpg", false),
+        "已收到 图片.jpg，保存在 清风接收"
+    );
+    assert_eq!(
+        transfer_done_text("a.txt", r"C:\Users\u\Downloads\清风接收\a.txt", false),
+        "已收到 a.txt，保存在 清风接收"
+    );
+    // 取不到目录名时用泛称
+    assert_eq!(
+        transfer_done_text("a.txt", "", false),
+        "已收到 a.txt，保存在 接收目录"
+    );
+    assert_eq!(
+        transfer_done_text("a.txt", "a.txt", false),
+        "已收到 a.txt，保存在 接收目录"
+    );
+    // 短文本进剪贴板：不提名字与路径
+    assert_eq!(
+        transfer_done_text("文本-1.txt", "", true),
+        "已收到文本，已放入剪贴板"
+    );
+}
+
+#[test]
+fn transfer_failed_text_shows_reason() {
+    assert_eq!(
+        transfer_failed_text("无法使用接收目录"),
+        "接收失败：无法使用接收目录"
+    );
+}

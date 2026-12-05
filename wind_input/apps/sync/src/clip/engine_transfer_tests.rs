@@ -976,3 +976,47 @@ fn no_receiver_thread_reports_cannot_receive() {
     );
     assert_eq!(failed(&b), ["无法接收（接收线程未运行）"]);
 }
+
+/// 引擎接上记录文件时压缩一次：损坏行去掉，只留有效条目。
+#[test]
+fn set_transfer_compacts_log() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut n = tnode(&net, "pc-a", &dek, IMG);
+    let rec = |id: &str| {
+        serde_json::json!({
+            "id": id, "dir": "in", "peer": "p", "name": "a.jpg", "size": 1,
+            "ts": now_ms(), "state": "done", "path": ""
+        })
+        .to_string()
+    };
+    std::fs::write(&n.log, format!("{}\n垃圾\n{}\n", rec("x1"), rec("x2"))).unwrap();
+    n.e.set_transfer(Some(n.recv.clone()), Some(n.log.clone()));
+    let text = std::fs::read_to_string(&n.log).unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(!text.contains("垃圾"));
+}
+
+/// 设置里配了接收目录就落那里，而不是宿主给的默认目录。
+#[test]
+fn configured_recv_dir_overrides_default() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = tnode(&net, "pc-a", &dek, IMG);
+    let mut b = tnode(&net, "pc-b", &dek, IMG);
+    wait_peers(&a.e, 1);
+    wait_peers(&b.e, 1);
+    let custom = b.root.path().join("自选");
+    let mut s = IMG;
+    s.recv_dir = custom.to_string_lossy().into_owned();
+    b.e.set_settings(s);
+    let mut jpg = b"\xff\xd8\xff\xe0".to_vec();
+    jpg.extend([7u8; 64]);
+    assert_eq!(
+        a.e.send_to(&key_of(&a.e, "pc-b"), SendWhat::Image(jpg)),
+        Ok(())
+    );
+    wait_until("b 收妥", || !dones(&b).is_empty());
+    assert_eq!(files(&custom).len(), 1);
+    assert!(files(&b.recv).is_empty());
+}

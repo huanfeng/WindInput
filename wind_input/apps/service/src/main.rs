@@ -430,7 +430,8 @@ fn main() {
                     sync::SyncNotice::Failed(_)
                     | sync::SyncNotice::BackgroundFailed(_)
                     | sync::SyncNotice::BackgroundConflict(_)
-                    | sync::SyncNotice::ClipImageFailed(_) => "error",
+                    | sync::SyncNotice::ClipImageFailed(_)
+                    | sync::SyncNotice::TransferFailed(_) => "error",
                     _ => "info",
                 };
                 toast(&weak, &sync::notice_text(&n), kind);
