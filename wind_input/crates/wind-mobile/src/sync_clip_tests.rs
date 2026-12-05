@@ -689,3 +689,82 @@ fn transfer_lands_in_host_receive_dir() {
     cleanup(&p.user);
     let _ = std::fs::remove_dir_all(cache_dir);
 }
+
+/// 只公告不浏览的发现：对端收得到预告、回执，但找不到发送方、取不了正文。
+struct Deaf {
+    inner: Box<dyn Discovery + Send>,
+    _keep: Option<std::sync::mpsc::Sender<PeerEvent>>,
+}
+
+impl Discovery for Deaf {
+    fn announce(&mut self, a: &wind_lan::Announce) -> Result<(), wind_lan::LanError> {
+        self.inner.announce(a)
+    }
+    fn browse(
+        &mut self,
+        _: BrowseFilter,
+    ) -> Result<std::sync::mpsc::Receiver<PeerEvent>, wind_lan::LanError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self._keep = Some(tx);
+        Ok(rx)
+    }
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+}
+
+/// 在途份数：没有引擎为 0；对方取完归零；对方回执了却一直不取时保持，会话结束（引擎停）归零。
+#[test]
+fn share_pending_counts_until_fetched() {
+    let net = FakeNet::new();
+    let p = phone("share_pending", &net, false);
+    assert_eq!(p.sync.clip_share_pending(), 0);
+    let (desk, link) = desktop(&net, &p.dek);
+    p.sync.clip_share_session_start();
+    until("发现桌面", || !p.sync.clip_share_peers().is_empty());
+    let key = p.sync.clip_share_peers()[0].key.clone();
+    assert_eq!(
+        p.sync.clip_send_to(&key, ShareWhat::Text("取得到".into())),
+        ShareResult::Ok
+    );
+    until("桌面收到", || link.has("取得到"));
+    until("取完归零", || p.sync.clip_share_pending() == 0);
+    drop(desk);
+
+    // 换一台取不了正文的桌面
+    let deaf = ClipEngine::with_writer(
+        "deaf".into(),
+        &p.dek,
+        ClipSettings {
+            enabled: true,
+            ..ClipSettings::default()
+        },
+        Box::new(Deaf {
+            inner: Box::new(net.node()),
+            _keep: None,
+        }),
+        link.clone(),
+        link.clone(),
+    );
+    until("发现另一台", || {
+        p.sync.clip_share_peers().iter().any(|x| x.name == "deaf")
+    });
+    let key = p
+        .sync
+        .clip_share_peers()
+        .into_iter()
+        .find(|x| x.name == "deaf")
+        .unwrap()
+        .key;
+    assert_eq!(
+        p.sync.clip_send_to(&key, ShareWhat::Text("取不到".into())),
+        ShareResult::Ok
+    );
+    assert_eq!(p.sync.clip_share_pending(), 1);
+    never("没取就归零", || p.sync.clip_share_pending() == 0);
+    p.sync.clip_share_session_end();
+    until("引擎停后归零", || p.sync.clip_share_pending() == 0);
+    drop(deaf);
+    drop(p.sync);
+    cleanup(&p.user);
+}

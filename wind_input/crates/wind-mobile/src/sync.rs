@@ -849,6 +849,17 @@ impl MobileSync {
             .collect()
     }
 
+    /// 「发送到」已发出、对方还没取完的份数（发送等回执期间已含本份；单份最多算 5 分钟）。
+    /// 引擎没在运行或同步线程不答话时为 0。阻塞到同步线程回话（毫秒级）。宿主据此决定分享会话何时收尾。
+    pub fn clip_share_pending(&self) -> u32 {
+        let (reply, rx) = mpsc::channel();
+        if self.tx.send(Input::ClipPending { reply }).is_err() {
+            return 0;
+        }
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
     /// 把文字或 PNG 图片只发给 `key` 指的设备，等它回执（最多约 8.5 秒），宿主应在后台线程调用。
     /// 不持任何锁等待；正文不落盘、不写日志。
     pub fn clip_send_to(&self, key: &str, what: ShareWhat) -> ShareResult {

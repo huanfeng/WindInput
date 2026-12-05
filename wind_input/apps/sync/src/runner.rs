@@ -92,6 +92,8 @@ pub enum Input {
     ClipPeers {
         reply: Sender<Vec<crate::clip::PeerInfo>>,
     },
+    /// 「发送到」已发出、对方还没取完的份数（引擎没在运行为 0）。
+    ClipPending { reply: Sender<usize> },
     /// 配对加入的握手结束（工作线程送来）。
     PairJoined {
         cmd: u64,
@@ -134,6 +136,7 @@ impl std::fmt::Debug for Input {
                 f.debug_struct("ClipSend").field("target", target).finish()
             }
             Input::ClipPeers { .. } => f.write_str("ClipPeers"),
+            Input::ClipPending { .. } => f.write_str("ClipPending"),
             Input::PairGranted { .. } => f.write_str("PairGranted"),
             Input::PairJoined { cmd, result } => f
                 .debug_struct("PairJoined")
@@ -1386,6 +1389,13 @@ impl Runner {
                         .map(|e| e.peer_list())
                         .unwrap_or_default(),
                 );
+            }
+            Input::ClipPending { reply } => {
+                let n = self
+                    .clip
+                    .as_ref()
+                    .map_or(0, |e| e.sender().pending_outgoing());
+                let _ = reply.send(n);
             }
             Input::Core(_) | Input::Eof => {}
         }
