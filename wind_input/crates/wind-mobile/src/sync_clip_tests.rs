@@ -718,7 +718,7 @@ impl Discovery for Deaf {
 fn share_pending_counts_until_fetched() {
     let net = FakeNet::new();
     let p = phone("share_pending", &net, false);
-    assert_eq!(p.sync.clip_share_pending(), 0);
+    assert_eq!(p.sync.clip_share_pending(), Some(0));
     let (desk, link) = desktop(&net, &p.dek);
     p.sync.clip_share_session_start();
     until("发现桌面", || !p.sync.clip_share_peers().is_empty());
@@ -728,7 +728,7 @@ fn share_pending_counts_until_fetched() {
         ShareResult::Ok
     );
     until("桌面收到", || link.has("取得到"));
-    until("取完归零", || p.sync.clip_share_pending() == 0);
+    until("取完归零", || p.sync.clip_share_pending() == Some(0));
     drop(desk);
 
     // 换一台取不了正文的桌面
@@ -760,10 +760,12 @@ fn share_pending_counts_until_fetched() {
         p.sync.clip_send_to(&key, ShareWhat::Text("取不到".into())),
         ShareResult::Ok
     );
-    assert_eq!(p.sync.clip_share_pending(), 1);
-    never("没取就归零", || p.sync.clip_share_pending() == 0);
+    assert_eq!(p.sync.clip_share_pending(), Some(1));
+    never("没取就归零", || p.sync.clip_share_pending() == Some(0));
     p.sync.clip_share_session_end();
-    until("引擎停后归零", || p.sync.clip_share_pending() == 0);
+    until("引擎停后归零", || {
+        p.sync.clip_share_pending() == Some(0)
+    });
     drop(deaf);
     drop(p.sync);
     cleanup(&p.user);

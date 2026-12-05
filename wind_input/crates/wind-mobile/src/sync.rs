@@ -481,6 +481,9 @@ impl From<Result<(), SendError>> for ShareResult {
     }
 }
 
+/// 查在途份数等同步线程回话的上限。
+const PENDING_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// 等引擎回「发送到」结果的上限：引擎自己最迟约 8.5 秒交回，再留一点余量。
 const SHARE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -849,15 +852,19 @@ impl MobileSync {
             .collect()
     }
 
-    /// 「发送到」已发出、对方还没取完的份数（发送等回执期间已含本份；单份最多算 5 分钟）。
-    /// 引擎没在运行或同步线程不答话时为 0。阻塞到同步线程回话（毫秒级）。宿主据此决定分享会话何时收尾。
-    pub fn clip_share_pending(&self) -> u32 {
+    /// 「发送到」已发出、对方还没取完的份数（发送等回执期间已含本份；单份最多算 5 分钟）。宿主据此决定分享会话何时收尾。
+    /// 引擎没在运行、同步线程已退出为 `Some(0)`；同步线程忙（如慢网络的命令占着）答不上来为 None，
+    /// 宿主应当作仍有在途。最多阻塞约 [`PENDING_TIMEOUT`]，宿主应在后台线程调用。
+    pub fn clip_share_pending(&self) -> Option<u32> {
         let (reply, rx) = mpsc::channel();
         if self.tx.send(Input::ClipPending { reply }).is_err() {
-            return 0;
+            return Some(0);
         }
-        rx.recv_timeout(Duration::from_secs(2))
-            .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+        match rx.recv_timeout(PENDING_TIMEOUT) {
+            Ok(n) => Some(u32::try_from(n).unwrap_or(u32::MAX)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(0),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+        }
     }
 
     /// 把文字或 PNG 图片只发给 `key` 指的设备，等它回执（最多约 8.5 秒），宿主应在后台线程调用。

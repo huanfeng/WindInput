@@ -324,6 +324,49 @@ fn slow_import_reports_unknown_then_settings_catch_up() {
     }
 }
 
+/// 同步线程被慢网络的命令占着时，在途份数答不上来：回「未知」（None），不能当 0 让宿主提前收会话。
+#[test]
+fn share_pending_unknown_while_runner_busy() {
+    let remote = MemBackend::new();
+    let (a, _ca, ua) = mobile("pend_busy_a", &remote);
+    join(&a, None);
+    wait("a 已加入", &a, |v| v["joined"] == true);
+    let rep: Value = serde_json::from_str(&a.command("export_link", "").unwrap()).unwrap();
+
+    let (core, ub) = core("pend_busy_b");
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let b = MobileSync::with_parts(
+        &ub,
+        &local_dir(&ub),
+        core,
+        DeviceHint::default(),
+        Box::new(Gate(remote.clone(), gate.clone())),
+        None,
+        None,
+        None,
+    );
+    // 空闲、没有引擎：真 0
+    assert_eq!(b.clip_share_pending(), Some(0));
+    b.import_timeout_ms.store(100, Ordering::Relaxed);
+    assert_eq!(
+        b.command("import_link", &json!({ "link": rep["link"] }).to_string())
+            .unwrap_err(),
+        IMPORT_UNKNOWN
+    );
+    assert_eq!(b.clip_share_pending(), None);
+    {
+        let (m, cv) = &*gate;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    b.shutdown();
+    // 同步线程已退出：真 0
+    assert_eq!(b.clip_share_pending(), Some(0));
+    a.shutdown();
+    cleanup(&ua);
+    cleanup(&ub);
+}
+
 /// 导入进行中拒绝改设置与改配置的命令（`LINK_IMPORT_BUSY`），结束后恢复。
 #[test]
 fn settings_changes_are_refused_while_importing() {
