@@ -758,6 +758,19 @@ install_setting() {
 # ───────────────────────── gen-data (原生, 对齐 dev.ps1) ─────────────────────────
 
 # 下载单个词库文件到 .cache/ (已存在则跳过; curl 重试 3 次; 失败告警但不硬断, 交 verify 兜底)。
+# 五笔源数据仓的位置: WIND_DICTS_DIR > 与本仓平级的 WindInputDicts > gd 下载的缓存。
+WIND_DICTS_REF="${WIND_DICTS_REF:-main}"
+wind_dicts_dir() {
+    local d
+    for d in "${WIND_DICTS_DIR:-}" "$REPO_DIR/../WindInputDicts" "$CACHE_DIR/wind-dicts"; do
+        if [[ -n "$d" && -d "$d/words" ]]; then
+            (cd "$d" && pwd)
+            return 0
+        fi
+    done
+    return 1
+}
+
 get_dict() {
     local url="$1" dst="$2" desc="${3:-}"
     if [[ -f "$dst" ]]; then info "[skip] $(basename "$dst") 已存在"; return 0; fi
@@ -806,13 +819,22 @@ download_dicts() {
     info "OpenCC 简繁词典:"
     for f in STCharacters STPhrases TWVariants TWPhrases HKVariants; do get_dict "$ocbase/$f.txt" "$oc/$f.txt"; done
 
-    # 五笔词库: 主库与 extra 由 gen_dict 重排/拆分, district 原样复制 (见 assemble_data)。
-    local wubi="$CACHE_DIR/rime-wubi"
-    local wubibase="https://raw.githubusercontent.com/KyleBing/rime-wubi86-jidian/master"
-    info "rime-wubi86-jidian (五笔):"
-    for f in wubi86_jidian wubi86_jidian_extra wubi86_jidian_extra_district; do
-        get_dict "$wubibase/$f.dict.yaml" "$wubi/$f.dict.yaml"
-    done
+    # 五笔源数据 (自维护仓 WindInputDicts): 本地有就不下载, 见 wind_dicts_dir
+    if [[ -z "${WIND_DICTS_DIR:-}" && ! -d "$REPO_DIR/../WindInputDicts/words" ]]; then
+        local dicts="$CACHE_DIR/wind-dicts"
+        info "WindInputDicts (五笔源数据, ${WIND_DICTS_REF}):"
+        if [[ -d "$dicts/words" ]]; then
+            info "[skip] wind-dicts 已存在"
+        else
+            local tgz="$CACHE_DIR/wind-dicts.tar.gz"
+            if curl -fsSL --retry 3 --retry-delay 2 -o "$tgz" \
+                "https://codeload.github.com/huanfeng/WindInputDicts/tar.gz/${WIND_DICTS_REF}"; then
+                mkdir -p "$dicts" && tar -xzf "$tgz" -C "$dicts" --strip-components=1 && rm -f "$tgz"
+            else
+                warn "下载失败: WindInputDicts ${WIND_DICTS_REF}"
+            fi
+        fi
+    fi
 
     # 中英释义不再下载上游: ECDICT / CC-CEDICT 用到的部分已冻结进 data/comments-src/*_raw.tsv (见 assemble_data)。
 
@@ -973,17 +995,15 @@ assemble_data() {
     # 6. 五笔词库 (Rust 工具 gen_dict): 主库按词频重排 + extra 拆成 4 库。
     # 产物直接写进 build 目录、不入版本库 —— 源码树 data/schemas/wubi86/ 只保留
     # wubi86.schema.toml 与字体等真正的源文件。
-    local wubi="$CACHE_DIR/rime-wubi"
-    local wubi_out="$data/schemas/wubi86"
-    if [[ -f "$wubi/wubi86_jidian.dict.yaml" ]]; then
-        info "生成五笔词库 (gen_dict) ..."
-        mkdir -p "$wubi_out"
-        # district 由 gen_dict 的 passthrough 一并处理 (原样透传 + 清洗头部)
+    local wubi_src wubi_out="$data/schemas/wubi86"
+    if wubi_src="$(wind_dicts_dir)"; then
+        info "生成五笔词库 (gen_dict, 源数据 $wubi_src) ..."
+        mkdir -p "$wubi_out" "$CACHE_DIR/wubi-report"
         ( cd "$RUST_DIR" && cargo run -q -p wind-tools --bin gen_dict -- \
-            --cache "$CACHE_DIR" --out "$wubi_out" --report "$wubi" ) \
+            --source "$wubi_src" --cache "$CACHE_DIR" --out "$wubi_out" --report "$CACHE_DIR/wubi-report" ) \
             || warn "五笔词库生成失败 (五笔方案不可用)"
     else
-        warn "缺 .cache/rime-wubi/, 五笔词库不可用 (先跑 gd 下载)"
+        warn "缺五笔源数据 WindInputDicts, 五笔词库不可用 (先跑 gd 下载, 或设 WIND_DICTS_DIR)"
     fi
 
     # 7. 辅助码表 (Rust 工具 gen_aux_code): 小鹤/自然码原样透传, 笔画表 YAML→`字=码` + 字集裁剪。

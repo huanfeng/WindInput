@@ -136,8 +136,9 @@ wind-installer、wind-portable、wind-setting 都通过 crates.io 上发布的 `
   — 拼音解码（不完整拼音、超长词惩罚）与用户词频模型的重要参考；
   fcitx5-macos 为 macOS 端的打包与输入源注册细节提供了对照
 - **极点五笔** — 五笔输入的交互习惯与功能来源；
-  五笔 86 码表数据来自其 Rime 移植版
-  [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)
+  五笔 86 码表派生自其 Rime 移植版
+  [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)，现由
+  [WindInputDicts](https://github.com/huanfeng/WindInputDicts) 独立维护
 - **[白霜拼音 rime-frost](https://github.com/gaboolic/rime-frost)** — 拼音词库与语言模型的数据来源
 - **[pinyin-data](https://github.com/mozillazg/pinyin-data)** — 汉字读音数据来源
 - **[OpenCC](https://github.com/BYVoid/OpenCC)** — 简繁转换词典数据来源
@@ -159,7 +160,7 @@ v0.127.0 之前发布的版本仍适用其发布时的 MIT 许可证。
 方便第三方据此开发扩展；只有修改该库本身时，改动部分需要公开。
 
 词库数据来源于
-[白霜拼音](https://github.com/gaboolic/rime-frost)、[极点五笔](https://github.com/KyleBing/rime-wubi86-jidian)、
+[白霜拼音](https://github.com/gaboolic/rime-frost)、[极点五笔](https://github.com/KyleBing/rime-wubi86-jidian)（经 [WindInputDicts](https://github.com/huanfeng/WindInputDicts)）、
 [pinyin-data](https://github.com/mozillazg/pinyin-data)、[OpenCC](https://github.com/BYVoid/OpenCC)
 等第三方项目，适用各自的许可证条款，完整声明详见 [NOTICE.md](NOTICE.md)。
 

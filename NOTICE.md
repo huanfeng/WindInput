@@ -65,18 +65,17 @@
 以下资源在构建过程中由构建脚本从原始仓库下载（缓存于 `.cache/`，已被
 gitignore），用于生成词库数据文件，其各自适用原项目的许可证条款。
 
-#### 极点五笔 for Rime (rime-wubi86-jidian)
+#### 清风五笔源数据 (WindInputDicts)
 
-- **用途**: 五笔 86 版码表数据源
-- **仓库**: https://github.com/KyleBing/rime-wubi86-jidian
-- **许可证**: Apache-2.0
-- **使用的文件**: `wubi86_jidian.dict.yaml`（主码表）、
-  `wubi86_jidian_extra.dict.yaml`（扩展词库）、
-  `wubi86_jidian_extra_district.dict.yaml`（行政区域词库）
-- **加工方式**: 由 `wind-tools/gen_dict` 处理后写入构建产物 `data/schemas/wubi86/`：
-  主码表按 unigram 词频重新赋权排序、单字提权，并按简码级别分层；扩展词库按字符
-  类型拆分为 extra / emoji / english / symbols 四个文件；行政区域词库原样透传
-  （仅清理头部的 librime `sort:` 键）。条目文本本身未作增删改
+- **用途**: 五笔 86 码表数据源（单字分级、词组、扩展词、行政区域、emoji/英文/符号条目）
+- **仓库**: https://github.com/huanfeng/WindInputDicts （清风输入法自维护）
+- **许可证**: MIT
+- **来源**: 派生自 [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)
+  （作者 Kyle Bing，MIT；2026-10-29 之前为 Apache-2.0），单字补全来自社区整理，详见该仓 NOTICE
+- **加工方式**: 由 `wind-tools/gen_dict` 组装后写入构建产物 `data/schemas/wubi86/`：
+  词组按五笔 86 规则出码，主码表按 unigram 词频重新赋权排序、单字提权，并按简码级别分层；
+  扩展条目按字符类型拆成 extra / emoji / english / symbols 四个文件；行政区域按源文件原序写出。
+  主码表的权重取自白霜拼音的词频（见下方 rime-frost 条目），因此产物权重随 rime-frost 的 GPL-3.0 条款分发
 
 #### 白霜拼音 (rime-frost)
 
@@ -280,7 +279,7 @@ BSD-3-Clause 许可要点：再分发源码须保留上述版权声明、条件�
 ### 极点五笔
 
 - **用途**: 五笔输入的交互习惯与功能参考。
-  其码表数据经由 Rime 移植版 rime-wubi86-jidian 引入，见上文「词库与数据资源」
+  其码表数据经由 Rime 移植版 rime-wubi86-jidian、再经清风自维护的 WindInputDicts 引入，见上文「词库与数据资源」
 
 ## 许可证兼容性说明
 
@@ -307,7 +306,7 @@ rime-stroke 的 LGPL-3.0）与 Apache-2.0 上游的许可证**全文**目前未�
 的逐条声明不等于许可证副本。补齐方式是在 `scripts/dev.*` 的 gen-data 里逐个下载上游
 LICENSE 并复制进 `licenses/`。
 
-Apache-2.0（极点五笔码表）与 Unicode-3.0（Unicode CLDR，当前仅研究用）
+MIT（五笔码表源数据 WindInputDicts）与 Unicode-3.0（Unicode CLDR，当前仅研究用）
 均为宽松许可证，允许修改后再分发，其加工产物可直接包含在本仓库中，
 无 copyleft 传染性。
 

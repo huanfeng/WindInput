@@ -34,7 +34,7 @@ wind_macos/.build/
 build_debug/
 
 # 五笔词库为 gen_dict 生成物, 只存在于 build 输出, 不入库
-# (源在 .cache/rime-wubi/, 由 scripts/dev.* 的 gen-data 下载并生成)
+# (源数据在 WindInputDicts 仓, 由 scripts/dev.* 的 gen-data 生成)
 data/schemas/wubi86/*.dict.yaml
 
 # 辅助码表为 gen_aux_code 生成物, 同上不入库

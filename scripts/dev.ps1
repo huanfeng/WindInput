@@ -482,6 +482,16 @@ function Do-Ci {
 }
 
 # ---------- 词库下载 ----------
+# 五笔源数据仓的位置: WIND_DICTS_DIR > 与本仓平级的 WindInputDicts > gen-data 下载的缓存。
+# 平级目录是开发常态 (改词后直接 gen-data 验证, 不必先推送); CI 没有它, 走下载。
+$WindDictsRef = if ($env:WIND_DICTS_REF) { $env:WIND_DICTS_REF } else { "main" }
+function Get-WindDictsDir {
+    foreach ($d in @($env:WIND_DICTS_DIR, "$ProductRoot\..\WindInputDicts", "$CacheDir\wind-dicts")) {
+        if ($d -and (Test-Path "$d\words")) { return (Resolve-Path $d).Path }
+    }
+    return $null
+}
+
 function Get-Dict ([string]$url, [string]$dst, [string]$desc = "") {
     if (Test-Path $dst) { Gray "[skip] $(Split-Path $dst -Leaf) 已存在"; return $true }
     Gray "[get ] $(Split-Path $dst -Leaf) $desc"
@@ -510,12 +520,11 @@ function Download-Dicts {
     $rimeFrostEn = "$rimeFrost\en_dicts"
     $opencc      = "$CacheDir\opencc\dictionaries"
     $pinyinData  = "$CacheDir\pinyin-data"
-    $rimeWubi    = "$CacheDir\rime-wubi"
     $cldr        = "$CacheDir\cldr"
     $auxCode     = "$CacheDir\aux-code"
     $rimeEmoji   = "$CacheDir\rime-emoji"
     $rimeEmojiCc = "$rimeEmoji\opencc"
-    foreach ($d in @($rimeFrostCn, $rimeFrostEn, $opencc, $pinyinData, $rimeWubi, $cldr, $auxCode, $rimeEmojiCc)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    foreach ($d in @($rimeFrostCn, $rimeFrostEn, $opencc, $pinyinData, $cldr, $auxCode, $rimeEmojiCc)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 
     $frostBase = "https://raw.githubusercontent.com/gaboolic/rime-frost/master"
     Gray "rime-frost (拼音):"
@@ -548,13 +557,21 @@ function Download-Dicts {
     Get-Dict "$pinyinBase/kMandarin_8105.txt" "$pinyinData\kMandarin_8105.txt" "8105 标准首音"  | Out-Null
     Get-Dict "$pinyinBase/overwrite.txt"      "$pinyinData\overwrite.txt"      "手工纠正"       | Out-Null
 
-    # 五笔词库: 下载上游原始档, 主库与 extra 由 gen_dict 重排/拆分后写入 build 目录;
-    # district 不经 gen_dict, 原样复制 (见 Assemble-Data)
-    $wubiBase = "https://raw.githubusercontent.com/KyleBing/rime-wubi86-jidian/master"
-    Gray "rime-wubi86-jidian (五笔):"
-    Get-Dict "$wubiBase/wubi86_jidian.dict.yaml"                "$rimeWubi\wubi86_jidian.dict.yaml"                "主词库"     | Out-Null
-    Get-Dict "$wubiBase/wubi86_jidian_extra.dict.yaml"          "$rimeWubi\wubi86_jidian_extra.dict.yaml"          "扩展词库"   | Out-Null
-    Get-Dict "$wubiBase/wubi86_jidian_extra_district.dict.yaml" "$rimeWubi\wubi86_jidian_extra_district.dict.yaml" "行政区域"   | Out-Null
+    # 五笔源数据 (自维护仓 WindInputDicts): 本地有就不下载, 见 Get-WindDictsDir
+    if (-not $env:WIND_DICTS_DIR -and -not (Test-Path "$ProductRoot\..\WindInputDicts\words")) {
+        $dicts = "$CacheDir\wind-dicts"
+        Gray "WindInputDicts (五笔源数据, $WindDictsRef):"
+        if (Test-Path "$dicts\words") {
+            Gray "[skip] wind-dicts 已存在"
+        } else {
+            $tgz = "$CacheDir\wind-dicts.tar.gz"
+            if (Get-Dict "https://codeload.github.com/huanfeng/WindInputDicts/tar.gz/$WindDictsRef" $tgz "WindInputDicts") {
+                New-Item -ItemType Directory -Path $dicts -Force | Out-Null
+                tar -xzf $tgz -C $dicts --strip-components=1
+                Remove-Item $tgz -Force
+            }
+        }
+    }
 
     # 中英释义不再下载上游: ECDICT / CC-CEDICT 用到的部分已冻结进 data\comments-src\*_raw.tsv (见 Assemble-Data)。
 
@@ -757,17 +774,17 @@ function Assemble-Data ([string]$outdir = $BuildDevDir) {
     #    产物直接写进 build 目录, 不入版本库 —— 源码树 data\schemas\wubi86\ 只保留
     #    wubi86.schema.toml 与字体等真正的源文件, 避免再把生成物误当源文件手工编辑
     $wubiOut  = "$schemas\wubi86"
-    $rimeWubi = "$CacheDir\rime-wubi"
-    if (Test-Path "$rimeWubi\wubi86_jidian.dict.yaml") {
-        Gray "生成五笔词库 (gen_dict) ..."
-        New-Item -ItemType Directory -Path $wubiOut -Force | Out-Null
+    $wubiSrc  = Get-WindDictsDir
+    if ($wubiSrc) {
+        Gray "生成五笔词库 (gen_dict, 源数据 $wubiSrc) ..."
+        $wubiReport = "$CacheDir\wubi-report"
+        New-Item -ItemType Directory -Path $wubiOut, $wubiReport -Force | Out-Null
         Push-Location $ProjectRoot
         try {
-            # district 由 gen_dict 的 passthrough 一并处理 (原样透传 + 清洗头部)
-            cargo run -q -p wind-tools --bin gen_dict -- --cache $CacheDir --out $wubiOut --report $rimeWubi
+            cargo run -q -p wind-tools --bin gen_dict -- --source $wubiSrc --cache $CacheDir --out $wubiOut --report $wubiReport
             if ($LASTEXITCODE -ne 0) { Warn "五笔词库生成失败 (五笔方案不可用)" }
         } finally { Pop-Location }
-    } else { Warn "缺 .cache\rime-wubi\, 五笔词库不可用 (运行 gen-data 下载)" }
+    } else { Warn "缺五笔源数据 WindInputDicts, 五笔词库不可用 (运行 gen-data 下载, 或设 WIND_DICTS_DIR)" }
 
     # 7. 辅助码表 (Rust 工具 gen_aux_code): 小鹤/自然码原样透传, 笔画表 YAML→`字=码` + 字集裁剪。
     #    -schema-out 另从同一份笔画数据产出「笔画」码表方案的词库 schemas\stroke\stroke.dict.yaml
