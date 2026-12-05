@@ -245,6 +245,7 @@ impl Inbox {
                 self.accept(item);
                 Verdict::Reply(Msg::Ack { id })
             }
+            Msg::FileOffer(_) => Verdict::Ignore,
             Msg::ImageOffer(o) => {
                 if !self.valid_offer(from, &o) {
                     log!("拒收来自 {from} 的图片预告（格式不符）");
@@ -1717,6 +1718,7 @@ fn msg_id(m: &Msg) -> &str {
     match m {
         Msg::Clip(c) => &c.id,
         Msg::ImageOffer(o) => &o.id,
+        Msg::FileOffer(o) => &o.id,
         Msg::ImageGet { id } | Msg::ImageChunk { id, .. } | Msg::Ack { id } | Msg::Busy { id } => {
             id
         }

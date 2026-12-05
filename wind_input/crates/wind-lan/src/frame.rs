@@ -19,6 +19,15 @@ pub const MAX_IMAGE_CHUNK: usize = 4 * 1024 * 1024;
 /// 缩略图上限（16 KiB）。
 pub const MAX_THUMB: usize = 16 * 1024;
 
+/// 单个文件上限（2 GiB）。
+pub const MAX_FILE: u64 = 2 << 30;
+
+/// 文件名上限（字节）。
+pub const MAX_FILE_NAME: usize = 255;
+
+/// mime 字符串上限（字节）。
+pub const MAX_MIME: usize = 100;
+
 /// 一条剪贴板文本。`Debug` 只打 id、来源与长度，绝不打正文。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipItem {
@@ -40,11 +49,35 @@ pub struct ImageOffer {
     pub direct: bool,
 }
 
+/// 互传内容的类别。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    File,
+    Image,
+    Text,
+}
+
+/// 文件预告：缩略图（≤ [`MAX_THUMB`]，可空）走附件；正文由接收方用 [`Msg::ImageGet`] 按 id 拉取。
+/// 文件名与 mime 不可信，接收方须清洗后再用。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOffer {
+    pub id: String,
+    pub from: String,
+    pub ts: u64,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    pub kind: FileKind,
+    pub thumb_png: Vec<u8>,
+}
+
 /// 局域网通道上的消息。`Debug` 不打正文与二进制内容。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Msg {
     Clip(ClipItem),
     ImageOffer(ImageOffer),
+    FileOffer(FileOffer),
     ImageGet {
         id: String,
     },
@@ -88,11 +121,23 @@ impl std::fmt::Debug for ImageOffer {
     }
 }
 
+impl std::fmt::Debug for FileOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileOffer")
+            .field("id", &self.id)
+            .field("from", &self.from)
+            .field("size", &self.size)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Msg::Clip(c) => f.debug_tuple("Clip").field(c).finish(),
             Msg::ImageOffer(o) => f.debug_tuple("ImageOffer").field(o).finish(),
+            Msg::FileOffer(o) => f.debug_tuple("FileOffer").field(o).finish(),
             Msg::ImageGet { id } => f.debug_struct("ImageGet").field("id", id).finish(),
             Msg::ImageChunk {
                 id,
@@ -126,6 +171,15 @@ enum Wire {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         direct: bool,
     },
+    FileOffer {
+        id: String,
+        from: String,
+        ts: u64,
+        name: String,
+        size: u64,
+        mime: String,
+        kind: FileKind,
+    },
     ImageGet {
         id: String,
     },
@@ -154,6 +208,18 @@ fn split(m: &Msg) -> (Wire, &[u8]) {
                 ts: o.ts,
                 size: o.size,
                 direct: o.direct,
+            },
+            &o.thumb_png,
+        ),
+        Msg::FileOffer(o) => (
+            Wire::FileOffer {
+                id: o.id.clone(),
+                from: o.from.clone(),
+                ts: o.ts,
+                name: o.name.clone(),
+                size: o.size,
+                mime: o.mime.clone(),
+                kind: o.kind,
             },
             &o.thumb_png,
         ),
@@ -201,6 +267,34 @@ fn join(w: Wire, att: &[u8]) -> Result<Msg, LanError> {
             size,
             thumb_png: att.to_vec(),
             direct,
+        })),
+        Wire::FileOffer {
+            name, size, mime, ..
+        } if att.len() > MAX_THUMB
+            || name.len() > MAX_FILE_NAME
+            || mime.len() > MAX_MIME
+            || size == 0
+            || size > MAX_FILE =>
+        {
+            Err(LanError::Frame)
+        }
+        Wire::FileOffer {
+            id,
+            from,
+            ts,
+            name,
+            size,
+            mime,
+            kind,
+        } => Ok(Msg::FileOffer(FileOffer {
+            id,
+            from,
+            ts,
+            name,
+            size,
+            mime,
+            kind,
+            thumb_png: att.to_vec(),
         })),
         Wire::ImageGet { id } => no_att(Msg::ImageGet { id }),
         Wire::ImageChunk { id, offset, total } => {

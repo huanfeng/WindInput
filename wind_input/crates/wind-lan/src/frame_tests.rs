@@ -198,3 +198,83 @@ fn image_offer_without_direct_field_is_broadcast() {
         m => panic!("{m:?}"),
     }
 }
+
+fn file_offer(kind: FileKind, thumb: Vec<u8>) -> FileOffer {
+    FileOffer {
+        id: "f1".into(),
+        from: "d1".into(),
+        ts: 7,
+        name: "报告.pdf".into(),
+        size: 1234,
+        mime: "application/pdf".into(),
+        kind,
+        thumb_png: thumb,
+    }
+}
+
+fn decoded(o: FileOffer) -> Result<Msg, LanError> {
+    read_frame(&mut Cursor::new(encode(&Msg::FileOffer(o)).unwrap()))
+}
+
+#[test]
+fn file_offer_roundtrip() {
+    for kind in [FileKind::File, FileKind::Image, FileKind::Text] {
+        for thumb in [Vec::new(), vec![0x89, b'P', 0, 255]] {
+            let m = Msg::FileOffer(file_offer(kind, thumb));
+            assert_eq!(roundtrip(&m), m);
+        }
+    }
+}
+
+#[test]
+fn file_offer_rejects_oversize_name() {
+    let mut o = file_offer(FileKind::File, Vec::new());
+    o.name = "a".repeat(MAX_FILE_NAME);
+    assert!(decoded(o.clone()).is_ok());
+    o.name = "a".repeat(MAX_FILE_NAME + 1);
+    assert!(matches!(decoded(o), Err(LanError::Frame)));
+}
+
+#[test]
+fn file_offer_rejects_oversize_mime() {
+    let mut o = file_offer(FileKind::File, Vec::new());
+    o.mime = "a".repeat(MAX_MIME);
+    assert!(decoded(o.clone()).is_ok());
+    o.mime = "a".repeat(MAX_MIME + 1);
+    assert!(matches!(decoded(o), Err(LanError::Frame)));
+}
+
+#[test]
+fn file_offer_rejects_zero_or_over_max_size() {
+    let mut o = file_offer(FileKind::File, Vec::new());
+    o.size = MAX_FILE;
+    assert!(decoded(o.clone()).is_ok());
+    for bad in [0, MAX_FILE + 1] {
+        o.size = bad;
+        assert!(matches!(decoded(o.clone()), Err(LanError::Frame)));
+    }
+}
+
+#[test]
+fn file_offer_thumb_over_max_thumb_rejected() {
+    assert!(decoded(file_offer(FileKind::Image, vec![1; MAX_THUMB])).is_ok());
+    assert!(matches!(
+        decoded(file_offer(FileKind::Image, vec![1; MAX_THUMB + 1])),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn file_offer_debug_hides_thumb_and_name_content() {
+    let mut o = file_offer(FileKind::Image, vec![0xAB; 3]);
+    o.name = "机密名字.png".into();
+    let s = format!("{:?}", Msg::FileOffer(o));
+    assert!(
+        !s.contains("机密") && !s.contains("171") && !s.contains("AB"),
+        "{s}"
+    );
+    assert!(
+        s.contains("f1") && s.contains("d1") && s.contains("1234") && s.contains("Image"),
+        "{s}"
+    );
+}
