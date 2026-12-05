@@ -398,9 +398,7 @@ fn quick_input_repeat_holds_a_single_candidate_even_with_s2t_variants() {
 // ───────────────────────── 联想态：跟随 space_commits ─────────────────────────
 
 fn assoc_dict_ready() -> bool {
-    data_dir()
-        .join("schemas/wubi86/wubi86_jidian.dict.yaml")
-        .exists()
+    data_dir().join("schemas/wubi86/wubi86.dict.yaml").exists()
 }
 
 /// `tab`：Tab 的会话态绑定；`None` = 不动默认（`highlight_down`）。

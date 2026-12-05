@@ -21,9 +21,9 @@ base_sort = "weight"
 
 [[dictionaries]]
 id = "wubi86_main"
-label = "极点五笔主词库"
-description = "极点五笔基础词库，含单字与高频词组"
-path = "wubi86/wubi86_jidian.dict.yaml"
+label = "五笔主词库"
+description = "五笔基础词库，含通规 8105 与 GBK 单字和常用词组"
+path = "wubi86/wubi86.dict.yaml"
 type = "rime_codetable"
 default = true
 base_order = 0
@@ -32,7 +32,7 @@ base_order = 0
 id = "wubi86_extra"
 label = "扩展词库"
 description = "新词、网络用语、生僻词等非常用词条"
-path = "wubi86/wubi86_jidian_extra.dict.yaml"
+path = "wubi86/wubi86_extra.dict.yaml"
 type = "rime_codetable"
 default_enabled = true
 # 本库有真实词频，不设 default_weight（抹平会丢词频）。
@@ -42,7 +42,7 @@ base_order = 1
 id = "wubi86_emoji"
 label = "Emoji 表情"
 description = "按五笔编码检索 emoji；输入 emoj 可查看常用表情"
-path = "wubi86/wubi86_jidian_emoji.dict.yaml"
+path = "wubi86/wubi86_emoji.dict.yaml"
 type = "rime_codetable"
 default_enabled = true
 # 切勿设 default_weight：常用表情共用编码 emoj，靠递减权重表达展示顺序，抹平会打乱。
@@ -53,7 +53,7 @@ id = "wubi86_xzqy"
 label = "行政区域"
 description = "省市县区等地名词条"
 group = "人名地名"
-path = "wubi86/wubi86_jidian_extra_district.dict.yaml"
+path = "wubi86/wubi86_district.dict.yaml"
 type = "rime_codetable"
 default_enabled = false
 base_order = 3

@@ -44,7 +44,7 @@ fn stage(rel: &str) -> Option<PathBuf> {
 
 #[test]
 fn test_real_wubi_candidates() {
-    let Some(path) = stage("wubi86/wubi86_jidian.dict.yaml") else {
+    let Some(path) = stage("wubi86/wubi86.dict.yaml") else {
         return;
     };
 

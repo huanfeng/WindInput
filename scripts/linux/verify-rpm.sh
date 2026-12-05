@@ -60,7 +60,7 @@ check_min() {
     if (( sz < min )); then bad "词库过小(${sz}B < ${min}B): $1"; else ok "词库 $1 (${sz}B)"; fi
 }
 check_min schemas/pinyin/cn_dicts/base.dict.yaml 1000000
-check_min schemas/wubi86/wubi86_jidian.dict.yaml 1000000
+check_min schemas/wubi86/wubi86.dict.yaml 1000000
 check_min schemas/wubi86/wubi86_frost.dict.yaml 100
 check_min schemas/wubi86/wubi86_rare.dict.yaml 50000
 check_min schemas/pinyin/cn_dicts/8105.dict.yaml 10000

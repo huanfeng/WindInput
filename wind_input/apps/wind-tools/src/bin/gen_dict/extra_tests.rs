@@ -169,10 +169,10 @@ fn dedup_keeps_distinct_emoji_under_same_code() {
 
 #[test]
 fn output_path_derives_sibling_names() {
-    let p = Path::new("/out/wubi86_jidian.dict.yaml");
+    let p = Path::new("/out/wubi86.dict.yaml");
     assert_eq!(
-        extra_output_path(p, "wubi86_jidian", "emoji"),
-        Path::new("/out/wubi86_jidian_emoji.dict.yaml")
+        extra_output_path(p, "wubi86", "emoji"),
+        Path::new("/out/wubi86_emoji.dict.yaml")
     );
 }
 

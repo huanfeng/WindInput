@@ -794,7 +794,7 @@ fn missing_body_separator_yields_zero_entries() {
 }
 
 /// 未声明 `columns:` 时按 librime 默认取第 3 列作权重，第 4 列及以后一律不读。
-/// 样本取自 `wubi86_jidian_extra_district.dict.yaml`：`text\tcode\t\t区号` 四列，
+/// 样本取自 `wubi86_district.dict.yaml`：`text\tcode\t\t区号` 四列，
 /// 第 3 列为空（→ 权重 0）、第 4 列是行政区划编号，不得被当成权重。
 #[test]
 fn undeclared_columns_ignore_everything_past_weight() {
@@ -851,7 +851,7 @@ fn two_column_rows_survive_when_weight_column_absent() {
 }
 
 /// 声明与内容形态冲突时以声明为准：英文词库两列都是 ASCII，探测必然弃权，
-/// 只有声明能救（如 wubi86_jidian_english 的 `abs\tABS\t100`）。
+/// 只有声明能救（如 wubi86_english 的 `abs\tABS\t100`）。
 #[test]
 fn declared_columns_win_over_ambiguous_content() {
     let path = std::env::temp_dir().join("wind_cols_declared.dict.yaml");

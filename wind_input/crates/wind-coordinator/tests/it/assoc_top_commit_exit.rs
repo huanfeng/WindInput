@@ -25,9 +25,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn dict_ready() -> bool {
-    data_dir()
-        .join("schemas/wubi86/wubi86_jidian.dict.yaml")
-        .exists()
+    data_dir().join("schemas/wubi86/wubi86.dict.yaml").exists()
 }
 
 fn key(key_code: u32) -> KeyEventData {

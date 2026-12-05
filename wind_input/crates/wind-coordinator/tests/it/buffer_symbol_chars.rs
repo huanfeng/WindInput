@@ -24,7 +24,7 @@ fn dict_ready(d: &std::path::Path) -> bool {
 }
 
 fn wubi_ready(d: &std::path::Path) -> bool {
-    d.join("schemas/wubi86/wubi86_jidian.dict.yaml").exists()
+    d.join("schemas/wubi86/wubi86.dict.yaml").exists()
 }
 
 /// `-` 键（VK_OEM_MINUS）。⚠️ 符号键的 VK 与字符不同（`'-'` 是 0x2D），按字符传会敲到

@@ -126,16 +126,16 @@ fn entry_keep_requires_both_predicates() {
 
 #[test]
 fn wdat_sibling_strips_the_whole_dict_yaml_suffix() {
-    let p = Path::new("schemas/wubi86/wubi86_jidian.dict.yaml");
+    let p = Path::new("schemas/wubi86/wubi86.dict.yaml");
     assert_eq!(
         wdat_sibling(p).unwrap(),
-        Path::new("schemas/wubi86/wubi86_jidian.wdat"),
+        Path::new("schemas/wubi86/wubi86.wdat"),
         "须剥掉整个 .dict.yaml（与 Go 版 wdbOnlyInDir 一致）"
     );
     // 对照：with_extension 只换最后一级，会得到错误的名字——这正是不能用它的原因
     assert_eq!(
         p.with_extension("wdat"),
-        Path::new("schemas/wubi86/wubi86_jidian.dict.wdat")
+        Path::new("schemas/wubi86/wubi86.dict.wdat")
     );
     // 裸 .yaml 也支持
     assert_eq!(

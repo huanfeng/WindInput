@@ -10,10 +10,7 @@ fn data_dir() -> PathBuf {
 
 /// 五笔 86 + 通配键 `z`；缺数据返回 `None`（同集成测试的静默跳过约定）。
 fn wubi_z(tweak: impl FnOnce(&mut Config)) -> Option<Arc<Coordinator>> {
-    if !data_dir()
-        .join("schemas/wubi86/wubi86_jidian.dict.yaml")
-        .exists()
-    {
+    if !data_dir().join("schemas/wubi86/wubi86.dict.yaml").exists() {
         eprintln!("跳过：五笔词库不存在");
         return None;
     }

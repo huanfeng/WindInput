@@ -249,8 +249,7 @@ fn real_data_smoke_wubi86_and_pinyin() {
         );
     }
     // 主库条目 = yaml 正文行数（各库分行不去重）。
-    let yaml =
-        std::fs::read_to_string(data.join("schemas/wubi86/wubi86_jidian.dict.yaml")).unwrap();
+    let yaml = std::fs::read_to_string(data.join("schemas/wubi86/wubi86.dict.yaml")).unwrap();
     let body = &yaml[wind_dict::rime_body_layout(&yaml).unwrap().0..];
     let rows = body
         .lines()

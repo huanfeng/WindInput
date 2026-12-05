@@ -31,11 +31,11 @@ fn data_dir() -> PathBuf {
 
 fn wubi_dict() -> Option<CachedDict> {
     let base = data_dir().join("wubi86");
-    let yaml = base.join("wubi86_jidian.dict.yaml");
+    let yaml = base.join("wubi86.dict.yaml");
     if !yaml.exists() {
         return None;
     }
-    let wdat = base.join("wubi86_jidian.dict.wdat");
+    let wdat = base.join("wubi86.dict.wdat");
     CachedDict::load_at_with(&yaml, &wdat, false).ok()
 }
 

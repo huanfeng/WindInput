@@ -21,9 +21,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn dict_ready() -> bool {
-    data_dir()
-        .join("schemas/wubi86/wubi86_jidian.dict.yaml")
-        .exists()
+    data_dir().join("schemas/wubi86/wubi86.dict.yaml").exists()
         && data_dir().join("schemas/pinyin.schema.toml").exists()
 }
 

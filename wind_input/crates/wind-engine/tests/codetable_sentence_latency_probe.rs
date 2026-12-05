@@ -26,11 +26,11 @@ fn data_dir() -> PathBuf {
 /// 每次都新建一台引擎——`OnceLock` 是**按解码器实例**的，复用引擎就量不到冷启动了。
 fn fresh_engine(with_freq: bool) -> Option<(CodeTableEngine, HashMap<String, String>)> {
     let base = data_dir().join("wubi86");
-    let yaml = base.join("wubi86_jidian.dict.yaml");
+    let yaml = base.join("wubi86.dict.yaml");
     if !yaml.exists() {
         return None;
     }
-    let wdat = base.join("wubi86_jidian.dict.wdat");
+    let wdat = base.join("wubi86.dict.wdat");
     let dict = CachedDict::load_at_with(&yaml, &wdat, false).ok()?;
     let mut full: HashMap<String, String> = HashMap::new();
     dict.for_each_entry(&mut |code, text, _w| {

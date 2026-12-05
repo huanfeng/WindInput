@@ -25,7 +25,7 @@ fn data_dir() -> PathBuf {
 
 fn ready() -> bool {
     let d = data_dir();
-    d.join("schemas/wubi86/wubi86_jidian.dict.yaml").exists()
+    d.join("schemas/wubi86/wubi86.dict.yaml").exists()
         && d.join("schemas/english.schema.toml").exists()
         && d.join("schemas/english").is_dir()
 }

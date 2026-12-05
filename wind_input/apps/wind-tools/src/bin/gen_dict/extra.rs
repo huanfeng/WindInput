@@ -297,7 +297,7 @@ pub fn dedup_emoji_entries(list: &mut Vec<Entry>) -> usize {
 
 /// 把主输出路径里的 output_name 换成 `output_name_<suffix>`，其余部分保留。
 ///
-/// 例：`.../wubi86_jidian.dict.yaml` + `emoji` → `.../wubi86_jidian_emoji.dict.yaml`
+/// 例：`.../wubi86.dict.yaml` + `emoji` → `.../wubi86_emoji.dict.yaml`
 pub fn extra_output_path(main_path: &Path, output_name: &str, suffix: &str) -> std::path::PathBuf {
     let dir = main_path.parent().unwrap_or(Path::new("."));
     let base = main_path

@@ -186,7 +186,7 @@ pub(crate) struct ColumnSpec {
     /// 权重列下标。`None` = 该词库无权重列（`columns:` 声明里没有 `weight`）。
     ///
     /// 未声明 `columns:` 时取第 3 列，对齐 librime 默认列序 `[text, code, weight]`。
-    /// 声明之外的列一律不读（如 `wubi86_jidian_extra_district` 第 4 列是区划编号）。
+    /// 声明之外的列一律不读（如 `wubi86_district` 第 4 列是区划编号）。
     weight_col: Option<usize>,
     /// 本词库的 code 列是否承载音节语义（→ 算 boundary、出简拼、去空格拼平）。
     ///

@@ -218,7 +218,7 @@ impl Default for Config {
             unigram_path: String::new(),
             source: SourceFiles::default(),
             output_path: String::new(),
-            output_name: "wubi86_jidian".into(),
+            output_name: "wubi86".into(),
             custom_words_path: String::new(),
             custom_emoji_path: String::new(),
             custom_emoji_named_path: String::new(),

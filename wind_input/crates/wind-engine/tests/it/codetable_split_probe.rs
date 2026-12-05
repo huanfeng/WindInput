@@ -38,10 +38,7 @@ use wind_dict::{DictManager, SystemDictLayer};
 const PROBE_DICTS: &[(&str, &[&str], &str, usize)] = &[
     (
         "五笔86（极点：主库 + 文字扩展）",
-        &[
-            "wubi86/wubi86_jidian.dict.yaml",
-            "wubi86/wubi86_jidian_extra.dict.yaml",
-        ],
+        &["wubi86/wubi86.dict.yaml", "wubi86/wubi86_extra.dict.yaml"],
         "abcdefghijklmnopqrstuvwxy",
         4,
     ),

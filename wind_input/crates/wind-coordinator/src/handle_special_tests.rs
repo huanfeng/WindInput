@@ -351,7 +351,7 @@ mod rare_char {
     fn wubi_coord(tag: &str) -> Option<std::sync::Arc<Coordinator>> {
         let d =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data");
-        if !d.join("schemas/wubi86/wubi86_jidian.dict.yaml").exists() {
+        if !d.join("schemas/wubi86/wubi86.dict.yaml").exists() {
             eprintln!("跳过 {tag}：五笔词库不存在（build_dev/data 缺失）");
             return None;
         }

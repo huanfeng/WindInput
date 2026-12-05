@@ -16,7 +16,7 @@ fn core(
     tweak: impl FnOnce(&mut Config),
 ) -> Option<(MobileCore, std::sync::mpsc::Receiver<SessionEvent>)> {
     let data = data_dir();
-    if !data.join("schemas/wubi86/wubi86_jidian.dict.yaml").exists()
+    if !data.join("schemas/wubi86/wubi86.dict.yaml").exists()
         || !data.join("schemas/english").is_dir()
     {
         if std::env::var_os("CI").is_some() {

@@ -4,7 +4,7 @@
 //! 候选的 `code` 恒为空串、且在引擎 `convert` 之后才由协调器追加 ⇒ 短语对那道判据不可见，
 //! 需协调器另行否决，否则开着开关时同码短语连露面的机会都没有。
 //!
-//! 数据前提：`wubi86_jidian_extra_district.dict.yaml`（内含 `aqgy 东乌珠穆沁旗`）默认
+//! 数据前提：`wubi86_district.dict.yaml`（内含 `aqgy 东乌珠穆沁旗`）默认
 //! `default_enabled = false`，故码表侧 `aqgy` 只有「葡」一条，`decide_auto_commit` 判为唯一。
 
 use std::path::PathBuf;

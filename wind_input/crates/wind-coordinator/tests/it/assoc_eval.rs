@@ -38,7 +38,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn dict_path() -> PathBuf {
-    data_dir().join("schemas/wubi86/wubi86_jidian.dict.yaml")
+    data_dir().join("schemas/wubi86/wubi86.dict.yaml")
 }
 
 /// 词 → 最长的那个码（用户打词时敲的全码）。

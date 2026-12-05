@@ -52,7 +52,7 @@ fn fixture() -> Option<Fixture> {
     let dm = DictManager::new();
     let mut full: HashMap<String, String> = HashMap::new();
     let mut short: HashMap<String, String> = HashMap::new();
-    for name in ["wubi86_jidian", "wubi86_jidian_extra"] {
+    for name in ["wubi86", "wubi86_extra"] {
         let yaml = base.join(format!("{name}.dict.yaml"));
         if !yaml.exists() {
             return None;

@@ -560,7 +560,7 @@ fn protect_policy_resolve_by_len() {
 
 /// 主用例：一简位（码长 1）的词库钦定首选不被词频顶掉。
 ///
-/// 取自 `wubi86_jidian.dict.yaml`：`a` → 工(9999) / 戈(9998)。一简每个码都是二选一，而本模块的
+/// 取自 `wubi86.dict.yaml`：`a` → 工(9999) / 戈(9998)。一简每个码都是二选一，而本模块的
 /// 比较链不含 weight，「戈」被误选一次即永久翻转（码表侧 used-first 不衰减）。
 /// 必须与 `full_code_still_reranks_freely` 合看，否则「全局硬保护」的错误实现同样会绿。
 #[test]

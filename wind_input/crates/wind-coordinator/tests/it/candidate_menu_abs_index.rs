@@ -26,9 +26,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn data_ready() -> bool {
-    let ok = data_dir()
-        .join("schemas/wubi86/wubi86_jidian.dict.yaml")
-        .exists();
+    let ok = data_dir().join("schemas/wubi86/wubi86.dict.yaml").exists();
     if !ok {
         eprintln!("跳过：词库不存在");
     }

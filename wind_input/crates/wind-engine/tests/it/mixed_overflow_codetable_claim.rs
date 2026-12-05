@@ -20,7 +20,7 @@ use wind_engine::pinyin::Config as PinyinConfig;
 use wind_engine::{Engine, PinyinEngine};
 
 /// 五笔侧（4 码封顶）：`yijg`=就是（本例主角）、`youy`=变凉（youyoud 对照）、`gith`=不算（github
-/// 对照，取自 `wubi86_jidian.dict.yaml` 的真实条目与权重）。三者都是精确全码，「前缀是精确全码」
+/// 对照，取自 `wubi86.dict.yaml` 的真实条目与权重）。三者都是精确全码，「前缀是精确全码」
 /// 对所有用例同时成立，变量只剩「拼音/英文主张不主张整串」。
 fn wubi() -> Box<dyn Engine> {
     let mut d = CodetableDict::empty();
@@ -30,7 +30,7 @@ fn wubi() -> Box<dyn Engine> {
     // `word`：英文用例主角。`words` 的拼音交得出候选（`wo`→我）却主张不了整串（`rds` 不成音节），
     // 三条判据里只有「英文主张」那条会否决，唯一变量得以隔离。
     d.merge_single("word".into(), "叉".into(), 900, 3);
-    // `cety`＝真机主角「通往」（`wubi86_jidian.dict.yaml:7013`，全库唯一该码）。
+    // `cety`＝真机主角「通往」（`wubi86.dict.yaml:7013`，全库唯一该码）。
     // 选它是因为拼音侧 `ce` 是合法音节、`ty` 连音节前缀都不是 —— 与 `yijg` 同侧但更贴真机。
     d.merge_single("cety".into(), "通往".into(), 1442, 4);
     // `wang`：② 的隔离对照专用。它同时满足「前 N 码是精确全码」（例外口成立）与
@@ -584,7 +584,7 @@ fn topcode_on_english_word_is_still_governed_by_the_english_guard() {
 
 /// 真实词库端到端验收：内存 fixture 测得了判据，测不出真机首选与真机词库。
 ///
-/// `cety` 在 `wubi86_jidian.dict.yaml` 是 `cety 通往 1442`、全库唯一该码；拼音侧 `ce` 有多个同音单字，
+/// `cety` 在 `wubi86.dict.yaml` 是 `cety 通往 1442`、全库唯一该码；拼音侧 `ce` 有多个同音单字，
 /// `ty` 不成音节前缀。第 5 键应顶出「通往」+ 余码。
 ///
 /// 简拼必须是关的（`enable_pinyin_abbrev`，默认已是 `false`，显式写出以免默认值变了静默换分支）：

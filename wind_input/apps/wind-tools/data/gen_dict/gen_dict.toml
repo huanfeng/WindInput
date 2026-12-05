@@ -13,12 +13,12 @@
 unigram_path = "pinyin-frost/unigram.txt" # 相对 --cache
 
 # ── 输出（相对 --out）───────────────────────────────────
-# 扩展库文件名由 output_name 派生：wubi86_jidian_{extra,emoji,english,symbols}.dict.yaml
-output_path = "wubi86_jidian.dict.yaml"
-output_name = "wubi86_jidian"
+# 扩展库文件名由 output_name 派生：wubi86_{extra,emoji,english,symbols}.dict.yaml
+output_path = "wubi86.dict.yaml"
+output_name = "wubi86"
 
 # 行政区域：条目顺序即行政区划层级，按源文件原序写出，不重排
-district_output = "wubi86_jidian_extra_district.dict.yaml"
+district_output = "wubi86_district.dict.yaml"
 # 生僻字（GB18030-2000 中 GBK 与通规表以外的字）：单独成库、方案里默认关闭
 rare_output = "wubi86_rare.dict.yaml"
 
@@ -42,13 +42,13 @@ boosts_path = "boost_words.txt"
 custom_emoji_named_path = ""
 
 # ── 分析报告（相对 --report，未传 --report 则不写）───────
-dropped_path = "wubi86_jidian.dict.filtered.tsv"
-conflict_report_path = "wubi86_jidian.shortcode_conflicts.tsv"
-demotion_report_path = "wubi86_jidian.demotion_candidates.tsv"
+dropped_path = "wubi86.dict.filtered.tsv"
+conflict_report_path = "wubi86.shortcode_conflicts.tsv"
+demotion_report_path = "wubi86.demotion_candidates.tsv"
 # 候选顺序变化：上游原序 vs 产物最终序。第一列 against_upstream=Y 表示上游用不同优先级
 # 明确安排过次序而我们翻了它（如 tgyn 上游「重启 20 > 生词 10」，补权后「生词 > 重启」），
 # =N 表示上游整组同档、没表过态。修正候选顺序前先看这份，boost_words.txt 是它的下游。
-order_report_path = "wubi86_jidian.order_changes.tsv"
+order_report_path = "wubi86.order_changes.tsv"
 
 # ── 权重归一化 ─────────────────────────────────────────
 target_median = 1000    # unigram 中位词频映射到此权重

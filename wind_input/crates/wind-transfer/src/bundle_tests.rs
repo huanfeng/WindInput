@@ -146,7 +146,7 @@ fn typed_entries_and_refs_in_manifest() {
     .unwrap();
     w.add_ref(
         "system_ref",
-        "wubi86/wubi86_jidian.dict.yaml",
+        "wubi86/wubi86.dict.yaml",
         serde_json::Value::Null,
     );
     w.finish().unwrap();
@@ -162,7 +162,7 @@ fn typed_entries_and_refs_in_manifest() {
     let ref_entry = &m.contents[1];
     assert_eq!(ref_entry.r#type, "system_ref");
     // ref 条目无 zip 载荷
-    assert!(extract_entry(&zip_path, "wubi86/wubi86_jidian.dict.yaml").is_err());
+    assert!(extract_entry(&zip_path, "wubi86/wubi86.dict.yaml").is_err());
     // 带载荷条目可取
     assert!(extract_entry(&zip_path, "schemas/my.schema.toml").is_ok());
 }

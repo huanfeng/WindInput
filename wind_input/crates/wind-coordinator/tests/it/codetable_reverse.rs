@@ -20,9 +20,7 @@ fn data_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data")
 }
 fn dict_ready() -> bool {
-    data_dir()
-        .join("schemas/wubi86/wubi86_jidian.dict.yaml")
-        .exists()
+    data_dir().join("schemas/wubi86/wubi86.dict.yaml").exists()
 }
 /// 走生产出口 `handle_key_event_policed`（`wind-bridge` server 调的就是它）：放宽态的失效
 /// （`expire_scope_override`）挂在这个出口上，裸 `handle_key_event` 绕过它，测不到。

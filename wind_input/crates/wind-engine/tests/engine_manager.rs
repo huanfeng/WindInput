@@ -53,11 +53,7 @@ fn wubi_frost_supplement_is_opt_in() {
     let dict = |body: &str| {
         format!("---\nname: test\ncolumns:\n  - code\n  - text\n  - weight\n...\n{body}")
     };
-    std::fs::write(
-        dict_dir.join("wubi86_jidian.dict.yaml"),
-        dict("rvtf\t其他\t150\n"),
-    )
-    .unwrap();
+    std::fs::write(dict_dir.join("wubi86.dict.yaml"), dict("rvtf\t其他\t150\n")).unwrap();
     std::fs::write(
         dict_dir.join("wubi86_frost.dict.yaml"),
         dict("rvtf\t招行\t31\n"),
@@ -402,11 +398,11 @@ fn test_wubi_extra_dict_loaded() {
     // 尝试删除源旁的旧 combined 缓存。这行够不到真正的缓存（`CACHE_DIR` 是进程级 OnceLock，
     // 运行时缓存在 <cache>/wubi86/ 下），本测试可能走缓存命中而非重新合并；核心断言（扩展库独有的
     // 词能查到）不依赖是否重合并。要真正覆盖合并路径需让 CACHE_DIR 可注入。
-    let _ = std::fs::remove_file(dir.join("schemas/wubi86/wubi86_jidian.dict.combined.wdat"));
+    let _ = std::fs::remove_file(dir.join("schemas/wubi86/wubi86.dict.combined.wdat"));
     let cfg = make_config(&["wubi86"]);
     let mgr = EngineManager::new(&cfg, Some(&dir));
 
-    // "甘蓝菜"(aaae) 仅存在于扩展库 wubi86_jidian_extra；主库没有。
+    // "甘蓝菜"(aaae) 仅存在于扩展库 wubi86_extra；主库没有。
     // 能查到即证明扩展库已被合并加载。
     let r = mgr.convert("aaae", 20);
     assert!(
@@ -587,8 +583,8 @@ fn disabled_extra_dict_leaves_no_wdat_cache() {
         eprintln!("跳过：无 wubi86 schema");
         return;
     }
-    let src = dir.join("schemas/wubi86/wubi86_jidian_extra_district.dict.yaml");
-    let main_src = dir.join("schemas/wubi86/wubi86_jidian.dict.yaml");
+    let src = dir.join("schemas/wubi86/wubi86_district.dict.yaml");
+    let main_src = dir.join("schemas/wubi86/wubi86.dict.yaml");
     if !src.exists() || !main_src.exists() {
         eprintln!("跳过：该数据集无「行政区域」扩展库或主库");
         return;
@@ -656,12 +652,12 @@ fn disabling_dict_releases_wdat_file_lock() {
         return;
     }
     // 取启用的扩展库（emoji 默认启用且体积小）。
-    let src = dir.join("schemas/wubi86/wubi86_jidian_emoji.dict.yaml");
+    let src = dir.join("schemas/wubi86/wubi86_emoji.dict.yaml");
     if !src.exists() {
         eprintln!("跳过：该数据集无 emoji 扩展库");
         return;
     }
-    let main_src = dir.join("schemas/wubi86/wubi86_jidian.dict.yaml");
+    let main_src = dir.join("schemas/wubi86/wubi86.dict.yaml");
     if wind_config::Config::cache_dir().is_none() {
         eprintln!("跳过：本机取不到缓存根");
         return;

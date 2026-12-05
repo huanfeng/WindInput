@@ -21,7 +21,7 @@ fn data_dir() -> PathBuf {
 }
 
 fn dict_ready(d: &std::path::Path) -> bool {
-    d.join("schemas/wubi86/wubi86_jidian.dict.yaml").exists()
+    d.join("schemas/wubi86/wubi86.dict.yaml").exists()
         && d.join("schemas/pinyin/cn_dicts/base.dict.yaml").exists()
 }
 

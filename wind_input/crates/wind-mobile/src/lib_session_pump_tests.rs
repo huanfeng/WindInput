@@ -18,7 +18,7 @@ impl MobileEventSink for Frames {
 #[test]
 fn typing_during_warmup_keeps_frames() {
     let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data");
-    if !data.join("schemas/wubi86/wubi86_jidian.dict.yaml").exists() {
+    if !data.join("schemas/wubi86/wubi86.dict.yaml").exists() {
         eprintln!("跳过：词库不存在");
         return;
     }

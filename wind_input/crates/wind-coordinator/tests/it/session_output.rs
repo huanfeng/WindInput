@@ -23,7 +23,7 @@ fn data_dir() -> PathBuf {
 fn has_data() -> bool {
     let d = data_dir();
     if d.join("schemas/wubi86.schema.toml").exists()
-        && d.join("schemas/wubi86/wubi86_jidian.dict.yaml").exists()
+        && d.join("schemas/wubi86/wubi86.dict.yaml").exists()
         && d.join("schemas/english.schema.toml").exists()
     {
         return true;

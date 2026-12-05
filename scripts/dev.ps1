@@ -855,7 +855,7 @@ function Assemble-Data ([string]$outdir = $BuildDevDir) {
             # build.py 把进度写到 stderr; 全局 $ErrorActionPreference=Stop 下 PS5.1 会把它当错误, 此处临时放宽。
             & $py[0] @pyRest -I $cdict en-zh --raw "$src\en_zh_ecdict_raw.tsv" --words "$english\en.dict.yaml" "$english\en_ext.dict.yaml" --refined "$src\en_zh_refined.tsv" --out "$schemas\comments\en_zh.txt"
             if ($LASTEXITCODE -ne 0) { Warn "英→中释义词库生成失败" }
-            & $py[0] @pyRest -I $cdict zh-en --raw "$src\zh_en_cedict_raw.tsv" --ai "$src\zh_en_ai.tsv" --refined "$src\zh_en_cedict_refined.tsv" @pmArgs --words "$pinyinCn\base.dict.yaml" "$pinyinCn\ext.dict.yaml" "$pinyin\ext\idiom.dict.yaml" "$schemas\wubi86\wubi86_jidian.dict.yaml" --out "$schemas\comments\zh_en.txt"
+            & $py[0] @pyRest -I $cdict zh-en --raw "$src\zh_en_cedict_raw.tsv" --ai "$src\zh_en_ai.tsv" --refined "$src\zh_en_cedict_refined.tsv" @pmArgs --words "$pinyinCn\base.dict.yaml" "$pinyinCn\ext.dict.yaml" "$pinyin\ext\idiom.dict.yaml" "$schemas\wubi86\wubi86.dict.yaml" --out "$schemas\comments\zh_en.txt"
             if ($LASTEXITCODE -ne 0) { Warn "中→英释义词库生成失败" }
         } catch {
             Warn "中英释义词库生成出错, 已跳过: $($_.Exception.Message)"
@@ -912,12 +912,12 @@ function Verify-DistData ([string]$outdir = $BuildDir) {
         @{ Path = "pinyin_map.txt";                         Min = 10000 },
         # 五笔词库为 gen_dict 生成物, 不入版本库 —— 忘跑 gen-data 时必须在此拦下,
         # 否则打出来的包五笔方案整个不可用
-        @{ Path = "schemas\wubi86\wubi86_jidian.dict.yaml";       Min = 1000000 },
-        @{ Path = "schemas\wubi86\wubi86_jidian_extra.dict.yaml"; Min = 10000 },
+        @{ Path = "schemas\wubi86\wubi86.dict.yaml";       Min = 1000000 },
+        @{ Path = "schemas\wubi86\wubi86_extra.dict.yaml"; Min = 10000 },
         @{ Path = "schemas\wubi86\wubi86_frost.dict.yaml";        Min = 100 },
         @{ Path = "schemas\wubi86\wubi86_rare.dict.yaml";         Min = 50000 },
-        @{ Path = "schemas\wubi86\wubi86_jidian_emoji.dict.yaml"; Min = 1000 },
-        @{ Path = "schemas\wubi86\wubi86_jidian_extra_district.dict.yaml"; Min = 10000 },
+        @{ Path = "schemas\wubi86\wubi86_emoji.dict.yaml"; Min = 1000 },
+        @{ Path = "schemas\wubi86\wubi86_district.dict.yaml"; Min = 10000 },
         # 辅助码表同为生成物、同样不入库。功能虽默认关闭, 缺表的后果仍是「用户在设置里
         # 打开了却毫无反应」—— 门卫只 warn 一行日志, 用户看不到。故照样在此硬拦。
         @{ Path = "schemas\aux_code\stroke.txt";     Min = 500000 },

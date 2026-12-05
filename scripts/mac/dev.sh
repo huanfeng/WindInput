@@ -1045,7 +1045,7 @@ assemble_data() {
         python3 -I "$cdict" zh-en --raw "$src/zh_en_cedict_raw.tsv" --ai "$src/zh_en_ai.tsv" \
             --refined "$src/zh_en_cedict_refined.tsv" ${pm_args[@]+"${pm_args[@]}"} \
             --words "$pinyin_cn/base.dict.yaml" "$pinyin_cn/ext.dict.yaml" \
-                    "$pinyin/ext/idiom.dict.yaml" "$data/schemas/wubi86/wubi86_jidian.dict.yaml" \
+                    "$pinyin/ext/idiom.dict.yaml" "$data/schemas/wubi86/wubi86.dict.yaml" \
             --out "$data/schemas/comments/zh_en.txt" \
             || warn "中→英释义词库生成失败"
     fi
@@ -1103,12 +1103,12 @@ verify_dist_data() {
     _check_min "schemas/english/en.dict.yaml"           1000
     _check_min "pinyin_map.txt"                         10000
     # 五笔词库为 gen_dict 生成物、不入版本库 —— 忘跑 gd 时必须在此拦下
-    _check_min "schemas/wubi86/wubi86_jidian.dict.yaml"                1000000
-    _check_min "schemas/wubi86/wubi86_jidian_extra.dict.yaml"          10000
+    _check_min "schemas/wubi86/wubi86.dict.yaml"                1000000
+    _check_min "schemas/wubi86/wubi86_extra.dict.yaml"          10000
     _check_min "schemas/wubi86/wubi86_frost.dict.yaml"                 100
     _check_min "schemas/wubi86/wubi86_rare.dict.yaml"                  50000
-    _check_min "schemas/wubi86/wubi86_jidian_emoji.dict.yaml"          1000
-    _check_min "schemas/wubi86/wubi86_jidian_extra_district.dict.yaml" 10000
+    _check_min "schemas/wubi86/wubi86_emoji.dict.yaml"          1000
+    _check_min "schemas/wubi86/wubi86_district.dict.yaml" 10000
     # 笔画方案词库同为 gen_aux_code 生成物; 全拼默认辅助码经 schema:stroke 引用它
     _check_min "schemas/stroke/stroke.dict.yaml"                       500000
     # 内置中英释义注释词库 (comment_dicts/build.py 生成物): 生成失败在组装时只 warn,
