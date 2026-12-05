@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,13 @@ use super::peers::PeerTable;
 use crate::link::CoreLink;
 use crate::local::lock;
 use crate::log::{debug_log, log};
+
+/// 预取排队上限（不含在途的一张）；满了丢弃，点选时再取。
+const PREFETCH_QUEUE: usize = 4;
+/// 预取遇到发送方忙时至多重试几次（间隔从 [`PREFETCH_RETRY`] 起逐次翻倍）。
+const PREFETCH_RETRIES: u32 = 3;
+/// 预取重试的首次间隔。
+const PREFETCH_RETRY: Duration = Duration::from_secs(1);
 
 /// 去重记住的最近 id 数。
 pub const RECENT_IDS: usize = 256;
@@ -161,8 +168,13 @@ struct Inbox {
     inflight: Inflight,
     /// 只计次数的运行计数（耗电排查用，停掉时以调试级记一行）。
     stats: ClipStats,
-    /// 收到定向预告时交给预取线程的 id；引擎停掉时置空，预取线程随之退出。
-    prefetch: Mutex<Option<Sender<String>>>,
+    /// 收到定向预告时交给预取线程的 id（至多排 [`PREFETCH_QUEUE`] 条）；引擎停掉时置空，预取线程随之退出。
+    prefetch: Mutex<Option<SyncSender<String>>>,
+    /// 正在预取的 id；预取结束时清掉并叫醒在等它的点选。
+    prefetching: Mutex<Option<String>>,
+    prefetch_done: Condvar,
+    /// 预取重试的首次间隔（测试用短值）。
+    prefetch_retry: Mutex<Duration>,
 }
 
 /// 引擎各线程醒来 / 干活的次数。空闲时（没有连接、没有复制）各项都不该增长。
@@ -178,6 +190,8 @@ pub(crate) struct ClipStats {
     pub(crate) inbound: AtomicUsize,
     /// 推送失败次数。
     pub(crate) push_failures: AtomicUsize,
+    /// 预取失败（含放弃）次数。
+    pub(crate) prefetch_failures: AtomicUsize,
 }
 
 fn bump(c: &AtomicUsize) {
@@ -306,8 +320,9 @@ impl Inbox {
         if o.direct
             && settings.enabled
             && let Some(tx) = lock(&self.prefetch).as_ref()
+            && let Err(TrySendError::Full(_)) = tx.try_send(o.id.clone())
         {
-            let _ = tx.send(o.id.clone());
+            log!("预取队列已满，定向图片 {} 不预取（点选时再取）", o.id);
         }
         self.link.send(FromSync::ClipImageOffer {
             from_name: display_name(&o.from),
@@ -324,8 +339,12 @@ impl Inbox {
         let share = self.share();
         let aud = lock(&share.cache).as_ref().and_then(|c| c.audience(&id));
         let direct = match aud {
-            None | Some(Audience::Received) => {
+            None => {
                 log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
+                return Verdict::Reject;
+            }
+            Some(Audience::Received) => {
+                log!("{from} 要的图片 {id} 是本机预取来的，不对外给");
                 return Verdict::Reject;
             }
             Some(Audience::Circle) if !lock(&self.state).settings.images => {
@@ -539,10 +558,14 @@ impl ClipSender {
         let ts = now_ms();
         let id = new_id(&self.dev, ts);
         let backlog = self.inbox.backlog();
-        // 本机剪贴板里若也是这份内容（分享时系统顺带复制了），监听报上来时不再广播
+        // 本机剪贴板里若也是这份内容（分享时系统顺带复制了），监听报上来时不再广播；没发成则撤回
+        let echo = match &what {
+            SendWhat::Text(t) => filter::text_hash(t),
+            SendWhat::Image(b) => bytes_hash(b),
+        };
         let msg = match what {
             SendWhat::Text(text) => {
-                backlog.note_written(filter::text_hash(&text));
+                backlog.note_written(echo);
                 log!("发送到 {}：剪贴板 {id}（{} 字节）", peer.dev, text.len());
                 Msg::Clip(ClipItem {
                     id,
@@ -569,7 +592,7 @@ impl ClipSender {
                         return Err(SendError::Failed);
                     }
                 }
-                backlog.note_written(bytes_hash(&png));
+                backlog.note_written(echo);
                 log!("发送到 {}：图片预告 {id}（{} 字节）", peer.dev, png.len());
                 Msg::ImageOffer(ImageOffer {
                     id,
@@ -597,12 +620,12 @@ impl ClipSender {
                 .unwrap_or(Err(SendError::Failed)),
             Err(_) => Err(SendError::NotRunning),
         };
-        // 没发成的图片不留：对方没收到预告，留着只占缓存
-        if image
-            && r.is_err()
-            && let Some(c) = lock(&self.inbox.share().cache).as_mut()
-        {
-            c.remove(&id);
+        if r.is_err() {
+            backlog.forget_written(echo);
+            // 没发成的图片不留：对方没收到预告，留着只占缓存
+            if image && let Some(c) = lock(&self.inbox.share().cache).as_mut() {
+                c.remove(&id);
+            }
         }
         r
     }
@@ -683,6 +706,9 @@ impl ClipEngine {
             inflight: Inflight::default(),
             stats: ClipStats::default(),
             prefetch: Mutex::new(None),
+            prefetching: Mutex::new(None),
+            prefetch_done: Condvar::new(),
+            prefetch_retry: Mutex::new(PREFETCH_RETRY),
         });
         let mut e = ClipEngine {
             dev,
@@ -778,16 +804,17 @@ impl ClipEngine {
 
     /// 起预取线程：收到定向预告就把原图取进本机缓存。阻塞等 id，空闲不醒；引擎停掉时发送端被丢弃，线程退出。
     fn start_prefetch(&mut self) {
-        let (tx, rx) = mpsc::channel::<String>();
+        let (tx, rx) = mpsc::sync_channel::<String>(PREFETCH_QUEUE);
         let fetcher = self.image_fetcher();
+        // 只有这一个线程预取：同时至多一张在途（自然也就每个来源至多一张）
         let spawned = std::thread::Builder::new()
             .name("sync-clip-prefetch".into())
             .spawn(move || {
                 while let Ok(id) = rx.recv() {
-                    match fetcher.prefetch(&id) {
-                        Ok(n) => log!("定向图片 {id} 已预取（{n} 字节）"),
-                        Err(e) => log!("预取定向图片 {id} 失败: {e}"),
+                    if fetcher.inbox.stopped.load(Ordering::SeqCst) {
+                        break;
                     }
+                    fetcher.run_prefetch(&id);
                 }
             });
         match spawned {
@@ -940,6 +967,12 @@ impl ClipEngine {
         *lock(&self.inbox.backoff_base) = d;
     }
 
+    /// 改预取重试的首次间隔（测试用短值）。
+    #[cfg(test)]
+    pub(crate) fn set_prefetch_retry(&self, d: Duration) {
+        *lock(&self.inbox.prefetch_retry) = d;
+    }
+
     /// 改推送总时限（测试用短值）。
     #[cfg(test)]
     pub(crate) fn set_deliver_deadline(&self, d: Duration) {
@@ -1023,13 +1056,14 @@ impl ClipEngine {
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         debug_log!(
-            "剪贴板引擎停止：本进程第 {n} 次，运行 {} 秒；监听醒 {}、看门狗醒 {}、入站连接 {}、发送工作 {}、推送失败 {}；mDNS [{}]",
+            "剪贴板引擎停止：本进程第 {n} 次，运行 {} 秒；监听醒 {}、看门狗醒 {}、入站连接 {}、发送工作 {}、推送失败 {}、预取失败 {}；mDNS [{}]",
             started.elapsed().as_secs(),
             get(&st.listen_wakeups),
             get(&st.watchdog_wakeups),
             get(&st.inbound),
             get(&st.send_jobs),
             get(&st.push_failures),
+            get(&st.prefetch_failures),
             mdns.join(" ")
         );
     }
@@ -1352,15 +1386,53 @@ impl Drop for FetchSlot<'_> {
     }
 }
 
+/// 取原图失败：`busy` 为对方回了忙（预取据此退避重试）。
+struct PullError {
+    busy: bool,
+    msg: String,
+}
+
+impl From<String> for PullError {
+    fn from(msg: String) -> Self {
+        PullError { busy: false, msg }
+    }
+}
+
+impl From<&str> for PullError {
+    fn from(msg: &str) -> Self {
+        msg.to_string().into()
+    }
+}
+
+/// 登记「正在预取 `id`」，drop 时清掉并叫醒在等它的点选。
+struct PrefetchMark<'a>(&'a Inbox);
+
+impl<'a> PrefetchMark<'a> {
+    fn new(inbox: &'a Inbox, id: &str) -> Self {
+        *lock(&inbox.prefetching) = Some(id.to_string());
+        PrefetchMark(inbox)
+    }
+}
+
+impl Drop for PrefetchMark<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.prefetching) = None;
+        self.0.prefetch_done.notify_all();
+    }
+}
+
 impl ImageFetcher {
-    /// 把原图写进系统剪贴板，回原图字节数：预取过的直接用，否则向预告它的设备取。只在用户点选时调用。
+    /// 把原图写进系统剪贴板，回原图字节数：预取过的直接用；正在预取的等它取完（至多取图时限）；否则向预告它的
+    /// 设备取。只在用户点选时调用。
     pub fn fetch(&self, id: &str) -> Result<usize, String> {
+        let (_, size, _) = self.precheck(id)?;
+        let wait = self
+            .deadline
+            .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(size as u64));
+        self.wait_prefetch(id, Instant::now() + wait);
         let bytes = match self.prefetched(id) {
-            Some(b) => {
-                self.precheck(id)?;
-                b
-            }
-            None => self.pull(id)?,
+            Some(b) => b,
+            None => self.pull(id, true).map_err(|e| e.msg)?,
         };
         {
             // 取图期间引擎停了、或剪贴板 / 图片同步被关掉：不写
@@ -1381,21 +1453,93 @@ impl ImageFetcher {
         Ok(bytes.len())
     }
 
-    /// 收到定向预告后在后台取原图、存进本机缓存（[`Audience::Received`]），不写剪贴板；回原图字节数。
-    /// 规则与点选取图相同（时限、忙、同时只取一张）。
-    pub(crate) fn prefetch(&self, id: &str) -> Result<usize, String> {
-        if self.prefetched(id).is_some() {
-            return Ok(0);
+    /// `id` 正在预取时等它结束，至多到 `end`。
+    fn wait_prefetch(&self, id: &str, end: Instant) {
+        let mut cur = lock(&self.inbox.prefetching);
+        while cur.as_deref() == Some(id) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            cur = self
+                .inbox
+                .prefetch_done
+                .wait_timeout(cur, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
-        let bytes = self.pull(id)?;
-        if !lock(&self.inbox.state).settings.enabled {
-            return Err("剪贴板同步已关闭".into());
+    }
+
+    /// 预取一张并记结果（只记日志，不提示）。
+    fn run_prefetch(&self, id: &str) {
+        let _mark = PrefetchMark::new(&self.inbox, id);
+        match self.prefetch(id) {
+            Ok(n) => log!("定向图片 {id} 已预取（{n} 字节）"),
+            Err(e) => {
+                bump(&self.inbox.stats.prefetch_failures);
+                log!("预取定向图片 {id} 失败: {e}");
+            }
+        }
+    }
+
+    /// 收到定向预告后在后台取原图、存进本机缓存（[`Audience::Received`]），不写剪贴板；回原图字节数。
+    /// 时限与校验同点选取图，但不占点选的名额；对方忙时退避重试至多 [`PREFETCH_RETRIES`] 次。
+    /// 引擎停掉、开关被关、缓存里已有同 id 的本机图片时作罢。
+    fn prefetch(&self, id: &str) -> Result<usize, String> {
+        let stopped = || self.inbox.stopped.load(Ordering::SeqCst);
+        if stopped() {
+            return Err("引擎已停止".into());
+        }
+        match lock(&self.inbox.share().cache)
+            .as_ref()
+            .and_then(|c| c.audience(id))
+        {
+            Some(Audience::Received) => return Ok(0),
+            Some(_) => return Err("本机已有同 id 的图片".into()),
+            None => {}
+        }
+        let mut pause = *lock(&self.inbox.prefetch_retry);
+        let mut tries = 0;
+        let bytes = loop {
+            match self.pull(id, false) {
+                Ok(b) => break b,
+                Err(e) if e.busy && tries < PREFETCH_RETRIES => {
+                    tries += 1;
+                    if !self.sleep_unless_stopped(pause) {
+                        return Err("引擎已停止".into());
+                    }
+                    pause *= 2;
+                }
+                Err(e) => return Err(e.msg),
+            }
+        };
+        let on = {
+            let st = lock(&self.inbox.state);
+            st.settings.enabled && st.settings.images
+        };
+        if stopped() || !on {
+            return Err("取图期间引擎已停止或开关已关，不存".into());
         }
         let share = self.inbox.share();
         let mut cache = lock(&share.cache);
         let cache = cache.as_mut().ok_or("没有图片缓存")?;
         cache.put_for(id, &bytes, Audience::Received)?;
         Ok(bytes.len())
+    }
+
+    /// 睡 `d`，期间引擎停了就提前醒；回是否还在运行。
+    fn sleep_unless_stopped(&self, d: Duration) -> bool {
+        let end = Instant::now() + d;
+        loop {
+            if self.inbox.stopped.load(Ordering::SeqCst) {
+                return false;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::sleep(left.min(POLL));
+        }
     }
 
     /// 预取过、还在缓存里的原图。
@@ -1436,12 +1580,17 @@ impl ImageFetcher {
         Ok((from, size, limit))
     }
 
-    /// 向预告方取原图并校验（时限内、与预告相符、是 PNG）。
-    fn pull(&self, id: &str) -> Result<Vec<u8>, String> {
+    /// 向预告方取原图并校验（时限内、与预告相符、是 PNG）。`click` 为点选：同时只取一张（[`FetchSlot`]）；
+    /// 预取只有一个线程，本就一次一张，不占这个名额。
+    fn pull(&self, id: &str, click: bool) -> Result<Vec<u8>, PullError> {
         let start = Instant::now();
         let (from, size, limit) = self.precheck(id)?;
         let share = self.inbox.share();
-        let _slot = FetchSlot::take(&share.fetching).ok_or("正在取另一张图片，请稍后再试")?;
+        let _slot = if click {
+            Some(FetchSlot::take(&share.fetching).ok_or("正在取另一张图片，请稍后再试")?)
+        } else {
+            None
+        };
         let deadline = self
             .deadline
             .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(size as u64));
@@ -1450,8 +1599,11 @@ impl ImageFetcher {
             .wait_peer(&from, end)
             .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
         let bytes = self.get(&peer, id, size as u64, end).map_err(|e| match e {
-            LanError::Busy => format!("{from} 正忙（同时在发的图片已满），请稍后再试"),
-            e => format!("从 {from} 取图片失败（可能已过期）: {e}"),
+            LanError::Busy => PullError {
+                busy: true,
+                msg: format!("{from} 正忙（同时在发的图片已满），请稍后再试"),
+            },
+            e => format!("从 {from} 取图片失败（可能已过期）: {e}").into(),
         })?;
         if Instant::now() >= end {
             log!("图片 {id} 到得太晚（超过 {deadline:?}），不用");
@@ -1907,3 +2059,7 @@ mod send_tests;
 #[cfg(test)]
 #[path = "engine_send_to_tests.rs"]
 mod send_to_tests;
+
+#[cfg(test)]
+#[path = "engine_prefetch_tests.rs"]
+mod prefetch_tests;

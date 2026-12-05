@@ -151,6 +151,11 @@ impl ClipBacklog {
         }
     }
 
+    /// 撤回一条 [`ClipBacklog::note_written`] 的登记（「发送到」没发成）。
+    pub fn forget_written(&self, h: u64) {
+        lock(&self.0).echo.retain(|x| *x != h);
+    }
+
     /// 本机复制了图片之类非文本：清掉防回弹指纹之外的「上次发出」。
     pub fn forget_last_sent(&self) {
         lock(&self.0).last_sent = None;

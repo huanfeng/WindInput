@@ -118,7 +118,11 @@ impl ImageCache {
     }
 
     /// 同 [`ImageCache::put`]，指定给谁取。
+    /// 已有同 id 的本机图片（非 [`Audience::Received`]）时拒绝，不覆盖。
     pub fn put_for(&mut self, id: &str, bytes: &[u8], aud: Audience) -> Result<(), String> {
+        if self.audience(id).is_some_and(|a| a != Audience::Received) {
+            return Err("已有同 id 的本机图片".into());
+        }
         if bytes.len() > self.max_file {
             return Err(format!("图片超过 {} MB", self.max_file >> 20));
         }

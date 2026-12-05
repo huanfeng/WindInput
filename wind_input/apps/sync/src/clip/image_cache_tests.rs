@@ -98,3 +98,16 @@ fn file_names_are_prefixed_per_instance() {
     assert_ne!(a, b);
     assert!(a.len() > "1.bin".len(), "{a}");
 }
+
+/// 预取来的不覆盖本机已有的同 id 图片；预取来的之间可以替换。
+#[test]
+fn received_does_not_overwrite_local() {
+    let (_d, mut c) = cache(DEFAULT_MAX_TOTAL, DEFAULT_TTL);
+    c.put("a", b"mine").unwrap();
+    assert!(c.put_for("a", b"theirs", Audience::Received).is_err());
+    assert_eq!(c.get("a").as_deref(), Some(&b"mine"[..]));
+    assert_eq!(c.audience("a"), Some(Audience::Circle));
+    c.put_for("r", b"one", Audience::Received).unwrap();
+    c.put_for("r", b"two", Audience::Received).unwrap();
+    assert_eq!(c.get("r").as_deref(), Some(&b"two"[..]));
+}

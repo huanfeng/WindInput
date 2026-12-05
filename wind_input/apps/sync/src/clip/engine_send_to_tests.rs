@@ -6,12 +6,12 @@ use crate::clip::image_cache::Audience;
 use crate::testing::FakeCore;
 use wind_lan::{FakeDiscovery, FakeNet};
 
-const TEXT_ON: ClipSettings = ClipSettings {
+pub(super) const TEXT_ON: ClipSettings = ClipSettings {
     images: false,
     ..IMG
 };
 
-fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+pub(super) fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !f() {
         assert!(Instant::now() < end, "等待超时: {what}");
@@ -19,7 +19,7 @@ fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
-fn texts(core: &FakeCore) -> Vec<String> {
+pub(super) fn texts(core: &FakeCore) -> Vec<String> {
     core.sent
         .lock()
         .unwrap()
@@ -32,37 +32,37 @@ fn texts(core: &FakeCore) -> Vec<String> {
 }
 
 /// 在线设备里名字为 `name` 的实例键。
-fn key_of(e: &ClipEngine, name: &str) -> String {
+pub(super) fn key_of(e: &ClipEngine, name: &str) -> String {
     let l = e.peer_list();
     let hits: Vec<_> = l.iter().filter(|p| p.name == name).collect();
     assert_eq!(hits.len(), 1, "{name} 应恰有一台");
     hits[0].key.clone()
 }
 
-fn wait_peers(e: &ClipEngine, n: usize) {
+pub(super) fn wait_peers(e: &ClipEngine, n: usize) {
     wait_until("发现对端", || e.peer_list().len() == n);
 }
 
 /// 缓存里这一条的用途；没有为 None。
-fn cached(n: &Node, id: &str) -> Option<Audience> {
+pub(super) fn cached(n: &Node, id: &str) -> Option<Audience> {
     lock(&n.e.inbox.share().cache)
         .as_ref()
         .unwrap()
         .audience(id)
 }
 
-fn cache_len(n: &Node) -> usize {
+pub(super) fn cache_len(n: &Node) -> usize {
     lock(&n.e.inbox.share().cache).as_ref().unwrap().len()
 }
 
-fn wait_prefetched(n: &Node, id: &str) {
+pub(super) fn wait_prefetched(n: &Node, id: &str) {
     wait_until("预取到原图", || {
         cached(n, id) == Some(Audience::Received)
     });
 }
 
 /// 接受连接后一声不吭的同圈对端。
-fn mute_peer(net: &FakeNet, dek: &Dek, dev: &str) -> FakeDiscovery {
+pub(super) fn mute_peer(net: &FakeNet, dek: &Dek, dev: &str) -> FakeDiscovery {
     let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -82,7 +82,7 @@ fn mute_peer(net: &FakeNet, dek: &Dek, dev: &str) -> FakeDiscovery {
 }
 
 /// 把一台对端直接记进 `e` 的设备表（不同地址、指定实例号）。
-fn inject(e: &ClipEngine, dek: &Dek, dev: &str, ip: [u8; 4], port: u16, inst: &str) {
+pub(super) fn inject(e: &ClipEngine, dek: &Dek, dev: &str, ip: [u8; 4], port: u16, inst: &str) {
     e.peers.apply(wind_lan::PeerEvent::Up(Peer {
         dev: dev.into(),
         addr: SocketAddr::from((ip, port)),
@@ -391,37 +391,6 @@ fn direct_offer_ignored_when_receiver_images_off() {
     assert_eq!(a.e.images_served(), 0);
 }
 
-/// 预取失败（预告方不在设备表里）：只记日志，不提示、不留缓存，引擎照常。
-#[test]
-fn failed_prefetch_is_silent() {
-    let net = FakeNet::new();
-    let dek = Dek::generate();
-    let mut b = node(&net, "pc-b", &dek, IMG);
-    let r = b.e.on_inbound(
-        "ghost",
-        Msg::ImageOffer(ImageOffer {
-            id: "ghost-1-0000".into(),
-            from: "ghost".into(),
-            ts: 1,
-            size: 100,
-            thumb_png: Vec::new(),
-            direct: true,
-        }),
-    );
-    assert!(matches!(r, Some(Msg::Ack { .. })));
-    std::thread::sleep(Duration::from_millis(300));
-    let notices = b
-        .core
-        .sent
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|m| matches!(m, FromSync::ClipNotice { .. }))
-        .count();
-    assert_eq!(notices, 0);
-    assert_eq!(cache_len(&b), 0);
-}
-
 /// 时限已过、没真正尝试的「发送到」：回失败，但不算推送失败、不让目标退避。
 #[test]
 fn expired_send_to_is_not_counted_as_failure() {
@@ -488,7 +457,15 @@ fn direct_image_not_served_to_same_dev_other_instance() {
     ch.send(&Msg::ImageGet { id }).unwrap();
     assert!(ch.recv().is_err());
     assert_eq!(a.e.images_served(), 0);
-    drop(p1);
+    // 发给 127.0.0.1 那台的，从 127.0.0.1 来取：给
+    assert_eq!(a.e.send_to("i1", SendWhat::Image(png(48))), Ok(()));
+    let id = offers(&p1.core)[0].1.clone();
+    let s = TcpStream::connect(("127.0.0.1", a.e.port().unwrap())).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "phone").unwrap();
+    ch.send(&Msg::ImageGet { id }).unwrap();
+    assert!(matches!(ch.recv(), Ok(Msg::ImageChunk { .. })));
+    assert_eq!(a.e.images_served(), 1);
 }
 
 /// 设备号不撞时只认设备号：目标从别的地址来取（多网卡）照样给。
@@ -549,4 +526,32 @@ fn send_to_not_running_err() {
         a.e.send_to("x", SendWhat::Text("x".into())),
         Err(SendError::NotRunning)
     );
+}
+
+/// 「发送到」失败：撤回防回弹登记，之后本机复制同一段文字 / 同一张图照常广播。
+#[test]
+fn failed_send_undoes_echo_registration() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, IMG);
+    a.e.set_deliver_deadline(Duration::from_millis(500));
+    let _mute = mute_peer(&net, &dek, "mute");
+    let b = node(&net, "pc-b", &dek, IMG);
+    wait_peers(&a.e, 2);
+    let mute = key_of(&a.e, "mute");
+    assert_eq!(
+        a.e.send_to(&mute, SendWhat::Text("回滚".into())),
+        Err(SendError::Failed)
+    );
+    a.e.on_local_copy("回滚", CopyFlags::default());
+    wait_until("b 收到广播的文字", || texts(&b.core) == ["回滚"]);
+    let img = png(52);
+    assert_eq!(
+        a.e.send_to(&mute, SendWhat::Image(img.clone())),
+        Err(SendError::Failed)
+    );
+    a.e.on_local_image(&img, CopyFlags::default());
+    wait_until("b 收到广播的图片预告", || {
+        offers(&b.core).len() == 1
+    });
 }
