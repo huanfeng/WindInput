@@ -555,3 +555,27 @@ fn failed_send_undoes_echo_registration() {
         offers(&b.core).len() == 1
     });
 }
+
+/// 「发送到」失败只撤回它自己新增的防回弹登记：刚从别处收到的同一段文字仍挡着，不回弹。
+#[test]
+fn failed_send_keeps_echo_registered_elsewhere() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut a = node(&net, "pc-a", &dek, TEXT_ON);
+    a.e.set_deliver_deadline(Duration::from_millis(500));
+    let mut b = node(&net, "pc-b", &dek, TEXT_ON);
+    let _mute = mute_peer(&net, &dek, "mute");
+    wait_peers(&a.e, 2);
+    wait_peers(&b.e, 2);
+    b.e.on_local_copy("同一段", CopyFlags::default());
+    wait_until("a 收到", || texts(&a.core) == ["同一段"]);
+    let mute = key_of(&a.e, "mute");
+    assert_eq!(
+        a.e.send_to(&mute, SendWhat::Text("同一段".into())),
+        Err(SendError::Failed)
+    );
+    // a 的剪贴板监听报上来收到的那段：仍是回弹，不发回 b
+    a.e.on_local_copy("同一段", CopyFlags::default());
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(texts(&b.core).is_empty(), "收到的内容被发回去了");
+}

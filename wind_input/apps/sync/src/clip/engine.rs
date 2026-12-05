@@ -10,14 +10,16 @@
 //! - 设备表线程：见 [`super::peers`]。
 //!
 //! 图片（§7）：本机复制的图片进 [`ImageCache`]，只向在线同圈设备发预告（缩略图）；接收方交给 core 列出，
-//! 用户点选后才经 [`ImageFetcher`] 建一条连接取原图、写进系统剪贴板。图片绝不自动拉取。
+//! 用户点选后才经 [`ImageFetcher`] 建一条连接取原图、写进系统剪贴板。广播的图片绝不自动拉取；唯一的例外是
+//! 「发送到」的定向预告：接收方（开着图片同步时）收到即在后台预取原图进本机缓存，不写剪贴板。
 //!
-//! 「发送到」（docs/design/sync-clipboard-cloud-share.md §2）：一条文字或一张图片只推给选定的一台同圈设备，
-//! 经发送线程同步取结果（[`ClipEngine::send_to`]）；不进待补发队列、不广播，不受「同步图片」开关限制。
+//! 「发送到」（docs/design/sync-clipboard.md §5.5）：一条文字或一张图片只推给选定的一台同圈设备，
+//! 经发送线程同步取结果（[`ClipSender::send_to`]）；不进待补发队列、不广播，不看发送方的「同步图片」开关
+//! （接收方的照样生效）。
 //!
 //! 日志只记 id 与长度，绝不记正文。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
@@ -173,6 +175,8 @@ struct Inbox {
     /// 正在预取的 id；预取结束时清掉并叫醒在等它的点选。
     prefetching: Mutex<Option<String>>,
     prefetch_done: Condvar,
+    /// 排在预取队列里、还没轮到的 id：被先点选取到时，原图存作预取结果，出队时就不再取。
+    prefetch_queued: Mutex<HashSet<String>>,
     /// 预取重试的首次间隔（测试用短值）。
     prefetch_retry: Mutex<Duration>,
 }
@@ -320,9 +324,15 @@ impl Inbox {
         if o.direct
             && settings.enabled
             && let Some(tx) = lock(&self.prefetch).as_ref()
-            && let Err(TrySendError::Full(_)) = tx.try_send(o.id.clone())
         {
-            log!("预取队列已满，定向图片 {} 不预取（点选时再取）", o.id);
+            // 先登记再入队：预取线程出队时会注销
+            lock(&self.prefetch_queued).insert(o.id.clone());
+            if let Err(e) = tx.try_send(o.id.clone()) {
+                lock(&self.prefetch_queued).remove(&o.id);
+                if matches!(e, TrySendError::Full(_)) {
+                    log!("预取队列已满，定向图片 {} 不预取（点选时再取）", o.id);
+                }
+            }
         }
         self.link.send(FromSync::ClipImageOffer {
             from_name: display_name(&o.from),
@@ -565,7 +575,6 @@ impl ClipSender {
         };
         let msg = match what {
             SendWhat::Text(text) => {
-                backlog.note_written(echo);
                 log!("发送到 {}：剪贴板 {id}（{} 字节）", peer.dev, text.len());
                 Msg::Clip(ClipItem {
                     id,
@@ -592,7 +601,6 @@ impl ClipSender {
                         return Err(SendError::Failed);
                     }
                 }
-                backlog.note_written(echo);
                 log!("发送到 {}：图片预告 {id}（{} 字节）", peer.dev, png.len());
                 Msg::ImageOffer(ImageOffer {
                     id,
@@ -604,6 +612,7 @@ impl ClipSender {
                 })
             }
         };
+        let added = backlog.note_written(echo);
         // 绕回来的同一 id 当重复
         let id = msg_id(&msg).to_string();
         backlog.first_sight(&id);
@@ -621,7 +630,10 @@ impl ClipSender {
             Err(_) => Err(SendError::NotRunning),
         };
         if r.is_err() {
-            backlog.forget_written(echo);
+            // 只撤这次新加的：原本就登记着（刚从别处收到同一内容）的要留着防回弹
+            if added {
+                backlog.forget_written(echo);
+            }
             // 没发成的图片不留：对方没收到预告，留着只占缓存
             if image && let Some(c) = lock(&self.inbox.share().cache).as_mut() {
                 c.remove(&id);
@@ -708,6 +720,7 @@ impl ClipEngine {
             prefetch: Mutex::new(None),
             prefetching: Mutex::new(None),
             prefetch_done: Condvar::new(),
+            prefetch_queued: Mutex::new(HashSet::new()),
             prefetch_retry: Mutex::new(PREFETCH_RETRY),
         });
         let mut e = ClipEngine {
@@ -811,6 +824,7 @@ impl ClipEngine {
             .name("sync-clip-prefetch".into())
             .spawn(move || {
                 while let Ok(id) = rx.recv() {
+                    lock(&fetcher.inbox.prefetch_queued).remove(&id);
                     if fetcher.inbox.stopped.load(Ordering::SeqCst) {
                         break;
                     }
@@ -1432,7 +1446,11 @@ impl ImageFetcher {
         self.wait_prefetch(id, Instant::now() + wait);
         let bytes = match self.prefetched(id) {
             Some(b) => b,
-            None => self.pull(id, true).map_err(|e| e.msg)?,
+            None => {
+                let b = self.pull(id, true).map_err(|e| e.msg)?;
+                self.keep_for_queued_prefetch(id, &b);
+                b
+            }
         };
         {
             // 取图期间引擎停了、或剪贴板 / 图片同步被关掉：不写
@@ -1451,6 +1469,19 @@ impl ImageFetcher {
         self.inbox.writer.write_image(&bytes)?;
         log!("图片 {id} 已写入系统剪贴板（{} 字节）", bytes.len());
         Ok(bytes.len())
+    }
+
+    /// 点选取到的图还排在预取队列里：存作预取结果，轮到它时不再取一遍。
+    fn keep_for_queued_prefetch(&self, id: &str, bytes: &[u8]) {
+        if !lock(&self.inbox.prefetch_queued).contains(id) {
+            return;
+        }
+        let share = self.inbox.share();
+        if let Some(c) = lock(&share.cache).as_mut()
+            && let Err(e) = c.put_for(id, bytes, Audience::Received)
+        {
+            log!("点选取到的图片 {id} 未能留作预取结果: {e}");
+        }
     }
 
     /// `id` 正在预取时等它结束，至多到 `end`。

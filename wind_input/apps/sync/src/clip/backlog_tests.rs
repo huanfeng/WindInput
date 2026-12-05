@@ -100,3 +100,13 @@ fn items_from_old_device_id_are_not_pending() {
     assert_eq!(ids(&b.pending_for("pc-b", "pc-a", now)), ["old"]);
     assert!(b.pending_for("pc-b", "pc-a-7", now).is_empty());
 }
+
+/// 回是否新增了登记：已登记过的不算（撤回时据此只撤自己加的）。
+#[test]
+fn note_written_reports_new_registration() {
+    let b = ClipBacklog::default();
+    assert!(b.note_written(7));
+    assert!(!b.note_written(7));
+    b.note_received(9);
+    assert!(!b.note_written(9));
+}

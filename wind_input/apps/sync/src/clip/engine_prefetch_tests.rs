@@ -283,3 +283,26 @@ fn prefetch_queue_is_capped() {
     assert_eq!(gets.load(Ordering::SeqCst), 5);
     assert_eq!(offers(&b.core).len(), 7, "都照常列出");
 }
+
+/// 还在预取队列里的图被先点选了：点选取到的原图留作预取结果，出队时不再取一遍。
+#[test]
+fn clicked_queued_image_is_not_fetched_again() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let img = png(69);
+    let img2 = img.clone();
+    let (_s, gets) = fake_sender(&net, &dek, "pc-a", move |id, _| {
+        let d = if id.ends_with("q0") { 400 } else { 0 };
+        Reply::Image(img2.clone(), Duration::from_millis(d))
+    });
+    let mut b = receiver(&net, &dek, "pc-a");
+    offer(&mut b, "pc-a", "pc-a-1-q0", img.len(), true);
+    wait_until("预取在途", || gets.load(Ordering::SeqCst) == 1);
+    offer(&mut b, "pc-a", "pc-a-1-q1", img.len(), true);
+    assert_eq!(b.e.image_fetcher().fetch("pc-a-1-q1"), Ok(img.len()));
+    assert_eq!(gets.load(Ordering::SeqCst), 2);
+    wait_prefetched(&b, "pc-a-1-q0");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(gets.load(Ordering::SeqCst), 2, "点选过的不该再取");
+    assert_eq!(cached(&b, "pc-a-1-q1"), Some(Audience::Received));
+}

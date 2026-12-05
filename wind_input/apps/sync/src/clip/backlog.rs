@@ -140,18 +140,20 @@ impl ClipBacklog {
         g.last_sent = None;
     }
 
-    /// 只记防回弹指纹（宿主自己写入剪贴板等）。
-    pub fn note_written(&self, h: u64) {
+    /// 只记防回弹指纹（宿主自己写入剪贴板等）。回是否新增了登记（原来没有）。
+    pub fn note_written(&self, h: u64) -> bool {
         let mut g = lock(&self.0);
-        if !g.echo.contains(&h) {
+        let added = !g.echo.contains(&h);
+        if added {
             g.echo.push_back(h);
         }
         while g.echo.len() > RECENT_WRITES {
             g.echo.pop_front();
         }
+        added
     }
 
-    /// 撤回一条 [`ClipBacklog::note_written`] 的登记（「发送到」没发成）。
+    /// 撤回一条 [`ClipBacklog::note_written`] 新增的登记（「发送到」没发成）。调用方只在那次确实新增时撤。
     pub fn forget_written(&self, h: u64) {
         lock(&self.0).echo.retain(|x| *x != h);
     }
