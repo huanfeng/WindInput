@@ -7436,6 +7436,7 @@ impl EngineManager {
                 auto_commit_min_len: eff.auto_commit_min_len,
                 clear_on_empty_max: eff.clear_on_empty_max,
                 top_code_commit: eff.top_code_commit,
+                top_on_empty: eff.top_on_empty,
                 show_code_hint: eff.show_code_hint,
                 single_code_input: eff.single_code_input,
                 single_code_complete: eff.single_code_complete,

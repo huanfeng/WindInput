@@ -50,6 +50,9 @@ dict_cache_policy = "lock"
 [schema.codetable]
 # 顶码上屏：输入超过满码长时，取前几码的首选上屏。
 top_code_commit = true
+# 空码顶功：整串没有候选、去掉最后一码仍有候选时，把那一段的高亮候选顶上屏，最后一码留下续打。
+# 不受满码长限制，适合码长不固定的顶功方案；还能续打成更长编码的简码不会被顶。
+top_on_empty = false
 # 满码仍无候选时清空输入缓冲。
 clear_on_empty_max = false
 # 满码且候选唯一精确时自动上屏。

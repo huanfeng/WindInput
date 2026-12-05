@@ -2048,6 +2048,10 @@ pub struct CodetableGlobal {
     /// 顶码上屏（超满码长取前 N 码首选上屏）。
     #[serde(default)]
     pub top_code_commit: bool,
+    /// 空码顶功：整串没有候选、而去掉最后一码仍有候选时，把那一段的高亮候选顶上屏，最后一码留下续打。
+    /// 不受满码长限制（码长不固定的顶功方案用），与 `top_code_commit` 互不影响。
+    #[serde(default)]
+    pub top_on_empty: bool,
     /// 满码无候选时清空缓冲。
     #[serde(default)]
     pub clear_on_empty_max: bool,
@@ -2174,6 +2178,7 @@ impl Default for CodetableGlobal {
             // 以 `Config::default()` 构造，拨成 true 会改变它们的输入行为。特殊方案的折叠基线另见
             // `EngineManager::SPECIAL_SCHEMA_BASELINE`，与这里不是同一件事，别合并。
             top_code_commit: false,
+            top_on_empty: false,
             clear_on_empty_max: false,
             auto_commit_at_full: false,
             auto_commit_min_len: 0,

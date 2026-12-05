@@ -1067,7 +1067,21 @@ impl Engine for MixedEngine {
     fn handle_top_code(&self, input: &str) -> Option<(String, String)> {
         let input_len = input.chars().count();
         if self.max_code_len == 0 || input_len <= self.max_code_len {
-            return self.primary.handle_top_code(input);
+            // 未超码长时码表侧只会在「空码顶功」下返回 Some；混输还要拼音 / 英文也都没有候选，
+            // 才算真正的空码，否则整串仍有可选项，不该顶。
+            let top = self.primary.handle_top_code(input)?;
+            if self.english_blocks_commit(input, &[]) {
+                return None;
+            }
+            let pinyin_has = self.secondary.as_ref().is_some_and(|sec| {
+                sec.convert(input, 1)
+                    .map(|r| !r.candidates.is_empty())
+                    .unwrap_or(false)
+            });
+            if pinyin_has {
+                return None;
+            }
+            return Some(top);
         }
         // 顶码优先开关关闭时，应用 ⓪③ 与满码同一套拼音①②否决。
         if !self.top_code_override_pinyin {

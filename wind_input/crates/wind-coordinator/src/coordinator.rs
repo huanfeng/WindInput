@@ -6066,12 +6066,18 @@ impl Coordinator {
         //
         // 短语候选必须再问一次短语层：它们的 `code` 恒为空串，前缀命中与精确命中在候选上同形。
         // 不加这道判据，5 码短语 `zzsfz` 在打 `zzsfa` 时会被顶出，而正确行为是落进空码。
-        let pre_display_first = state.candidates.first().cloned().filter(|c| {
-            // 通配结果不参与顶码：混输下通配串 +1 键时显示首选就是通配结果，在此剔除，与通配关闭 /
-            // 纯码表的行为一致。
-            (c.source == CandidateSource::CodeTable && !c.is_wildcard)
-                || ((c.is_phrase || c.is_command) && self.phrase_has_exact_code(state, &pre_buf))
-        });
+        // 取高亮项而非第一项：用户用方向键停在重码的另一项上再续打，顶出的是它（空码顶功的约定，
+        // 顶码同口径）。没动过高亮时二者相同。
+        let pre_display_first = self
+            .highlight_for_top_commit(state)
+            .map(|(_, c)| c)
+            .filter(|c| {
+                // 通配结果不参与顶码：混输下通配串 +1 键时显示首选就是通配结果，在此剔除，与通配关闭 /
+                // 纯码表的行为一致。
+                (c.source == CandidateSource::CodeTable && !c.is_wildcard)
+                    || ((c.is_phrase || c.is_command)
+                        && self.phrase_has_exact_code(state, &pre_buf))
+            });
         // 在光标处插入。后续顶码/候选刷新一律按整串缓冲判定，光标不参与引擎查询。
         preedit_cursor::BufEdit::new_cased(
             &mut state.input_buffer,

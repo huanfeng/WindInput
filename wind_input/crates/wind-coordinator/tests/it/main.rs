@@ -162,6 +162,7 @@ mod template_system_word_delete;
 mod template_user_word_freq_exits;
 mod toolbar_custom_button;
 mod top_commit_learn;
+mod top_on_empty;
 mod ui_stream_golden;
 mod user_word_order;
 mod user_words_api;

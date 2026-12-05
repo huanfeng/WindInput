@@ -193,6 +193,7 @@ static REGISTRY: &[ConfigField] = &[
     ),
     // 全局码表（公共基线；方案经 schema_overrides 覆盖）
     f("schema.codetable.top_code_commit", Bool),
+    f("schema.codetable.top_on_empty", Bool),
     f("schema.codetable.clear_on_empty_max", Bool),
     f("schema.codetable.auto_commit_at_full", Bool),
     f("schema.codetable.auto_commit_min_len", Int),
