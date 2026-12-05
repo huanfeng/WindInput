@@ -1,15 +1,24 @@
 use super::*;
 
+#[cfg(unix)]
 #[test]
 fn resolve_prefers_configured() {
     assert_eq!(resolve("/x"), Some(PathBuf::from("/x")));
     assert_eq!(resolve("  /x  "), Some(PathBuf::from("/x")));
 }
 
+#[cfg(windows)]
 #[test]
-fn resolve_empty_falls_back_to_default() {
+fn resolve_prefers_configured() {
+    assert_eq!(resolve(r"C:\x"), Some(PathBuf::from(r"C:\x")));
+}
+
+#[test]
+fn resolve_empty_or_relative_falls_back_to_default() {
     assert_eq!(resolve(""), default_receive_dir());
     assert_eq!(resolve("   "), default_receive_dir());
+    assert_eq!(resolve("rel"), resolve(""));
+    assert_eq!(resolve("a/b"), resolve(""));
 }
 
 #[cfg(not(target_os = "android"))]

@@ -11,13 +11,13 @@ pub fn default_receive_dir() -> Option<PathBuf> {
     downloads_dir().map(|d| d.join(RECEIVE_SUBDIR))
 }
 
-/// 配置非空（去首尾空白后）用配置，否则用默认。
+/// 配置（去首尾空白后）是绝对路径就用配置；空或相对路径视为无效，用默认。
 pub fn resolve(configured: &str) -> Option<PathBuf> {
-    let c = configured.trim();
-    if c.is_empty() {
-        default_receive_dir()
+    let c = PathBuf::from(configured.trim());
+    if c.is_absolute() {
+        Some(c)
     } else {
-        Some(PathBuf::from(c))
+        default_receive_dir()
     }
 }
 

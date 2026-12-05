@@ -28,12 +28,13 @@ pub fn sanitize(raw: &str) -> String {
     // 开头的点会成隐藏文件，结尾的点和空格 Windows 会吞掉
     s = s.trim_start_matches(['.', ' ']).to_string();
     s = s.trim_end_matches(['.', ' ']).to_string();
+    // 先加保留名前缀再截断，保证结果不超上限且幂等
+    if is_reserved(&s) {
+        s.insert(0, '_');
+    }
     s = truncate(&s);
     if s.is_empty() {
         return FALLBACK_NAME.to_string();
-    }
-    if is_reserved(&s) {
-        s.insert(0, '_');
     }
     s
 }
@@ -120,23 +121,29 @@ pub fn ext_for_mime(mime: &str) -> Option<&'static str> {
     })
 }
 
-/// 名字已有像样的扩展名（1–8 个 ASCII 字母数字）就保留，否则按 mime 补；结果再清洗一次。
+/// 先清洗；已有像样的扩展名（1–8 个 ASCII 字母数字）就保留，否则按 mime 补（补后再清洗以守住长度）。
 pub fn with_ext(name: &str, mime: &str) -> String {
-    let has_ext = split_ext(name).is_some_and(|(_, e)| {
+    let name = sanitize(name);
+    let has_ext = split_ext(&name).is_some_and(|(_, e)| {
         (1..=8).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())
     });
     match ext_for_mime(mime) {
         Some(ext) if !has_ext => sanitize(&format!("{name}.{ext}")),
-        _ => sanitize(name),
+        _ => name,
     }
 }
 
 /// 目录内一个尚不存在的路径：`名.ext`、`名 (2).ext`……；`名.ext.part` 已在（他人正在收）也跳过。
-/// `name` 应是 [`sanitize`] 的结果；拼出的路径父目录不等于 `dir` 就报错。
-/// 只是挑名字，落盘时仍要用不覆盖的方式创建/改名。
+/// `name` 必须是 [`sanitize`] 的结果，否则报 `InvalidInput`；拼出的路径父目录不等于 `dir` 也报错。
+///
+/// 这里只挑名字，落盘协议由调用方保证：
+/// - 临时文件 = 返回路径加 `.part` 后缀；
+/// - 创建 `.part` 必须 `create_new`，遇 `AlreadyExists` 重新挑名；
+/// - 最终改名必须不覆盖：Linux/mac 用 `hard_link` + 删 `.part`（或 `renameat2` NOREPLACE），
+///   Windows 用不带 `MOVEFILE_REPLACE_EXISTING` 的 `MoveFileEx`；目标已存在则重新挑名。
 pub fn unique_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
     let bad = || io::Error::new(io::ErrorKind::InvalidInput, "文件名不合法");
-    if name.is_empty() || name == "." || name == ".." {
+    if name.is_empty() || name == "." || name == ".." || sanitize(name) != name {
         return Err(bad());
     }
     let (stem, ext) = match split_ext(name) {

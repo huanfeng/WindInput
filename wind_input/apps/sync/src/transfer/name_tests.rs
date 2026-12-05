@@ -21,6 +21,7 @@ fn sanitize_malicious_names() {
         (".bashrc", "bashrc"),
         ("a<b>c|d?e*f\"g", "a_b_c_d_e_f_g"),
         ("照片 1.jpg", "照片 1.jpg"),
+        ("a.txt:evil", "a.txt_evil"),
     ];
     for (raw, want) in cases {
         assert_eq!(sanitize(raw), *want, "raw={raw:?}");
@@ -178,5 +179,31 @@ fn sniff_image_mime_magic() {
     ];
     for (bytes, want) in cases {
         assert_eq!(sniff_image_mime(bytes), *want, "{bytes:?}");
+    }
+}
+
+#[test]
+fn sanitize_reserved_prefix_respects_limit() {
+    let raw = format!("CON.{}", "a".repeat(200));
+    let s = sanitize(&raw);
+    assert!(s.chars().count() <= MAX_NAME_CHARS, "{}", s.chars().count());
+    assert!(!is_reserved(&s), "{s}");
+    assert_eq!(sanitize(&s), s);
+}
+
+#[test]
+fn with_ext_sanitizes_first() {
+    assert_eq!(with_ext("a.txt.", "image/png"), "a.txt");
+    assert_eq!(with_ext("photo. ", "image/png"), "photo.png");
+    let long = with_ext(&"a".repeat(300), "image/png");
+    assert!(long.chars().count() <= MAX_NAME_CHARS && long.ends_with(".png"));
+}
+
+#[test]
+fn unique_path_requires_sanitized_name() {
+    let d = tmp_dir("uniq-unsan");
+    for name in ["a:b", "CON.txt", "a.txt.", ".hidden", "a\u{202e}b"] {
+        let e = unique_path(d.path(), name).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
     }
 }
