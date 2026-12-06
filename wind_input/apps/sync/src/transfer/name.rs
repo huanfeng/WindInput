@@ -9,6 +9,8 @@ pub const MAX_NAME_CHARS: usize = 120;
 pub const MAX_NAME_BYTES: usize = 200;
 /// 空名的回退。
 pub const FALLBACK_NAME: &str = "未命名";
+/// 本功能落盘中的临时后缀：专属，不与浏览器等的 `.part` 混淆。
+pub const PART_SUFFIX: &str = ".qfpart";
 /// 截断时视为扩展名的最大长度，更长的不当扩展名。
 const MAX_EXT_CHARS: usize = 16;
 
@@ -133,12 +135,12 @@ pub fn with_ext(name: &str, mime: &str) -> String {
     }
 }
 
-/// 目录内一个尚不存在的路径：`名.ext`、`名 (2).ext`……；`名.ext.part` 已在（他人正在收）也跳过。
+/// 目录内一个尚不存在的路径：`名.ext`、`名 (2).ext`……；`名.ext.qfpart` 已在（他人正在收）也跳过。
 /// `name` 必须是 [`sanitize`] 的结果，否则报 `InvalidInput`；拼出的路径父目录不等于 `dir` 也报错。
 ///
 /// 这里只挑名字，落盘协议由调用方保证：
-/// - 临时文件 = 返回路径加 `.part` 后缀；
-/// - 创建 `.part` 必须 `create_new`，遇 `AlreadyExists` 重新挑名；
+/// - 临时文件 = 返回路径加 [`PART_SUFFIX`]；
+/// - 创建临时文件必须 `create_new`，遇 `AlreadyExists` 重新挑名；
 /// - 最终改名必须不覆盖：Linux/mac 用 `hard_link` + 删 `.part`（或 `renameat2` NOREPLACE），
 ///   Windows 用不带 `MOVEFILE_REPLACE_EXISTING` 的 `MoveFileEx`；目标已存在则重新挑名。
 pub fn unique_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
@@ -160,11 +162,26 @@ pub fn unique_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
         if p.parent() != Some(dir) || p.file_name() != Some(std::ffi::OsStr::new(&file)) {
             return Err(bad());
         }
-        if !taken(&p) && !taken(&dir.join(format!("{file}.part"))) {
+        if !taken(&p) && !taken(&dir.join(format!("{file}{PART_SUFFIX}"))) {
             return Ok(p);
         }
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "同名文件过多"))
+}
+
+/// 默认文件名 `<前缀>-<yyyyMMdd-HHmmss>.<ext>`：`unix_secs` 加上 `offset_secs`（本地相对 UTC 的秒数）后的时刻。
+pub fn default_name(prefix: &str, unix_secs: u64, offset_secs: i32, ext: &str) -> String {
+    let local = (unix_secs as i64 + offset_secs as i64).max(0) as u64;
+    format!("{prefix}-{}.{ext}", crate::backup::stamp(local))
+}
+
+/// 本机时区在 `unix_secs` 那一刻相对 UTC 的秒数；取不到为 0。
+pub fn local_offset_secs(unix_secs: u64) -> i32 {
+    use chrono::{Offset, TimeZone};
+    chrono::Local
+        .timestamp_opt(unix_secs as i64, 0)
+        .single()
+        .map_or(0, |t| t.offset().fix().local_minus_utc())
 }
 
 /// 已存在（含悬空链接）。

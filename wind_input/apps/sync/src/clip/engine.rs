@@ -18,7 +18,7 @@
 //! 经发送线程同步取结果（[`ClipSender::send_to`]），不进待补发队列、不广播，不看「同步图片」开关。
 //!
 //! 接收端收到 [`FileOffer`] 即回 Ack，再交给预取线程取数：≤ 16 KiB 的文本写系统剪贴板，其余逐块写进
-//! 接收目录里的 `.part`，收齐后以不覆盖的方式改成最终名（见 [`PartFile`]）。
+//! 接收目录里的 `.qfpart`，收齐后以不覆盖的方式改成最终名（见 [`PartFile`]）。
 //!
 //! 日志只记 id 与长度，绝不记正文。
 
@@ -49,7 +49,10 @@ use crate::link::CoreLink;
 use crate::local::lock;
 use crate::log::{debug_log, log};
 use crate::transfer::dir::configured_dir;
-use crate::transfer::name::{ext_for_mime, sanitize, sniff_image_mime, unique_path};
+use crate::transfer::name::{
+    PART_SUFFIX, default_name, ext_for_mime, local_offset_secs, sanitize, sniff_image_mime,
+    unique_path,
+};
 use crate::transfer::record::{Direction, TransferLog, TransferRecord, TransferState};
 
 /// 预取排队上限（不含在途的一张）；满了丢弃，点选时再取。
@@ -192,6 +195,12 @@ struct Inbox {
     transfer: Mutex<TransferCfg>,
     /// 回执前就拒掉的互传 id（发送方换连接重发时仍拒，不误回执）。
     refused: Mutex<std::collections::VecDeque<String>>,
+    /// 接收目录检查（可替换）与「上一次检查还没返回」标记。
+    dir_check: Mutex<DirCheck>,
+    dir_checking: Arc<AtomicBool>,
+    /// 落盘写入的字节上限（测试模拟磁盘写满）。
+    #[cfg(test)]
+    disk_quota: Mutex<Option<u64>>,
     /// 「发送到」发出、对方还没取完的 id → 最晚算到何时（见 [`ClipSender::pending_outgoing`]）。
     outgoing: Mutex<HashMap<String, Instant>>,
     /// 一份未取完的发送最多算多久（测试用短值）。
@@ -208,7 +217,62 @@ const RECENT_REFUSED: usize = 32;
 #[derive(Default)]
 struct TransferCfg {
     dir: Option<PathBuf>,
-    log: Option<Arc<TransferLog>>,
+    /// 记录线程的入口（追加不在连接线程上做）；没配记录文件为 None。
+    records: Option<Sender<RecordJob>>,
+}
+
+/// 记录线程的工作。
+enum RecordJob {
+    Append(TransferRecord),
+    /// 之前排的都写完后回一声（测试用）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    Flush(Sender<()>),
+}
+
+/// 回执前检查接收目录的时限：慢速网络盘卡住时按不可用回忙，不拖住连接线程。
+const DIR_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+/// 接收目录里本功能遗留的临时文件多旧算残留（引擎启动时清掉）。
+const STALE_PART_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// 判断接收目录能否用（不存在就建）。可替换（测试注入会卡住的检查）。
+type DirCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+fn usable_dir(dir: &Path) -> bool {
+    if let Err(e) = fs::create_dir_all(dir) {
+        log!("接收目录 {} 不可用: {e}", dir.display());
+        return false;
+    }
+    dir.is_dir()
+}
+
+/// 删掉 `dir` 顶层 mtime 早于 `now - max_age` 的 `*.qfpart`：只删普通文件、不跟随链接，回删掉的个数。
+fn clean_stale_parts(dir: &Path, now: std::time::SystemTime, max_age: Duration) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        if !name.to_string_lossy().ends_with(PART_SUFFIX) {
+            continue;
+        }
+        // DirEntry 的类型与 symlink_metadata 都不跟随链接
+        let Ok(meta) = fs::symlink_metadata(e.path()) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > max_age);
+        if old && fs::remove_file(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// 预取线程的工作。
@@ -494,23 +558,50 @@ impl Inbox {
 
     /// 可用的接收目录（不存在就建）：设置里配了用设置（运行中改了即时生效），否则用宿主给的默认目录；
     /// 都没有、建不了或不是目录为 None。
+    /// 检查在辅助线程里做、至多等 [`DIR_CHECK_TIMEOUT`]：慢速网络盘卡住时按不可用；上一次检查还没返回也按不可用。
     fn receive_dir(&self) -> Option<PathBuf> {
-        let configured = configured_dir(&lock(&self.state).settings.recv_dir);
-        let dir = configured.or_else(|| lock(&self.transfer).dir.clone())?;
-        if let Err(e) = fs::create_dir_all(&dir) {
-            log!("接收目录 {} 不可用: {e}", dir.display());
+        let dir = self.effective_dir()?;
+        if self.dir_checking.swap(true, Ordering::SeqCst) {
+            log!("接收目录上一次检查还没返回，按不可用处理");
             return None;
         }
-        dir.is_dir().then_some(dir)
+        let (tx, rx) = mpsc::channel();
+        let (check, busy, d) = (
+            lock(&self.dir_check).clone(),
+            self.dir_checking.clone(),
+            dir.clone(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("sync-clip-dircheck".into())
+            .spawn(move || {
+                let ok = check(&d);
+                busy.store(false, Ordering::SeqCst);
+                let _ = tx.send(ok);
+            });
+        if spawned.is_err() {
+            self.dir_checking.store(false, Ordering::SeqCst);
+            return None;
+        }
+        match rx.recv_timeout(DIR_CHECK_TIMEOUT) {
+            Ok(true) => Some(dir),
+            Ok(false) => None,
+            Err(_) => {
+                log!("接收目录 {} 检查超时，按不可用处理", dir.display());
+                None
+            }
+        }
     }
 
-    /// 追加一条传输记录；没配记录文件时不记，写失败只记日志。
+    /// 设置里配了用设置，否则用宿主给的默认目录。
+    fn effective_dir(&self) -> Option<PathBuf> {
+        let configured = configured_dir(&lock(&self.state).settings.recv_dir);
+        configured.or_else(|| lock(&self.transfer).dir.clone())
+    }
+
+    /// 追加一条传输记录：交给记录线程写，不在调用方线程上碰磁盘；没配记录文件时不记。
     fn record(&self, r: &TransferRecord) {
-        let Some(log) = lock(&self.transfer).log.clone() else {
-            return;
-        };
-        if let Err(e) = log.append(r) {
-            log!("写传输记录 {} 失败: {e}", r.id);
+        if let Some(tx) = &lock(&self.transfer).records {
+            let _ = tx.send(RecordJob::Append(r.clone()));
         }
     }
 
@@ -838,9 +929,10 @@ impl ClipSender {
                 (b, t)
             }
         };
-        // 名字只是建议：接收方另行清洗；时间按 UTC
+        // 名字只是建议：接收方另行清洗；时间取本机本地时区
         let ext = ext_for_mime(mime).unwrap_or("bin");
-        let name = format!("{prefix}-{}.{ext}", crate::backup::stamp(ts / 1000));
+        let secs = ts / 1000;
+        let name = default_name(prefix, secs, local_offset_secs(secs), ext);
         let mut rec = TransferRecord {
             id: id.clone(),
             dir: Direction::Out,
@@ -1006,6 +1098,10 @@ impl ClipEngine {
             prefetch_retry: Mutex::new(PREFETCH_RETRY),
             transfer: Mutex::new(TransferCfg::default()),
             refused: Mutex::new(Default::default()),
+            dir_check: Mutex::new(Arc::new(usable_dir)),
+            dir_checking: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            disk_quota: Mutex::new(None),
             outgoing: Mutex::new(HashMap::new()),
             outgoing_ttl: Mutex::new(OUTGOING_TTL),
         });
@@ -1135,14 +1231,63 @@ impl ClipEngine {
     /// 互传的默认接收目录与传输记录文件（建引擎后调用）。设置里配了接收目录时以设置为准；
     /// 两者都没有时文件类内容报失败、不取数；
     /// 记录文件打开时压缩一次（只留最近的有效条目）。
+    ///
+    /// 记录与清理在后台的记录线程里做：先清接收目录里超过 24 小时的 `*.qfpart` 残留，再压缩记录，
+    /// 之后逐条追加。同一记录文件的各实例共用一个 [`TransferLog`]（引擎重建时新旧线程不互相覆盖）。
     pub fn set_transfer(&mut self, dir: Option<PathBuf>, log: Option<PathBuf>) {
-        let log = log.map(|p| Arc::new(TransferLog::open(p)));
-        if let Some(l) = &log
-            && let Err(e) = l.compact(now_ms())
-        {
-            log!("压缩传输记录失败: {e}");
+        lock(&self.inbox.transfer).dir = dir;
+        let clean = self.inbox.effective_dir();
+        let log = log.map(TransferLog::shared);
+        let (tx, rx) = mpsc::channel::<RecordJob>();
+        let spawned = std::thread::Builder::new()
+            .name("sync-clip-record".into())
+            .spawn(move || {
+                if let Some(d) = clean {
+                    let n = clean_stale_parts(&d, std::time::SystemTime::now(), STALE_PART_AGE);
+                    if n > 0 {
+                        log!("清掉接收目录里 {n} 个未完成的临时文件");
+                    }
+                }
+                if let Some(l) = &log
+                    && let Err(e) = l.compact(now_ms())
+                {
+                    log!("压缩传输记录失败: {e}");
+                }
+                // 引擎（Inbox）没了发送端随之丢弃，线程写完排着的退出
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        RecordJob::Append(r) => {
+                            if let Some(l) = &log
+                                && let Err(e) = l.append(&r)
+                            {
+                                log!("写传输记录 {} 失败: {e}", r.id);
+                            }
+                        }
+                        RecordJob::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            });
+        lock(&self.inbox.transfer).records = match spawned {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                log!("传输记录线程启动失败（不记）: {e}");
+                None
+            }
+        };
+    }
+
+    /// 等记录线程把之前排的都写完（测试用）。
+    #[cfg(test)]
+    pub(crate) fn flush_records(&self) {
+        let tx = lock(&self.inbox.transfer).records.clone();
+        if let Some(tx) = tx {
+            let (done, wait) = mpsc::channel();
+            if tx.send(RecordJob::Flush(done)).is_ok() {
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            }
         }
-        *lock(&self.inbox.transfer) = TransferCfg { dir, log };
     }
 
     /// 设置变了（自动写入、单张上限等），即时生效。开关本身由宿主重建引擎。
@@ -2094,13 +2239,20 @@ impl ImageFetcher {
         }
     }
 
-    /// 取数并落到目标：剪贴板回 None，文件回最终路径。失败时 `.part` 已删（[`PartFile`] 的 drop）。
+    /// 取数并落到目标：剪贴板回 None，文件回最终路径。失败时 `.qfpart` 已删（[`PartFile`] 的 drop）。
     fn receive(&self, inc: &Incoming) -> Result<Option<PathBuf>, String> {
         let mut landing = match &inc.to {
             Target::Clipboard => Landing::Memory(Vec::new()),
-            Target::Dir(d) => Landing::Disk(
-                PartFile::create(d, &inc.rec.name).map_err(|e| format!("无法创建文件: {e}"))?,
-            ),
+            Target::Dir(d) => {
+                #[allow(unused_mut)]
+                let mut p =
+                    PartFile::create(d, &inc.rec.name).map_err(|e| format!("无法创建文件: {e}"))?;
+                #[cfg(test)]
+                {
+                    p.quota = *lock(&self.inbox.disk_quota);
+                }
+                Landing::Disk(p)
+            }
         };
         let mut pause = *lock(&self.inbox.prefetch_retry);
         let mut tries = 0;
@@ -2230,7 +2382,7 @@ fn transfer_kind(k: FileKind) -> TransferKind {
     }
 }
 
-/// 互传正文的落点：内存（短文本）或磁盘上的 `.part`。
+/// 互传正文的落点：内存（短文本）或磁盘上的 `.qfpart`。
 enum Landing {
     Memory(Vec<u8>),
     Disk(PartFile),
@@ -2262,15 +2414,18 @@ impl Landing {
 /// 改名不覆盖时，目标被占后至多另挑几次名字。
 const PLACE_TRIES: usize = 8;
 
-/// 接收目录里正在写的 `<名>.part`：`create_new` 建（同名并发各拿各的，见 [`unique_path`]），
+/// 接收目录里正在写的 `<名>.qfpart`：`create_new` 建（同名并发各拿各的，见 [`unique_path`]），
 /// [`PartFile::finish`] 收尾改成最终名；没收尾就 drop（出错、中断、停引擎）时删掉。
 struct PartFile {
     dir: PathBuf,
     name: String,
-    /// 挑名时对应的最终路径（`.part` 去掉后缀）。
+    /// 挑名时对应的最终路径（`.qfpart` 去掉后缀）。
     want: PathBuf,
     part: PathBuf,
     file: Option<File>,
+    /// 写入字节上限（测试模拟磁盘写满）。
+    #[cfg(test)]
+    quota: Option<u64>,
 }
 
 impl PartFile {
@@ -2279,7 +2434,7 @@ impl PartFile {
         for _ in 0..PLACE_TRIES {
             let want = unique_path(dir, name)?;
             let mut part = want.clone().into_os_string();
-            part.push(".part");
+            part.push(PART_SUFFIX);
             let part = PathBuf::from(part);
             match OpenOptions::new().write(true).create_new(true).open(&part) {
                 Ok(f) => {
@@ -2289,6 +2444,8 @@ impl PartFile {
                         want,
                         part,
                         file: Some(f),
+                        #[cfg(test)]
+                        quota: None,
                     });
                 }
                 // 挑名与创建之间被别人抢先：重挑
@@ -2306,6 +2463,13 @@ impl PartFile {
     }
 
     fn write(&mut self, b: &[u8]) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(q) = self.quota {
+            let len = self.file()?.metadata()?.len();
+            if len + b.len() as u64 > q {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+        }
         self.file()?.write_all(b)
     }
 
@@ -2338,7 +2502,7 @@ impl PartFile {
 impl Drop for PartFile {
     fn drop(&mut self) {
         self.file.take();
-        // 改名成功后 `.part` 已不在，删除失败无妨
+        // 改名成功后 `.qfpart` 已不在，删除失败无妨
         if self.part.symlink_metadata().is_ok()
             && let Err(e) = fs::remove_file(&self.part)
         {
@@ -2350,8 +2514,8 @@ impl Drop for PartFile {
 /// 把 `part` 改名为 `target`，`target` 已存在时报 `AlreadyExists`、绝不覆盖。
 ///
 /// `std::fs::rename` 不能用：Unix 的 rename(2) 与 Windows 的 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`
-/// 都会静默替换已有文件。这里先建硬链接（目标已存在即失败，原子），再删 `.part`；文件系统不支持硬链接
-/// （FAT、exFAT、部分网络盘）或 `link` 为假（测试）时，退回「`create_new` 占住目标名，再把 `.part`
+/// 都会静默替换已有文件。这里先建硬链接（目标已存在即失败，原子），再删 `.qfpart`；文件系统不支持硬链接
+/// （FAT、exFAT、部分网络盘）或 `link` 为假（测试）时，退回「`create_new` 占住目标名，再把 `.qfpart`
 /// 改名覆盖到自己占的这个空文件上」——占名一步同样原子，被覆盖的只会是自己刚建的空文件。
 fn put_no_replace(part: &Path, target: &Path, link: bool) -> std::io::Result<()> {
     if link {

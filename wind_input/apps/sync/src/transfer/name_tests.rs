@@ -148,8 +148,48 @@ fn unique_path_numbers_and_stays_in_dir() {
 fn unique_path_skips_pending_part() {
     let d = tmp_dir("uniq-part");
     let dir = d.path();
-    std::fs::write(dir.join("a.png.part"), b"x").unwrap();
+    std::fs::write(dir.join("a.png.qfpart"), b"x").unwrap();
     assert_eq!(unique_path(dir, "a.png").unwrap(), dir.join("a (2).png"));
+    // 浏览器等别家的 .part 不算本功能在收
+    std::fs::write(dir.join("b.png.part"), b"x").unwrap();
+    assert_eq!(unique_path(dir, "b.png").unwrap(), dir.join("b.png"));
+    assert_eq!(PART_SUFFIX, ".qfpart");
+}
+
+#[test]
+fn default_name_uses_given_offset() {
+    // 2026-12-05 23:30:00 UTC
+    let t = 1_796_513_400;
+    assert_eq!(
+        default_name("图片", t, 0, "jpg"),
+        "图片-20261205-233000.jpg"
+    );
+    // 东八区跨到次日
+    assert_eq!(
+        default_name("图片", t, 8 * 3600, "jpg"),
+        "图片-20261206-073000.jpg"
+    );
+    // 西五区
+    assert_eq!(
+        default_name("文本", t, -5 * 3600, "txt"),
+        "文本-20261205-183000.txt"
+    );
+    // 负偏移跨到前一日：2026-12-06 02:00 UTC，西五区为 12-05 21:00
+    assert_eq!(
+        default_name("文本", 1_796_522_400, -5 * 3600, "txt"),
+        "文本-20261205-210000.txt"
+    );
+    // 半小时偏移
+    assert_eq!(
+        default_name("图片", t, 5 * 3600 + 1800, "png"),
+        "图片-20261206-050000.png"
+    );
+}
+
+#[test]
+fn local_offset_is_sane() {
+    let off = local_offset_secs(1_796_513_400);
+    assert!(off.abs() <= 14 * 3600, "{off}");
 }
 
 #[test]

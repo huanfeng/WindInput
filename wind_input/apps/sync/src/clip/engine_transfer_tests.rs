@@ -1,5 +1,5 @@
 //! 互传接收端：FileOffer 回执后后台取数，短文本写剪贴板、其余存进接收目录（docs/design/sync-transfer.md §4、§5）。
-//! 清洗文件名、绝不覆盖、大小不符 / 中断 / 停引擎都删 `.part`、写传输记录。
+//! 清洗文件名、绝不覆盖、大小不符 / 中断 / 停引擎都删 `.qfpart`、写传输记录。
 
 use super::image_tests::{IMG, offers, share_in};
 use super::send_to_tests::{key_of, wait_peers, wait_until};
@@ -163,6 +163,12 @@ fn inject_offer(
             thumb_png: Vec::new(),
         }),
     )
+}
+
+/// 等记录线程写完再读记录。
+fn records(n: &TNode) -> Vec<crate::transfer::record::TransferRecord> {
+    n.e.flush_records();
+    TransferLog::open(n.log.clone()).list(now_ms())
 }
 
 fn acked(r: Option<Msg>, id: &str) {
@@ -434,7 +440,7 @@ fn declared_size_mismatch_leaves_nothing() {
     }
     assert!(files(&b.recv).is_empty(), "{:?}", files(&b.recv));
     assert!(dones(&b).is_empty());
-    let recs = TransferLog::open(b.log.clone()).list(now_ms());
+    let recs = records(&b);
     assert_eq!(recs.len(), 2);
     assert!(
         recs.iter()
@@ -577,16 +583,13 @@ fn both_sides_keep_a_record() {
     let key = key_of(&a.e, "pc-b");
     assert_eq!(a.e.send_to(&key, SendWhat::Image(body.clone())), Ok(()));
     wait_done(&b, 1);
-    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    let out = records(&a);
     assert_eq!(out.len(), 1, "{out:?}");
     assert_eq!(out[0].dir, Direction::Out);
     assert_eq!(out[0].state, TransferState::Done);
     assert_eq!(out[0].peer, "pc-b");
     assert_eq!(out[0].size, body.len() as u64);
-    wait_until("记录落定", || {
-        TransferLog::open(b.log.clone()).list(now_ms())[0].state == TransferState::Done
-    });
-    let inn = TransferLog::open(b.log.clone()).list(now_ms());
+    let inn = records(&b);
     assert_eq!(inn.len(), 1, "{inn:?}");
     assert_eq!(inn[0].dir, Direction::In);
     assert_eq!(inn[0].id, out[0].id);
@@ -608,7 +611,7 @@ fn both_sides_keep_a_record() {
         a.e.send_to("gone", SendWhat::Text("hi".into())),
         Err(SendError::Failed)
     );
-    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    let out = records(&a);
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].state, TransferState::Failed);
     assert_eq!(out[0].dir, Direction::Out);
@@ -700,7 +703,7 @@ fn sender_dropping_midway_cleans_part() {
     );
     wait_until("失败", || !failed(&b).is_empty());
     assert!(files(&b.recv).is_empty(), "{:?}", files(&b.recv));
-    let recs = TransferLog::open(b.log.clone()).list(now_ms());
+    let recs = records(&b);
     assert_eq!(recs[0].state, TransferState::Failed);
 }
 
@@ -733,8 +736,8 @@ fn engine_stop_midway_cleans_part_and_reports() {
         b.e.on_inbound("pc-x", file_offer("pc-x-1-0003", "pc-x", 1000)),
         "pc-x-1-0003",
     );
-    wait_until(".part 出现", || {
-        files(&b.recv).iter().any(|f| f.ends_with(".part"))
+    wait_until(".qfpart 出现", || {
+        files(&b.recv).iter().any(|f| f.ends_with(".qfpart"))
     });
     let TNode {
         e, core, recv, log, ..
@@ -749,9 +752,13 @@ fn engine_stop_midway_cleans_part_and_reports() {
             .iter()
             .any(|m| matches!(m, FromSync::TransferFailed { .. }))
     });
-    wait_until(".part 删掉", || files(&recv).is_empty());
-    let recs = TransferLog::open(log).list(now_ms());
-    assert_eq!(recs[0].state, TransferState::Failed);
+    wait_until(".qfpart 删掉", || files(&recv).is_empty());
+    wait_until("记录为失败", || {
+        TransferLog::open(log.clone())
+            .list(now_ms())
+            .first()
+            .is_some_and(|r| r.state == TransferState::Failed)
+    });
     drop(root);
 }
 
@@ -761,7 +768,7 @@ fn place_never_overwrites() {
     let d = dir.path();
     for link in [true, false] {
         std::fs::write(d.join("t.bin"), b"mine").unwrap();
-        let part = d.join("t.bin.x.part");
+        let part = d.join("t.bin.x.qfpart");
         std::fs::write(&part, b"new").unwrap();
         let e = put_no_replace(&part, &d.join("t.bin"), link).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
@@ -780,7 +787,7 @@ fn part_file_picks_free_name_and_cleans_up_on_drop() {
     let d = dir.path();
     std::fs::write(d.join("a.jpg"), b"x").unwrap();
     let mut p = PartFile::create(d, "a.jpg").unwrap();
-    // 另一个同名接收拿到不同的 .part
+    // 另一个同名接收拿到不同的 .qfpart
     let q = PartFile::create(d, "a.jpg").unwrap();
     assert_ne!(p.part, q.part);
     drop(q);
@@ -797,7 +804,7 @@ fn part_file_picks_free_name_and_cleans_up_on_drop() {
     assert_ne!(got, d.join("b.jpg"));
     assert_eq!(std::fs::read(d.join("b.jpg")).unwrap(), b"other");
     assert_eq!(std::fs::read(&got).unwrap(), b"mine");
-    assert!(files(d).iter().all(|f| !f.ends_with(".part")));
+    assert!(files(d).iter().all(|f| !f.ends_with(".qfpart")));
 }
 
 /// 对方给的扩展名一律不用：图片按 mime 定扩展名，`.exe/.lnk/.url` 之类留不下来。
@@ -857,8 +864,8 @@ fn full_queue_refuses_and_sender_fails_fast() {
         let id = format!("pc-x-1-{i:04}");
         acked(b.e.on_inbound("pc-x", file_offer(&id, "pc-x", 1000)), &id);
         if i == 0 {
-            wait_until(".part 出现", || {
-                files(&b.recv).iter().any(|f| f.ends_with(".part"))
+            wait_until(".qfpart 出现", || {
+                files(&b.recv).iter().any(|f| f.ends_with(".qfpart"))
             });
         }
     }
@@ -869,7 +876,7 @@ fn full_queue_refuses_and_sender_fails_fast() {
         Err(SendError::Failed)
     );
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    let out = records(&a);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].state, TransferState::Failed);
     wait_until("接收方报失败", || {
@@ -923,7 +930,7 @@ fn send_to_cache_failure_records_out_failed() {
         a.e.send_to(&key, SendWhat::Text("放不进缓存".into())),
         Err(SendError::Failed)
     );
-    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    let out = records(&a);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].state, TransferState::Failed);
     assert_eq!(out[0].dir, Direction::Out);
@@ -996,6 +1003,7 @@ fn set_transfer_compacts_log() {
     };
     std::fs::write(&n.log, format!("{}\n垃圾\n{}\n", rec("x1"), rec("x2"))).unwrap();
     n.e.set_transfer(Some(n.recv.clone()), Some(n.log.clone()));
+    n.e.flush_records();
     let text = std::fs::read_to_string(&n.log).unwrap();
     assert_eq!(text.lines().count(), 2, "{text}");
     assert!(!text.contains("垃圾"));
@@ -1116,7 +1124,202 @@ fn refused_or_failed_send_is_not_pending() {
         Err(SendError::Failed)
     );
     assert_eq!(a.e.pending_outgoing(), 0);
-    let out = TransferLog::open(a.log.clone()).list(now_ms());
+    let out = records(&a);
     assert!(out.iter().all(|r| r.state == TransferState::Failed));
     drop(b);
+}
+
+fn set_mtime(p: &Path, ago: Duration) {
+    let f = std::fs::File::options().write(true).open(p).unwrap();
+    f.set_modified(std::time::SystemTime::now() - ago).unwrap();
+}
+
+/// 残留清理：只删接收目录顶层、超过 24 小时的本功能临时文件；别家的 `.part`、新的、子目录与链接都不碰。
+#[test]
+fn stale_qfparts_are_cleaned_only() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let day = Duration::from_secs(25 * 3600);
+    for f in ["old.jpg.qfpart", "new.jpg.qfpart", "x.part", "y.jpg"] {
+        std::fs::write(dir.join(f), b"x").unwrap();
+    }
+    set_mtime(&dir.join("old.jpg.qfpart"), day);
+    set_mtime(&dir.join("x.part"), day);
+    set_mtime(&dir.join("y.jpg"), day);
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/deep.qfpart"), b"x").unwrap();
+    set_mtime(&dir.join("sub/deep.qfpart"), day);
+    std::fs::create_dir(dir.join("d.qfpart")).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("t.qfpart");
+        std::fs::write(&target, b"x").unwrap();
+        set_mtime(&target, day);
+        std::os::unix::fs::symlink(&target, dir.join("link.qfpart")).unwrap();
+        clean_stale_parts(dir, std::time::SystemTime::now(), STALE_PART_AGE);
+        assert!(target.exists(), "不跟随链接");
+        assert!(dir.join("link.qfpart").symlink_metadata().is_ok());
+    }
+    clean_stale_parts(dir, std::time::SystemTime::now(), STALE_PART_AGE);
+    assert!(!dir.join("old.jpg.qfpart").exists());
+    for keep in [
+        "new.jpg.qfpart",
+        "x.part",
+        "y.jpg",
+        "sub/deep.qfpart",
+        "d.qfpart",
+    ] {
+        assert!(dir.join(keep).exists(), "{keep}");
+    }
+}
+
+/// 建引擎接上接收目录时清残留。
+#[test]
+fn set_transfer_cleans_stale_qfparts() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let mut n = tnode(&net, "pc-a", &dek, IMG);
+    std::fs::create_dir_all(&n.recv).unwrap();
+    std::fs::write(n.recv.join("old.qfpart"), b"x").unwrap();
+    set_mtime(&n.recv.join("old.qfpart"), Duration::from_secs(25 * 3600));
+    std::fs::write(n.recv.join("x.part"), b"x").unwrap();
+    set_mtime(&n.recv.join("x.part"), Duration::from_secs(25 * 3600));
+    n.e.set_transfer(Some(n.recv.clone()), Some(n.log.clone()));
+    n.e.flush_records();
+    assert_eq!(files(&n.recv), ["x.part"]);
+}
+
+/// 接收目录检查卡住（慢速网络盘）：至多约 2 秒按不可用回忙，连接线程不被拖住。
+#[test]
+fn slow_dir_check_times_out_to_busy() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    *lock(&b.e.inbox.dir_check) = Arc::new(|_: &Path| {
+        std::thread::sleep(Duration::from_secs(5));
+        true
+    });
+    let t = Instant::now();
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-a001",
+        &jpeg(3, 10),
+        FileKind::Image,
+        "image/jpeg",
+        "s.jpg",
+        14,
+    );
+    busy(r, "pc-a-1-a001");
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(1900) && took < Duration::from_millis(2500),
+        "{took:?}"
+    );
+    assert_eq!(failed(&b), ["无法使用接收目录"]);
+    // 上一次检查还卡着：立刻按不可用
+    let t = Instant::now();
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-a002",
+        &jpeg(3, 10),
+        FileKind::Image,
+        "image/jpeg",
+        "s.jpg",
+        14,
+    );
+    busy(r, "pc-a-1-a002");
+    assert!(t.elapsed() < Duration::from_millis(500));
+}
+
+/// 发送方回忙（发送名额满）不算取完：接收方退避重取成功后才归零。
+#[test]
+fn busy_server_keeps_pending_until_refetched() {
+    use crate::clip::image_share::SendSlot;
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, b) = pair(&net, &dek);
+    b.e.set_prefetch_retry(Duration::from_millis(300));
+    let share = a.e.inbox.share();
+    let slots: Vec<_> = (0..crate::clip::image_share::MAX_IMAGE_SENDS)
+        .map(|_| SendSlot::take(&share).unwrap())
+        .collect();
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(a.e.send_to(&key, SendWhat::Image(jpeg(31, 3000))), Ok(()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(a.e.images_served(), 0);
+    assert_eq!(a.e.pending_outgoing(), 1);
+    assert!(dones(&b).is_empty());
+    drop(slots);
+    wait_done(&b, 1);
+    wait_until("归零", || a.e.pending_outgoing() == 0);
+}
+
+/// 服务端发到一半中断（对方不读、发送超时）：也减一。
+#[test]
+fn interrupted_send_image_clears_pending() {
+    use super::send_to_tests::capture_peer;
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let a = tnode(&net, "pc-a", &dek, IMG);
+    let b = capture_peer(Some(&net), &dek, "pc-b", [127, 0, 0, 1]);
+    wait_peers(&a.e, 1);
+    a.e.image_fetcher()
+        .set_send_deadline(Duration::from_millis(300));
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(
+        a.e.send_to(&key, SendWhat::Image(jpeg(33, 16 << 20))),
+        Ok(())
+    );
+    assert_eq!(a.e.pending_outgoing(), 1);
+    let id = b.offers()[0].id.clone();
+    // 取数但一块也不读
+    let s = TcpStream::connect(("127.0.0.1", a.e.port().unwrap())).unwrap();
+    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "pc-b").unwrap();
+    ch.send(&Msg::ImageGet { id }).unwrap();
+    wait_until("中断后归零", || a.e.pending_outgoing() == 0);
+    drop(ch);
+}
+
+/// 磁盘写满：无最终文件、无临时文件，报失败、记失败。
+#[test]
+fn disk_full_leaves_nothing() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, b) = pair(&net, &dek);
+    *lock(&b.e.inbox.disk_quota) = Some(1000);
+    let key = key_of(&a.e, "pc-b");
+    assert_eq!(a.e.send_to(&key, SendWhat::Image(jpeg(35, 3000))), Ok(()));
+    wait_until("失败", || !failed(&b).is_empty());
+    assert!(files(&b.recv).is_empty(), "{:?}", files(&b.recv));
+    assert!(dones(&b).is_empty());
+    let recs = records(&b);
+    assert_eq!(recs[0].state, TransferState::Failed);
+    assert!(recs[0].path.is_empty());
+}
+
+/// 短文本不是 UTF-8：不写剪贴板，报失败、记失败。
+#[test]
+fn non_utf8_short_text_fails() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, mut b) = pair(&net, &dek);
+    let r = inject_offer(
+        &a,
+        &mut b,
+        "pc-a-1-b001",
+        &[0xff, 0xfe, 0x41],
+        FileKind::Text,
+        "text/plain",
+        "t.txt",
+        3,
+    );
+    acked(r, "pc-a-1-b001");
+    wait_until("失败", || !failed(&b).is_empty());
+    assert!(failed(&b)[0].contains("UTF-8"), "{:?}", failed(&b));
+    assert!(b.w.texts.lock().unwrap().is_empty());
+    assert!(dones(&b).is_empty());
+    assert_eq!(records(&b)[0].state, TransferState::Failed);
 }

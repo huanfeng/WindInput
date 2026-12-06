@@ -136,3 +136,13 @@ fn compact_missing_file_is_ok() {
     log.compact(NOW).unwrap();
     assert!(log.list(NOW).is_empty());
 }
+
+#[test]
+fn shared_returns_one_instance_per_path() {
+    let d = tempfile::tempdir().unwrap();
+    let a = TransferLog::shared(d.path().join("t.jsonl"));
+    let b = TransferLog::shared(d.path().join("t.jsonl"));
+    let c = TransferLog::shared(d.path().join("u.jsonl"));
+    assert!(std::sync::Arc::ptr_eq(&a, &b));
+    assert!(!std::sync::Arc::ptr_eq(&a, &c));
+}

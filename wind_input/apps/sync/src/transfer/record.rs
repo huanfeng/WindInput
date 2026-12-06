@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,23 @@ impl TransferLog {
             path,
             lock: Mutex::new(()),
         }
+    }
+
+    /// 同一路径在本进程里共用一个实例：引擎重建时新旧记录线程经同一把锁串行，压缩不会吞掉另一方刚追加的行。
+    pub fn shared(path: PathBuf) -> Arc<TransferLog> {
+        static ALL: Mutex<Vec<(PathBuf, Weak<TransferLog>)>> = Mutex::new(Vec::new());
+        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|(_, w)| w.strong_count() > 0);
+        if let Some(l) = all
+            .iter()
+            .find(|(p, _)| *p == path)
+            .and_then(|(_, w)| w.upgrade())
+        {
+            return l;
+        }
+        let l = Arc::new(TransferLog::open(path.clone()));
+        all.push((path, Arc::downgrade(&l)));
+        l
     }
 
     /// 追加一行。上一行若是崩溃留下的半截（无换行），先补换行，免得新行跟着坏掉。

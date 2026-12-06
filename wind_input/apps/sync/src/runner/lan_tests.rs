@@ -1269,9 +1269,11 @@ fn transfer_lands_in_env_receive_dir() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let recs = crate::transfer::record::TransferLog::open(log).list(now);
-    assert_eq!(recs.len(), 1);
-    assert_eq!(recs[0].state, crate::transfer::record::TransferState::Done);
+    // 记录由后台线程写
+    wait_until("记录落定", || {
+        let recs = crate::transfer::record::TransferLog::open(log.clone()).list(now);
+        recs.len() == 1 && recs[0].state == crate::transfer::record::TransferState::Done
+    });
 }
 
 /// 运行中改了接收目录设置即时生效（不重建引擎）；清空后回到默认目录（LanEnv 给的）。
