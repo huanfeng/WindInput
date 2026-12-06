@@ -3,8 +3,8 @@
 #
 # weight:   0~10000，短语内排序权重，缺省 1000
 # position: 同 code 多条的次序（升序）
-# platform: ""/"all" 全平台；windows / macos / linux / android 仅该平台；
-#   desktop = 电脑三平台（手机上执行不了的条目用它）。各平台做法不同的 code 每平台各写一条。
+# platform: ""/"all" 全平台；windows / macos / linux / android / harmonyos 仅该平台；
+#   desktop = 电脑三平台（手机上执行不了的条目用它）；mobile = 手机（android / harmonyos）。各平台做法不同的 code 每平台各写一条。
 # enabled:  默认是否启用，缺省开；false 的条目仍出现在短语管理里，「恢复默认」回到这里的值。
 
 [[phrases]]
@@ -573,15 +573,15 @@ text = '$CC("切主题", ime.theme_cycle())'
 platform = 'desktop'
 weight = 2000
 
-# 手机专用（platform = 'android'）：常用短回复与颜文字。
+# 手机专用（platform = 'mobile'）：常用短回复与颜文字。
 [[phrases]]
 code = 'zzhf'
 text = '$SS("常用回复", "好的", "收到", "好的，谢谢", "没问题", "稍等一下", "马上到", "在路上了", "在开会，稍后回复", "辛苦了", "晚点联系")'
 weight = 1240
-platform = 'android'
+platform = 'mobile'
 
 [[phrases]]
 code = 'zzbq'
 text = '$SS("颜文字", "(＾▽＾)", "(´・ω・｀)", "╮(╯▽╰)╭", "(ಥ_ಥ)", "(๑•̀ㅂ•́)و✧", "ʕ•ᴥ•ʔ", "ヽ(✿ﾟ▽ﾟ)ノ", "(⊙_⊙)", "(｡•́︿•̀｡)", "o(*￣▽￣*)ブ")'
 weight = 1235
-platform = 'android'
+platform = 'mobile'

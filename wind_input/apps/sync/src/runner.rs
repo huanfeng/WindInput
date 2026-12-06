@@ -459,6 +459,9 @@ fn platform() -> &'static str {
         "macos"
     } else if cfg!(target_os = "android") {
         "android"
+    } else if cfg!(target_env = "ohos") {
+        // 鸿蒙的 target_os 是 "linux"，须先于兜底判
+        "harmonyos"
     } else {
         "linux"
     }
@@ -624,7 +627,7 @@ fn clear_join_halt(state: &mut SyncState) {
 
 /// 名册里的平台对应的设备类别。
 fn class_of_platform(platform: &str) -> DeviceClass {
-    if platform == "android" {
+    if matches!(platform, "android" | "harmonyos") {
         DeviceClass::Mobile
     } else {
         DeviceClass::Desktop

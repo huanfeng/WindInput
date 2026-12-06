@@ -3434,3 +3434,13 @@ fn rename_device_is_refused_when_write_level_above_ours() {
     assert_eq!(r.state.device, "pc");
     assert_eq!(mem.keys("windinput-sync/"), before, "远端原样");
 }
+
+/// 名册里的手机平台（安卓、鸿蒙）归移动端，其余归电脑：鸿蒙设备不能被当成电脑拉进桌面组。
+#[test]
+fn phone_platforms_are_mobile_class() {
+    assert_eq!(class_of_platform("android"), DeviceClass::Mobile);
+    assert_eq!(class_of_platform("harmonyos"), DeviceClass::Mobile);
+    for p in ["windows", "macos", "linux", ""] {
+        assert_eq!(class_of_platform(p), DeviceClass::Desktop, "{p}");
+    }
+}

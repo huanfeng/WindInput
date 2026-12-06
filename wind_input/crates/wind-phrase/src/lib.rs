@@ -213,6 +213,9 @@ const CURRENT_PLATFORM: &str = if cfg!(windows) {
 } else if cfg!(target_os = "android") {
     // 先于 linux 判：Android 的 target_os 是 "android"，但别处有按 unix 归 linux 的习惯
     "android"
+} else if cfg!(target_env = "ohos") {
+    // 鸿蒙的目标三元组是 *-unknown-linux-ohos：target_os 为 "linux"，必须先于 linux 判
+    "harmonyos"
 } else if cfg!(target_os = "linux") {
     "linux"
 } else {
@@ -226,7 +229,8 @@ fn canonical_platform(p: &str) -> String {
 }
 
 /// 条目的 `platform` 是否适用于 `current`：缺省 / 空 / `"all"` = 全平台；`"desktop"` =
-/// 三种电脑（windows / macos / linux）；否则按名字比对（取值见 system.phrases.toml 文件头）。
+/// 三种电脑（windows / macos / linux）；`"mobile"` = 手机（android / harmonyos）；否则按名字比对
+/// （取值见 system.phrases.toml 文件头）。
 ///
 /// `desktop` 让电脑专用的条目（打开网页、按键序列等）不必为了对手机隐藏而复制三份。
 fn platform_matches(platform: Option<&str>, current: &str) -> bool {
@@ -238,6 +242,7 @@ fn platform_matches(platform: Option<&str>, current: &str) -> bool {
     match p.as_str() {
         "" | "all" => true,
         "desktop" => matches!(current.as_str(), "windows" | "macos" | "linux"),
+        "mobile" => matches!(current.as_str(), "android" | "harmonyos"),
         _ => p == current,
     }
 }

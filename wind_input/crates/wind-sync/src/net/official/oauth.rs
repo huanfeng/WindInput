@@ -80,8 +80,10 @@ impl DeviceLabel {
     }
 }
 
+/// 授权请求里的 `platform`。服务端白名单只有 windows / macos / linux / android，鸿蒙暂报
+/// `android`（同为手机）；服务端收下 `harmonyos` 后再改。
 pub fn platform() -> &'static str {
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "android", target_env = "ohos")) {
         "android"
     } else if cfg!(windows) {
         "windows"
