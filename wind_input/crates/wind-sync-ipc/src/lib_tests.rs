@@ -1123,6 +1123,7 @@ fn transfer_from_sync_roundtrip() {
     roundtrip(FromSync::TransferPending {
         id: "t1".into(),
         from_name: "手机".into(),
+        from_key: "dev-phone".into(),
         name: "a.zip".into(),
         size: 5 << 30,
         kind: TransferKind::File,

@@ -850,6 +850,7 @@ fn transfer_events_reach_sink() {
     link.send(FromSync::TransferPending {
         id: "d-1".into(),
         from_name: "书房电脑".into(),
+        from_key: "dev-phone".into(),
         name: "a.exe".into(),
         size: 30 << 20,
         kind: TransferKind::File,

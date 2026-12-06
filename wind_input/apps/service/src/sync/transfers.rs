@@ -2,10 +2,11 @@
 //! `transfers` 字段给设置端；只在 [`wind_sync_ipc::ANY_FILE`] 开启时维护。
 //! 历史记录以同步进程的传输记录（`transfer_list`）为准，这里只管界面要实时看的那部分。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wind_sync_ipc::{Direction, FromSync, TransferState};
 
 /// 最多保留的条目数。
@@ -142,21 +143,52 @@ impl TransferBoard {
         }
     }
 
-    /// 同步进程退出：它报来的、还没结束的一律记为失败。回是否有改动。
-    pub(super) fn close_epoch(&mut self, epoch: u64, now: Instant) -> bool {
+    /// 这一代同步进程报来的项里还有没结束的。
+    pub(super) fn has_open(&self, epoch: u64) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.epoch == epoch && e.ended.is_none())
+    }
+
+    /// 同步进程退出：它报来的、还没结束的项，记录文件里已有结局的（`recorded`，见
+    /// [`recorded_states`]）按记录收尾——结局事件可能没来得及送到；其余记为失败。回是否有改动。
+    pub(super) fn close_epoch(
+        &mut self,
+        epoch: u64,
+        now: Instant,
+        recorded: &HashMap<String, TransferState>,
+    ) -> bool {
         let mut changed = false;
         for e in self
             .entries
             .iter_mut()
             .filter(|e| e.epoch == epoch && e.ended.is_none())
         {
-            e.item.state = TransferState::Failed;
-            e.item.reason = Some(SYNC_EXITED.into());
+            match recorded.get(&e.item.id).copied().filter(|s| is_ended(*s)) {
+                Some(s) => {
+                    e.item.state = s;
+                    e.item.reason = None;
+                    if s == TransferState::Done {
+                        e.item.done = e.item.size;
+                    }
+                }
+                None => {
+                    e.item.state = TransferState::Failed;
+                    e.item.reason = Some(SYNC_EXITED.into());
+                }
+            }
             e.item.expires_at_ms = None;
             e.ended = Some(now);
             changed = true;
         }
         changed
+    }
+
+    /// 设置端清除了已结束的记录：列表里已结束的也一并去掉（否则保留期内又会列出）。回是否有改动。
+    pub(super) fn clear_ended(&mut self) -> bool {
+        let n = self.entries.len();
+        self.entries.retain(|e| e.ended.is_none());
+        self.entries.len() != n
     }
 
     /// 当前列表（最近在前），已结束满 [`KEEP_ENDED_FOR`] 的不列。
@@ -227,6 +259,22 @@ impl TransferBoard {
             self.entries.remove(i);
         }
     }
+}
+
+/// 记录文件里每个 id 的末行状态；读不到为空，坏行跳过。
+pub(super) fn recorded_states(path: &Path) -> HashMap<String, TransferState> {
+    #[derive(Deserialize)]
+    struct Line {
+        id: String,
+        state: TransferState,
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Line>(l).ok())
+        .map(|l| (l.id, l.state))
+        .collect()
 }
 
 fn expired(e: &Entry, now: Instant) -> bool {

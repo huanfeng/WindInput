@@ -15,7 +15,7 @@ pub enum FileSource {
     Fd(File),
 }
 
-/// 发送文件时每块之前调用：`(已发字节, 总字节)`（测试用）。
+/// 发送文件时每块之前调用：`(已发字节, 总字节)`；发完最后一块后再调一次，此时两数相等（测试用）。
 #[cfg(test)]
 pub(super) type ServeHook = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
@@ -390,26 +390,34 @@ impl Inbox {
         })
     }
 
-    /// 发完（或中断）之后：撤源、不再算在途、记结局。
+    /// 发完（或中断）之后：撤源、不再算在途、记结局。撤源、压进 out_done、记结局都在 out_sources
+    /// 锁内完成，对方的取消（[`Inbox::out_rejected`]）要么在此之前被看见、要么在此之后按
+    /// out_done 改记，不会落空或被完成覆盖。
     pub(super) fn finish_serve(&self, id: &str, src: &OutSource, r: Served) {
-        lock(&self.out_sources).remove(id);
+        let mut t = lock(&self.out_sources);
+        // 发完最后一块后才到的对方取消：按取消收尾
+        let r = match (r, src.cancel.load(Ordering::SeqCst)) {
+            (Served::Done, CANCEL_PEER) => Served::Cancelled(Some(incoming::PEER_CANCELLED.into())),
+            (Served::Done, CANCEL_PEER_FAILED) => Served::Failed("对方无法接收".into()),
+            (r, _) => r,
+        };
+        if let Served::Done = r {
+            let mut d = lock(&self.out_done);
+            if d.len() >= RECENT_OUT_DONE {
+                d.pop_front();
+            }
+            d.push_back((src.rec.clone(), src.peer.dev.clone()));
+        }
+        t.remove(id);
         self.outgoing_done(id);
         match r {
-            Served::Done => {
-                {
-                    let mut d = lock(&self.out_done);
-                    if d.len() >= RECENT_OUT_DONE {
-                        d.pop_front();
-                    }
-                    d.push_back((src.rec.clone(), src.peer.dev.clone()));
-                }
-                self.finish_out(src, TransferState::Done, None)
-            }
+            Served::Done => self.finish_out(src, TransferState::Done, None),
             Served::Cancelled(why) => {
                 self.finish_out(src, TransferState::Cancelled, why.as_deref())
             }
             Served::Failed(why) => self.finish_out(src, TransferState::Failed, Some(&why)),
         }
+        drop(t);
     }
 
     /// 发送方收到接收方的拒绝 / 作废 / 取消：撤源并上报；正在发的交给发送循环按取消收尾。
@@ -417,7 +425,7 @@ impl Inbox {
     pub(super) fn out_rejected(&self, from: &str, id: &str, code: &str) -> bool {
         let mut t = lock(&self.out_sources);
         let Some(src) = t.get(id).cloned() else {
-            drop(t);
+            // 仍持 out_sources 锁：与 finish_serve 串行
             return self.done_then_cancelled(from, id, code);
         };
         if src.peer.dev != from {
@@ -595,6 +603,10 @@ pub(super) fn send_file(
         progress.tick(&*inbox.link, off);
         // 发着就一直算在途
         inbox.outgoing_add(id);
+    }
+    #[cfg(test)]
+    if let Some(h) = lock(&inbox.serve_hook).clone() {
+        h(size, size);
     }
     Served::Done
 }

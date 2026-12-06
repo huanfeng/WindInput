@@ -86,6 +86,8 @@ pub fn allowed_while_importing(op: Op) -> bool {
 
 /// 同步设置文件名，位于同步状态目录下。
 pub const SETTINGS_FILE: &str = "settings.toml";
+/// 互传记录文件名（同步状态目录下，JSONL，同一 id 末行为准）：服务端在同步进程退出时据此判断哪些已有结局。
+pub const TRANSFER_LOG_FILE: &str = "transfer-log.jsonl";
 pub const DEFAULT_INTERVAL_MIN: u32 = 15;
 pub const MAX_INTERVAL_MIN: u32 = 24 * 60;
 /// 设备名的字符数上限。
@@ -1139,10 +1141,13 @@ pub enum FromSync {
         reason: String,
     },
     /// 有文件待用户确认（超出自动接收上限，或是可执行 / 脚本 / 快捷方式类文件）；`expires_at_ms` 之后作废。
-    /// `risky` 为可执行类扩展名，界面据此加警示。
+    /// `risky` 为可执行类扩展名，界面据此加警示；`from_key` 为对端稳定标识（设备号，取不到时为实例 key），
+    /// 按对端计数时用它而不用可改的显示名。
     TransferPending {
         id: String,
         from_name: String,
+        #[serde(default)]
+        from_key: String,
         name: String,
         size: u64,
         kind: TransferKind,
@@ -1273,6 +1278,7 @@ impl std::fmt::Debug for FromSync {
             FromSync::TransferPending {
                 id,
                 from_name,
+                from_key,
                 name,
                 size,
                 kind,
@@ -1282,6 +1288,7 @@ impl std::fmt::Debug for FromSync {
                 .debug_struct("TransferPending")
                 .field("id", id)
                 .field("from_name", from_name)
+                .field("from_key", from_key)
                 .field("name", name)
                 .field("size", size)
                 .field("kind", kind)

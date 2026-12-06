@@ -27,8 +27,16 @@ pub(super) const PEER_CANCELLED: &str = "对方已取消";
 pub(super) const EXPIRED: &str = "已过期";
 /// 已作废、已处理的 id 再操作。
 const HANDLED: &str = "已处理";
-/// 已全部收齐、正在保存时再取消。
+/// 已全部收齐、保存成功后再取消。
 const FINISHED: &str = "已完成";
+/// 已全部收齐、保存失败后再取消。
+const SAVE_FAILED: &str = "已失败";
+/// 保存迟迟没有结果时再取消。
+const SAVING: &str = "正在保存，请稍后再看";
+/// 清除记录时等记录线程的上限。
+const CLEAR_WAIT: Duration = Duration::from_secs(10);
+/// 取消撞上收尾时等保存结果的上限。
+const SETTLE_WAIT: Duration = Duration::from_secs(10);
 /// 磁盘检查没查成（超时等）时的接受结果：待确认保留。
 const CHECK_LATER: &str = "暂时无法检查磁盘，请稍后再试";
 /// 已有用户接受的大文件在收。
@@ -59,8 +67,12 @@ pub(super) struct PendingIn {
 const RUNNING: u8 = 0;
 /// 已取消（结局记取消）。
 const CANCELLED: u8 = 1;
-/// 已全部收齐、正在改名：之后的取消回「已完成」。
+/// 已全部收齐、正在保存：之后的取消等保存结果。
 const FINISHING: u8 = 2;
+/// 保存成功（结局已记）。
+const SAVED: u8 = 3;
+/// 保存失败（结局已记）。
+const FAILED: u8 = 4;
 
 /// 一份排队或正在收的任意文件：取消与收尾的状态、取数连接。
 pub(super) struct RecvCtl {
@@ -74,6 +86,8 @@ pub(super) struct RecvCtl {
     pub(super) conn: Mutex<Option<usize>>,
     from: String,
     ip: Option<IpAddr>,
+    /// 收尾有了结果时唤醒等着的取消。
+    settled: (Mutex<()>, Condvar),
 }
 
 impl RecvCtl {
@@ -85,14 +99,36 @@ impl RecvCtl {
             conn: Mutex::new(None),
             from: from.to_string(),
             ip,
+            settled: (Mutex::new(()), Condvar::new()),
         }
+    }
+
+    /// 收尾的结局已记下：收尾中的改为成功或失败，唤醒等着的取消。
+    pub(super) fn settle(&self, ok: bool) {
+        let to = if ok { SAVED } else { FAILED };
+        let _ = self
+            .phase
+            .compare_exchange(FINISHING, to, Ordering::SeqCst, Ordering::SeqCst);
+        let _g = lock(&self.settled.0);
+        self.settled.1.notify_all();
+    }
+
+    /// 等收尾出结果（最多 `max`），回当时的阶段。
+    fn wait_settled(&self, max: Duration) -> u8 {
+        let g = lock(&self.settled.0);
+        let _g = self
+            .settled
+            .1
+            .wait_timeout_while(g, max, |_| self.phase.load(Ordering::SeqCst) == FINISHING)
+            .unwrap_or_else(|e| e.into_inner());
+        self.phase.load(Ordering::SeqCst)
     }
 
     pub(super) fn cancelled(&self) -> bool {
         self.phase.load(Ordering::SeqCst) == CANCELLED
     }
 
-    /// 要取消：收着的改为已取消，回 Ok(是否这次才取消的)；已在收尾回 Err。
+    /// 要取消：收着的改为已取消，回 Ok(是否这次才取消的)；已在收尾或收尾已有结果回 Err。
     fn try_cancel(&self) -> Result<bool, ()> {
         match self
             .phase
@@ -300,6 +336,7 @@ impl Inbox {
         let ev = FromSync::TransferPending {
             id: inc.rec.id.clone(),
             from_name: inc.rec.peer.clone(),
+            from_key: self.stable_peer_key(&inc.from, inc.ip),
             name: inc.rec.name.clone(),
             size: inc.rec.size,
             kind: TransferKind::File,
@@ -532,12 +569,19 @@ impl Inbox {
 
     /// 取消正在收的：先记下（结局按取消记），再告诉发送方、然后断开取数连接——发送方先知道是取消，
     /// 双方都记「已取消」（发送方若已发完记了完成，收到通知后改记取消）。没开始取的出队时就不取了。
-    /// 已全部收齐、正在改名的回「已完成」，两边都记完成。
+    /// 已全部收齐、正在保存的等保存结果：成功回「已完成」、失败回「已失败」，与记录一致。
     fn cancel_in(&self, id: &str, c: Arc<RecvCtl>) -> Result<(), String> {
         match c.try_cancel() {
             Ok(true) => {}
             Ok(false) => return Ok(()),
-            Err(()) => return Err(FINISHED.into()),
+            Err(()) => {
+                return Err(match c.wait_settled(SETTLE_WAIT) {
+                    SAVED => FINISHED,
+                    FAILED => SAVE_FAILED,
+                    _ => SAVING,
+                }
+                .into());
+            }
         }
         log!("取消接收 {id}");
         let Some(me) = self.me.get().and_then(Weak::upgrade) else {
@@ -716,12 +760,28 @@ impl Inbox {
         if !ANY_FILE {
             return Err(DISABLED_MSG.into());
         }
-        lock(&self.recent).retain(|r| !crate::transfer::record::is_ended(r.state));
-        match lock(&self.transfer).log.clone() {
-            Some(l) => l
-                .clear_ended(now_ms())
-                .map_err(|e| format!("清除传输记录失败: {e}")),
-            None => Ok(0),
+        // 与 record() 同在 transfer 锁内：之前排队的追加先写完再清（交给记录线程按序做）
+        let rx = {
+            let t = lock(&self.transfer);
+            lock(&self.recent).retain(|r| !crate::transfer::record::is_ended(r.state));
+            match (&t.records, t.log.clone()) {
+                (Some(tx), _) => {
+                    let (done, rx) = mpsc::channel();
+                    tx.send(RecordJob::Clear(done))
+                        .map_err(|_| "传输记录线程已停止".to_string())?;
+                    rx
+                }
+                (None, Some(l)) => {
+                    return l
+                        .clear_ended(now_ms())
+                        .map_err(|e| format!("清除传输记录失败: {e}"));
+                }
+                (None, None) => return Ok(0),
+            }
+        };
+        match rx.recv_timeout(CLEAR_WAIT) {
+            Ok(r) => r.map_err(|e| format!("清除传输记录失败: {e}")),
+            Err(_) => Err("清除传输记录超时".into()),
         }
     }
 
@@ -758,6 +818,22 @@ impl Inbox {
         {
             log!("通知线程没能启动: {e}");
         }
+    }
+
+    /// 对端的稳定标识：设备号；没有时取同地址在线对端的实例 key。
+    fn stable_peer_key(&self, dev: &str, ip: Option<IpAddr>) -> String {
+        if !dev.is_empty() {
+            return dev.to_string();
+        }
+        let peers = lock(&self.net)
+            .as_ref()
+            .map(|(p, _)| p.clip())
+            .unwrap_or_default();
+        peers
+            .into_iter()
+            .find(|p| Some(p.addr.ip()) == ip)
+            .map(|p| p.inst)
+            .unwrap_or_default()
     }
 
     fn find_peer(&self, dev: &str, ip: Option<IpAddr>) -> Option<(Peer, LanPsk)> {

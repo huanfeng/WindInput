@@ -172,6 +172,10 @@ pub fn display_name(raw: &str) -> String {
     if s.is_empty() { "?".into() } else { s }
 }
 
+/// 收齐进入收尾、保存之前调用：参数为 id（测试用）。
+#[cfg(test)]
+type FinishHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// 收件处理：监听线程与 [`ClipEngine::on_inbound`] 共用。
 struct Inbox {
     dev: String,
@@ -248,6 +252,9 @@ struct Inbox {
     /// 发送文件时每块之前调用（测试用：放慢、截断源文件）。
     #[cfg(test)]
     serve_hook: Mutex<Option<outgoing::ServeHook>>,
+    /// 收齐、进入收尾之后、保存之前调用：参数为 id（测试用）。
+    #[cfg(test)]
+    finish_hook: Mutex<Option<FinishHook>>,
     /// 发送文件用过的最大读缓冲（测试看不整份读进内存）。
     #[cfg(test)]
     max_file_buf: AtomicUsize,
@@ -278,6 +285,12 @@ enum RecordJob {
     /// 之前排的都写完后回一声（测试用）。
     #[cfg_attr(not(test), allow(dead_code))]
     Flush(Sender<()>),
+    /// 之前排的都写完后清掉已结束的记录，回清掉的条数：之后追加的不会把清掉的带回来。
+    Clear(Sender<std::io::Result<usize>>),
+    /// 停住记录线程直到收到一声（测试用：攒住排队的追加）。
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "any-file"), allow(dead_code))]
+    Hold(mpsc::Receiver<()>),
 }
 
 /// 回执前检查接收目录的时限：慢速网络盘卡住时按不可用回忙，不拖住连接线程。
@@ -703,6 +716,15 @@ impl Inbox {
     /// 一份互传接收结束：成功记完成、报 TransferDone，失败记失败、报 TransferFailed。
     /// 任意文件另报状态；被取消（本机或对方）的记为取消，不报失败提示。
     fn end_receive(&self, inc: &Incoming, r: Result<Option<PathBuf>, String>) {
+        let ok = r.is_ok();
+        self.record_receive(inc, r);
+        // 结局已记：撞上收尾的取消按它回答
+        if let Some(c) = &inc.ctl {
+            c.settle(ok);
+        }
+    }
+
+    fn record_receive(&self, inc: &Incoming, r: Result<Option<PathBuf>, String>) {
         if inc.ctl.is_some() {
             lock(&self.receiving).remove(&inc.rec.id);
         }
@@ -1306,6 +1328,8 @@ impl ClipEngine {
             #[cfg(test)]
             serve_hook: Mutex::new(None),
             #[cfg(test)]
+            finish_hook: Mutex::new(None),
+            #[cfg(test)]
             max_file_buf: AtomicUsize::new(0),
             #[cfg(test)]
             timer_off: AtomicBool::new(false),
@@ -1476,6 +1500,14 @@ impl ClipEngine {
                         RecordJob::Flush(done) => {
                             let _ = done.send(());
                         }
+                        RecordJob::Clear(done) => {
+                            let n = log.as_ref().map_or(Ok(0), |l| l.clear_ended(now_ms()));
+                            let _ = done.send(n);
+                        }
+                        #[cfg(test)]
+                        RecordJob::Hold(go) => {
+                            let _ = go.recv();
+                        }
                     }
                 }
             });
@@ -1639,6 +1671,12 @@ impl ClipEngine {
     #[cfg_attr(not(feature = "any-file"), allow(dead_code))]
     pub(crate) fn set_serve_hook(&self, f: outgoing::ServeHook) {
         *lock(&self.inbox.serve_hook) = Some(f);
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "any-file"), allow(dead_code))]
+    pub(crate) fn set_finish_hook(&self, f: FinishHook) {
+        *lock(&self.inbox.finish_hook) = Some(f);
     }
 
     /// 改在途发送的最长计时（测试用短值）。
@@ -2519,6 +2557,10 @@ impl ImageFetcher {
         // 改成最终名之前与取消二选一：已取消则取消赢（临时文件随之删掉），否则之后的取消回「已完成」
         if inc.ctl.as_ref().is_some_and(|c| !c.try_finish()) {
             return Err("已取消".into());
+        }
+        #[cfg(test)]
+        if let Some(h) = lock(&self.inbox.finish_hook).clone() {
+            h(&inc.rec.id);
         }
         match landing {
             Landing::Memory(buf) => {

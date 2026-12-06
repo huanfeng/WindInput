@@ -5,6 +5,7 @@ fn pending(id: &str, risky: bool) -> FromSync {
     FromSync::TransferPending {
         id: id.into(),
         from_name: "手机".into(),
+        from_key: "dev-phone".into(),
         name: format!("{id}.zip"),
         size: 30 << 20,
         kind: TransferKind::File,
@@ -149,14 +150,75 @@ fn closed_link_fails_only_its_own_live_items() {
     b.apply(1, &pending("old", false), t);
     b.apply(1, &state("done", TransferState::Done, None), t);
     b.apply(2, &state("new", TransferState::Active, None), t);
-    assert!(b.close_epoch(1, t));
+    assert!(b.close_epoch(1, t, &HashMap::new()));
     let items = b.items(t);
     let get = |id: &str| items.iter().find(|i| i.id == id).unwrap().clone();
     assert_eq!(get("old").state, TransferState::Failed);
     assert_eq!(get("old").reason.as_deref(), Some(SYNC_EXITED));
     assert_eq!(get("done").state, TransferState::Done);
     assert_eq!(get("new").state, TransferState::Active);
-    assert!(!b.close_epoch(1, t), "没有可改的就不算变化");
+    assert!(
+        !b.close_epoch(1, t, &HashMap::new()),
+        "没有可改的就不算变化"
+    );
+}
+
+/// 退出前结局已写进记录文件、事件却没送到：按记录收尾，不覆盖成「同步进程已退出」。
+#[test]
+fn closed_link_keeps_outcomes_already_recorded() {
+    let t = Instant::now();
+    let mut b = TransferBoard::default();
+    b.apply(1, &state("sent", TransferState::Active, None), t);
+    b.apply(1, &state("refused", TransferState::Active, None), t);
+    b.apply(1, &pending("waiting", false), t);
+    b.apply(1, &state("unknown", TransferState::Active, None), t);
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(wind_sync_ipc::TRANSFER_LOG_FILE);
+    let line = |id: &str, st: &str| {
+        format!(
+            r#"{{"id":"{id}","dir":"in","peer":"p","name":"n","size":100,"ts":1,"state":"{st}","path":""}}"#
+        )
+    };
+    let text = [
+        line("sent", "active"),
+        line("sent", "done"),
+        line("refused", "rejected"),
+        line("waiting", "pending"),
+        "{坏行".to_string(),
+    ]
+    .join("\n");
+    std::fs::write(&path, text).unwrap();
+    let recorded = recorded_states(&path);
+    assert_eq!(recorded.get("sent"), Some(&TransferState::Done), "末行为准");
+    assert!(b.close_epoch(1, t, &recorded));
+    let items = b.items(t);
+    let get = |id: &str| items.iter().find(|i| i.id == id).unwrap().clone();
+    assert_eq!(
+        (get("sent").state, get("sent").done),
+        (TransferState::Done, 100)
+    );
+    assert_eq!(get("sent").reason, None);
+    assert_eq!(get("refused").state, TransferState::Rejected);
+    for id in ["waiting", "unknown"] {
+        assert_eq!(get(id).state, TransferState::Failed, "{id}");
+        assert_eq!(get(id).reason.as_deref(), Some(SYNC_EXITED));
+    }
+    // 读不到记录文件：全按失败
+    assert!(recorded_states(&d.path().join("无")).is_empty());
+}
+
+#[test]
+fn clear_ended_keeps_live_items() {
+    let t = Instant::now();
+    let mut b = TransferBoard::default();
+    b.apply(1, &pending("wait", false), t);
+    b.apply(1, &state("run", TransferState::Active, None), t);
+    b.apply(1, &state("ok", TransferState::Done, None), t);
+    b.apply(1, &state("bad", TransferState::Failed, Some("x")), t);
+    assert!(b.clear_ended());
+    let ids: Vec<String> = b.items(t).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, ["run", "wait"]);
+    assert!(!b.clear_ended(), "没有可清的不算变化");
 }
 
 #[test]

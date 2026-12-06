@@ -379,6 +379,14 @@ mod on {
         let id = send(&a, &exe).unwrap();
         wait_until("待确认", || pendings(&b).len() == 1);
         assert_eq!(risky_of(&b, &id), Some(true));
+        // 待确认带对端设备号（服务端按它限频拉起）
+        let key = sent(&b).into_iter().find_map(|m| match m {
+            FromSync::TransferPending {
+                id: i, from_key, ..
+            } if i == id => Some(from_key),
+            _ => None,
+        });
+        assert_eq!(key.as_deref(), Some("pc-a"));
         std::thread::sleep(Duration::from_millis(200));
         assert!(files(&b.recv).is_empty());
         // 普通扩展名照常自动接收
@@ -1025,6 +1033,50 @@ mod on {
         assert!(!c.cancelled() && !c.aborted());
     }
 
+    /// 收齐后、保存出结果前用户取消：等保存结果作答，保存失败回「已失败」、成功回「已完成」，与记录一致。
+    fn cancel_while_saving(fail: bool) -> (Result<(), String>, TransferState) {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let s = b.e.sender();
+        let dir = b.recv.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        b.e.set_finish_hook(Arc::new(move |id| {
+            let (s, id, tx) = (s.clone(), id.to_string(), lock(&tx).clone());
+            std::thread::spawn(move || tx.send(s.transfer_cancel(&id)).unwrap());
+            // 让取消先撞上收尾
+            std::thread::sleep(Duration::from_millis(100));
+            if fail {
+                for f in files(&dir) {
+                    std::fs::remove_file(dir.join(f)).unwrap();
+                }
+            }
+        }));
+        let (p, _) = make_file(&a, "save.bin", 4000);
+        let id = send(&a, &p).unwrap();
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let state = if fail {
+            TransferState::Failed
+        } else {
+            TransferState::Done
+        };
+        wait_record(&b, &id, state);
+        assert_eq!(last_state(&b, &id).unwrap().0, state);
+        (got, state)
+    }
+
+    #[test]
+    fn cancel_during_failed_save_reports_failed() {
+        let (got, _) = cancel_while_saving(true);
+        assert_eq!(got, Err("已失败".into()));
+    }
+
+    #[test]
+    fn cancel_during_good_save_reports_done() {
+        let (got, _) = cancel_while_saving(false);
+        assert_eq!(got, Err("已完成".into()));
+    }
+
     /// 发送方已发完记了完成，接收方在收齐前取消的通知晚到：改记取消，两边一致；别的设备冒充不理。
     #[test]
     fn late_cancel_after_sender_done_turns_cancelled() {
@@ -1053,6 +1105,32 @@ mod on {
     }
 
     #[test]
+    fn peer_cancel_after_last_chunk_is_not_lost() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let inbox_a = a.e.inbox.clone();
+        // 发完最后一块、尚未收尾时对方的取消到达（发送循环已看不到取消标记）
+        a.e.set_serve_hook(Arc::new(move |off, total| {
+            if off == total {
+                let id = lock(&inbox_a.out_sources).keys().next().cloned();
+                if let Some(id) = id {
+                    assert!(inbox_a.out_rejected("pc-b", &id, "cancelled"));
+                }
+            }
+        }));
+        let (p, _) = make_file(&a, "edge.bin", 4000);
+        let id = send(&a, &p).unwrap();
+        wait_record(&a, &id, TransferState::Cancelled);
+        assert_eq!(
+            last_state(&a, &id),
+            Some((TransferState::Cancelled, Some("对方已取消".into())))
+        );
+        assert!(!states(&a, &id).iter().any(|s| s.0 == TransferState::Done));
+        assert_eq!(sources(&a), 0);
+        drop(b);
+    }
+
+    #[test]
     fn transfer_clear_keeps_pending() {
         let net = FakeNet::new();
         let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
@@ -1076,6 +1154,28 @@ mod on {
             .map(|r| r.id)
             .collect();
         assert_eq!(left, [pend]);
+    }
+
+    /// 清除时还排在记录线程里的追加：先写完再清，不会在清除之后把已结束的项带回记录文件。
+    #[test]
+    fn transfer_clear_waits_for_queued_records() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let (p, _) = make_file(&a, "q.bin", 4000);
+        let id = send(&a, &p).unwrap();
+        let done = wait_record(&b, &id, TransferState::Done);
+        // 攒住记录线程，再排一条已结束的追加
+        let (go, hold) = mpsc::channel();
+        let tx = lock(&b.e.inbox.transfer).records.clone().unwrap();
+        tx.send(RecordJob::Hold(hold)).unwrap();
+        b.e.inbox.record(&done);
+        let s = b.e.sender();
+        let clear = std::thread::spawn(move || s.transfer_clear());
+        std::thread::sleep(Duration::from_millis(100));
+        go.send(()).unwrap();
+        assert_eq!(clear.join().unwrap(), Ok(1));
+        assert_eq!(record(&b, &id), None);
+        assert!(b.e.sender().transfer_list().is_empty());
     }
 
     #[cfg(unix)]

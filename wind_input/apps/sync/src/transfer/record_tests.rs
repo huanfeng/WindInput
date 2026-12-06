@@ -173,7 +173,20 @@ fn clear_ended_keeps_pending_and_active() {
         .unwrap();
     log.append(&with("b", NOW - 5, TransferState::Done))
         .unwrap();
+    // 过期的与损坏的行一并去掉，但不计入条数
+    log.append(&with("old", NOW - MAX_AGE_MS - 1, TransferState::Done))
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log.path)
+            .unwrap();
+        f.write_all(b"{broken\n").unwrap();
+    }
     assert_eq!(log.clear_ended(NOW).unwrap(), 5);
+    let raw = std::fs::read_to_string(&log.path).unwrap();
+    assert!(!raw.contains("old") && !raw.contains("broken"), "{raw}");
     let ids: Vec<_> = log.list(NOW).into_iter().map(|r| r.id).collect();
     assert_eq!(ids, ["c", "g"]);
     // 之后照常追加

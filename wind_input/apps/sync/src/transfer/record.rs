@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use serde::{Deserialize, Serialize};
 
 /// 记录文件名（放在本机同步数据目录下）。
-pub const LOG_FILE: &str = "transfer-log.jsonl";
+pub const LOG_FILE: &str = wind_sync_ipc::TRANSFER_LOG_FILE;
 
 /// 最多保留条数。
 pub const MAX_RECORDS: usize = 200;
@@ -124,7 +124,8 @@ impl TransferLog {
 
 impl TransferLog {
     /// 清除已结束（完成、拒绝、取消、失败）的条目，只留待确认与进行中的（按每个 id 的最后一行判断）；
-    /// 过期、损坏的行一并去掉。回清掉的条数。
+    /// 过期、损坏的行一并去掉。回清掉的已结束条目数：按 id 计（同一 id 的多行算一条），
+    /// 过期、损坏、超出条数上限而顺带去掉的不计。
     pub fn clear_ended(&self, now_ms: u64) -> io::Result<usize> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let text = match fs::read(&self.path) {
@@ -144,7 +145,7 @@ impl TransferLog {
         if res.is_err() {
             let _ = fs::remove_file(&tmp);
         }
-        res.map(|()| all.len() - keep.len())
+        res.map(|()| all.iter().filter(|r| is_ended(r.state)).count())
     }
 }
 

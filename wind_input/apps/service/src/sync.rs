@@ -899,10 +899,22 @@ impl SyncHost {
             }
             let emit = inner.transfers.apply(epoch, &msg, now);
             let (mut action, mut limited) = (transfers::PendingAction::default(), false);
-            if let FromSync::TransferPending { id, from_name, .. } = &msg {
+            if let FromSync::TransferPending {
+                id,
+                from_name,
+                from_key,
+                ..
+            } = &msg
+            {
                 let first = inner.transfers.first_prompt(id);
                 action = transfers::pending_action(wind_sync_ipc::ANY_FILE, first, id);
-                if action.launch && !inner.transfers.launches.allow(from_name, now) {
+                // 按对端稳定标识计数（显示名可改、可重名）；旧事件没带才退回显示名
+                let peer = if from_key.is_empty() {
+                    from_name
+                } else {
+                    from_key
+                };
+                if action.launch && !inner.transfers.launches.allow(peer, now) {
                     action.launch = false;
                     limited = true;
                 }
@@ -1038,8 +1050,7 @@ impl SyncHost {
             }
         };
         self.release_held(Some(epoch));
-        let transfers_changed =
-            wind_sync_ipc::ANY_FILE && lock(&self.inner).transfers.close_epoch(epoch, self.now());
+        let transfers_changed = wind_sync_ipc::ANY_FILE && self.close_transfers(epoch);
         // 导入在后台也等超时了：同步进程退出前可能才写好设置。不看代次——收回临时拉起时链路已先摘掉
         if self.import_unsettled.swap(false, Ordering::SeqCst)
             && let Err(e) = self.adopt_settings_file()
@@ -1122,6 +1133,24 @@ impl SyncHost {
     }
 
     /// 只广播状态视图，不做同步结果提示的判定。
+    /// 同步进程退出：它报来的未结束项按记录文件收尾（已记结局的不覆盖），其余记失败。回是否有改动。
+    fn close_transfers(&self, epoch: u64) -> bool {
+        if !lock(&self.inner).transfers.has_open(epoch) {
+            return false;
+        }
+        // 读文件放锁外
+        let recorded = self
+            .paths
+            .as_ref()
+            .map(|p| {
+                transfers::recorded_states(&p.state_dir.join(wind_sync_ipc::TRANSFER_LOG_FILE))
+            })
+            .unwrap_or_default();
+        lock(&self.inner)
+            .transfers
+            .close_epoch(epoch, self.now(), &recorded)
+    }
+
     fn emit_view(&self) {
         let v = self.view(&lock(&self.inner));
         if let Some(h) = self.hooks.get() {
@@ -1279,6 +1308,14 @@ impl SyncHost {
             // 互传文件：开关关时不转给同步进程
             op if wind_sync_ipc::is_transfer_op(op) && !wind_sync_ipc::ANY_FILE => {
                 Err(wind_sync_ipc::TRANSFER_DISABLED.into())
+            }
+            // 清除成功后，内存列表里已结束的也去掉并广播
+            Op::TransferClear => {
+                let r = self.forward(op, args, Some(self.command_timeout));
+                if r.is_ok() && lock(&self.inner).transfers.clear_ended() {
+                    self.emit_view();
+                }
+                r
             }
             // 局域网剪贴板与配对：同步进程须已因「同步剪贴板」开关在运行，不临时拉起
             Op::PairOpen | Op::PairClose | Op::PairJoin | Op::ClipPeers => {
