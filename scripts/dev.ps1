@@ -249,7 +249,9 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
     Say "`n[core] 构建 wind_input ($prof)..."
     Push-Location $ProjectRoot
     try {
-        cargo build @CargoTargetArgs --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host
+        # dev 变体开互传任意文件的开发期开关，发布版不开（feature any-file，默认关）
+        $feat = @(); if ($profile -eq "dev") { $feat = @("--features", "wind_service/any-file,wind_sync_host/any-file") }
+        cargo build @CargoTargetArgs --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host @feat
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_input 构建失败!"; return $false }
     } finally { Pop-Location }
     if ($Arch -eq "arm64") {
@@ -404,7 +406,7 @@ function Build-Setting ([string]$profile = "release", [string]$outdir = $null) {
     $env:WIND_APP_VERSION = $Version   # 版本注入: docs/VERSION → wind-setting (与主仓统一)
     Push-Location $SettingDir
     try {
-        if ($profile -eq "dev") { cargo build @CargoTargetArgs } else { cargo build @CargoTargetArgs --release }
+        if ($profile -eq "dev") { cargo build @CargoTargetArgs --features any-file } else { cargo build @CargoTargetArgs --release }
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_setting 构建失败!"; return $false }
     } finally { Pop-Location }
     $exe = Join-Path (Get-CargoTargetDir $SettingDir) "$TargetSub$targetDir\wind_setting.exe"
