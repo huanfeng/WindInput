@@ -1110,3 +1110,20 @@ fn page_candidates_follow_the_view_page() {
     assert_eq!(p2.offset, 5, "翻到第二页：{p2:?}");
     assert_eq!(p2.items, m.candidates(5, 5).items);
 }
+
+/// 鼠标点翻页箭头（鸿蒙 PC 候选窗）：与电脑版点箭头同一路径，翻到下一页再回来。
+#[test]
+fn page_click_turns_the_view_page() {
+    let Some((m, _rx)) = core("pageclick", "wubi86", |c| {
+        no_assoc(c);
+        c.ui.candidate.per_page = 5;
+    }) else {
+        return;
+    };
+    type_str(&m, "w");
+    m.page_click(true);
+    assert_eq!(m.page_candidates(false).offset, 5, "下一页");
+    m.page_click(false);
+    assert_eq!(m.page_candidates(false).offset, 0, "回第一页");
+    assert!(m.page_candidates(false).total > 5, "翻页不上屏：候选还在");
+}

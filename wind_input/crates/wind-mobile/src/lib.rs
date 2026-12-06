@@ -693,6 +693,13 @@ impl MobileCore {
 
     /// 当前视图页的候选（与推送帧的 `page` / `selected` 同一页；`offset` 是页首的绝对下标）。
     /// 按页画的电脑形态候选窗用它；`with_comments` 同 [`Self::candidates_with_comments`]。
+    /// 鼠标点候选窗的翻页箭头（鸿蒙 PC 的电脑形态候选窗）：与电脑版点箭头同一路径（收起态往下先试展开），
+    /// 只翻页不上屏，新的一页经候选帧推送。
+    pub fn page_click(&self, down: bool) {
+        self.coord
+            .inject_ui_event(UiEvent::PageClick(if down { 1 } else { -1 }));
+    }
+
     pub fn page_candidates(&self, with_comments: bool) -> CandidateWindow {
         self.coord.page_candidates(with_comments)
     }
