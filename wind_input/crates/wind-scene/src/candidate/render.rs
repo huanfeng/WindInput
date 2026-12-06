@@ -12,6 +12,9 @@ pub struct CandidateFrame {
     pub bgra: Vec<u8>,
     /// 各节点的矩形（设备像素，同 `bgra` 的坐标），供编辑器预览点选（见 [`CandidateScene::nodes`]）。
     pub nodes: Vec<(NodeKey, Rect)>,
+    /// 命中矩形（同 `bgra` 坐标）：候选（tag = 页内序号）与翻页（`HOVER_PAGE_PREV/NEXT`），
+    /// 见 [`CandidateScene::hits`]。实时窗口自己取，这里给只拿位图的宿主（鸿蒙 PC 候选窗）接鼠标用。
+    pub hits: Vec<(i32, Rect)>,
     /// 屏幕安全宽把窗口钳窄了（[`super::SceneFrame::safety_clamped`]）。
     pub safety_clamped: bool,
     /// 本帧皮肤几何（同 `bgra` 坐标）：只有 [`render_candidate_within`]（主题编辑器）取；
@@ -141,6 +144,7 @@ fn paint_frame(
         height,
         bgra,
         nodes: scene.nodes(frame),
+        hits: scene.hits(frame),
         safety_clamped: frame.safety_clamped.is_some(),
         skin: with_skin
             .then(|| {

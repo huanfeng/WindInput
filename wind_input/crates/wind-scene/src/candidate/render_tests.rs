@@ -328,6 +328,7 @@ fn to_rgba_swaps_channels_and_unpremultiplies() {
         height: 1,
         bgra: vec![10, 20, 30, 255, 64, 32, 16, 128, 9, 9, 9, 0],
         nodes: Vec::new(),
+        hits: Vec::new(),
         safety_clamped: false,
         skin: None,
     };

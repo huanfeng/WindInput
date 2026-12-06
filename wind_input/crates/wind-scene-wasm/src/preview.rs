@@ -172,6 +172,9 @@ pub struct Frame {
     pub next_ms: Option<f64>,
     /// 各节点的矩形（先序），供编辑器点选与选中描边。
     pub nodes: Vec<NodeRect>,
+    /// 命中矩形（设备像素，同 `nodes`）：`tag` = 候选页内序号，翻页为
+    /// [`wind_ui_types::HOVER_PAGE_PREV`] / [`wind_ui_types::HOVER_PAGE_NEXT`]。实机宿主（鸿蒙 PC）接鼠标用。
+    pub hits: Vec<HitRect>,
     /// 窗口宽过了预览屏（[`SCREEN_DP`]），按实机的屏幕安全宽钳窄了。
     pub clamped: bool,
     /// 皮肤几何；None = 本帧没启用皮肤（没配、变体回退普通窗口、或引擎回退）。
@@ -350,6 +353,16 @@ impl From<wind_scene::candidate::SkinSnapshot> for SkinInfo {
             },
         }
     }
+}
+
+/// 一块命中矩形（设备像素，同 [`NodeRect`]）。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HitRect {
+    pub tag: i32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 /// 一个节点在帧里的矩形：**设备像素**（与 `rgba` 同一坐标系，含阴影扩边；除以 `scale` 得逻辑
@@ -698,6 +711,17 @@ impl<C: Canvas> Preview<C> {
                 .iter()
                 .map(|(k, r)| NodeRect {
                     key: k.name(),
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: r.h,
+                })
+                .collect(),
+            hits: frame
+                .hits
+                .iter()
+                .map(|(tag, r)| HitRect {
+                    tag: *tag,
                     x: r.x,
                     y: r.y,
                     w: r.w,
