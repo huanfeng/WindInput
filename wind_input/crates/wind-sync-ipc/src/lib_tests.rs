@@ -1203,3 +1203,72 @@ fn transfer_ops_parse() {
 fn any_file_follows_feature() {
     assert_eq!(ANY_FILE, cfg!(feature = "any-file"));
 }
+
+#[test]
+fn transfer_ops_are_recognised() {
+    for op in [
+        Op::TransferAccept,
+        Op::TransferReject,
+        Op::TransferCancel,
+        Op::TransferList,
+        Op::TransferSend,
+    ] {
+        assert!(is_transfer_op(op), "{op:?}");
+    }
+    for op in [Op::ClipPeers, Op::ClipFetchImage, Op::SyncNow, Op::PairJoin] {
+        assert!(!is_transfer_op(op), "{op:?}");
+    }
+    assert_eq!(TRANSFER_DISABLED, "互传文件功能未启用");
+}
+
+#[test]
+fn transfer_size_text_picks_unit() {
+    assert_eq!(transfer_size_text(0), "0 B");
+    assert_eq!(transfer_size_text(1023), "1023 B");
+    assert_eq!(transfer_size_text(1024), "1 KB");
+    assert_eq!(transfer_size_text(1536), "2 KB");
+    assert_eq!(transfer_size_text(1024 * 1024 - 1), "1024 KB");
+    assert_eq!(transfer_size_text(1024 * 1024), "1.0 MB");
+    assert_eq!(transfer_size_text(25 * 1024 * 1024 + 512 * 1024), "25.5 MB");
+    assert_eq!(transfer_size_text(1 << 30), "1.00 GB");
+    assert_eq!(transfer_size_text(2 << 30), "2.00 GB");
+}
+
+#[test]
+fn transfer_pending_text_names_device_file_and_size() {
+    assert_eq!(
+        transfer_pending_text("我的手机", "相册.zip", 30 * 1024 * 1024, false),
+        "我的手机 要发送 相册.zip（30.0 MB）"
+    );
+    assert_eq!(
+        transfer_pending_text("办公室电脑", "setup.exe", 2048, true),
+        "办公室电脑 要发送 setup.exe（2 KB），可能是可执行文件，请确认来源"
+    );
+    // 设备名为空时不留空洞
+    assert_eq!(
+        transfer_pending_text("  ", "a.bin", 10, false),
+        "对方设备 要发送 a.bin（10 B）"
+    );
+}
+
+#[test]
+fn transfer_id_plain_only_allows_safe_chars() {
+    for ok in ["pc-1-1733450000000-0a1f", "a", "dev_2.x-1-ffff"] {
+        assert!(transfer_id_is_plain(ok), "{ok}");
+    }
+    let long = "a".repeat(161);
+    for bad in [
+        "",
+        "a b",
+        "a\"b",
+        "--page",
+        "-x",
+        "a;b",
+        "a\nb",
+        "设备-1",
+        long.as_str(),
+    ] {
+        assert!(!transfer_id_is_plain(bad), "{bad:?}");
+    }
+    assert!(transfer_id_is_plain(&"a".repeat(160)));
+}

@@ -1414,6 +1414,25 @@ impl Coordinator {
         }
     }
 
+    /// 有文件待确认：拉起设置端的确认小窗（`--transfer <id>`，设置端已在运行时由它自己转交）。
+    /// 不是用户在宿主里的操作，不经宿主转发，由服务进程自己拉起（同 compat `launch_by_service`）。
+    /// `id` 须已确认可原样放进命令行（`wind_sync_ipc::transfer_id_is_plain`）。
+    pub fn open_transfer_window(&self, id: &str) {
+        let extra = format!("--transfer {id}");
+        #[cfg(ext_presenter)]
+        self.open_settings_with(None, &extra);
+        #[cfg(not(ext_presenter))]
+        match crate::coordinator::settings_app_path() {
+            Some(app) => {
+                let _ = self.ui_tx.send(UiCommand::OpenApp {
+                    path: app,
+                    args: extra,
+                });
+            }
+            None => tracing::warn!("打开互传确认窗失败：未找到 wind_setting 程序"),
+        }
+    }
+
     /// 菜单「词库管理」：直接落到当前正在用的方案域，而不是默认的命令短语域。
     /// 方案 id 取不到时退化为不带参数。
     pub(crate) fn open_dictionary(&self) {

@@ -1025,6 +1025,56 @@ pub fn transfer_failed_text(reason: &str) -> String {
     format!("接收失败：{reason}")
 }
 
+/// 开关关着时传输操作的回答。
+pub const TRANSFER_DISABLED: &str = "互传文件功能未启用";
+
+/// 是否为互传文件的操作（受 [`ANY_FILE`] 控制）。
+pub fn is_transfer_op(op: Op) -> bool {
+    matches!(
+        op,
+        Op::TransferAccept
+            | Op::TransferReject
+            | Op::TransferCancel
+            | Op::TransferList
+            | Op::TransferSend
+    )
+}
+
+/// 文件大小的显示：B / KB / MB / GB。
+pub fn transfer_size_text(n: u64) -> String {
+    const K: f64 = 1024.0;
+    match n as f64 {
+        b if b < K => format!("{n} B"),
+        b if b < K * K => format!("{:.0} KB", b / K),
+        b if b < K * K * K => format!("{:.1} MB", b / K / K),
+        b => format!("{:.2} GB", b / K / K / K),
+    }
+}
+
+/// 有文件待确认的提示文案（不含内容）；可执行类加警示。
+pub fn transfer_pending_text(from: &str, name: &str, size: u64, risky: bool) -> String {
+    let from = match from.trim() {
+        "" => "对方设备",
+        f => f,
+    };
+    let mut t = format!("{from} 要发送 {name}（{}）", transfer_size_text(size));
+    if risky {
+        t.push_str("，可能是可执行文件，请确认来源");
+    }
+    t
+}
+
+/// 传输 id 能否原样放进命令行（`--transfer <id>`）：id 来自对端，只认 ASCII 字母数字与 `-_.`、
+/// 不以 `-` 开头、不超过 160 字节。
+pub fn transfer_id_is_plain(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 160
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// 撞号提示文案（桌面 toast 与移动端提示共用）。
 pub const ID_CONFLICT_TEXT: &str = "局域网里另有一台设备与本机设备号相同，剪贴板会收不全；在其中一台上「加入设备」加入另一台即可自动换号";
 

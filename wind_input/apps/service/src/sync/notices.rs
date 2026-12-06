@@ -35,6 +35,13 @@ pub enum SyncNotice {
     },
     /// 互传没收成。
     TransferFailed(String),
+    /// 有文件待确认（不看提示设置，总是提示）。
+    TransferPending {
+        from: String,
+        name: String,
+        size: u64,
+        risky: bool,
+    },
 }
 
 pub fn notice_text(n: &SyncNotice) -> String {
@@ -95,6 +102,12 @@ pub fn notice_text(n: &SyncNotice) -> String {
             to_clipboard,
         } => wind_sync_ipc::transfer_done_text(name, path, *to_clipboard),
         SyncNotice::TransferFailed(r) => wind_sync_ipc::transfer_failed_text(r),
+        SyncNotice::TransferPending {
+            from,
+            name,
+            size,
+            risky,
+        } => wind_sync_ipc::transfer_pending_text(from, name, *size, *risky),
     }
 }
 

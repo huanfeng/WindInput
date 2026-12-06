@@ -30,7 +30,7 @@ const CHECK_LATER: &str = "暂时无法检查磁盘，请稍后再试";
 /// 已有用户接受的大文件在收。
 const BIG_BUSY: &str = "已有文件在传输，请稍后再接受";
 /// 开关关着时传输操作的回答。
-pub const DISABLED_MSG: &str = "互传文件功能未启用";
+pub const DISABLED_MSG: &str = wind_sync_ipc::TRANSFER_DISABLED;
 
 /// 查 `dir` 所在磁盘的剩余字节；查不到为 None（按够用处理）。
 pub(super) type SpaceFn = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
