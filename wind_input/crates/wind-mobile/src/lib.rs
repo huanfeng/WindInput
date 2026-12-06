@@ -691,6 +691,12 @@ impl MobileCore {
         self.coord.candidate_window_growing(offset, limit, true)
     }
 
+    /// 当前视图页的候选（与推送帧的 `page` / `selected` 同一页；`offset` 是页首的绝对下标）。
+    /// 按页画的电脑形态候选窗用它；`with_comments` 同 [`Self::candidates_with_comments`]。
+    pub fn page_candidates(&self, with_comments: bool) -> CandidateWindow {
+        self.coord.page_candidates(with_comments)
+    }
+
     /// 按绝对下标选词，返回编辑指令流（与 [`Self::key_down`] 同一种形状）。
     ///
     /// 英文方案组码中选词，结果后追加补的空格（见 [`Self::press`]）。

@@ -1089,3 +1089,24 @@ fn touch_digit_in_temp_english_is_input_not_selection() {
     assert!(m.coord.is_composing(), "仍在临时英文缓冲里");
     assert_eq!(m.coord.debug_preedit(), "D3");
 }
+
+/// 当前页候选：与推送帧同一页，翻页后起点随之后移，内容与绝对下标窗口一致。
+#[test]
+fn page_candidates_follow_the_view_page() {
+    let Some((m, _rx)) = core("pagecands", "wubi86", |c| {
+        no_assoc(c);
+        c.ui.candidate.per_page = 5;
+    }) else {
+        return;
+    };
+    type_str(&m, "w");
+    let p1 = m.page_candidates(false);
+    assert_eq!(p1.offset, 0);
+    assert_eq!(p1.items.len(), 5, "{p1:?}");
+    assert_eq!(p1.items, m.candidates(0, 5).items);
+    assert!(p1.total > 5, "前提：w 不止一页");
+    m.press(ch('='), KeySource::Physical);
+    let p2 = m.page_candidates(false);
+    assert_eq!(p2.offset, 5, "翻到第二页：{p2:?}");
+    assert_eq!(p2.items, m.candidates(5, 5).items);
+}

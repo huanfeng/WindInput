@@ -118,6 +118,18 @@ impl Coordinator {
         self.candidate_window_impl(offset, limit, with_comments, true)
     }
 
+    /// 当前视图页的候选（可带注释）：页的范围与推送帧（`emit_view`）同源——网格展开时
+    /// `grid_visible_range`，否则 `page_range`。按页画的宿主（电脑形态候选窗）用它，不必自己推页长：
+    /// 页长随临时拼音（`per_page_extended`）、命令组（`group_per_page`）变化。只读，不扩容。
+    pub fn page_candidates(&self, with_comments: bool) -> CandidateWindow {
+        let (start, end) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.grid_visible_range(&state)
+                .unwrap_or_else(|| self.page_range(&state))
+        };
+        self.candidate_window_impl(start, end.saturating_sub(start), with_comments, false)
+    }
+
     fn candidate_window_impl(
         &self,
         offset: usize,
