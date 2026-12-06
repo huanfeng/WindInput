@@ -74,6 +74,10 @@ pub use wind_host::{EditOp, KeyOutcome, TimingHint};
 pub use wind_coordinator::candidate_pull::{CandidateWindow, MAX_WINDOW, TextSegment};
 /// 展开页「首单元读法」的数据类型，见 [`MobileCore::leading_readings`]。
 pub use wind_coordinator::leading_reading::LeadingReading;
+/// 电脑版候选窗渲染（`candidate-window` feature）：主题文本 + 候选 → RGBA，文字经宿主实现的
+/// [`candidate_window::canvas::Canvas`] 量宽、画字。绑定层经此引用，不另开一条通往核心的依赖。
+#[cfg(feature = "candidate-window")]
+pub use wind_scene_wasm as candidate_window;
 pub use wind_store::stats_report::StatsSummary;
 /// 方案包导入 / 预览 / 删除的实现（与桌面同一份）。绑定层经此引用，不另开一条通往核心的依赖。
 pub use wind_transfer;

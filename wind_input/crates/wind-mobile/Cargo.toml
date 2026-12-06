@@ -33,6 +33,12 @@ tracing = { workspace = true }
 # 配置快照的序列化与写入值的构造（见 config_api）。配置文件本身就是 TOML，
 # 宿主侧也已有解析器，用同一种表示就不需要第二套映射。
 toml = { workspace = true }
+# 电脑版候选窗的「主题 + 候选 → 像素」（与主题编辑器同一份 wind-scene 管线，文字回调宿主画布）。
+# 只给有电脑形态的平台（鸿蒙 PC / 二合一）用，默认不开：安卓不编进这套渲染。
+wind-scene-wasm = { path = "../wind-scene-wasm", optional = true }
+
+[features]
+candidate-window = ["dep:wind-scene-wasm"]
 
 [lints]
 workspace = true
