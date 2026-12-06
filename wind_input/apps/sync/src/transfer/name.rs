@@ -93,6 +93,19 @@ fn truncate(s: &str) -> String {
     format!("{out}{ext_part}")
 }
 
+/// 收到后不自动接收、要用户确认的扩展名：可执行、脚本、安装包、快捷方式等（不区分大小写）。
+const RISKY_EXTS: &[&str] = &[
+    "exe", "com", "scr", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse",
+    "wsf", "wsh", "hta", "lnk", "url", "jar", "reg", "dll", "cpl", "appimage", "sh", "apk", "dmg",
+    "pkg",
+];
+
+/// 文件名的最后一个扩展名是否属可执行 / 脚本 / 快捷方式类（见 [`RISKY_EXTS`]）。`name` 应已清洗。
+pub fn is_risky_ext(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| RISKY_EXTS.iter().any(|r| r.eq_ignore_ascii_case(ext)))
+}
+
 /// 按最后一个点拆成（主名, 扩展名）；没有点、主名或扩展名为空时返回 None。
 fn split_ext(name: &str) -> Option<(&str, &str)> {
     let (stem, ext) = name.rsplit_once('.')?;

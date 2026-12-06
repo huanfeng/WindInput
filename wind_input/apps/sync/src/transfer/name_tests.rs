@@ -247,3 +247,52 @@ fn unique_path_requires_sanitized_name() {
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{name:?}");
     }
 }
+
+#[test]
+fn risky_extensions() {
+    for n in [
+        "a.exe",
+        "A.EXE",
+        "setup.Msi",
+        "x.tar.exe",
+        "run.sh",
+        "p.ps1",
+        "m.psm1",
+        "s.vbs",
+        "w.js",
+        "l.lnk",
+        "site.url",
+        "app.AppImage",
+        "a.apk",
+        "b.dmg",
+        "c.pkg",
+        "d.dll",
+        "e.cpl",
+        "f.reg",
+        "g.jar",
+        "h.hta",
+        "i.bat",
+        "j.cmd",
+        "k.com",
+        "l.scr",
+        "m.msp",
+        "n.vbe",
+        "o.jse",
+        "p.wsf",
+        "q.wsh",
+    ] {
+        assert!(is_risky_ext(n), "{n}");
+    }
+    for n in [
+        "a.txt",
+        "a.exe.txt",
+        "exe",
+        "a.tar.gz",
+        "a.json",
+        "a.shx",
+        "未命名",
+        "a.jpg",
+    ] {
+        assert!(!is_risky_ext(n), "{n}");
+    }
+}

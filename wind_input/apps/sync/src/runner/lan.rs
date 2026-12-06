@@ -299,10 +299,10 @@ impl Runner {
         let peers: Vec<Value> = self
             .clip
             .as_ref()
-            .map(|e| e.peers())
+            .map(|e| e.peer_entries())
             .unwrap_or_default()
             .into_iter()
-            .map(|dev| json!({ "dev": dev }))
+            .map(|(dev, key)| json!({ "dev": dev, "key": key }))
             .collect();
         let id_conflict = self.clip.as_ref().is_some_and(|e| e.id_conflict());
         let pairing: Vec<Value> = self

@@ -176,6 +176,7 @@ mod on {
                     id: i,
                     state,
                     reason,
+                    ..
                 } if i == id => Some((state, reason)),
                 _ => None,
             })
@@ -314,6 +315,88 @@ mod on {
                 ..
             }
         )));
+    }
+
+    /// 状态事件每次都带名字、大小、对端与方向。
+    fn state_meta(n: &FNode, id: &str) -> Vec<(String, u64, String, Direction)> {
+        sent(n)
+            .into_iter()
+            .filter_map(|m| match m {
+                FromSync::TransferState {
+                    id: i,
+                    name,
+                    size,
+                    peer,
+                    dir,
+                    ..
+                } if i == id => Some((name, size, peer, dir)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn risky_of(n: &FNode, id: &str) -> Option<bool> {
+        sent(n).into_iter().find_map(|m| match m {
+            FromSync::TransferPending { id: i, risky, .. } if i == id => Some(risky),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn state_events_carry_name_size_peer_and_direction() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let (p, body) = make_file(&a, "说明.pdf", 3000);
+        let id = send(&a, &p).unwrap();
+        wait_state(&b, &id, TransferState::Done);
+        wait_state(&a, &id, TransferState::Done);
+        let size = body.len() as u64;
+        // 自动接收的没有待确认事件，状态事件里就有界面要的全部
+        assert!(pendings(&b).is_empty());
+        let mb = state_meta(&b, &id);
+        assert!(mb.len() >= 2, "{mb:?}");
+        assert!(
+            mb.iter()
+                .all(|m| *m == ("说明.pdf".into(), size, "pc-a".into(), Direction::In))
+        );
+        let ma = state_meta(&a, &id);
+        assert!(ma.len() >= 2, "{ma:?}");
+        assert!(
+            ma.iter()
+                .all(|m| *m == ("说明.pdf".into(), size, "pc-b".into(), Direction::Out))
+        );
+    }
+
+    #[test]
+    fn risky_extension_always_waits_for_accept() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let (exe, body) = make_file(&a, "a.EXE", 1024);
+        let id = send(&a, &exe).unwrap();
+        wait_until("待确认", || pendings(&b).len() == 1);
+        assert_eq!(risky_of(&b, &id), Some(true));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(files(&b.recv).is_empty());
+        // 普通扩展名照常自动接收
+        let (txt, _) = make_file(&a, "a.txt", 1024);
+        let id2 = send(&a, &txt).unwrap();
+        wait_state(&b, &id2, TransferState::Done);
+        assert_eq!(risky_of(&b, &id2), None);
+        assert_eq!(files(&b.recv), ["a.txt"]);
+        // 确认后照常收下，名字不改
+        b.e.sender().transfer_accept(&id).unwrap();
+        wait_state(&b, &id, TransferState::Done);
+        assert_eq!(std::fs::read(b.recv.join("a.EXE")).unwrap(), body);
+    }
+
+    #[test]
+    fn large_ordinary_file_pending_is_not_risky() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        let (p, _) = make_file(&a, "b.zip", 2 * MB as usize);
+        let id = send(&a, &p).unwrap();
+        wait_until("待确认", || pendings(&b).len() == 1);
+        assert_eq!(risky_of(&b, &id), Some(false));
     }
 
     #[test]

@@ -339,7 +339,7 @@ impl Inbox {
             state,
             ..src.rec.clone()
         });
-        self.file_state(&src.rec.id, state, why);
+        self.file_state(&src.rec, state, why);
     }
 
     /// 对方来取任意文件：不是文件源的 id 回 None（交给图片缓存那条路）。只给目标设备、未被取消、
@@ -370,7 +370,7 @@ impl Inbox {
             state: TransferState::Active,
             ..src.rec.clone()
         });
-        self.file_state(id, TransferState::Active, None);
+        self.file_state(&src.rec, TransferState::Active, None);
         log!("向 {from} 发送文件 {id}（{} 字节）", src.size);
         Some(Verdict::File {
             id: id.to_string(),

@@ -670,7 +670,8 @@ pub enum Op {
     /// 凭配对码加入（新设备）：`{code, peer}`，`peer` 为 `clip_peers` 回的 `pairing` 里的设备号
     /// （地址由同步进程按发现结果解析，界面不经手 IP）。回 `{ok, host_device, key_check}`。
     PairJoin,
-    /// 局域网设备：回 `{peers: [{dev}], pairing: [{dev}], window}`。`peers` 为同圈在线设备，
+    /// 局域网设备：回 `{peers: [{dev, key}], pairing: [{dev}], window}`。`peers` 为同圈在线设备
+    /// （`key` 为实例号，设备号撞了时 `transfer_send` 的 `peer` 传它），
     /// `pairing` 为正开着配对窗口的设备（首次调用起开始浏览，稍后再取才有结果），
     /// `window` 为本机配对窗口 `{state: "open"|"paired"|"exhausted"|"expired"|"closed", attempts_left}`，没开过为 null。
     ClipPeers,
@@ -685,7 +686,8 @@ pub enum Op {
     TransferCancel,
     /// 传输记录，最近在前，回记录数组。
     TransferList,
-    /// 向同圈设备发送文件：`{peer, path}`，`peer` 为设备号，`path` 为本机文件路径。
+    /// 向同圈设备发送文件：`{peer, path}`，`peer` 为实例号（`clip_peers` 的 `key`）或设备号（撞号时须用实例号），
+    /// `path` 为本机文件的绝对路径；回 `{id}`。
     TransferSend,
 }
 
@@ -1083,7 +1085,8 @@ pub enum FromSync {
         from_name: String,
         reason: String,
     },
-    /// 有文件待用户确认（超出自动接收上限）；`expires_at_ms` 之后作废。
+    /// 有文件待用户确认（超出自动接收上限，或是可执行 / 脚本 / 快捷方式类文件）；`expires_at_ms` 之后作废。
+    /// `risky` 为可执行类扩展名，界面据此加警示。
     TransferPending {
         id: String,
         from_name: String,
@@ -1091,6 +1094,8 @@ pub enum FromSync {
         size: u64,
         kind: TransferKind,
         expires_at_ms: u64,
+        #[serde(default)]
+        risky: bool,
     },
     /// 传输进度（收或发）。
     TransferProgress {
@@ -1099,12 +1104,17 @@ pub enum FromSync {
         total: u64,
         dir: Direction,
     },
-    /// 传输状态变化；`reason` 为失败、拒绝、取消的原因。
+    /// 传输状态变化；`reason` 为失败、拒绝、取消的原因。每次都带文件名（清洗后）、大小、
+    /// 对端设备名与方向：自动接收的文件没有待确认事件，界面凭这一条就能列出。
     TransferState {
         id: String,
         state: TransferState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        name: String,
+        size: u64,
+        peer: String,
+        dir: Direction,
     },
 }
 
@@ -1214,6 +1224,7 @@ impl std::fmt::Debug for FromSync {
                 size,
                 kind,
                 expires_at_ms,
+                risky,
             } => f
                 .debug_struct("TransferPending")
                 .field("id", id)
@@ -1222,6 +1233,7 @@ impl std::fmt::Debug for FromSync {
                 .field("size", size)
                 .field("kind", kind)
                 .field("expires_at_ms", expires_at_ms)
+                .field("risky", risky)
                 .finish(),
             FromSync::TransferProgress {
                 id,
@@ -1235,11 +1247,23 @@ impl std::fmt::Debug for FromSync {
                 .field("total", total)
                 .field("dir", dir)
                 .finish(),
-            FromSync::TransferState { id, state, reason } => f
+            FromSync::TransferState {
+                id,
+                state,
+                reason,
+                name,
+                size,
+                peer,
+                dir,
+            } => f
                 .debug_struct("TransferState")
                 .field("id", id)
                 .field("state", state)
                 .field("reason", reason)
+                .field("name", name)
+                .field("size", size)
+                .field("peer", peer)
+                .field("dir", dir)
                 .finish(),
         }
     }

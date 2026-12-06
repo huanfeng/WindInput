@@ -1127,7 +1127,17 @@ fn transfer_from_sync_roundtrip() {
         size: 5 << 30,
         kind: TransferKind::File,
         expires_at_ms: 1_700_000_000_000,
+        risky: true,
     });
+    // 缺 risky 的按 false 读
+    let v = serde_json::json!({
+        "type": "transfer_pending", "id": "t2", "from_name": "a", "name": "b",
+        "size": 1, "kind": "file", "expires_at_ms": 2,
+    });
+    assert!(matches!(
+        serde_json::from_value::<FromSync>(v).unwrap(),
+        FromSync::TransferPending { risky: false, .. }
+    ));
     roundtrip(FromSync::TransferProgress {
         id: "t1".into(),
         done: 10,
@@ -1146,16 +1156,28 @@ fn transfer_from_sync_roundtrip() {
             id: "t1".into(),
             state,
             reason: Some("磁盘空间不足".into()),
+            name: "a.zip".into(),
+            size: 5 << 30,
+            peer: "手机".into(),
+            dir: Direction::In,
         });
     }
     let v = serde_json::to_value(FromSync::TransferState {
         id: "t1".into(),
         state: TransferState::Done,
         reason: None,
+        name: "a.zip".into(),
+        size: 3,
+        peer: "pc".into(),
+        dir: Direction::Out,
     })
     .unwrap();
     assert_eq!(v["state"], "done");
     assert!(v.get("reason").is_none());
+    assert_eq!(
+        (&v["name"], &v["size"], &v["peer"], &v["dir"]),
+        (&"a.zip".into(), &3.into(), &"pc".into(), &"out".into())
+    );
     assert_eq!(serde_json::to_value(Direction::In).unwrap(), "in");
 }
 

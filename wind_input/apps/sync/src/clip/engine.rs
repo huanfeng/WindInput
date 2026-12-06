@@ -228,8 +228,8 @@ struct Inbox {
     pending_in: Mutex<Vec<PendingIn>>,
     /// 接收端：排队或正在收的任意文件，按 id（取消用）。
     receiving: Mutex<HashMap<String, Arc<RecvCtl>>>,
-    /// 最近作废的待确认 id（之后再接受时报「已过期」）。
-    expired_ids: Mutex<VecDeque<String>>,
+    /// 最近作废的待确认（之后再接受时报「已过期」）。
+    expired_ids: Mutex<VecDeque<TransferRecord>>,
     /// 待确认多久作废（测试用短值）；发送端的文件源多留五分之一。
     pending_ttl: Mutex<Duration>,
     /// 剩余空间查询（测试注入）。
@@ -708,7 +708,7 @@ impl Inbox {
         }
         self.record(&rec);
         if inc.ctl.is_some() {
-            self.file_state(&rec.id, TransferState::Done, None);
+            self.file_state(&rec, TransferState::Done, None);
         }
         self.link.send(FromSync::TransferDone {
             to_clipboard: rec.path.is_empty(),
@@ -1662,6 +1662,15 @@ impl ClipEngine {
         self.peers.clip().into_iter().map(|p| p.dev).collect()
     }
 
+    /// 在线的同圈设备：（设备号原文, 实例号）。
+    pub fn peer_entries(&self) -> Vec<(String, String)> {
+        self.peers
+            .clip()
+            .into_iter()
+            .map(|p| (p.dev, p.inst))
+            .collect()
+    }
+
     /// 在线的同圈设备，按实例区分（「发送到」选目标用）。
     pub fn peer_list(&self) -> Vec<PeerInfo> {
         self.peers
@@ -2401,8 +2410,7 @@ impl ImageFetcher {
         let r = match &inc.ctl {
             Some(c) if c.cancelled() => Err("已取消".into()),
             Some(_) => {
-                self.inbox
-                    .file_state(&inc.rec.id, TransferState::Active, None);
+                self.inbox.file_state(&inc.rec, TransferState::Active, None);
                 self.receive(&inc)
             }
             None => self.receive(&inc),

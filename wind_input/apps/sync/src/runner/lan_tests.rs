@@ -1406,6 +1406,10 @@ fn transfer_send_accept_and_list_through_runner() {
         devs(&command(&mut a, Op::ClipPeers, Value::Null).unwrap()["peers"])
             .contains(&"pc-b".to_string())
     });
+    // 同圈设备带实例号，发送可以用它指定
+    let peers = command(&mut a, Op::ClipPeers, Value::Null).unwrap()["peers"].clone();
+    let key = peers[0]["key"].as_str().unwrap().to_string();
+    assert!(!key.is_empty());
     let src = da.path().join("报告.pdf");
     let body: Vec<u8> = (0..(2 << 20)).map(|i: u32| ((i * 31) >> 3) as u8).collect();
     std::fs::write(&src, &body).unwrap();
@@ -1414,7 +1418,7 @@ fn transfer_send_accept_and_list_through_runner() {
         &core_a,
         501,
         Op::TransferSend,
-        json!({ "peer": "pc-b", "path": src.to_string_lossy() }),
+        json!({ "peer": key, "path": src.to_string_lossy() }),
     )
     .unwrap();
     let id = r["id"].as_str().unwrap().to_string();

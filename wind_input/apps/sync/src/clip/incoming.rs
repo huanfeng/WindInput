@@ -1,9 +1,10 @@
-//! 接收端的任意文件（互传第二步，开关 `any-file`，docs/design/sync-transfer.md §4）：不超过自动接收上限
-//! 且磁盘够就直接取，否则进待确认表等用户接受 / 拒绝（5 分钟作废）；拒绝、作废、取消经 [`Msg::Reject`]
+//! 接收端的任意文件（互传第二步，开关 `any-file`，docs/design/sync-transfer.md §4）：不超过自动接收上限、
+//! 不是可执行类且磁盘够就直接取，否则进待确认表等用户接受 / 拒绝（5 分钟作废）；拒绝、作废、取消经 [`Msg::Reject`]
 //! 告诉对方。剩余空间在预告到达、用户接受、开始取之前各看一次。
 
 use super::outgoing::reason;
 use super::*;
+use crate::transfer::name::is_risky_ext;
 use crate::transfer::space;
 
 /// 同时等确认的上限，满了回忙。
@@ -74,18 +75,23 @@ impl RecvCtl {
 
 impl Inbox {
     /// 上报任意文件的状态变化。
-    pub(super) fn file_state(&self, id: &str, state: TransferState, why: Option<&str>) {
+    /// 名字、大小、对端与方向取自记录（每次都带，界面不必另查）。
+    pub(super) fn file_state(&self, rec: &TransferRecord, state: TransferState, why: Option<&str>) {
         self.link.send(FromSync::TransferState {
-            id: id.to_string(),
+            id: rec.id.clone(),
             state,
             reason: why.map(str::to_string),
+            name: rec.name.clone(),
+            size: rec.size,
+            peer: rec.peer.clone(),
+            dir: rec.dir,
         });
     }
 
     /// 任意文件接收失败：同 [`Inbox::fail_receive`]，另报状态。
     pub(super) fn fail_file(&self, rec: &TransferRecord, why: &str) {
         self.fail_receive(rec, why);
-        self.file_state(&rec.id, TransferState::Failed, Some(why));
+        self.file_state(rec, TransferState::Failed, Some(why));
     }
 
     /// 任意文件接收被取消（本机或对方）：记为取消，不报失败提示。
@@ -101,7 +107,7 @@ impl Inbox {
             path: String::new(),
             ..rec.clone()
         });
-        self.file_state(&rec.id, TransferState::Cancelled, why);
+        self.file_state(rec, TransferState::Cancelled, why);
     }
 
     /// 在辅助线程里做 `f`，至多等 [`DIR_CHECK_TIMEOUT`]：慢速网络盘卡住时按不可用（None）；
@@ -152,7 +158,8 @@ impl Inbox {
         ok
     }
 
-    /// 收下任意文件的预告，回是否回执（假 = 回「忙」）。不超过自动接收上限的直接排进接收队列，
+    /// 收下任意文件的预告，回是否回执（假 = 回「忙」）。不超过自动接收上限、且不是可执行 / 脚本 /
+    /// 快捷方式类（[`is_risky_ext`]，按清洗后的名字判）的直接排进接收队列，
     /// 否则进待确认表（满了回忙）并报 [`FromSync::TransferPending`]。超过单文件上限、接收目录不可用、
     /// 磁盘不够都回忙。同 id 只收一次。
     pub(super) fn accept_any_file(&self, o: FileOffer, ip: Option<IpAddr>) -> bool {
@@ -210,14 +217,16 @@ impl Inbox {
             kind: FileKind::File,
             to: Target::Dir(dir),
         };
-        if o.size <= u64::from(settings.auto_accept_mb) << 20 {
+        // 可执行 / 脚本 / 快捷方式类再小也要确认
+        let risky = is_risky_ext(&inc.rec.name);
+        if !risky && o.size <= u64::from(settings.auto_accept_mb) << 20 {
             return self.queue_receive(inc).is_ok();
         }
-        self.hold(inc)
+        self.hold(inc, risky)
     }
 
     /// 进待确认表并上报；满了报失败、回假。
-    fn hold(&self, mut inc: Incoming) -> bool {
+    fn hold(&self, mut inc: Incoming, risky: bool) -> bool {
         let ttl = *lock(&self.pending_ttl);
         let expires_at_ms = now_ms() + ttl.as_millis() as u64;
         inc.rec.state = TransferState::Pending;
@@ -228,6 +237,7 @@ impl Inbox {
             size: inc.rec.size,
             kind: TransferKind::File,
             expires_at_ms,
+            risky,
         };
         {
             let mut p = lock(&self.pending_in);
@@ -280,8 +290,9 @@ impl Inbox {
 
     /// 不在待确认表里的 id：作废过的报「已过期」（并上报失败状态），否则报已处理。
     fn gone(&self, id: &str) -> String {
-        if lock(&self.expired_ids).iter().any(|x| x == id) {
-            self.file_state(id, TransferState::Failed, Some(EXPIRED));
+        let rec = lock(&self.expired_ids).iter().find(|x| x.id == id).cloned();
+        if let Some(rec) = rec {
+            self.file_state(&rec, TransferState::Failed, Some(EXPIRED));
             return EXPIRED.into();
         }
         "没有这项待确认的传输（可能已处理）".into()
@@ -319,7 +330,7 @@ impl Inbox {
                     state: TransferState::Failed,
                     ..e.inc.rec.clone()
                 });
-                self.file_state(id, TransferState::Failed, Some(NO_SPACE));
+                self.file_state(&e.inc.rec, TransferState::Failed, Some(NO_SPACE));
                 self.notify_bg(&e.inc.from, e.inc.ip, id, reason::NO_SPACE);
             }
             return Err(NO_SPACE.into());
@@ -328,10 +339,10 @@ impl Inbox {
             return Err(self.gone(id));
         };
         e.inc.to = Target::Dir(dir);
-        let (from, ip) = (e.inc.from.clone(), e.inc.ip);
+        let (from, ip, rec) = (e.inc.from.clone(), e.inc.ip, e.inc.rec.clone());
         log!("用户接受了文件 {id}");
         self.queue_receive(e.inc).map_err(|why| {
-            self.file_state(id, TransferState::Failed, Some(why));
+            self.file_state(&rec, TransferState::Failed, Some(why));
             self.notify_bg(&from, ip, id, reason::FAILED);
             why.to_string()
         })
@@ -350,7 +361,7 @@ impl Inbox {
             state: TransferState::Rejected,
             ..e.inc.rec.clone()
         });
-        self.file_state(id, TransferState::Rejected, Some("已拒绝"));
+        self.file_state(&e.inc.rec, TransferState::Rejected, Some("已拒绝"));
         self.notify_bg(&e.inc.from, e.inc.ip, id, reason::REJECTED);
         Ok(())
     }
@@ -413,7 +424,7 @@ impl Inbox {
                 state: TransferState::Cancelled,
                 ..e.inc.rec.clone()
             });
-            self.file_state(id, TransferState::Cancelled, Some(PEER_CANCELLED));
+            self.file_state(&e.inc.rec, TransferState::Cancelled, Some(PEER_CANCELLED));
             return;
         }
         let ctl = lock(&self.receiving).get(id).cloned();
@@ -441,13 +452,13 @@ impl Inbox {
             if x.len() >= RECENT_EXPIRED {
                 x.pop_front();
             }
-            x.push_back(id.clone());
+            x.push_back(e.inc.rec.clone());
         }
         self.record(&TransferRecord {
             state: TransferState::Rejected,
             ..e.inc.rec.clone()
         });
-        self.file_state(&id, TransferState::Rejected, Some(EXPIRED));
+        self.file_state(&e.inc.rec, TransferState::Rejected, Some(EXPIRED));
         self.notify_bg(&e.inc.from, e.inc.ip, &id, reason::EXPIRED);
     }
 
@@ -541,11 +552,7 @@ impl Inbox {
                 state: TransferState::Failed,
                 ..e.inc.rec.clone()
             });
-            self.file_state(
-                &e.inc.rec.id,
-                TransferState::Failed,
-                Some("剪贴板同步已停止"),
-            );
+            self.file_state(&e.inc.rec, TransferState::Failed, Some("剪贴板同步已停止"));
         }
         self.drop_sources();
         let _g = lock(&self.timer);
