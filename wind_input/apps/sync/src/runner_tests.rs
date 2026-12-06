@@ -219,6 +219,7 @@ fn default_id_and_name_come_from_host_hint() {
     let hint = |name: &str, model: &str| DeviceHint {
         name: name.into(),
         model: model.into(),
+        ..Default::default()
     };
     use IdSource::*;
     let cases = [
@@ -2476,6 +2477,7 @@ fn same_id_default_follows_recorded_source() {
         DeviceHint {
             name: "我的手机".into(),
             model: "Pixel 8".into(),
+            ..Default::default()
         },
         Box::new(MemFactory(mem)),
     );
@@ -3440,7 +3442,17 @@ fn rename_device_is_refused_when_write_level_above_ours() {
 fn phone_platforms_are_mobile_class() {
     assert_eq!(class_of_platform("android"), DeviceClass::Mobile);
     assert_eq!(class_of_platform("harmonyos"), DeviceClass::Mobile);
+    assert_eq!(class_of_platform("harmonyos_pc"), DeviceClass::Mobile);
     for p in ["windows", "macos", "linux", ""] {
         assert_eq!(class_of_platform(p), DeviceClass::Desktop, "{p}");
     }
+}
+
+/// 鸿蒙的电脑形态在名册里另报平台名；别的平台不受「电脑形态」影响。
+#[test]
+fn harmonyos_desktop_form_reports_its_own_platform() {
+    assert_eq!(roster_platform("harmonyos", true), "harmonyos_pc");
+    assert_eq!(roster_platform("harmonyos", false), "harmonyos");
+    assert_eq!(roster_platform("android", true), "android");
+    assert_eq!(roster_platform("windows", false), "windows");
 }

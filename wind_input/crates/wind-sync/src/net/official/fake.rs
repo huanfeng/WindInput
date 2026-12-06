@@ -653,7 +653,14 @@ fn oauth_error(code: &str) -> Resp {
     Resp::json(400, json!({"error": code, "error_description": code}))
 }
 
-const PLATFORMS: [&str; 4] = ["windows", "macos", "linux", "android"];
+const PLATFORMS: [&str; 6] = [
+    "windows",
+    "macos",
+    "linux",
+    "android",
+    "harmonyos",
+    "harmonyos_pc",
+];
 
 /// `http://127.0.0.1:<端口>/callback`（端口无前导 0）或安卓固定回跳。
 fn redirect_ok(uri: &str) -> bool {

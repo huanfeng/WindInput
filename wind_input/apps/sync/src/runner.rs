@@ -152,6 +152,9 @@ pub struct DeviceHint {
     pub name: String,
     /// 型号（厂商 + 型号）：设备号优先由它派生；设备名为空时也作显示名。
     pub model: String,
+    /// 电脑形态的设备（鸿蒙 PC / 二合一）：名册平台名另报，让别的设备看得出是电脑。
+    /// 同步类别不随它变——跑的仍是手机端那套数据（`mobile/`），见 [`class_of_platform`]。
+    pub desktop: bool,
 }
 
 pub struct Config {
@@ -467,6 +470,14 @@ fn platform() -> &'static str {
     }
 }
 
+/// 写进名册的平台名：鸿蒙的电脑形态报 `harmonyos_pc`，其余同 [`platform`]。
+fn roster_platform(base: &'static str, desktop: bool) -> &'static str {
+    match base {
+        "harmonyos" if desktop => "harmonyos_pc",
+        p => p,
+    }
+}
+
 /// 本机显示名：设置里填了用它，否则依次取宿主给的设备名、型号、主机名。
 fn display_name(settings: &SyncSettings, hint: &DeviceHint) -> String {
     [&settings.device_name, &hint.name, &hint.model]
@@ -562,7 +573,7 @@ fn local_info(
 ) -> DeviceInfo {
     DeviceInfo {
         name: display_name(settings, hint),
-        platform: platform().into(),
+        platform: roster_platform(platform(), hint.desktop).into(),
         app_version: env!("WIND_APP_VERSION").into(),
         caps: vec!["files".into()],
         last_seen: now,
@@ -625,9 +636,10 @@ fn clear_join_halt(state: &mut SyncState) {
     state.retry.clear_halt();
 }
 
-/// 名册里的平台对应的设备类别。
+/// 名册里的平台对应的设备类别。鸿蒙电脑形态（`harmonyos_pc`）也归移动端：它跑的是手机端 App，
+/// 设置与皮肤在 `mobile/` 下，归桌面就既收不到自己的设置，又会拿到用不了的电脑主题。
 fn class_of_platform(platform: &str) -> DeviceClass {
-    if matches!(platform, "android" | "harmonyos") {
+    if matches!(platform, "android" | "harmonyos" | "harmonyos_pc") {
         DeviceClass::Mobile
     } else {
         DeviceClass::Desktop

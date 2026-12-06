@@ -189,6 +189,7 @@ fn same_model_phones_get_readable_ids() {
     let hint = || DeviceHint {
         name: "我的手机".into(),
         model: "Google Pixel 8".into(),
+        ..Default::default()
     };
     let (a, _ca, ua) = mobile_with("ida", &remote, hint());
     assert_eq!(phase(&a)["device"], "google-pixel-8");
