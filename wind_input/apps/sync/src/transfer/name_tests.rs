@@ -250,37 +250,17 @@ fn unique_path_requires_sanitized_name() {
 
 #[test]
 fn risky_extensions() {
-    for n in [
-        "a.exe",
-        "A.EXE",
-        "setup.Msi",
-        "x.tar.exe",
-        "run.sh",
-        "p.ps1",
-        "m.psm1",
-        "s.vbs",
-        "w.js",
-        "l.lnk",
-        "site.url",
-        "app.AppImage",
-        "a.apk",
-        "b.dmg",
-        "c.pkg",
-        "d.dll",
-        "e.cpl",
-        "f.reg",
-        "g.jar",
-        "h.hta",
-        "i.bat",
-        "j.cmd",
-        "k.com",
-        "l.scr",
-        "m.msp",
-        "n.vbe",
-        "o.jse",
-        "p.wsf",
-        "q.wsh",
-    ] {
+    let risky = "exe com scr msi msp bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta lnk url jar reg dll \
+        cpl appimage sh apk dmg pkg pif msix msixbundle appx appxbundle appinstaller application \
+        msc scf inf ps1xml psd1 vb wsc chm desktop command deb rpm run iso img vhd vhdx";
+    for ext in risky.split_whitespace() {
+        assert!(is_risky_ext(&format!("a.{ext}")), "{ext}");
+        assert!(
+            is_risky_ext(&format!("x.tar.{}", ext.to_uppercase())),
+            "{ext}"
+        );
+    }
+    for n in ["A.EXE", "setup.Msi", "app.AppImage", "a.MsixBundle"] {
         assert!(is_risky_ext(n), "{n}");
     }
     for n in [
@@ -292,6 +272,10 @@ fn risky_extensions() {
         "a.shx",
         "未命名",
         "a.jpg",
+        "a.vbx",
+        "a.image",
+        "a.debx",
+        "a.runner",
     ] {
         assert!(!is_risky_ext(n), "{n}");
     }

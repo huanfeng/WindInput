@@ -24,6 +24,8 @@ const CANCEL_NONE: u8 = 0;
 const CANCEL_OWN: u8 = 1;
 /// 对方（接收方）取消。
 const CANCEL_PEER: u8 = 2;
+/// 对方（接收方）收不成了（写盘失败等）。
+const CANCEL_PEER_FAILED: u8 = 3;
 
 /// 进度上报的最小间隔（收齐那一块总会报）。
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -173,7 +175,8 @@ fn reject_meaning(code: &str) -> (TransferState, &'static str) {
     match code {
         reason::REJECTED => (TransferState::Rejected, "对方已拒绝"),
         reason::EXPIRED => (TransferState::Rejected, "对方未响应"),
-        reason::NO_SPACE => (TransferState::Rejected, "对方磁盘空间不足"),
+        // 接收方此时记的是失败：两边一致
+        reason::NO_SPACE => (TransferState::Failed, "对方磁盘空间不足"),
         reason::CANCELLED => (TransferState::Cancelled, incoming::PEER_CANCELLED),
         _ => (TransferState::Failed, "对方无法接收"),
     }
@@ -217,6 +220,11 @@ impl ClipSender {
             return Err(SendError::NotRunning);
         };
         let (file, path) = match source {
+            // 先看是不是普通文件：FIFO 之类打开时就会卡住
+            FileSource::Path(p) if !fs::metadata(&p).is_ok_and(|m| m.is_file()) => {
+                log!("要发送的不是普通文件，不发");
+                return Err(SendError::Failed);
+            }
             FileSource::Path(p) => match File::open(&p) {
                 Ok(f) => (f, Some(p)),
                 Err(e) => {
@@ -404,7 +412,12 @@ impl Inbox {
             return true;
         }
         if src.serving.load(Ordering::SeqCst) {
-            src.cancel.store(CANCEL_PEER, Ordering::SeqCst);
+            let c = if code == reason::CANCELLED {
+                CANCEL_PEER
+            } else {
+                CANCEL_PEER_FAILED
+            };
+            src.cancel.store(c, Ordering::SeqCst);
             return true;
         }
         t.remove(id);
@@ -513,6 +526,7 @@ pub(super) fn send_file(
                 return Served::Cancelled(None);
             }
             CANCEL_PEER => return Served::Cancelled(Some(incoming::PEER_CANCELLED.into())),
+            CANCEL_PEER_FAILED => return Served::Failed("对方无法接收".into()),
             _ => {}
         }
         if let Err(why) = src.check_len() {
@@ -531,8 +545,10 @@ pub(super) fn send_file(
             bytes: buf[..n].to_vec(),
         }) {
             // 对方先通知了取消再断开：按取消
-            if src.cancel.load(Ordering::SeqCst) == CANCEL_PEER {
-                return Served::Cancelled(Some(incoming::PEER_CANCELLED.into()));
+            match src.cancel.load(Ordering::SeqCst) {
+                CANCEL_PEER => return Served::Cancelled(Some(incoming::PEER_CANCELLED.into())),
+                CANCEL_PEER_FAILED => return Served::Failed("对方无法接收".into()),
+                _ => {}
             }
             log!("文件 {id} 发送中断: {e}");
             return Served::Failed("发送中断".into());

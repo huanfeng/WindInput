@@ -208,9 +208,9 @@ struct Inbox {
     transfer: Mutex<TransferCfg>,
     /// 回执前就拒掉的互传 id（发送方换连接重发时仍拒，不误回执）。
     refused: Mutex<std::collections::VecDeque<String>>,
-    /// 接收目录检查（可替换）与「上一次检查还没返回」标记。
+    /// 接收目录检查（可替换）与还挂着没返回的检查数（目录、空间共用，至多 [`incoming::MAX_CHECKS`]）。
     dir_check: Mutex<DirCheck>,
-    dir_checking: Arc<AtomicBool>,
+    checks: Arc<AtomicUsize>,
     /// 落盘写入的字节上限（测试模拟磁盘写满）。
     #[cfg(test)]
     disk_quota: Mutex<Option<u64>>,
@@ -228,8 +228,12 @@ struct Inbox {
     pending_in: Mutex<Vec<PendingIn>>,
     /// 接收端：排队或正在收的任意文件，按 id（取消用）。
     receiving: Mutex<HashMap<String, Arc<RecvCtl>>>,
-    /// 最近作废的待确认（之后再接受时报「已过期」）。
+    /// 最近作废的待确认（之后第一次再接受时报「已过期」）。
     expired_ids: Mutex<VecDeque<TransferRecord>>,
+    /// 用户接受的大文件（超过自动接收上限）正在收的 id：同时只收一份，在独立线程里。
+    big_file: Mutex<Option<String>>,
+    /// 最近写出的传输记录（列记录时与文件合并，不必等记录线程写完）。
+    recent: Mutex<Vec<TransferRecord>>,
     /// 待确认多久作废（测试用短值）；发送端的文件源多留五分之一。
     pending_ttl: Mutex<Duration>,
     /// 剩余空间查询（测试注入）。
@@ -267,7 +271,8 @@ struct TransferCfg {
 /// 记录线程的工作。
 enum RecordJob {
     Append(TransferRecord),
-    /// 之前排的都写完后回一声（列记录前、测试用）。
+    /// 之前排的都写完后回一声（测试用）。
+    #[cfg_attr(not(test), allow(dead_code))]
     Flush(Sender<()>),
 }
 
@@ -275,6 +280,13 @@ enum RecordJob {
 const DIR_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 /// 接收目录里本功能遗留的临时文件多旧算残留（引擎启动时清掉）。
 const STALE_PART_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// 有时限检查的结果：可用 / 不可用 / 没查成（超时、同时挂着的检查太多）。
+pub(super) enum Probe<T> {
+    Yes(T),
+    No,
+    Unknown,
+}
 
 /// 判断接收目录能否用（不存在就建）。可替换（测试注入会卡住的检查）。
 type DirCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -623,13 +635,25 @@ impl Inbox {
     /// 都没有、建不了或不是目录为 None。
     /// 检查在辅助线程里做、至多等 [`DIR_CHECK_TIMEOUT`]：慢速网络盘卡住时按不可用；上一次检查还没返回也按不可用。
     fn receive_dir(&self) -> Option<PathBuf> {
-        let dir = self.effective_dir()?;
+        match self.probe_dir() {
+            Probe::Yes(d) => Some(d),
+            Probe::No | Probe::Unknown => None,
+        }
+    }
+
+    /// 同 [`Inbox::receive_dir`]，但分清「不可用」与「没查成」（超时、同时挂着的检查太多）。
+    fn probe_dir(&self) -> Probe<PathBuf> {
+        let Some(dir) = self.effective_dir() else {
+            return Probe::No;
+        };
         let check = lock(&self.dir_check).clone();
         let d = dir.clone();
         let what = format!("接收目录 {}", dir.display());
-        self.bounded(&what, move || check(&d))
-            .unwrap_or(false)
-            .then_some(dir)
+        match self.bounded(&what, move || check(&d)) {
+            Some(true) => Probe::Yes(dir),
+            Some(false) => Probe::No,
+            None => Probe::Unknown,
+        }
     }
 
     /// 设置里配了用设置，否则用宿主给的默认目录。
@@ -638,7 +662,8 @@ impl Inbox {
         configured.or_else(|| lock(&self.transfer).dir.clone())
     }
 
-    /// 等记录线程把之前排的都写完，至多 `wait`。
+    /// 等记录线程把之前排的都写完，至多 `wait`（测试用）。
+    #[cfg(test)]
     fn flush_records(&self, wait: Duration) {
         let tx = lock(&self.transfer).records.clone();
         if let Some(tx) = tx {
@@ -653,6 +678,7 @@ impl Inbox {
     fn record(&self, r: &TransferRecord) {
         if let Some(tx) = &lock(&self.transfer).records {
             let _ = tx.send(RecordJob::Append(r.clone()));
+            incoming::remember_recent(&mut lock(&self.recent), r);
         }
     }
 
@@ -681,7 +707,16 @@ impl Inbox {
             Err(e) => {
                 match &inc.ctl {
                     Some(c) if c.cancelled() => self.cancelled_receive(&inc.rec, c),
-                    Some(_) => self.fail_file(&inc.rec, &e),
+                    Some(_) => {
+                        self.fail_file(&inc.rec, &e);
+                        // 发送方据此撤源、记失败（取数没开始时它不会从连接上得知）
+                        let code = if e == incoming::NO_SPACE {
+                            outgoing::reason::NO_SPACE
+                        } else {
+                            outgoing::reason::FAILED
+                        };
+                        self.notify_bg(&inc.from, inc.ip, &inc.rec.id, code);
+                    }
                     None => self.fail_receive(&inc.rec, &e),
                 }
                 return;
@@ -1240,7 +1275,7 @@ impl ClipEngine {
             transfer: Mutex::new(TransferCfg::default()),
             refused: Mutex::new(Default::default()),
             dir_check: Mutex::new(Arc::new(usable_dir)),
-            dir_checking: Arc::new(AtomicBool::new(false)),
+            checks: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             disk_quota: Mutex::new(None),
             outgoing: Mutex::new(HashMap::new()),
@@ -1251,6 +1286,8 @@ impl ClipEngine {
             pending_in: Mutex::new(Vec::new()),
             receiving: Mutex::new(HashMap::new()),
             expired_ids: Mutex::new(VecDeque::new()),
+            big_file: Mutex::new(None),
+            recent: Mutex::new(Vec::new()),
             pending_ttl: Mutex::new(incoming::PENDING_TTL),
             space: Mutex::new(incoming::real_space()),
             timer: Mutex::new(false),
@@ -2427,7 +2464,8 @@ impl ImageFetcher {
             Target::Clipboard => Landing::Memory(Vec::new()),
             Target::Dir(d) => {
                 // 任意文件：开始取之前再看一次剩余空间
-                if inc.ctl.is_some() && !self.inbox.space_ok(d, inc.rec.size) {
+                // 没查成（超时等）不拦：确认时已查过，真写满了写入会失败、临时文件照删
+                if inc.ctl.is_some() && self.inbox.check_space(d, inc.rec.size) == Some(false) {
                     return Err(incoming::NO_SPACE.into());
                 }
                 #[allow(unused_mut)]
@@ -2461,6 +2499,10 @@ impl ImageFetcher {
         }
         if self.inbox.stopped.load(Ordering::SeqCst) {
             return Err("剪贴板同步已停止".into());
+        }
+        // 改成最终名之前再看一次取消：取消赢（临时文件随之删掉）
+        if inc.ctl.as_ref().is_some_and(|c| c.cancelled()) {
+            return Err("已取消".into());
         }
         match landing {
             Landing::Memory(buf) => {
@@ -2505,7 +2547,9 @@ impl ImageFetcher {
             }
             let mut done = 0u64;
             recv_chunks(&mut ch, id, size, true, end, &mut |_, bytes| {
-                if self.inbox.stopped.load(Ordering::SeqCst) {
+                if self.inbox.stopped.load(Ordering::SeqCst)
+                    || inc.ctl.as_ref().is_some_and(|c| c.aborted())
+                {
                     return Err(interrupted());
                 }
                 landing.put(bytes).map_err(LanError::Io)?;

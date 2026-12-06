@@ -9,6 +9,10 @@ use crate::transfer::space;
 
 /// 同时等确认的上限，满了回忙。
 pub(super) const MAX_PENDING: usize = 8;
+/// 每台对端同时等确认的上限，超出回忙。
+const MAX_PENDING_PER_PEER: usize = 3;
+/// 同时挂着没返回的磁盘检查（目录、剩余空间）上限：慢速网络盘卡住时不无限起线程。
+pub(super) const MAX_CHECKS: usize = 4;
 /// 待确认多久作废。
 pub(super) const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
 /// 记住的最近作废 id 数。
@@ -19,6 +23,12 @@ const NOTIFY_DEADLINE: Duration = Duration::from_secs(3);
 pub(super) const NO_SPACE: &str = "磁盘空间不足";
 pub(super) const PEER_CANCELLED: &str = "对方已取消";
 pub(super) const EXPIRED: &str = "已过期";
+/// 已作废、已处理的 id 再操作。
+const HANDLED: &str = "已处理";
+/// 磁盘检查没查成（超时等）时的接受结果：待确认保留。
+const CHECK_LATER: &str = "暂时无法检查磁盘，请稍后再试";
+/// 已有用户接受的大文件在收。
+const BIG_BUSY: &str = "已有文件在传输，请稍后再接受";
 /// 开关关着时传输操作的回答。
 pub const DISABLED_MSG: &str = "互传文件功能未启用";
 
@@ -37,13 +47,15 @@ pub(super) fn real_space() -> SpaceFn {
 
 /// 一份等用户确认的文件。
 pub(super) struct PendingIn {
-    inc: Incoming,
+    pub(super) inc: Incoming,
     until: Instant,
 }
 
 /// 一份排队或正在收的任意文件：取消标记与取数连接。
 pub(super) struct RecvCtl {
     cancel: AtomicBool,
+    /// 停止写入（取消已告知发送方、或对方已取消）：取数回调看它。
+    abort: AtomicBool,
     /// 取消来自对方（发送方）。
     by_peer: AtomicBool,
     /// 取数连接在 [`Inflight`] 里的登记号；没连上为 None。
@@ -56,6 +68,7 @@ impl RecvCtl {
     fn new(from: &str, ip: Option<IpAddr>) -> RecvCtl {
         RecvCtl {
             cancel: AtomicBool::new(false),
+            abort: AtomicBool::new(false),
             by_peer: AtomicBool::new(false),
             conn: Mutex::new(None),
             from: from.to_string(),
@@ -67,9 +80,21 @@ impl RecvCtl {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    /// 只置取消标记、不通知不断开（测试看改名前的检查）。
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "any-file"), allow(dead_code))]
+    pub(super) fn set_cancel_flag(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn aborted(&self) -> bool {
+        self.abort.load(Ordering::SeqCst)
+    }
+
     pub(super) fn mark_peer_cancelled(&self) {
         self.by_peer.store(true, Ordering::SeqCst);
         self.cancel.store(true, Ordering::SeqCst);
+        self.abort.store(true, Ordering::SeqCst);
     }
 }
 
@@ -110,52 +135,52 @@ impl Inbox {
         self.file_state(rec, TransferState::Cancelled, why);
     }
 
-    /// 在辅助线程里做 `f`，至多等 [`DIR_CHECK_TIMEOUT`]：慢速网络盘卡住时按不可用（None）；
-    /// 上一次还没返回也按不可用。
+    /// 在辅助线程里做 `f`，至多等 [`DIR_CHECK_TIMEOUT`]：慢速网络盘卡住时为 None（没查成）。
+    /// 每次检查各起一个线程；同时挂着没返回的已有 [`MAX_CHECKS`] 个时不再起，也为 None。
     pub(super) fn bounded(
         &self,
         what: &str,
         f: impl FnOnce() -> bool + Send + 'static,
     ) -> Option<bool> {
-        if self.dir_checking.swap(true, Ordering::SeqCst) {
-            log!("{what}：上一次检查还没返回，按不可用处理");
+        if self.checks.fetch_add(1, Ordering::SeqCst) >= MAX_CHECKS {
+            self.checks.fetch_sub(1, Ordering::SeqCst);
+            log!("{what}：已有 {MAX_CHECKS} 个检查卡着没返回，按没查成处理");
             return None;
         }
         let (tx, rx) = mpsc::channel();
-        let busy = self.dir_checking.clone();
+        let n = self.checks.clone();
         let spawned = std::thread::Builder::new()
             .name("sync-clip-dircheck".into())
             .spawn(move || {
                 let ok = f();
-                busy.store(false, Ordering::SeqCst);
+                n.fetch_sub(1, Ordering::SeqCst);
                 let _ = tx.send(ok);
             });
         if spawned.is_err() {
-            self.dir_checking.store(false, Ordering::SeqCst);
+            self.checks.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
         match rx.recv_timeout(DIR_CHECK_TIMEOUT) {
             Ok(ok) => Some(ok),
             Err(_) => {
-                log!("{what}：检查超时，按不可用处理");
+                log!("{what}：检查超时，按没查成处理");
                 None
             }
         }
     }
 
-    /// `dir` 所在磁盘能否再收 `size` 字节（留出 [`space::SPACE_MARGIN`]）。查询卡住按不够。
-    pub(super) fn space_ok(&self, dir: &Path, size: u64) -> bool {
+    /// `dir` 所在磁盘能否再收 `size` 字节（留出 [`space::SPACE_MARGIN`]）；没查成为 None。
+    /// 查询本身失败（不支持的文件系统等）按够用。
+    pub(super) fn check_space(&self, dir: &Path, size: u64) -> Option<bool> {
         let f = lock(&self.space).clone();
         let d = dir.to_path_buf();
-        let ok = self
-            .bounded("查剩余空间", move || {
-                f(&d).is_none_or(|free| space::enough(free, size))
-            })
-            .unwrap_or(false);
-        if !ok {
+        let r = self.bounded("查剩余空间", move || {
+            f(&d).is_none_or(|free| space::enough(free, size))
+        });
+        if r == Some(false) {
             log!("{} 剩余空间不足以收下 {size} 字节", dir.display());
         }
-        ok
+        r
     }
 
     /// 收下任意文件的预告，回是否回执（假 = 回「忙」）。不超过自动接收上限、且不是可执行 / 脚本 /
@@ -201,13 +226,21 @@ impl Inbox {
             return false;
         }
         log!("收到文件预告 {}（来自 {}，{} 字节）", o.id, o.from, o.size);
-        let Some(dir) = self.receive_dir() else {
+        let Probe::Yes(dir) = self.probe_dir() else {
             self.refuse(&rec, "无法使用接收目录");
             return false;
         };
-        if !self.space_ok(&dir, o.size) {
-            self.refuse(&rec, NO_SPACE);
-            return false;
+        match self.check_space(&dir, o.size) {
+            Some(true) => {}
+            Some(false) => {
+                self.refuse(&rec, NO_SPACE);
+                return false;
+            }
+            // 没查成：回执前不能久等，按目录不可用回忙
+            None => {
+                self.refuse(&rec, "无法使用接收目录");
+                return false;
+            }
         }
         let inc = Incoming {
             ctl: Some(Arc::new(RecvCtl::new(&o.from, ip))),
@@ -241,9 +274,14 @@ impl Inbox {
         };
         {
             let mut p = lock(&self.pending_in);
-            if p.len() >= MAX_PENDING {
+            let same = p.iter().filter(|e| e.inc.from == inc.from).count();
+            if p.len() >= MAX_PENDING || same >= MAX_PENDING_PER_PEER {
                 drop(p);
-                log!("待确认的文件已有 {MAX_PENDING} 份，{} 回忙", inc.rec.id);
+                log!(
+                    "待确认的文件太多（共或来自 {} 的），{} 回忙",
+                    inc.from,
+                    inc.rec.id
+                );
                 self.refuse(&inc.rec, "待确认的文件过多，请先处理");
                 return false;
             }
@@ -288,17 +326,23 @@ impl Inbox {
         Some(p.remove(i))
     }
 
-    /// 不在待确认表里的 id：作废过的报「已过期」（并上报失败状态），否则报已处理。
+    /// 不在待确认表里的 id：刚作废的第一次报「已过期」（并上报失败状态），之后与其他已处理的一样
+    /// 只回「已处理」、不再发事件。
     fn gone(&self, id: &str) -> String {
-        let rec = lock(&self.expired_ids).iter().find(|x| x.id == id).cloned();
+        let rec = {
+            let mut x = lock(&self.expired_ids);
+            x.iter().position(|r| r.id == id).and_then(|i| x.remove(i))
+        };
         if let Some(rec) = rec {
             self.file_state(&rec, TransferState::Failed, Some(EXPIRED));
             return EXPIRED.into();
         }
-        "没有这项待确认的传输（可能已处理）".into()
+        HANDLED.into()
     }
 
-    /// 用户接受：未过期、接收目录可用、磁盘仍够才开始取。磁盘不够时这份作废并告诉对方。
+    /// 用户接受：未过期、接收目录可用、磁盘仍够才开始取。磁盘确实不够时这份作废并告诉对方；
+    /// 没查成（超时等）时保留待确认、请用户稍后再试。超过自动接收上限的大文件在独立线程里收，
+    /// 同时只收一份：已有一份在收时回错误、保留待确认。
     pub(super) fn transfer_accept(&self, id: &str) -> Result<(), String> {
         if !ANY_FILE {
             return Err(DISABLED_MSG.into());
@@ -321,19 +365,45 @@ impl Inbox {
             }
             return Err(self.gone(id));
         };
-        let Some(dir) = self.receive_dir() else {
-            return Err("无法使用接收目录".into());
+        let big = size > u64::from(lock(&self.state).settings.auto_accept_mb) << 20;
+        if big && lock(&self.big_file).is_some() {
+            return Err(BIG_BUSY.into());
+        }
+        let dir = match self.probe_dir() {
+            Probe::Yes(d) => d,
+            Probe::No => return Err("无法使用接收目录".into()),
+            Probe::Unknown => return Err(CHECK_LATER.into()),
         };
-        if !self.space_ok(&dir, size) {
-            if let Some(e) = self.take_pending(id) {
-                self.record(&TransferRecord {
-                    state: TransferState::Failed,
-                    ..e.inc.rec.clone()
-                });
-                self.file_state(&e.inc.rec, TransferState::Failed, Some(NO_SPACE));
-                self.notify_bg(&e.inc.from, e.inc.ip, id, reason::NO_SPACE);
+        match self.check_space(&dir, size) {
+            Some(true) => {}
+            None => return Err(CHECK_LATER.into()),
+            Some(false) => {
+                if let Some(e) = self.take_pending(id) {
+                    self.record(&TransferRecord {
+                        state: TransferState::Failed,
+                        ..e.inc.rec.clone()
+                    });
+                    self.file_state(&e.inc.rec, TransferState::Failed, Some(NO_SPACE));
+                    self.notify_bg(&e.inc.from, e.inc.ip, id, reason::NO_SPACE);
+                }
+                return Err(NO_SPACE.into());
             }
-            return Err(NO_SPACE.into());
+        }
+        if big {
+            let mut g = lock(&self.big_file);
+            if g.is_some() {
+                return Err(BIG_BUSY.into());
+            }
+            let Some(mut e) = self.take_pending(id) else {
+                drop(g);
+                return Err(self.gone(id));
+            };
+            *g = Some(id.to_string());
+            drop(g);
+            e.inc.to = Target::Dir(dir);
+            log!("用户接受了文件 {id}（大文件，单独接收）");
+            self.start_big(e.inc);
+            return Ok(());
         }
         let Some(mut e) = self.take_pending(id) else {
             return Err(self.gone(id));
@@ -346,6 +416,48 @@ impl Inbox {
             self.notify_bg(&from, ip, id, reason::FAILED);
             why.to_string()
         })
+    }
+
+    /// 在独立的文件接收线程里收一份用户接受的大文件（不占预取 / 第一步的接收线程）；收完放开名额。
+    fn start_big(&self, mut inc: Incoming) {
+        inc.rec.state = TransferState::Active;
+        self.record(&inc.rec);
+        let (rec, from, ip) = (inc.rec.clone(), inc.from.clone(), inc.ip);
+        if let Some(c) = &inc.ctl {
+            lock(&self.receiving).insert(rec.id.clone(), c.clone());
+        }
+        let fetcher = match (
+            self.me.get().and_then(Weak::upgrade),
+            lock(&self.net).clone(),
+        ) {
+            (Some(inbox), Some((peers, psk))) => Some(ImageFetcher {
+                dev: self.dev.clone(),
+                inbox,
+                peers,
+                psk,
+                deadline: None,
+                peer_wait: FETCH_PEER_WAIT,
+            }),
+            _ => None,
+        };
+        let spawned = fetcher
+            .ok_or_else(|| "引擎没在运行".to_string())
+            .and_then(|f| {
+                std::thread::Builder::new()
+                    .name("sync-clip-file".into())
+                    .spawn(move || {
+                        f.run_receive(inc);
+                        *lock(&f.inbox.big_file) = None;
+                    })
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = spawned {
+            log!("文件接收线程没能启动: {e}");
+            *lock(&self.big_file) = None;
+            lock(&self.receiving).remove(&rec.id);
+            self.fail_file(&rec, "无法接收（接收线程未运行）");
+            self.notify_bg(&from, ip, &rec.id, reason::FAILED);
+        }
     }
 
     /// 用户拒绝：记为拒绝并告诉对方。
@@ -382,7 +494,7 @@ impl Inbox {
         if let Some(r) = self.cancel_out(id) {
             return r;
         }
-        Err("没有进行中的这项传输".into())
+        Err(HANDLED.into())
     }
 
     /// 取消正在收的：先记下（结局按取消记），再告诉发送方、然后断开取数连接——发送方先知道是取消，
@@ -398,6 +510,8 @@ impl Inbox {
         let id = id.to_string();
         let run = move || {
             me.notify(&c.from, c.ip, &id, reason::CANCELLED);
+            // 发送方已知是取消：再停写、断开
+            c.abort.store(true, Ordering::SeqCst);
             if let Some(n) = *lock(&c.conn) {
                 me.inflight.cut(n);
             }
@@ -553,64 +667,100 @@ impl Inbox {
                 ..e.inc.rec.clone()
             });
             self.file_state(&e.inc.rec, TransferState::Failed, Some("剪贴板同步已停止"));
+            self.notify_bg(&e.inc.from, e.inc.ip, &e.inc.rec.id, reason::FAILED);
         }
         self.drop_sources();
         let _g = lock(&self.timer);
         self.timer_cv.notify_all();
     }
 
-    /// 传输记录，最近在前（先等排着的写完，至多 2 秒）。
+    /// 传输记录，最近在前：记录文件里已有的，叠上内存里最近写出的（不等记录线程）。
     pub(super) fn transfer_list(&self) -> Vec<TransferRecord> {
-        self.flush_records(Duration::from_secs(2));
         let log = lock(&self.transfer).log.clone();
-        log.map(|l| l.list(now_ms())).unwrap_or_default()
+        let mut by_id: HashMap<String, TransferRecord> = log
+            .map(|l| l.list(now_ms()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        for r in lock(&self.recent).iter() {
+            by_id.insert(r.id.clone(), r.clone());
+        }
+        let mut v: Vec<TransferRecord> = by_id.into_values().collect();
+        v.sort_by_key(|r| std::cmp::Reverse(r.ts));
+        v.truncate(crate::transfer::record::MAX_RECORDS);
+        v
     }
 
-    /// 在后台通知对端（不等结果）。
+    /// 在后台通知对端（不等结果）。对端在这里就查好：引擎正在停时设备表随后会清空。
     pub(super) fn notify_bg(&self, dev: &str, ip: Option<IpAddr>, id: &str, code: &'static str) {
-        let Some(me) = self.me.get().and_then(Weak::upgrade) else {
+        let Some((p, psk)) = self.find_peer(dev, ip) else {
+            log!("{dev} 不在线，传输 {id} 的结果（{code}）没能告诉它");
             return;
         };
-        let (dev, id) = (dev.to_string(), id.to_string());
+        let (me, id) = (self.dev.clone(), id.to_string());
         if let Err(e) = std::thread::Builder::new()
             .name("sync-clip-notify".into())
             .spawn(move || {
-                me.notify(&dev, ip, &id, code);
+                send_reject(&p, &psk, &me, &id, code);
             })
         {
             log!("通知线程没能启动: {e}");
         }
     }
 
-    /// 经一条短连接把 [`Msg::Reject`] 发给对端并等回执（同取数的拨号方式）；回是否送达。
-    fn notify(&self, dev: &str, ip: Option<IpAddr>, id: &str, code: &str) -> bool {
-        let Some((peers, psk)) = lock(&self.net).clone() else {
-            return false;
-        };
+    fn find_peer(&self, dev: &str, ip: Option<IpAddr>) -> Option<(Peer, LanPsk)> {
+        let (peers, psk) = lock(&self.net).clone()?;
         let online: Vec<Peer> = peers.clip().into_iter().filter(|p| p.dev == dev).collect();
-        let Some(p) = online
+        let p = online
             .iter()
             .find(|p| Some(p.addr.ip()) == ip)
             .or(online.first())
-            .cloned()
-        else {
-            log!("{dev} 不在线，传输 {id} 的结果（{code}）没能告诉它");
-            return false;
-        };
-        let Some(me) = self.me.get().and_then(Weak::upgrade) else {
-            return false;
-        };
-        let end = Instant::now() + NOTIFY_DEADLINE;
-        let msg = Msg::Reject {
-            id: id.to_string(),
-            reason: code.to_string(),
-        };
-        match open(&p, &psk, &self.dev, &me, end).and_then(|mut c| push(&mut c.ch, &msg, end)) {
-            Ok(()) => true,
-            Err(e) => {
-                log!("告诉 {dev} 传输 {id} 的结果（{code}）失败: {e}");
+            .cloned()?;
+        Some((p, psk))
+    }
+
+    /// 同 [`Inbox::notify_bg`]，等送达；回是否送达。
+    fn notify(&self, dev: &str, ip: Option<IpAddr>, id: &str, code: &str) -> bool {
+        match self.find_peer(dev, ip) {
+            Some((p, psk)) => send_reject(&p, &psk, &self.dev, id, code),
+            None => {
+                log!("{dev} 不在线，传输 {id} 的结果（{code}）没能告诉它");
                 false
             }
         }
+    }
+}
+
+/// 经一条短连接把 [`Msg::Reject`] 发给 `p` 并等回执（同取数的拨号方式）。不看本机引擎是否已停：
+/// 停引擎时丢弃的待确认也要告诉对方。
+fn send_reject(p: &Peer, psk: &LanPsk, me: &str, id: &str, code: &str) -> bool {
+    let end = Instant::now() + NOTIFY_DEADLINE;
+    let msg = Msg::Reject {
+        id: id.to_string(),
+        reason: code.to_string(),
+    };
+    let r = TcpStream::connect_timeout(&p.addr, CONNECT_TIMEOUT)
+        .map_err(LanError::Io)
+        .and_then(|s| {
+            let _ = s.set_nodelay(true);
+            SecureChannel::connect_within(s, psk, me, end, IO_TIMEOUT)
+        })
+        .and_then(|mut ch| push(&mut ch, &msg, end));
+    match r {
+        Ok(()) => true,
+        Err(e) => {
+            log!("告诉 {} 传输 {id} 的结果（{code}）失败: {e}", p.dev);
+            false
+        }
+    }
+}
+
+/// 记下最近写出的一条（同 id 以新的为准），至多留 [`crate::transfer::record::MAX_RECORDS`] 条。
+pub(super) fn remember_recent(v: &mut Vec<TransferRecord>, r: &TransferRecord) {
+    v.retain(|x| x.id != r.id);
+    v.push(r.clone());
+    if v.len() > crate::transfer::record::MAX_RECORDS {
+        v.remove(0);
     }
 }

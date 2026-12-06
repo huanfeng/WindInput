@@ -255,11 +255,15 @@ mod on {
 
     /// 直接向 `b` 注入一条任意文件预告（发送端没有对应的源）。
     fn inject(b: &mut FNode, id: &str, size: u64) -> Option<Msg> {
+        inject_from(b, "pc-a", id, size)
+    }
+
+    fn inject_from(b: &mut FNode, from: &str, id: &str, size: u64) -> Option<Msg> {
         b.e.on_inbound(
-            "pc-a",
+            from,
             Msg::FileOffer(FileOffer {
                 id: id.into(),
-                from: "pc-a".into(),
+                from: from.into(),
                 ts: 1,
                 name: format!("{id}.zip"),
                 size,
@@ -522,7 +526,7 @@ mod on {
         let (p, _) = make_file(&a, "z.bin", 2 * MB as usize);
         let id = send(&a, &p).unwrap();
         // 接收方的 5 分钟还没到、也不通知：发送方自己按时撤源
-        drop(b);
+        wait_until("待确认", || pendings(&b).len() == 1);
         let why = wait_state(&a, &id, TransferState::Failed);
         assert_eq!(why.as_deref(), Some("对方未响应"));
         assert_eq!(sources(&a), 0);
@@ -688,9 +692,14 @@ mod on {
             last_state(&b, &id),
             Some((TransferState::Failed, Some("磁盘空间不足".into())))
         );
-        // 发送方得知、撤源
+        // 发送方得知、撤源，两边都记失败
         wait_until("发送方撤源", || sources(&a) == 0);
-        assert_eq!(last_state(&a, &id).unwrap().0, TransferState::Rejected);
+        assert_eq!(
+            last_state(&a, &id),
+            Some((TransferState::Failed, Some("对方磁盘空间不足".into())))
+        );
+        wait_record(&a, &id, TransferState::Failed);
+        wait_record(&b, &id, TransferState::Failed);
         assert!(files(&b.recv).is_empty());
     }
 
@@ -713,6 +722,279 @@ mod on {
         let why = wait_state(&b, &id, TransferState::Failed);
         assert_eq!(why.as_deref(), Some("磁盘空间不足"));
         assert!(files(&b.recv).is_empty());
+        // 取数还没开始：发送方经通知撤源、记失败
+        let why = wait_state(&a, &id, TransferState::Failed);
+        assert_eq!(why.as_deref(), Some("对方磁盘空间不足"));
+        assert_eq!(sources(&a), 0);
+        assert_eq!(a.e.pending_outgoing(), 0);
+        wait_record(&a, &id, TransferState::Failed);
+        wait_record(&b, &id, TransferState::Failed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn part_file_create_failure_tells_sender() {
+        use std::os::unix::fs::PermissionsExt;
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        let (p, _) = make_file(&a, "ro.bin", 2 * MB as usize);
+        let id = send(&a, &p).unwrap();
+        wait_until("待确认", || pendings(&b).len() == 1);
+        // 接收目录只读：建 .qfpart 失败
+        std::fs::set_permissions(&b.recv, std::fs::Permissions::from_mode(0o555)).unwrap();
+        b.e.sender().transfer_accept(&id).unwrap();
+        wait_state(&b, &id, TransferState::Failed);
+        let why = wait_state(&a, &id, TransferState::Failed);
+        std::fs::set_permissions(&b.recv, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(why.as_deref(), Some("对方无法接收"));
+        assert_eq!(sources(&a), 0);
+        wait_record(&a, &id, TransferState::Failed);
+        wait_record(&b, &id, TransferState::Failed);
+        assert!(files(&b.recv).is_empty());
+    }
+
+    #[test]
+    fn engine_stop_with_pending_tells_sender() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        let (p, _) = make_file(&a, "stop.bin", 2 * MB as usize);
+        let id = send(&a, &p).unwrap();
+        wait_until("待确认", || pendings(&b).len() == 1);
+        let core_b = b.core.clone();
+        drop(b.e);
+        assert!(core_b.sent.lock().unwrap().iter().any(|m| matches!(
+            m,
+            FromSync::TransferState { id: i, state: TransferState::Failed, .. } if *i == id
+        )));
+        let why = wait_state(&a, &id, TransferState::Failed);
+        assert_eq!(why.as_deref(), Some("对方无法接收"));
+        assert_eq!(sources(&a), 0);
+        wait_record(&a, &id, TransferState::Failed);
+    }
+
+    /// 大文件慢慢收的同时：第一步的文本照常及时收；第二个大文件的接受被拒、仍待确认，第一个收完再接受即可。
+    #[test]
+    fn big_file_has_its_own_thread_and_one_at_a_time() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        slow_serve(&a, Duration::from_millis(150));
+        let (p1, body1) = make_file(&a, "big1.bin", 6 * MB as usize);
+        let (p2, body2) = make_file(&a, "big2.bin", 2 * MB as usize);
+        let id1 = send(&a, &p1).unwrap();
+        let id2 = send(&a, &p2).unwrap();
+        wait_until("待确认", || pendings(&b).len() == 2);
+        b.e.sender().transfer_accept(&id1).unwrap();
+        wait_until("开始收", || !progress(&b, &id1).is_empty());
+        // 第二份大文件：拒绝接受但保留待确认，不告诉发送方
+        let e = b.e.sender().transfer_accept(&id2).unwrap_err();
+        assert_eq!(e, "已有文件在传输，请稍后再接受");
+        assert!(
+            lock(&b.e.inbox.pending_in)
+                .iter()
+                .any(|x| x.inc.rec.id == id2)
+        );
+        assert_eq!(sources(&a), 2);
+        assert!(states(&b, &id2).is_empty());
+        // 文本走第一步那条线程，及时收妥
+        let key = key_of(&a.e, "pc-b");
+        let t = Instant::now();
+        assert_eq!(
+            a.e.send_to(&key, SendWhat::Text("插队的一句".into())),
+            Ok(())
+        );
+        wait_until("文本收妥", || {
+            sent(&b).iter().any(|m| {
+                matches!(
+                    m,
+                    FromSync::TransferDone {
+                        kind: TransferKind::Text,
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(states(&b, &id1).iter().all(|s| s.0 != TransferState::Done));
+        wait_state(&b, &id1, TransferState::Done);
+        // 第一份收完：第二份可以接受了
+        wait_until("名额放开", || lock(&b.e.inbox.big_file).is_none());
+        b.e.sender().transfer_accept(&id2).unwrap();
+        wait_state(&b, &id2, TransferState::Done);
+        assert_eq!(std::fs::read(b.recv.join("big1.bin")).unwrap(), body1);
+        assert_eq!(std::fs::read(b.recv.join("big2.bin")).unwrap(), body2);
+    }
+
+    /// 两份预告的检查同时卡着，互不误判（不再有全局「上一次还没返回」）。
+    #[test]
+    fn concurrent_offer_checks_do_not_misjudge_each_other() {
+        let net = FakeNet::new();
+        let (_a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        *lock(&b.e.inbox.dir_check) = Arc::new(|d: &Path| {
+            std::thread::sleep(Duration::from_millis(400));
+            std::fs::create_dir_all(d).is_ok()
+        });
+        let hs: Vec<_> = ["pc-a-1-0001", "pc-c-1-0001"]
+            .into_iter()
+            .map(|id| {
+                let inbox = b.e.inbox.clone();
+                std::thread::spawn(move || {
+                    let from = &id[..4];
+                    let v = inbox.handle(
+                        from,
+                        None,
+                        Msg::FileOffer(FileOffer {
+                            id: id.into(),
+                            from: from.into(),
+                            ts: 1,
+                            name: "x.zip".into(),
+                            size: 2 * MB,
+                            mime: "application/octet-stream".into(),
+                            kind: FileKind::File,
+                            thumb_png: Vec::new(),
+                        }),
+                    );
+                    matches!(v, Verdict::Reply(Msg::Ack { .. }))
+                })
+            })
+            .collect();
+        for h in hs {
+            assert!(h.join().unwrap());
+        }
+        assert_eq!(pendings(&b).len(), 2);
+    }
+
+    /// 接受时磁盘检查没查成（卡住超时）：保留待确认，稍后可再接受。
+    #[test]
+    fn accept_with_unknown_disk_keeps_pending() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        let (p, body) = make_file(&a, "u.bin", 2 * MB as usize);
+        let id = send(&a, &p).unwrap();
+        wait_until("待确认", || pendings(&b).len() == 1);
+        b.e.set_space_fn(Arc::new(|_| {
+            std::thread::sleep(Duration::from_secs(3));
+            Some(1 << 50)
+        }));
+        let e = b.e.sender().transfer_accept(&id).unwrap_err();
+        assert_eq!(e, "暂时无法检查磁盘，请稍后再试");
+        assert!(
+            lock(&b.e.inbox.pending_in)
+                .iter()
+                .any(|x| x.inc.rec.id == id)
+        );
+        assert!(states(&b, &id).is_empty());
+        assert_eq!(sources(&a), 1);
+        b.e.set_space_fn(Arc::new(|_| Some(1 << 50)));
+        b.e.sender().transfer_accept(&id).unwrap();
+        wait_state(&b, &id, TransferState::Done);
+        assert_eq!(std::fs::read(b.recv.join("u.bin")).unwrap(), body);
+    }
+
+    /// 同时挂着的检查到上限：再来的直接按没查成，不再起线程。
+    #[test]
+    fn hung_checks_are_capped() {
+        let net = FakeNet::new();
+        let (_a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let hs: Vec<_> = (0..incoming::MAX_CHECKS)
+            .map(|_| {
+                let inbox = b.e.inbox.clone();
+                std::thread::spawn(move || {
+                    inbox.bounded("测", || {
+                        std::thread::sleep(Duration::from_secs(3));
+                        true
+                    })
+                })
+            })
+            .collect();
+        wait_until("检查都挂上", || {
+            b.e.inbox.checks.load(Ordering::SeqCst) == incoming::MAX_CHECKS
+        });
+        let t = Instant::now();
+        assert_eq!(b.e.inbox.bounded("测", || true), None);
+        assert!(t.elapsed() < Duration::from_millis(300));
+        for h in hs {
+            assert_eq!(h.join().unwrap(), None);
+        }
+    }
+
+    /// 收齐最后一块、改成最终名之前取消：取消赢，不留文件。
+    #[test]
+    fn cancel_right_before_rename_wins() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let size = 3 * MB;
+        let inbox_a = a.e.inbox.clone();
+        let inbox_b = b.e.inbox.clone();
+        // 发最后一块之前只置接收方的取消标记（不通知、不断开）：最后一块照常到，改名前那一下要拦住
+        a.e.set_serve_hook(Arc::new(move |off, total| {
+            if off + MB >= total {
+                let id = lock(&inbox_a.out_sources).keys().next().cloned();
+                if let Some(c) = id.and_then(|id| lock(&inbox_b.receiving).get(&id).cloned()) {
+                    c.set_cancel_flag();
+                }
+            }
+        }));
+        let (p, _) = make_file(&a, "last.bin", size as usize);
+        let id = send(&a, &p).unwrap();
+        wait_state(&b, &id, TransferState::Cancelled);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(files(&b.recv).is_empty(), "{:?}", files(&b.recv));
+        assert!(!states(&b, &id).iter().any(|s| s.0 == TransferState::Done));
+    }
+
+    /// 已作废 / 已处理的 id 再操作：只第一次发事件，之后回「已处理」、不再发。
+    #[test]
+    fn repeated_ops_on_handled_ids_are_quiet() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        b.e.set_pending_ttl(Duration::from_millis(200));
+        let (p, _) = make_file(&a, "q.bin", 2 * MB as usize);
+        let id = send(&a, &p).unwrap();
+        wait_state(&b, &id, TransferState::Rejected);
+        let s = b.e.sender();
+        assert_eq!(s.transfer_accept(&id).unwrap_err(), "已过期");
+        let n = states(&b, &id).len();
+        assert_eq!(s.transfer_accept(&id).unwrap_err(), "已处理");
+        assert_eq!(s.transfer_reject(&id).unwrap_err(), "已处理");
+        assert_eq!(s.transfer_cancel(&id).unwrap_err(), "已处理");
+        assert_eq!(states(&b, &id).len(), n);
+        // 拒绝过的再拒绝也一样
+        b.e.set_pending_ttl(Duration::from_secs(60));
+        let id2 = send(&a, &p).unwrap();
+        wait_until("待确认", || pendings(&b).iter().any(|x| x.0 == id2));
+        s.transfer_reject(&id2).unwrap();
+        let n = states(&b, &id2).len();
+        assert_eq!(s.transfer_reject(&id2).unwrap_err(), "已处理");
+        assert_eq!(s.transfer_accept(&id2).unwrap_err(), "已处理");
+        assert_eq!(states(&b, &id2).len(), n);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_and_directories_are_not_sent() {
+        let net = FakeNet::new();
+        let (a, _b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let fifo = a.root.path().join("管道");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let t = Instant::now();
+        assert_eq!(send(&a, &fifo), Err(SendError::Failed));
+        assert_eq!(send(&a, a.root.path()), Err(SendError::Failed));
+        // 打开的句柄不是普通文件也拒
+        let key = key_of(&a.e, "pc-b");
+        let dir = std::fs::File::open(a.root.path()).unwrap();
+        assert_eq!(
+            a.e.send_to(
+                &key,
+                SendWhat::File {
+                    source: FileSource::Fd(dir),
+                    name: "d".into(),
+                },
+            ),
+            Err(SendError::Failed)
+        );
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(sources(&a), 0);
     }
 
     #[test]
@@ -746,31 +1028,59 @@ mod on {
     fn at_most_eight_pending_in_arrival_order() {
         let net = FakeNet::new();
         let (_a, mut b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
-        let ids: Vec<String> = (0..9).map(|i| format!("pc-a-1-{i:04}")).collect();
-        for id in &ids[..8] {
+        // 三台对端各至多 3 份：3 + 3 + 2 = 8
+        let plan: Vec<(&str, String)> = [("pc-a", 3), ("pc-c", 3), ("pc-d", 2)]
+            .into_iter()
+            .flat_map(|(d, n)| (0..n).map(move |i| (d, format!("{d}-1-{i:04}"))))
+            .collect();
+        for (d, id) in &plan {
             assert_eq!(
-                inject(&mut b, id, 2 * MB),
+                inject_from(&mut b, d, id, 2 * MB),
                 Some(Msg::Ack { id: id.clone() })
             );
         }
+        // 总数满：第 9 份回忙
+        let id9 = "pc-e-1-0000".to_string();
         assert_eq!(
-            inject(&mut b, &ids[8], 2 * MB),
-            Some(Msg::Busy { id: ids[8].clone() })
+            inject_from(&mut b, "pc-e", &id9, 2 * MB),
+            Some(Msg::Busy { id: id9 })
         );
         // 同 id 重复预告不重复列出
         assert_eq!(
-            inject(&mut b, &ids[0], 2 * MB),
-            Some(Msg::Ack { id: ids[0].clone() })
+            inject_from(&mut b, "pc-a", &plan[0].1, 2 * MB),
+            Some(Msg::Ack {
+                id: plan[0].1.clone()
+            })
         );
         let got: Vec<String> = pendings(&b).into_iter().map(|p| p.0).collect();
-        assert_eq!(got, ids[..8]);
-        // 处理掉一条后又有空位
-        b.e.sender().transfer_reject(&ids[0]).unwrap();
-        let id = "pc-a-1-0100".to_string();
+        let want: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
+        assert_eq!(got, want);
+        // 处理掉一条后又有空位（pc-d 还没到 3 份）
+        b.e.sender().transfer_reject(&plan[0].1).unwrap();
+        let id = "pc-d-1-0100".to_string();
         assert_eq!(
-            inject(&mut b, &id, 2 * MB),
+            inject_from(&mut b, "pc-d", &id, 2 * MB),
             Some(Msg::Ack { id: id.clone() })
         );
+    }
+
+    #[test]
+    fn at_most_three_pending_per_peer() {
+        let net = FakeNet::new();
+        let (_a, mut b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        for i in 0..3 {
+            let id = format!("pc-a-1-{i:04}");
+            assert_eq!(inject(&mut b, &id, 2 * MB), Some(Msg::Ack { id }));
+        }
+        let id = "pc-a-1-0003".to_string();
+        assert_eq!(inject(&mut b, &id, 2 * MB), Some(Msg::Busy { id }));
+        // 别的对端不受影响
+        let id = "pc-c-1-0000".to_string();
+        assert_eq!(
+            inject_from(&mut b, "pc-c", &id, 2 * MB),
+            Some(Msg::Ack { id })
+        );
+        assert_eq!(pendings(&b).len(), 4);
     }
 
     #[test]

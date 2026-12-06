@@ -1218,7 +1218,7 @@ fn slow_dir_check_times_out_to_busy() {
         "{took:?}"
     );
     assert_eq!(failed(&b), ["无法使用接收目录"]);
-    // 上一次检查还卡着：立刻按不可用
+    // 上一次检查还卡着：这一份各查各的，同样按超时回忙（同时挂着的检查数另有上限）
     let t = Instant::now();
     let r = inject_offer(
         &a,
@@ -1231,7 +1231,11 @@ fn slow_dir_check_times_out_to_busy() {
         14,
     );
     busy(r, "pc-a-1-a002");
-    assert!(t.elapsed() < Duration::from_millis(500));
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(1900) && took < Duration::from_millis(2500),
+        "{took:?}"
+    );
 }
 
 /// 发送方回忙（发送名额满）不算取完：接收方退避重取成功后才归零。
