@@ -195,3 +195,25 @@ fn pending_decision() {
         }
     );
 }
+
+#[test]
+fn launch_limiter_gap_and_per_peer_cap() {
+    let t0 = Instant::now();
+    let at = |s: u64| t0 + Duration::from_secs(s);
+    let mut l = LaunchLimiter::default();
+    assert!(l.allow("手机", at(0)));
+    // 全局 5 秒一次：换对端也不行
+    assert!(!l.allow("平板", at(4)));
+    assert!(l.allow("平板", at(5)));
+    assert!(l.allow("手机", at(10)));
+    assert!(l.allow("手机", at(15)));
+    // 手机 60 秒内已 3 次
+    assert!(!l.allow("手机", at(20)));
+    assert!(l.allow("平板", at(20)));
+    // 第一次满 60 秒后又可以
+    assert!(!l.allow("手机", at(59)));
+    assert!(l.allow("手机", at(60)));
+    // 被拒的不计数
+    assert!(!l.allow("手机", at(61)));
+    assert!(l.allow("电脑", at(65)));
+}

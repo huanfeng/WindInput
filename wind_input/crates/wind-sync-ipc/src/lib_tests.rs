@@ -1189,6 +1189,7 @@ fn transfer_ops_parse() {
         ("transfer_cancel", Op::TransferCancel),
         ("transfer_list", Op::TransferList),
         ("transfer_send", Op::TransferSend),
+        ("transfer_clear", Op::TransferClear),
     ] {
         assert_eq!(Op::parse(s), Some(op));
     }
@@ -1212,6 +1213,7 @@ fn transfer_ops_are_recognised() {
         Op::TransferCancel,
         Op::TransferList,
         Op::TransferSend,
+        Op::TransferClear,
     ] {
         assert!(is_transfer_op(op), "{op:?}");
     }

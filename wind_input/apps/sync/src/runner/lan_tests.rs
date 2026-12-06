@@ -1367,6 +1367,7 @@ fn transfer_ops_are_disabled_without_feature() {
         Op::TransferCancel,
         Op::TransferList,
         Op::TransferSend,
+        Op::TransferClear,
     ];
     for (i, op) in ops.into_iter().enumerate() {
         let args = json!({ "id": "x", "peer": "pc-b", "path": "/tmp/x" });
@@ -1479,11 +1480,24 @@ fn transfer_send_accept_and_list_through_runner() {
         )
         .is_err()
     );
-    // 引擎停了也能列记录
+    // 引擎停了也能列记录、清记录
     let mut s = a.settings.clone();
     s.clip.enabled = false;
     a.handle(Input::Core(ToSync::Settings(s)));
     assert!(a.clip.is_none());
     let l = command(&mut a, Op::TransferList, Value::Null).unwrap();
     assert_eq!(l[0]["id"], id.as_str());
+    assert_eq!(
+        command(&mut a, Op::TransferClear, Value::Null),
+        Ok(json!({ "removed": 1 }))
+    );
+    assert_eq!(
+        command(&mut a, Op::TransferList, Value::Null),
+        Ok(json!([]))
+    );
+    // 引擎在跑时同样可清
+    assert_eq!(
+        command(&mut b, Op::TransferClear, Value::Null),
+        Ok(json!({ "removed": 1 }))
+    );
 }

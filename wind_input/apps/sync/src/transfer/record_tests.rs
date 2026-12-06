@@ -146,3 +146,37 @@ fn shared_returns_one_instance_per_path() {
     assert!(std::sync::Arc::ptr_eq(&a, &b));
     assert!(!std::sync::Arc::ptr_eq(&a, &c));
 }
+
+#[test]
+fn clear_ended_keeps_pending_and_active() {
+    let d = tempfile::tempdir().unwrap();
+    let (log, _) = log_in(&d);
+    assert_eq!(log.clear_ended(NOW).unwrap(), 0);
+    let with = |id: &str, ts: u64, state| TransferRecord {
+        state,
+        ..rec(id, ts)
+    };
+    log.append(&with("a", NOW - 6, TransferState::Done))
+        .unwrap();
+    log.append(&with("b", NOW - 5, TransferState::Pending))
+        .unwrap();
+    log.append(&with("c", NOW - 4, TransferState::Active))
+        .unwrap();
+    log.append(&with("d", NOW - 3, TransferState::Rejected))
+        .unwrap();
+    log.append(&with("e", NOW - 2, TransferState::Cancelled))
+        .unwrap();
+    log.append(&with("f", NOW - 1, TransferState::Failed))
+        .unwrap();
+    // 末行为准：b 先待确认后完成，算已结束
+    log.append(&with("g", NOW - 7, TransferState::Pending))
+        .unwrap();
+    log.append(&with("b", NOW - 5, TransferState::Done))
+        .unwrap();
+    assert_eq!(log.clear_ended(NOW).unwrap(), 5);
+    let ids: Vec<_> = log.list(NOW).into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, ["c", "g"]);
+    // 之后照常追加
+    log.append(&with("h", NOW, TransferState::Done)).unwrap();
+    assert_eq!(log.list(NOW).len(), 3);
+}

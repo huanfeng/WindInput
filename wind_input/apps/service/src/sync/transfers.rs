@@ -16,6 +16,11 @@ pub(super) const KEEP_ENDED_FOR: Duration = Duration::from_secs(60 * 60);
 pub(super) const PROGRESS_EMIT_EVERY: Duration = Duration::from_secs(1);
 /// 记住已提示过的 id 数（同一 id 只提示、拉起一次）。
 pub(super) const PROMPTED_MAX: usize = 256;
+/// 拉起确认小窗：全局两次之间至少隔这么久。
+pub(super) const LAUNCH_GAP: Duration = Duration::from_secs(5);
+/// 拉起确认小窗：同一对端在这段时间里至多 [`LAUNCH_PEER_MAX`] 次。
+pub(super) const LAUNCH_PEER_WINDOW: Duration = Duration::from_secs(60);
+pub(super) const LAUNCH_PEER_MAX: usize = 3;
 /// 同步进程退出时仍未结束的条目的原因。
 pub(super) const SYNC_EXITED: &str = "同步进程已退出";
 
@@ -57,6 +62,8 @@ fn is_ended(s: TransferState) -> bool {
 pub(super) struct TransferBoard {
     /// 最近在前（按第一次见到的先后）。
     entries: Vec<Entry>,
+    /// 拉起确认小窗的限频。
+    pub(super) launches: LaunchLimiter,
     prompted: VecDeque<String>,
     progress_emitted: Option<Instant>,
 }
@@ -225,6 +232,40 @@ impl TransferBoard {
 fn expired(e: &Entry, now: Instant) -> bool {
     e.ended
         .is_some_and(|t| now.saturating_duration_since(t) >= KEEP_ENDED_FOR)
+}
+
+/// 拉起确认小窗的限频（按 id 去重之外）：全局两次之间至少隔 [`LAUNCH_GAP`]，同一对端
+/// [`LAUNCH_PEER_WINDOW`] 内至多 [`LAUNCH_PEER_MAX`] 次。超出的只提示、不拉起。
+#[derive(Default)]
+pub(super) struct LaunchLimiter {
+    last: Option<Instant>,
+    /// 最近的拉起：（对端, 时刻），旧的在前。
+    recent: VecDeque<(String, Instant)>,
+}
+
+impl LaunchLimiter {
+    /// 这次能否拉起；能则记下。
+    pub(super) fn allow(&mut self, peer: &str, now: Instant) -> bool {
+        while self
+            .recent
+            .front()
+            .is_some_and(|(_, t)| now.saturating_duration_since(*t) >= LAUNCH_PEER_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        if self
+            .last
+            .is_some_and(|t| now.saturating_duration_since(t) < LAUNCH_GAP)
+        {
+            return false;
+        }
+        if self.recent.iter().filter(|(p, _)| p == peer).count() >= LAUNCH_PEER_MAX {
+            return false;
+        }
+        self.last = Some(now);
+        self.recent.push_back((peer.to_string(), now));
+        true
+    }
 }
 
 /// 收到待确认时做什么。

@@ -27,6 +27,9 @@ const CANCEL_PEER: u8 = 2;
 /// 对方（接收方）收不成了（写盘失败等）。
 const CANCEL_PEER_FAILED: u8 = 3;
 
+/// 记住的最近发完的份数（见 [`Inbox::done_then_cancelled`]）。
+const RECENT_OUT_DONE: usize = 32;
+
 /// 进度上报的最小间隔（收齐那一块总会报）。
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// 任意文件取数按至少这个速度给总时限（字节 / 秒），另加一分钟余量。
@@ -392,7 +395,16 @@ impl Inbox {
         lock(&self.out_sources).remove(id);
         self.outgoing_done(id);
         match r {
-            Served::Done => self.finish_out(src, TransferState::Done, None),
+            Served::Done => {
+                {
+                    let mut d = lock(&self.out_done);
+                    if d.len() >= RECENT_OUT_DONE {
+                        d.pop_front();
+                    }
+                    d.push_back((src.rec.clone(), src.peer.dev.clone()));
+                }
+                self.finish_out(src, TransferState::Done, None)
+            }
             Served::Cancelled(why) => {
                 self.finish_out(src, TransferState::Cancelled, why.as_deref())
             }
@@ -405,7 +417,8 @@ impl Inbox {
     pub(super) fn out_rejected(&self, from: &str, id: &str, code: &str) -> bool {
         let mut t = lock(&self.out_sources);
         let Some(src) = t.get(id).cloned() else {
-            return false;
+            drop(t);
+            return self.done_then_cancelled(from, id, code);
         };
         if src.peer.dev != from {
             log!("{from} 拒绝发给 {} 的文件 {id}，不予理会", src.peer.dev);
@@ -425,6 +438,31 @@ impl Inbox {
         self.outgoing_done(id);
         let (state, why) = reject_meaning(code);
         self.finish_out(&src, state, Some(why));
+        true
+    }
+
+    /// 已发完记了完成、接收方却在收齐前取消了（通知晚到）：改记取消，与接收方一致。
+    fn done_then_cancelled(&self, from: &str, id: &str, code: &str) -> bool {
+        let hit = {
+            let mut d = lock(&self.out_done);
+            let i = d.iter().position(|(r, dev)| r.id == id && dev == from);
+            i.and_then(|i| d.remove(i))
+        };
+        let Some((rec, _)) = hit else {
+            return false;
+        };
+        if code == reason::CANCELLED {
+            log!("发送 {id} 已发完，但对方在收齐前取消，改记取消");
+            self.record(&TransferRecord {
+                state: TransferState::Cancelled,
+                ..rec.clone()
+            });
+            self.file_state(
+                &rec,
+                TransferState::Cancelled,
+                Some(incoming::PEER_CANCELLED),
+            );
+        }
         true
     }
 

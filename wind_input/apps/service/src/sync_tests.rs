@@ -2523,12 +2523,13 @@ fn transfer_results_become_toasts_not_clip_entries() {
 
 // ── 互传文件：命令转发、待确认提示与拉起、传输列表 ──
 
-const TRANSFER_OPS: [&str; 5] = [
+const TRANSFER_OPS: [&str; 6] = [
     "transfer_accept",
     "transfer_reject",
     "transfer_cancel",
     "transfer_list",
     "transfer_send",
+    "transfer_clear",
 ];
 
 fn transfer_pending(id: &str, risky: bool) -> FromSync {
@@ -2599,6 +2600,7 @@ fn transfer_ops_are_forwarded_with_feature() {
         Op::TransferCancel,
         Op::TransferList,
         Op::TransferSend,
+        Op::TransferClear,
     ]) {
         let h = r.host.clone();
         let name = name.to_string();
@@ -2637,9 +2639,18 @@ fn pending_is_ignored_without_feature() {
 #[test]
 fn pending_toasts_and_launches_once_per_id() {
     let (mut r, launched) = rig_with_launch();
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
     r.stub.send(transfer_pending("pc-1-1-0a1f", false));
     // 重复预告：不再提示、不再拉起
     r.stub.send(transfer_pending("pc-1-1-0a1f", false));
+    flush(&mut r);
+    // 隔开限频的间隔
+    *lock(&offset) = Duration::from_secs(6);
     r.stub.send(transfer_pending("pc-1-2-0b2e", true));
     // id 不能放进命令行：只提示
     r.stub.send(transfer_pending("a b --page x", false));
@@ -2711,4 +2722,55 @@ fn step_one_transfer_toasts_unchanged_with_feature() {
     flush(&mut r);
     let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
     assert_eq!(texts, ["已收到 图片.jpg，保存在 清风接收"]);
+}
+
+/// 拉起限频：5 秒内第二份只提示不拉起；同一对端一分钟至多拉起 3 次。
+#[cfg(feature = "any-file")]
+#[test]
+fn pending_launches_are_rate_limited() {
+    let (mut r, launched) = rig_with_launch();
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    let at = |s: u64, r: &mut Rig, id: &str| {
+        *lock(&offset) = Duration::from_secs(s);
+        r.stub.send(transfer_pending(id, false));
+        flush(r);
+    };
+    at(0, &mut r, "p-1");
+    at(1, &mut r, "p-2");
+    at(6, &mut r, "p-3");
+    at(12, &mut r, "p-4");
+    at(18, &mut r, "p-5");
+    at(61, &mut r, "p-6");
+    assert_eq!(*lock(&launched), ["p-1", "p-3", "p-4", "p-6"]);
+    // 每份都提示
+    assert_eq!(notices(&r).len(), 6);
+}
+
+/// 旧同步进程迟到的互传事件：不进列表、不提示、不拉起。
+#[cfg(feature = "any-file")]
+#[test]
+fn stale_transfer_events_are_dropped() {
+    let (mut r, launched) = rig_with_launch();
+    lock(&r.host.inner).epoch += 1;
+    lock(&r.host.inner).link.as_mut().unwrap().epoch += 1;
+    r.stub.send(transfer_pending("old-1", false));
+    r.stub.send(FromSync::TransferState {
+        id: "old-2".into(),
+        state: wind_sync_ipc::TransferState::Done,
+        reason: None,
+        name: "a".into(),
+        size: 1,
+        peer: "手机".into(),
+        dir: wind_sync_ipc::Direction::In,
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(notices(&r).is_empty());
+    assert!(lock(&launched).is_empty());
+    let st = r.host.rpc("sync.status", &Value::Null).unwrap();
+    assert_eq!(st["transfers"], json!([]));
 }

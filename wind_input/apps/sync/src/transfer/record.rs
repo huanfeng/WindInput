@@ -122,6 +122,37 @@ impl TransferLog {
     }
 }
 
+impl TransferLog {
+    /// 清除已结束（完成、拒绝、取消、失败）的条目，只留待确认与进行中的（按每个 id 的最后一行判断）；
+    /// 过期、损坏的行一并去掉。回清掉的条数。
+    pub fn clear_ended(&self, now_ms: u64) -> io::Result<usize> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let text = match fs::read(&self.path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let all = valid(&text, now_ms);
+        let keep: Vec<&TransferRecord> = all.iter().filter(|r| !is_ended(r.state)).collect();
+        let mut out = String::new();
+        for r in keep.iter().rev() {
+            out.push_str(&serde_json::to_string(r).map_err(io::Error::other)?);
+            out.push('\n');
+        }
+        let tmp = crate::fsutil::tmp_sibling(&self.path, ".tmp");
+        let res = fs::write(&tmp, out).and_then(|()| fs::rename(&tmp, &self.path));
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        res.map(|()| all.len() - keep.len())
+    }
+}
+
+/// 已结束（不再变化）的状态。
+pub fn is_ended(s: TransferState) -> bool {
+    !matches!(s, TransferState::Pending | TransferState::Active)
+}
+
 /// 解析、按 id 去重（后写的为准）、去过期、按时间新到旧、截前 MAX_RECORDS 条。
 fn valid(text: &str, now_ms: u64) -> Vec<TransferRecord> {
     let mut by_id: HashMap<String, (usize, TransferRecord)> = HashMap::new();

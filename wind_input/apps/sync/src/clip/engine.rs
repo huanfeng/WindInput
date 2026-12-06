@@ -30,7 +30,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -230,6 +230,8 @@ struct Inbox {
     receiving: Mutex<HashMap<String, Arc<RecvCtl>>>,
     /// 最近作废的待确认（之后第一次再接受时报「已过期」）。
     expired_ids: Mutex<VecDeque<TransferRecord>>,
+    /// 发送端最近发完的（id → 记录、目标设备号）：接收方收齐前取消、通知晚到时改记取消。
+    out_done: Mutex<VecDeque<(TransferRecord, String)>>,
     /// 用户接受的大文件（超过自动接收上限）正在收的 id：同时只收一份，在独立线程里。
     big_file: Mutex<Option<String>>,
     /// 最近写出的传输记录（列记录时与文件合并，不必等记录线程写完）。
@@ -238,6 +240,8 @@ struct Inbox {
     pending_ttl: Mutex<Duration>,
     /// 剩余空间查询（测试注入）。
     space: Mutex<SpaceFn>,
+    /// 收一份文件按几份大小查磁盘（[`LanEnv::space_copies`]）。
+    space_copies: AtomicU64,
     /// 作废计时线程是否在跑；有新的到期项或引擎停掉时叫醒它。
     timer: Mutex<bool>,
     timer_cv: Condvar,
@@ -1037,6 +1041,11 @@ impl ClipSender {
         self.inbox.transfer_cancel(id)
     }
 
+    /// 清除已结束（完成、拒绝、取消、失败）的传输记录，保留待确认与进行中的；回清掉的条数。
+    pub fn transfer_clear(&self) -> Result<usize, String> {
+        self.inbox.transfer_clear()
+    }
+
     /// 传输记录，最近在前。
     pub fn transfer_list(&self) -> Vec<TransferRecord> {
         self.inbox.transfer_list()
@@ -1287,9 +1296,11 @@ impl ClipEngine {
             receiving: Mutex::new(HashMap::new()),
             expired_ids: Mutex::new(VecDeque::new()),
             big_file: Mutex::new(None),
+            out_done: Mutex::new(VecDeque::new()),
             recent: Mutex::new(Vec::new()),
             pending_ttl: Mutex::new(incoming::PENDING_TTL),
             space: Mutex::new(incoming::real_space()),
+            space_copies: AtomicU64::new(1),
             timer: Mutex::new(false),
             timer_cv: Condvar::new(),
             #[cfg(test)]
@@ -1602,6 +1613,11 @@ impl ClipEngine {
     #[cfg_attr(not(feature = "any-file"), allow(dead_code))]
     pub(crate) fn set_pending_ttl(&self, d: Duration) {
         *lock(&self.inbox.pending_ttl) = d;
+    }
+
+    /// 收一份文件按 `n` 份大小查磁盘（手机 2：私有副本 + 转存副本）。
+    pub fn set_space_copies(&self, n: u64) {
+        self.inbox.space_copies.store(n.max(1), Ordering::SeqCst);
     }
 
     /// 换剩余空间查询（测试注入）。
@@ -2500,8 +2516,8 @@ impl ImageFetcher {
         if self.inbox.stopped.load(Ordering::SeqCst) {
             return Err("剪贴板同步已停止".into());
         }
-        // 改成最终名之前再看一次取消：取消赢（临时文件随之删掉）
-        if inc.ctl.as_ref().is_some_and(|c| c.cancelled()) {
+        // 改成最终名之前与取消二选一：已取消则取消赢（临时文件随之删掉），否则之后的取消回「已完成」
+        if inc.ctl.as_ref().is_some_and(|c| !c.try_finish()) {
             return Err("已取消".into());
         }
         match landing {

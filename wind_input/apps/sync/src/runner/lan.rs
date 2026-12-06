@@ -98,6 +98,7 @@ impl Runner {
                         );
                         engine.set_image_share(self.clip_images().clone());
                         engine.set_transfer(env.receive_dir.clone(), env.transfer_log.clone());
+                        engine.set_space_copies(env.space_copies);
                         self.clip = Some(engine);
                         self.clip_key = Some((dev, b64));
                         if !std::mem::replace(&mut self.clip_state_saved, true) {
@@ -241,6 +242,21 @@ impl Runner {
             (None, None) => Vec::new(),
         };
         serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+
+    /// 清除已结束的传输记录（保留待确认与进行中的）；引擎没在跑时直接改记录文件。回 `{removed}`。
+    pub(super) fn cmd_transfer_clear(&mut self) -> Result<Value, String> {
+        let n = match (
+            &self.clip,
+            self.lan.as_ref().and_then(|l| l.transfer_log.clone()),
+        ) {
+            (Some(e), _) => e.sender().transfer_clear()?,
+            (None, Some(p)) => crate::transfer::record::TransferLog::shared(p)
+                .clear_ended(crate::clip::engine::now_ms())
+                .map_err(|e| format!("清除传输记录失败: {e}"))?,
+            (None, None) => 0,
+        };
+        Ok(json!({ "removed": n }))
     }
 
     fn lan_env(&self) -> Result<&LanEnv, String> {

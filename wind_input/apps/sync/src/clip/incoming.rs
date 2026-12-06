@@ -2,6 +2,8 @@
 //! 不是可执行类且磁盘够就直接取，否则进待确认表等用户接受 / 拒绝（5 分钟作废）；拒绝、作废、取消经 [`Msg::Reject`]
 //! 告诉对方。剩余空间在预告到达、用户接受、开始取之前各看一次。
 
+use std::sync::atomic::AtomicU8;
+
 use super::outgoing::reason;
 use super::*;
 use crate::transfer::name::is_risky_ext;
@@ -25,6 +27,8 @@ pub(super) const PEER_CANCELLED: &str = "对方已取消";
 pub(super) const EXPIRED: &str = "已过期";
 /// 已作废、已处理的 id 再操作。
 const HANDLED: &str = "已处理";
+/// 已全部收齐、正在保存时再取消。
+const FINISHED: &str = "已完成";
 /// 磁盘检查没查成（超时等）时的接受结果：待确认保留。
 const CHECK_LATER: &str = "暂时无法检查磁盘，请稍后再试";
 /// 已有用户接受的大文件在收。
@@ -51,9 +55,17 @@ pub(super) struct PendingIn {
     until: Instant,
 }
 
-/// 一份排队或正在收的任意文件：取消标记与取数连接。
+/// [`RecvCtl::phase`]：收着。
+const RUNNING: u8 = 0;
+/// 已取消（结局记取消）。
+const CANCELLED: u8 = 1;
+/// 已全部收齐、正在改名：之后的取消回「已完成」。
+const FINISHING: u8 = 2;
+
+/// 一份排队或正在收的任意文件：取消与收尾的状态、取数连接。
 pub(super) struct RecvCtl {
-    cancel: AtomicBool,
+    /// 取消与收尾二选一（原子切换）：先到的为准。
+    phase: AtomicU8,
     /// 停止写入（取消已告知发送方、或对方已取消）：取数回调看它。
     abort: AtomicBool,
     /// 取消来自对方（发送方）。
@@ -65,9 +77,9 @@ pub(super) struct RecvCtl {
 }
 
 impl RecvCtl {
-    fn new(from: &str, ip: Option<IpAddr>) -> RecvCtl {
+    pub(super) fn new(from: &str, ip: Option<IpAddr>) -> RecvCtl {
         RecvCtl {
-            cancel: AtomicBool::new(false),
+            phase: AtomicU8::new(RUNNING),
             abort: AtomicBool::new(false),
             by_peer: AtomicBool::new(false),
             conn: Mutex::new(None),
@@ -77,24 +89,45 @@ impl RecvCtl {
     }
 
     pub(super) fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
+        self.phase.load(Ordering::SeqCst) == CANCELLED
     }
 
-    /// 只置取消标记、不通知不断开（测试看改名前的检查）。
+    /// 要取消：收着的改为已取消，回 Ok(是否这次才取消的)；已在收尾回 Err。
+    fn try_cancel(&self) -> Result<bool, ()> {
+        match self
+            .phase
+            .compare_exchange(RUNNING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => Ok(true),
+            Err(CANCELLED) => Ok(false),
+            Err(_) => Err(()),
+        }
+    }
+
+    /// 全部收齐、要改成最终名：收着的改为收尾中，回真；已取消回假（取消赢）。
+    pub(super) fn try_finish(&self) -> bool {
+        self.phase
+            .compare_exchange(RUNNING, FINISHING, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// 只置取消、不通知不断开（测试看改名前的检查）。
     #[cfg(test)]
     #[cfg_attr(not(feature = "any-file"), allow(dead_code))]
     pub(super) fn set_cancel_flag(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        let _ = self.try_cancel();
     }
 
     pub(super) fn aborted(&self) -> bool {
         self.abort.load(Ordering::SeqCst)
     }
 
+    /// 发送方取消：收尾已开始的不算（对方已发完）。
     pub(super) fn mark_peer_cancelled(&self) {
-        self.by_peer.store(true, Ordering::SeqCst);
-        self.cancel.store(true, Ordering::SeqCst);
-        self.abort.store(true, Ordering::SeqCst);
+        if self.try_cancel().is_ok() {
+            self.by_peer.store(true, Ordering::SeqCst);
+            self.abort.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -169,13 +202,14 @@ impl Inbox {
         }
     }
 
-    /// `dir` 所在磁盘能否再收 `size` 字节（留出 [`space::SPACE_MARGIN`]）；没查成为 None。
+    /// `dir` 所在磁盘能否再收 `size` 字节（按 `space_copies` 份算，留出 [`space::SPACE_MARGIN`]）；没查成为 None。
     /// 查询本身失败（不支持的文件系统等）按够用。
     pub(super) fn check_space(&self, dir: &Path, size: u64) -> Option<bool> {
         let f = lock(&self.space).clone();
         let d = dir.to_path_buf();
+        let need = size.saturating_mul(self.space_copies.load(Ordering::SeqCst));
         let r = self.bounded("查剩余空间", move || {
-            f(&d).is_none_or(|free| space::enough(free, size))
+            f(&d).is_none_or(|free| space::enough(free, need))
         });
         if r == Some(false) {
             log!("{} 剩余空间不足以收下 {size} 字节", dir.display());
@@ -488,8 +522,7 @@ impl Inbox {
         }
         let ctl = lock(&self.receiving).get(id).cloned();
         if let Some(c) = ctl {
-            self.cancel_in(id, c);
-            return Ok(());
+            return self.cancel_in(id, c);
         }
         if let Some(r) = self.cancel_out(id) {
             return r;
@@ -498,14 +531,17 @@ impl Inbox {
     }
 
     /// 取消正在收的：先记下（结局按取消记），再告诉发送方、然后断开取数连接——发送方先知道是取消，
-    /// 双方都记「已取消」。没开始取的出队时就不取了。
-    fn cancel_in(&self, id: &str, c: Arc<RecvCtl>) {
-        if c.cancel.swap(true, Ordering::SeqCst) {
-            return;
+    /// 双方都记「已取消」（发送方若已发完记了完成，收到通知后改记取消）。没开始取的出队时就不取了。
+    /// 已全部收齐、正在改名的回「已完成」，两边都记完成。
+    fn cancel_in(&self, id: &str, c: Arc<RecvCtl>) -> Result<(), String> {
+        match c.try_cancel() {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(()) => return Err(FINISHED.into()),
         }
         log!("取消接收 {id}");
         let Some(me) = self.me.get().and_then(Weak::upgrade) else {
-            return;
+            return Ok(());
         };
         let id = id.to_string();
         let run = move || {
@@ -522,6 +558,7 @@ impl Inbox {
         {
             log!("取消线程没能启动: {e}");
         }
+        Ok(())
     }
 
     /// 接收端收到发送方的取消：待确认的撤掉，正在收的断开（结局记为对方已取消）。
@@ -672,6 +709,20 @@ impl Inbox {
         self.drop_sources();
         let _g = lock(&self.timer);
         self.timer_cv.notify_all();
+    }
+
+    /// 清除已结束的传输记录（文件重写，内存里最近的一并清），回清掉的条数。
+    pub(super) fn transfer_clear(&self) -> Result<usize, String> {
+        if !ANY_FILE {
+            return Err(DISABLED_MSG.into());
+        }
+        lock(&self.recent).retain(|r| !crate::transfer::record::is_ended(r.state));
+        match lock(&self.transfer).log.clone() {
+            Some(l) => l
+                .clear_ended(now_ms())
+                .map_err(|e| format!("清除传输记录失败: {e}")),
+            None => Ok(0),
+        }
     }
 
     /// 传输记录，最近在前：记录文件里已有的，叠上内存里最近写出的（不等记录线程）。

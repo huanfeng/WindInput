@@ -532,6 +532,9 @@ fn mobile_lan_env_caps_image_size() {
         Some(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB)
     );
     assert_eq!(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB, 50);
+    // 收文件按两份大小查磁盘：私有副本 + 转存到下载目录的副本
+    assert_eq!(mobile_lan_env().space_copies, 2);
+    assert_eq!(LanEnv::real().space_copies, 1);
 }
 
 /// 分享会话不依赖键盘：键盘收起时也能把引擎拉起来，会话结束就停。

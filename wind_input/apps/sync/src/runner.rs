@@ -2104,12 +2104,14 @@ impl Runner {
             // 在 handle 里另起线程处理，不走这里
             Op::ClipFetchImage => Err("取图片须异步处理".into()),
             Op::TransferList if wind_sync_ipc::ANY_FILE => self.cmd_transfer_list(),
+            Op::TransferClear if wind_sync_ipc::ANY_FILE => self.cmd_transfer_clear(),
             // 开关打开时在 handle 里另起线程处理；关闭时一律未启用
             Op::TransferAccept
             | Op::TransferReject
             | Op::TransferCancel
             | Op::TransferList
-            | Op::TransferSend => Err(crate::clip::TRANSFER_DISABLED.into()),
+            | Op::TransferSend
+            | Op::TransferClear => Err(crate::clip::TRANSFER_DISABLED.into()),
         }
     }
 }

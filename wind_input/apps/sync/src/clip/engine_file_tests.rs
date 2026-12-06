@@ -678,6 +678,23 @@ mod on {
         assert!(pendings(&b).is_empty());
     }
 
+    /// 手机按两份大小查磁盘（私有副本 + 转存副本）：差 1 字节回忙，正好够则收下。
+    #[test]
+    fn space_copies_doubles_the_need() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        b.e.set_space_copies(2);
+        let size = 2 * MB;
+        let need = 2 * size + crate::transfer::space::SPACE_MARGIN;
+        b.e.set_space_fn(Arc::new(move |_| Some(need - 1)));
+        let (p, _) = make_file(&a, "c2.bin", size as usize);
+        assert_eq!(send(&a, &p), Err(SendError::Failed));
+        b.e.set_space_fn(Arc::new(move |_| Some(need)));
+        let (p, _) = make_file(&a, "c3.bin", size as usize);
+        let id = send(&a, &p).unwrap();
+        wait_record(&b, &id, TransferState::Done);
+    }
+
     #[test]
     fn low_disk_at_accept_fails() {
         let net = FakeNet::new();
@@ -967,6 +984,98 @@ mod on {
         assert_eq!(s.transfer_reject(&id2).unwrap_err(), "已处理");
         assert_eq!(s.transfer_accept(&id2).unwrap_err(), "已处理");
         assert_eq!(states(&b, &id2).len(), n);
+    }
+
+    /// 正在收的大文件之外，另一份已过时限的大文件再接受：报「已过期」，不报「请稍后再接受」。
+    #[test]
+    fn expired_beats_big_busy_on_accept() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        b.e.pause_expiry_timer();
+        b.e.set_pending_ttl(Duration::from_millis(500));
+        slow_serve(&a, Duration::from_millis(200));
+        let (p1, _) = make_file(&a, "e1.bin", 6 * MB as usize);
+        let (p2, _) = make_file(&a, "e2.bin", 2 * MB as usize);
+        let id1 = send(&a, &p1).unwrap();
+        let id2 = send(&a, &p2).unwrap();
+        wait_until("待确认", || pendings(&b).len() == 2);
+        b.e.sender().transfer_accept(&id1).unwrap();
+        wait_until("开始收", || !progress(&b, &id1).is_empty());
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(lock(&b.e.inbox.big_file).is_some());
+        assert_eq!(b.e.sender().transfer_accept(&id2).unwrap_err(), "已过期");
+        let _ = b.e.sender().transfer_cancel(&id1);
+    }
+
+    /// 取消与收尾二选一：先收尾的之后取消回「已完成」，先取消的收尾不成。
+    #[test]
+    fn cancel_and_finish_are_exclusive() {
+        let c = incoming::RecvCtl::new("pc-a", None);
+        assert!(c.try_finish());
+        c.set_cancel_flag();
+        assert!(!c.cancelled());
+        let c = incoming::RecvCtl::new("pc-a", None);
+        c.set_cancel_flag();
+        assert!(c.cancelled());
+        assert!(!c.try_finish());
+        // 对方取消也一样：收尾已开始的不算
+        let c = incoming::RecvCtl::new("pc-a", None);
+        assert!(c.try_finish());
+        c.mark_peer_cancelled();
+        assert!(!c.cancelled() && !c.aborted());
+    }
+
+    /// 发送方已发完记了完成，接收方在收齐前取消的通知晚到：改记取消，两边一致；别的设备冒充不理。
+    #[test]
+    fn late_cancel_after_sender_done_turns_cancelled() {
+        let net = FakeNet::new();
+        let (mut a, b) = pair_with(&net, settings(20, 2048), settings(20, 2048));
+        let (p, _) = make_file(&a, "late.bin", 4000);
+        let id = send(&a, &p).unwrap();
+        wait_state(&a, &id, TransferState::Done);
+        wait_state(&b, &id, TransferState::Done);
+        let reject = |id: &str| Msg::Reject {
+            id: id.into(),
+            reason: "cancelled".into(),
+        };
+        a.e.on_inbound("pc-x", reject(&id));
+        assert_eq!(last_state(&a, &id).unwrap().0, TransferState::Done);
+        a.e.on_inbound("pc-b", reject(&id));
+        assert_eq!(
+            last_state(&a, &id),
+            Some((TransferState::Cancelled, Some("对方已取消".into())))
+        );
+        wait_record(&a, &id, TransferState::Cancelled);
+        // 只改一次
+        let n = states(&a, &id).len();
+        a.e.on_inbound("pc-b", reject(&id));
+        assert_eq!(states(&a, &id).len(), n);
+    }
+
+    #[test]
+    fn transfer_clear_keeps_pending() {
+        let net = FakeNet::new();
+        let (a, b) = pair_with(&net, settings(20, 2048), settings(1, 2048));
+        let (small, _) = make_file(&a, "s.bin", 4000);
+        let (big, _) = make_file(&a, "b.bin", 2 * MB as usize);
+        let done = send(&a, &small).unwrap();
+        wait_record(&b, &done, TransferState::Done);
+        let pend = send(&a, &big).unwrap();
+        wait_record(&b, &pend, TransferState::Pending);
+        assert_eq!(b.e.sender().transfer_clear(), Ok(1));
+        let ids: Vec<String> =
+            b.e.sender()
+                .transfer_list()
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+        assert_eq!(ids, std::slice::from_ref(&pend));
+        let left: Vec<String> = TransferLog::open(b.log.clone())
+            .list(now_ms())
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(left, [pend]);
     }
 
     #[cfg(unix)]

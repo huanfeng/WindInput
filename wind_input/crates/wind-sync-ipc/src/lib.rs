@@ -689,6 +689,8 @@ pub enum Op {
     /// 向同圈设备发送文件：`{peer, path}`，`peer` 为实例号（`clip_peers` 的 `key`）或设备号（撞号时须用实例号），
     /// `path` 为本机文件的绝对路径；回 `{id}`。
     TransferSend,
+    /// 清除已结束（完成、拒绝、取消、失败）的传输记录，保留待确认与进行中的；无参数，回 `{removed}`。
+    TransferClear,
 }
 
 impl Op {
@@ -1037,6 +1039,7 @@ pub fn is_transfer_op(op: Op) -> bool {
             | Op::TransferCancel
             | Op::TransferList
             | Op::TransferSend
+            | Op::TransferClear
     )
 }
 

@@ -890,17 +890,24 @@ impl SyncHost {
     /// 互传事件：更新传输列表并广播；待确认的第一次见到时弹提示、拉起确认小窗。
     fn on_transfer(&self, epoch: u64, msg: FromSync) {
         let now = self.now();
-        let (emit, action) = {
+        let (emit, action, limited) = {
             let mut inner = lock(&self.inner);
+            // 旧同步进程迟到的事件：它的传输已随进程退出记为失败，不能再改回去、也不再提示
+            if inner.link.as_ref().map(|l| l.epoch) != Some(epoch) {
+                info!("丢弃旧同步进程迟到的互传事件");
+                return;
+            }
             let emit = inner.transfers.apply(epoch, &msg, now);
-            let action = match &msg {
-                FromSync::TransferPending { id, .. } => {
-                    let first = inner.transfers.first_prompt(id);
-                    transfers::pending_action(wind_sync_ipc::ANY_FILE, first, id)
+            let (mut action, mut limited) = (transfers::PendingAction::default(), false);
+            if let FromSync::TransferPending { id, from_name, .. } = &msg {
+                let first = inner.transfers.first_prompt(id);
+                action = transfers::pending_action(wind_sync_ipc::ANY_FILE, first, id);
+                if action.launch && !inner.transfers.launches.allow(from_name, now) {
+                    action.launch = false;
+                    limited = true;
                 }
-                _ => transfers::PendingAction::default(),
-            };
-            (emit, action)
+            }
+            (emit, action, limited)
         };
         if emit {
             self.emit_view();
@@ -930,6 +937,8 @@ impl SyncHost {
                 Some(h) => h(&id),
                 None => info!("互传 {id} 待确认，但确认小窗的拉起尚未接上"),
             }
+        } else if limited {
+            info!("互传 {id} 待确认：拉起过于频繁，只提示不拉起");
         } else if action.toast {
             warn!("互传 id 含不安全字符，不拉起确认小窗（{} 字节）", id.len());
         }

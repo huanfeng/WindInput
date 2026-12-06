@@ -1122,10 +1122,16 @@ impl MobileSync {
 
 const CLOSED: &str = "同步已关闭";
 
-/// 手机上的局域网环境：单张图片上限封顶 [`wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB`]。
+/// 手机上的局域网环境：单张图片上限封顶 [`wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB`]；
+/// 收文件按两份大小查磁盘（先落在私有目录，宿主再复制一份到下载目录）。
 fn mobile_lan_env() -> LanEnv {
-    LanEnv::real().image_cap(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB)
+    LanEnv::real()
+        .image_cap(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB)
+        .space_copies(MOBILE_SPACE_COPIES)
 }
+
+/// 手机收文件时磁盘检查按几份大小算。
+const MOBILE_SPACE_COPIES: u64 = 2;
 
 /// 等命令回执的上限。取图的总时限由同步引擎按大小定（封顶 [`wind_sync_ipc::CLIP_FETCH_MAX`]），
 /// 这里须更长，免得外层先放弃而内层随后写了剪贴板。
