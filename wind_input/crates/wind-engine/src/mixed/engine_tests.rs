@@ -794,6 +794,92 @@ fn topcode_allowed_for_multi_syllable_prefix_when_block_on_pinyin_off() {
     );
 }
 
+// ── 码长内的空码顶功：与顶码同受拼音否决与顶码优先开关 ──
+
+/// 开空码顶功的码表引擎（max_code_len=4，不开顶码）：`blh` 有「阵」，`blha` 为空码。
+fn mixed_top_on_empty(word: &'static str, cfg: MixConfig) -> MixedEngine {
+    let mut d = CodetableDict::empty();
+    d.merge_single("blh".to_string(), "阵".to_string(), 100, 0);
+    let dm = DictManager::new();
+    dm.register_layer(Box::new(SystemDictLayer::new(CachedDict::Memory(d), "sys")));
+    let opts = CommitOptions {
+        top_on_empty: true,
+        ..Default::default()
+    };
+    let primary = Box::new(CodeTableEngine::new(4, opts, Arc::new(dm)));
+    MixedEngine::new(
+        primary,
+        Some(Box::new(FakePinyin { word, syllables: 0 })),
+        None,
+        cfg,
+    )
+}
+
+#[test]
+fn top_on_empty_vetoed_by_pinyin_candidate() {
+    let e = mixed_top_on_empty(
+        "不",
+        MixConfig {
+            auto_commit_block_on_pinyin: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        e.handle_top_code("blha"),
+        None,
+        "① 开 + 有拼音候选应抑制空码顶功"
+    );
+}
+
+#[test]
+fn top_on_empty_allowed_when_pinyin_guard_off() {
+    let e = mixed_top_on_empty(
+        "不",
+        MixConfig {
+            auto_commit_block_on_pinyin: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        e.handle_top_code("blha"),
+        Some(("阵".to_string(), "a".to_string())),
+        "① 关且无强拼音词时空码顶功应放行"
+    );
+}
+
+#[test]
+fn top_on_empty_override_ignores_pinyin_veto() {
+    let e = mixed_top_on_empty(
+        "不",
+        MixConfig {
+            auto_commit_block_on_pinyin: true,
+            top_code_override_pinyin: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        e.handle_top_code("blha"),
+        Some(("阵".to_string(), "a".to_string())),
+        "顶码优先应无视拼音否决"
+    );
+}
+
+#[test]
+fn top_on_empty_allowed_without_pinyin_candidate() {
+    let e = mixed_top_on_empty(
+        "",
+        MixConfig {
+            auto_commit_block_on_pinyin: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        e.handle_top_code("blha"),
+        Some(("阵".to_string(), "a".to_string())),
+        "拼音无候选时空码顶功应放行"
+    );
+}
+
 // ── ⓪ pinyin_only_overflow：超码长归拼音管，顶码不得抢 ──
 
 #[test]

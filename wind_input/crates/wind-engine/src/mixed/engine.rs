@@ -251,6 +251,45 @@ impl MixedEngine {
         (self.auto_commit_block_on_pinyin && has_pinyin) || self.is_ambiguous_pinyin_word(input)
     }
 
+    /// 顶码与空码顶功共用的否决。顶码优先（`top_code_override_pinyin`）开着时一律放行；否则依次看
+    /// ③ 英文守护、⓪ 超码长仅查拼音（只管超码长）、①② 拼音否决。
+    ///
+    /// ③ 自带防卡死：判据要求英文确有前缀词条，拦下后候选侧必然交得出候选。放在拼音之外：纯码表 +
+    /// 英文的混输同样该生效。
+    fn top_vetoed(&self, input: &str, overflow: bool) -> bool {
+        if self.top_code_override_pinyin {
+            return false;
+        }
+        if self.english_blocks_commit(input, &[]) {
+            return true;
+        }
+        let Some(sec) = &self.secondary else {
+            return false;
+        };
+        // ①的 has_pinyin：整串是否有拼音候选（与满码"合并前拼音候选非空"同义）。
+        let has_pinyin = sec
+            .convert(input, 1)
+            .map(|r| !r.candidates.is_empty())
+            .unwrap_or(false);
+        if !overflow {
+            return self.pinyin_vetoes_commit(input, has_pinyin);
+        }
+        // ⓪ 超码长仅查拼音：拼音给得出候选时顶码不该抢。必须叠 `has_pinyin`：纯五笔
+        // 溢出串若也禁顶码，用户会卡在既不上屏、又没候选的长串上。
+        //
+        // 例外口 `codetable_owns_overflow`（前 N 码是精确全码、拼音只解释开头一小截）
+        // 放行顶码，且 ⓪① 共用这个归属结论：① 是「让路给拼音」，前提是拼音接得住，
+        // 否则候选侧已回捞码表词、顶码侧却被 ① 拦下（`cety` + 第 5 键）。② 不豁免：
+        // 词强度与归属正交。见 engine-candidate-pipeline.md §7.3 / §7.4。
+        //
+        // `has_pinyin == false` 时归属结论恒 false（与 `pinyin_has_any` 同口径），短路省查询。
+        let codetable_owns = has_pinyin && self.codetable_owns_overflow(input);
+        if self.pinyin_only_overflow && has_pinyin && !codetable_owns {
+            return true;
+        }
+        self.pinyin_vetoes_commit(input, has_pinyin && !codetable_owns)
+    }
+
     /// 拼音后续可能性（满码空码清空守护专用）：整串是否**可能**通过继续输入产生拼音候选
     /// （含残缺尾音节，如 zhon→zhong）。这是码表侧 `has_longer_code` 的拼音对偶——码表问
     /// 「有无更长后继码」，拼音问「是不是合法音节前缀」，两者共同构成「这串码还有后续」。
@@ -1045,7 +1084,8 @@ impl Engine for MixedEngine {
 
     /// 顶码裁决（对齐 Go HandleTopCode）：超码长时**用与满码全码自动上屏完全相同的拼音①②否决**
     /// （`pinyin_vetoes_commit`），未被否决才委托主码表顶码。两条上屏通路同一套判据，杜绝
-    /// "满码不否决、顶码却否决"的不一致。
+    /// "满码不否决、顶码却否决"的不一致。码长内的空码顶功（码表侧 `top_on_empty`）同受①②③与顶码
+    /// 优先开关，⓪只管超码长。
     ///
     /// - ⓪ `pinyin_only_overflow` 且整串有拼音候选 → 超码长即纯拼音语境，抑制顶码（见下）。
     ///   例外：`codetable_owns_overflow`（前 N 码是精确全码 + 拼音主张不了整串）时放行；
@@ -1066,54 +1106,14 @@ impl Engine for MixedEngine {
     /// 恰是它的补集 —— 顶码想触发的那些串，在 overflow 侧走的正是纯拼音分支。
     fn handle_top_code(&self, input: &str) -> Option<(String, String)> {
         let input_len = input.chars().count();
-        if self.max_code_len == 0 || input_len <= self.max_code_len {
-            // 未超码长时码表侧只会在「空码顶功」下返回 Some；混输还要拼音 / 英文也都没有候选，
-            // 才算真正的空码，否则整串仍有可选项，不该顶。
+        let overflow = self.max_code_len != 0 && input_len > self.max_code_len;
+        if !overflow {
+            // 未超码长时码表侧只会在「空码顶功」下返回 Some；它与顶码同受下面这套否决。
             let top = self.primary.handle_top_code(input)?;
-            if self.english_blocks_commit(input, &[]) {
-                return None;
-            }
-            let pinyin_has = self.secondary.as_ref().is_some_and(|sec| {
-                sec.convert(input, 1)
-                    .map(|r| !r.candidates.is_empty())
-                    .unwrap_or(false)
-            });
-            if pinyin_has {
-                return None;
-            }
-            return Some(top);
+            return (!self.top_vetoed(input, false)).then_some(top);
         }
-        // 顶码优先开关关闭时，应用 ⓪③ 与满码同一套拼音①②否决。
-        if !self.top_code_override_pinyin {
-            // ③ 英文守护：与满码上屏 / 显示态复评同一个判据。自带防卡死：判据要求英文确有
-            // 前缀词条，拦下后 overflow 必然交得出候选。放在 `Some(sec)` 块之外：纯码表 + 英文
-            // 的混输同样该生效。
-            if self.english_blocks_commit(input, &[]) {
-                return None;
-            }
-            if let Some(sec) = &self.secondary {
-                // ①的 has_pinyin：整串是否有拼音候选（与满码"合并前拼音候选非空"同义）。
-                let has_pinyin = sec
-                    .convert(input, 1)
-                    .map(|r| !r.candidates.is_empty())
-                    .unwrap_or(false);
-                // ⓪ 超码长仅查拼音：拼音给得出候选时顶码不该抢。必须叠 `has_pinyin`：纯五笔
-                // 溢出串若也禁顶码，用户会卡在既不上屏、又没候选的长串上。
-                //
-                // 例外口 `codetable_owns_overflow`（前 N 码是精确全码、拼音只解释开头一小截）
-                // 放行顶码，且 ⓪① 共用这个归属结论：① 是「让路给拼音」，前提是拼音接得住，
-                // 否则候选侧已回捞码表词、顶码侧却被 ① 拦下（`cety` + 第 5 键）。② 不豁免：
-                // 词强度与归属正交。见 engine-candidate-pipeline.md §7.3 / §7.4。
-                //
-                // `has_pinyin == false` 时归属结论恒 false（与 `pinyin_has_any` 同口径），短路省查询。
-                let codetable_owns = has_pinyin && self.codetable_owns_overflow(input);
-                if self.pinyin_only_overflow && has_pinyin && !codetable_owns {
-                    return None;
-                }
-                if self.pinyin_vetoes_commit(input, has_pinyin && !codetable_owns) {
-                    return None;
-                }
-            }
+        if self.top_vetoed(input, true) {
+            return None;
         }
         self.primary.handle_top_code(input)
     }
