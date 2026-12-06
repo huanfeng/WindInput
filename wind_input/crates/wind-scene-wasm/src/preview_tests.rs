@@ -64,6 +64,25 @@ fn default_theme_renders_sample_candidates() {
     assert_eq!(f.next_ms, None, "无皮肤无动画");
 }
 
+/// 实机形态（`exact`）：没有候选就只画编码，不补示例候选。
+#[test]
+fn exact_empty_candidates_draw_no_samples() {
+    let (mut p, c) = preview();
+    let f = p
+        .render(&RenderOpts {
+            exact: true,
+            preedit: Some("hi".into()),
+            ..RenderOpts::default()
+        })
+        .unwrap();
+    assert!(f.width > 0 && f.height > 0);
+    font_of(&c, "hi");
+    assert!(
+        !c.draws.borrow().iter().any(|(t, _, _)| t == "你好"),
+        "不应补示例候选"
+    );
+}
+
 #[test]
 fn candidates_take_comment_above_and_pinyin_hint() {
     let (mut p, c) = preview();

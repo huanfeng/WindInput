@@ -101,8 +101,10 @@ pub struct RenderOpts {
     pub scale: f32,
     /// 示例候选条数（`candidates` 为空时用；钳到 1..=10）。
     pub per_page: usize,
-    /// 自定义候选；空 = 与设置端预览同一套示例。
+    /// 自定义候选；空 = 与设置端预览同一套示例（`exact` 为真时空就是没有候选）。
     pub candidates: Vec<CandidateOpt>,
+    /// `candidates` 原样用、不补示例：实机候选窗（鸿蒙 PC）只有编码、还没有候选时要画成空。
+    pub exact: bool,
     /// 编码；None = 示例编码 `nihao`。
     pub preedit: Option<String>,
     /// 光标在编码里的字节偏移；None = 末尾。
@@ -141,6 +143,7 @@ impl Default for RenderOpts {
             // `ui.candidate.per_page` 的默认值。
             per_page: 7,
             candidates: Vec::new(),
+            exact: false,
             preedit: None,
             caret: None,
             selected: 0,
@@ -578,7 +581,7 @@ impl<C: Canvas> Preview<C> {
             ));
         }
         let labels = &src.views.index_labels;
-        let candidates: Vec<CandidateItem> = if o.candidates.is_empty() {
+        let candidates: Vec<CandidateItem> = if o.candidates.is_empty() && !o.exact {
             wind_ui_types::preview_candidates(o.per_page, |i| {
                 wind_ui_types::theme_index_label(labels, i)
             })
