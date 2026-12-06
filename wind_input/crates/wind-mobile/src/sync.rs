@@ -25,11 +25,12 @@ use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_coordinator::external_files;
 use wind_sync::DeviceClass;
 pub use wind_sync_host::DeviceHint;
-use wind_sync_host::clip::{ClipWriter, LanEnv, SendError, SendWhat};
+use wind_sync_host::clip::{ClipWriter, FileSource, LanEnv, SendError, SendWhat};
 use wind_sync_host::secrets;
 use wind_sync_host::{BackendFactory, Config, CoreLink, Input, NetFactory, Runner, Timing};
 use wind_sync_ipc::{
-    ClipNotice, ClipNotify, FromSync, Op, Status, SyncSettings, ToSync, TransferKind,
+    ClipNotice, ClipNotify, Direction, FromSync, Op, Status, SyncSettings, ToSync, TransferKind,
+    TransferState,
 };
 
 use crate::MobileCore;
@@ -90,6 +91,52 @@ pub trait ClipSink: Send + Sync {
     );
     /// 互传没收成；`reason` 可直接展示，不含内容。
     fn transfer_failed(&self, from_name: &str, reason: &str);
+    /// 有文件待用户确认（开关 `any-file`）：超出自动接收上限，或 `risky`（可执行类，界面须加警示）。
+    /// `expires_at_ms`（unix 毫秒）之后作废。由 [`MobileSync::transfer_accept`] / [`MobileSync::transfer_reject`] 处理。
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_pending(
+        &self,
+        id: &str,
+        from_name: &str,
+        name: &str,
+        size: u64,
+        expires_at_ms: u64,
+        risky: bool,
+    );
+    /// 任意文件的传输进度；`outgoing` 为本机发出。
+    fn transfer_progress(&self, id: &str, done: u64, total: u64, outgoing: bool);
+    /// 任意文件的状态变化（`state` 见 [`TRANSFER_STATE_PENDING`] 等）；`reason` 为失败 / 拒绝 / 取消的原因，没有为空串。
+    /// 每次都带名字、大小与对端设备名：自动接收的文件没有待确认事件，凭这一条就能列出。
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_state(
+        &self,
+        id: &str,
+        state: u8,
+        reason: &str,
+        name: &str,
+        size: u64,
+        peer: &str,
+        outgoing: bool,
+    );
+}
+
+/// [`ClipSink::transfer_state`] 的 `state`。
+pub const TRANSFER_STATE_PENDING: u8 = 0;
+pub const TRANSFER_STATE_ACTIVE: u8 = 1;
+pub const TRANSFER_STATE_DONE: u8 = 2;
+pub const TRANSFER_STATE_REJECTED: u8 = 3;
+pub const TRANSFER_STATE_CANCELLED: u8 = 4;
+pub const TRANSFER_STATE_FAILED: u8 = 5;
+
+fn state_code(s: TransferState) -> u8 {
+    match s {
+        TransferState::Pending => TRANSFER_STATE_PENDING,
+        TransferState::Active => TRANSFER_STATE_ACTIVE,
+        TransferState::Done => TRANSFER_STATE_DONE,
+        TransferState::Rejected => TRANSFER_STATE_REJECTED,
+        TransferState::Cancelled => TRANSFER_STATE_CANCELLED,
+        TransferState::Failed => TRANSFER_STATE_FAILED,
+    }
 }
 
 /// [`ClipSink::transfer_done`] 的 `kind`。
@@ -357,10 +404,52 @@ impl CoreLink for InProcLink {
                     s.transfer_failed(&from_name, &reason);
                 }
             }
-            // 待确认、进度与状态的界面接入在后续任务
-            FromSync::TransferPending { .. }
-            | FromSync::TransferProgress { .. }
-            | FromSync::TransferState { .. } => {}
+            FromSync::TransferPending {
+                id,
+                from_name,
+                name,
+                size,
+                expires_at_ms,
+                risky,
+                ..
+            } => {
+                tracing::info!("互传待确认 {id}（{size} 字节）");
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_pending(&id, &from_name, &name, size, expires_at_ms, risky);
+                }
+            }
+            FromSync::TransferProgress {
+                id,
+                done,
+                total,
+                dir,
+            } => {
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_progress(&id, done, total, dir == Direction::Out);
+                }
+            }
+            FromSync::TransferState {
+                id,
+                state,
+                reason,
+                name,
+                size,
+                peer,
+                dir,
+            } => {
+                tracing::info!("互传 {id} → {state:?}");
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_state(
+                        &id,
+                        state_code(state),
+                        reason.as_deref().unwrap_or(""),
+                        &name,
+                        size,
+                        &peer,
+                        dir == Direction::Out,
+                    );
+                }
+            }
         }
     }
 }
@@ -483,6 +572,35 @@ impl From<Result<(), SendError>> for ShareResult {
             Err(SendError::Failed) => Self::Failed,
         }
     }
+}
+
+/// 「发送文件」的结果：成功时 `id` 为这次传输的 id（取消、对上进度与状态用），否则为空。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareFileResult {
+    pub result: ShareResult,
+    pub id: String,
+}
+
+impl ShareFileResult {
+    fn err(result: ShareResult) -> Self {
+        Self {
+            result,
+            id: String::new(),
+        }
+    }
+}
+
+/// 接过宿主交来的文件描述符：从此只由本方（或引擎）关闭。负数不是描述符。
+#[cfg(unix)]
+fn take_fd(fd: i32) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: 宿主已 detach，所有权整个交过来，别处不会再关它
+    (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn take_fd(_fd: i32) -> Option<std::fs::File> {
+    None
 }
 
 /// 查在途份数等同步线程回话的上限。
@@ -726,7 +844,10 @@ impl MobileSync {
         {
             // 判定与登记在同一把锁里：两个并发导入 / 清除不会都放行
             let mut exclusive = lock(&self.shared.exclusive);
-            if let Some(why) = busy_reason(&exclusive, Some(op)) {
+            // 互传的接受 / 拒绝 / 取消不碰同步设置，导入期间也放行
+            if let Some(why) = busy_reason(&exclusive, Some(op))
+                && !wind_sync_ipc::is_transfer_op(op)
+            {
                 return Err(why.into());
             }
             if import || op == Op::ClearConfig {
@@ -889,7 +1010,76 @@ impl MobileSync {
         }
         rx.recv_timeout(SHARE_TIMEOUT)
             .unwrap_or(Err(SendError::Failed))
+            .map(|_| ())
             .into()
+    }
+
+    /// 把宿主已打开的文件（`fd`，须是可随机读的普通文件，管道之类宿主先拷成临时文件）只发给 `key` 指的设备，
+    /// 等对方回执预告（最多约 8.5 秒），宿主应在后台线程调用。`fd` 交来即归本方，**不论结果如何**都由这里或引擎关闭，
+    /// 宿主 `detachFd` 后不得再关。`size` 是宿主看到的大小，与描述符实际长度不符时不发（`Failed`）。
+    /// 正文由对方来取，进度与结局经 [`ClipSink::transfer_progress`] / [`ClipSink::transfer_state`] 报告；
+    /// 开关 `any-file` 关闭时回 `Disabled`。
+    pub fn clip_send_file(&self, key: &str, fd: i32, name: &str, size: u64) -> ShareFileResult {
+        let Some(file) = take_fd(fd) else {
+            return ShareFileResult::err(ShareResult::Failed);
+        };
+        if !wind_sync_ipc::ANY_FILE {
+            return ShareFileResult::err(ShareResult::Disabled);
+        }
+        match file.metadata() {
+            Ok(m) if m.is_file() && m.len() == size => {}
+            Ok(m) if m.is_file() => {
+                tracing::warn!("要发送的文件长度 {} 与声明的 {size} 不符，不发", m.len());
+                return ShareFileResult::err(ShareResult::Failed);
+            }
+            _ => {
+                tracing::warn!("要发送的不是普通文件，不发");
+                return ShareFileResult::err(ShareResult::Failed);
+            }
+        }
+        let (reply, rx) = mpsc::channel();
+        let input = Input::ClipSend {
+            target: key.to_string(),
+            what: SendWhat::File {
+                source: FileSource::Fd(file),
+                name: name.to_string(),
+            },
+            reply,
+        };
+        if self.tx.send(input).is_err() {
+            return ShareFileResult::err(ShareResult::NotRunning);
+        }
+        match rx.recv_timeout(SHARE_TIMEOUT) {
+            Ok(Ok(id)) => ShareFileResult {
+                result: ShareResult::Ok,
+                id,
+            },
+            Ok(Err(e)) => ShareFileResult::err(ShareResult::from(Err::<(), _>(e))),
+            Err(_) => ShareFileResult::err(ShareResult::Failed),
+        }
+    }
+
+    /// 接受待确认的文件（[`ClipSink::transfer_pending`] 的 id）。已过期、磁盘不足、已处理时回原因（可直接展示）；
+    /// 开关关闭时回「未启用」。要拨对端、查磁盘，宿主应在后台线程调用。
+    pub fn transfer_accept(&self, id: &str) -> Result<(), String> {
+        self.transfer_op(Op::TransferAccept, id)
+    }
+
+    /// 拒绝待确认的文件，对方随之得知。宿主应在后台线程调用。
+    pub fn transfer_reject(&self, id: &str) -> Result<(), String> {
+        self.transfer_op(Op::TransferReject, id)
+    }
+
+    /// 取消一份传输（收或发、待确认或进行中），对方随之得知。宿主应在后台线程调用。
+    pub fn transfer_cancel(&self, id: &str) -> Result<(), String> {
+        self.transfer_op(Op::TransferCancel, id)
+    }
+
+    fn transfer_op(&self, op: Op, id: &str) -> Result<(), String> {
+        if !wind_sync_ipc::ANY_FILE {
+            return Err(wind_sync_ipc::TRANSFER_DISABLED.into());
+        }
+        self.send_command(op, json!({ "id": id })).map(|_| ())
     }
 
     /// 本机复制了这段文本；`excluded` 为来源标了敏感（密码管理器等），不发送。

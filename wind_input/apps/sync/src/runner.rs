@@ -82,11 +82,11 @@ pub enum Input {
     ClipActive(bool),
     /// 分享会话是否在进行（移动端「发送到」页打开期间为真）：引擎该运行 = 键盘显示 || 分享会话。
     ShareActive(bool),
-    /// 「发送到」：在引擎上发一条，结果经 `reply` 交回（发送在独立线程里等回执，不占主循环）。
+    /// 「发送到」：在引擎上发一条，结果经 `reply` 交回（发送在独立线程里等回执，不占主循环）；成功时带传输 id。
     ClipSend {
         target: String,
         what: crate::clip::SendWhat,
-        reply: Sender<Result<(), crate::clip::SendError>>,
+        reply: Sender<Result<String, crate::clip::SendError>>,
     },
     /// 当前在线的同圈设备（引擎没在运行为空）。
     ClipPeers {
@@ -1376,7 +1376,7 @@ impl Runner {
                         .spawn({
                             let reply = reply.clone();
                             move || {
-                                let _ = reply.send(sender.send_to(&target, what));
+                                let _ = reply.send(sender.send_to_id(&target, what));
                             }
                         });
                     if spawned.is_err() {

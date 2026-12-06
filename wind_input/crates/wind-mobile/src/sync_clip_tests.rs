@@ -11,6 +11,10 @@ use wind_sync_ipc::ClipSettings;
 type ImageGot = (String, String, u32, usize, bool);
 /// 互传收妥：(id, 来源, 名字, 大小, 种类, 路径, 进剪贴板)。
 type DoneGot = (String, String, String, u64, u8, String, bool);
+/// 待确认：(id, 来源, 名字, 大小, 作废时刻, 可执行类)。
+type PendingGot = (String, String, String, u64, u64, bool);
+/// 状态：(id, 状态, 原因, 名字, 大小, 对端, 本机发出)。
+type StateGot = (String, u8, String, String, u64, String, bool);
 
 /// 宿主侧记录：收到了什么、提示了几次、写过哪些系统剪贴板。
 #[derive(Default)]
@@ -22,6 +26,10 @@ struct Sink {
     notices: Mutex<Vec<String>>,
     dones: Mutex<Vec<DoneGot>>,
     fails: Mutex<Vec<(String, String)>>,
+    pendings: Mutex<Vec<PendingGot>>,
+    /// 进度：(id, 已传, 总数, 本机发出)。
+    progress: Mutex<Vec<(String, u64, u64, bool)>>,
+    states: Mutex<Vec<StateGot>>,
     /// 模拟 Android：写入系统剪贴板会立刻触发本机的复制监听。
     echo_to: Mutex<Option<std::sync::Weak<MobileSync>>>,
 }
@@ -29,6 +37,15 @@ struct Sink {
 impl Sink {
     fn texts(&self) -> Vec<String> {
         lock(&self.got).iter().map(|g| g.2.clone()).collect()
+    }
+
+    /// `id` 收到过的状态码，按先后。
+    fn states_of(&self, id: &str) -> Vec<u8> {
+        lock(&self.states)
+            .iter()
+            .filter(|s| s.0 == id)
+            .map(|s| s.1)
+            .collect()
     }
 }
 
@@ -80,6 +97,47 @@ impl ClipSink for Sink {
     fn transfer_failed(&self, from_name: &str, reason: &str) {
         lock(&self.fails).push((from_name.into(), reason.into()));
     }
+    fn transfer_pending(
+        &self,
+        id: &str,
+        from_name: &str,
+        name: &str,
+        size: u64,
+        expires_at_ms: u64,
+        risky: bool,
+    ) {
+        lock(&self.pendings).push((
+            id.into(),
+            from_name.into(),
+            name.into(),
+            size,
+            expires_at_ms,
+            risky,
+        ));
+    }
+    fn transfer_progress(&self, id: &str, done: u64, total: u64, outgoing: bool) {
+        lock(&self.progress).push((id.into(), done, total, outgoing));
+    }
+    fn transfer_state(
+        &self,
+        id: &str,
+        state: u8,
+        reason: &str,
+        name: &str,
+        size: u64,
+        peer: &str,
+        outgoing: bool,
+    ) {
+        lock(&self.states).push((
+            id.into(),
+            state,
+            reason.into(),
+            name.into(),
+            size,
+            peer.into(),
+            outgoing,
+        ));
+    }
 }
 
 /// 对端（桌面）引擎收到的正文；图片预告记为 `[图片 id]`。
@@ -103,6 +161,10 @@ impl CoreLink for PeerLink {
             FromSync::TransferDone {
                 to_clipboard: true, ..
             } => lock(&self.0).push("[互传入剪贴板]".into()),
+            FromSync::TransferDone { path, .. } => lock(&self.0).push(format!("[收妥 {path}]")),
+            FromSync::TransferState { id, state, .. } => {
+                lock(&self.0).push(format!("[状态 {id} {state:?}]"))
+            }
             _ => {}
         }
     }
@@ -769,4 +831,372 @@ fn share_pending_counts_until_fetched() {
     drop(deaf);
     drop(p.sync);
     cleanup(&p.user);
+}
+
+// ── 互传第二步：待确认、进度、状态、发送文件（开关 any-file） ──
+
+/// 链路把待确认、进度、状态原样交给宿主（与开关无关：开关关时引擎本就不报）。
+#[test]
+fn transfer_events_reach_sink() {
+    let net = FakeNet::new();
+    let p = phone("transfer_events", &net, false);
+    let link = InProcLink {
+        core: p.core.clone(),
+        shared: p.sync.shared.clone(),
+    };
+    link.send(FromSync::TransferPending {
+        id: "d-1".into(),
+        from_name: "书房电脑".into(),
+        name: "a.exe".into(),
+        size: 30 << 20,
+        kind: TransferKind::File,
+        expires_at_ms: 123,
+        risky: true,
+    });
+    link.send(FromSync::TransferProgress {
+        id: "d-1".into(),
+        done: 5,
+        total: 9,
+        dir: Direction::In,
+    });
+    link.send(FromSync::TransferProgress {
+        id: "m-2".into(),
+        done: 1,
+        total: 2,
+        dir: Direction::Out,
+    });
+    let states = [
+        (TransferState::Pending, TRANSFER_STATE_PENDING),
+        (TransferState::Active, TRANSFER_STATE_ACTIVE),
+        (TransferState::Done, TRANSFER_STATE_DONE),
+        (TransferState::Rejected, TRANSFER_STATE_REJECTED),
+        (TransferState::Cancelled, TRANSFER_STATE_CANCELLED),
+        (TransferState::Failed, TRANSFER_STATE_FAILED),
+    ];
+    for (st, _) in states {
+        link.send(FromSync::TransferState {
+            id: "m-2".into(),
+            state: st,
+            reason: (st == TransferState::Failed).then(|| "对方无法接收".into()),
+            name: "b.zip".into(),
+            size: 2,
+            peer: "书房电脑".into(),
+            dir: Direction::Out,
+        });
+    }
+    assert_eq!(
+        lock(&p.sink.pendings).clone(),
+        [(
+            "d-1".to_string(),
+            "书房电脑".to_string(),
+            "a.exe".to_string(),
+            30 << 20,
+            123,
+            true
+        )]
+    );
+    assert_eq!(
+        lock(&p.sink.progress).clone(),
+        [
+            ("d-1".to_string(), 5, 9, false),
+            ("m-2".to_string(), 1, 2, true)
+        ]
+    );
+    assert_eq!(
+        p.sink.states_of("m-2"),
+        states.iter().map(|s| s.1).collect::<Vec<_>>()
+    );
+    let last = lock(&p.sink.states).last().cloned().unwrap();
+    assert_eq!(
+        (
+            last.2.as_str(),
+            last.3.as_str(),
+            last.4,
+            last.5.as_str(),
+            last.6
+        ),
+        ("对方无法接收", "b.zip", 2, "书房电脑", true)
+    );
+    assert_eq!(lock(&p.sink.states)[0].2, "", "没有原因为空串");
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
+/// 一端只写一次的管道：返回 (读端描述符, 写端)。读端交出去后写端写入报 BrokenPipe 即说明读端已关。
+#[cfg(unix)]
+fn pipe_fd() -> (i32, std::io::PipeWriter) {
+    use std::os::fd::IntoRawFd;
+    let (r, w) = std::io::pipe().unwrap();
+    (r.into_raw_fd(), w)
+}
+
+/// 读端被关后，写端写入报 BrokenPipe（管道缓冲没满时写不会阻塞）。
+#[cfg(unix)]
+fn reader_closed(w: &mut std::io::PipeWriter) -> bool {
+    use std::io::Write;
+    matches!(w.write(b"x"), Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe)
+}
+
+/// 开关关：接受 / 拒绝 / 取消回「未启用」，发送文件回 Disabled，交来的描述符照样关掉。
+#[cfg(not(feature = "any-file"))]
+#[test]
+fn transfer_ops_disabled_without_feature() {
+    let net = FakeNet::new();
+    let p = phone("transfer_off", &net, false);
+    p.sync.clip_share_session_start();
+    let off = Err(wind_sync_ipc::TRANSFER_DISABLED.to_string());
+    assert_eq!(p.sync.transfer_accept("x"), off);
+    assert_eq!(p.sync.transfer_reject("x"), off);
+    assert_eq!(p.sync.transfer_cancel("x"), off);
+    #[cfg(unix)]
+    {
+        let (fd, mut w) = pipe_fd();
+        assert_eq!(
+            p.sync.clip_send_file("k", fd, "a.bin", 3),
+            ShareFileResult {
+                result: ShareResult::Disabled,
+                id: String::new()
+            }
+        );
+        assert!(reader_closed(&mut w), "描述符要关掉");
+    }
+    assert_eq!(
+        p.sync.clip_send_file("k", -1, "a.bin", 3).result,
+        ShareResult::Failed
+    );
+    p.sync.clip_share_session_end();
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
+#[cfg(feature = "any-file")]
+mod any_file {
+    use super::*;
+    use wind_sync_host::clip::FileSource;
+
+    /// 设了接收目录的桌面（收文件要它）。
+    fn desktop_recv(net: &FakeNet, dek: &Dek, dir: &Path) -> (ClipEngine, Arc<PeerLink>) {
+        let (mut e, link) = desktop(net, dek);
+        e.set_transfer(Some(dir.join("recv")), Some(dir.join("log.jsonl")));
+        (e, link)
+    }
+
+    fn bytes(n: usize, seed: u8) -> Vec<u8> {
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    }
+
+    /// 桌面发来超过自动接收上限的文件：手机收到待确认；接受后有进度、收妥落在接收目录；
+    /// 拒绝与取消各一份，状态都报给宿主，桌面得知被拒。
+    #[test]
+    fn phone_confirms_pending_files() {
+        let net = FakeNet::new();
+        let p = phone("transfer_pending", &net, false);
+        p.sync
+            .set_settings(&json!({ "clip": { "enabled": true, "auto_accept_mb": 1 } }).to_string())
+            .unwrap();
+        let tmp = p.user.with_extension("desk");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (desk, link) = desktop_recv(&net, &p.dek, &tmp);
+        p.sync.clip_start();
+        until("桌面发现手机", || !desk.peer_list().is_empty());
+        let key = desk.peer_list()[0].key.clone();
+        let send = |name: &str, body: &[u8]| {
+            let f = tmp.join(name);
+            std::fs::write(&f, body).unwrap();
+            desk.sender()
+                .send_to_id(
+                    &key,
+                    SendWhat::File {
+                        source: FileSource::Path(f),
+                        name: name.into(),
+                    },
+                )
+                .unwrap()
+        };
+
+        let body = bytes(2 << 20, 3);
+        let id = send("大.zip", &body);
+        until("手机收到待确认", || {
+            lock(&p.sink.pendings).iter().any(|x| x.0 == id)
+        });
+        let got = lock(&p.sink.pendings)
+            .iter()
+            .find(|x| x.0 == id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (got.1.as_str(), got.2.as_str(), got.3),
+            ("desk", "大.zip", 2 << 20)
+        );
+        assert!(got.4 > now_ms() && !got.5);
+        assert!(lock(&p.sink.dones).is_empty(), "确认前不收");
+
+        assert_eq!(p.sync.transfer_accept(&id), Ok(()));
+        until("收妥", || !lock(&p.sink.dones).is_empty());
+        let d = lock(&p.sink.dones)[0].clone();
+        assert_eq!((d.0.as_str(), d.4), (id.as_str(), TRANSFER_KIND_FILE));
+        assert_eq!(std::fs::read(&d.5).unwrap(), body);
+        assert_eq!(PathBuf::from(&d.5).parent(), Some(p.recv.as_path()));
+        until("状态到 Done", || {
+            p.sink.states_of(&id).last() == Some(&TRANSFER_STATE_DONE)
+        });
+        assert!(p.sink.states_of(&id).contains(&TRANSFER_STATE_ACTIVE));
+        let prog: Vec<_> = lock(&p.sink.progress)
+            .iter()
+            .filter(|x| x.0 == id)
+            .cloned()
+            .collect();
+        assert!(!prog.is_empty() && prog.iter().all(|x| !x.3 && x.2 == 2 << 20));
+        assert_eq!(prog.last().unwrap().1, 2 << 20);
+        // 已处理的再接受：回原因，不崩
+        assert!(p.sync.transfer_accept(&id).is_err());
+
+        // 拒绝：手机记 Rejected，桌面得知
+        let id2 = send("二.zip", &bytes(2 << 20, 5));
+        until("第二份待确认", || {
+            lock(&p.sink.pendings).iter().any(|x| x.0 == id2)
+        });
+        assert_eq!(p.sync.transfer_reject(&id2), Ok(()));
+        until("手机记拒绝", || {
+            p.sink.states_of(&id2) == [TRANSFER_STATE_REJECTED]
+        });
+        until("桌面得知被拒", || {
+            link.has(&format!("[状态 {id2} Rejected]"))
+        });
+
+        // 取消待确认的：引擎按拒绝处理
+        let id3 = send("三.zip", &bytes(2 << 20, 7));
+        until("第三份待确认", || {
+            lock(&p.sink.pendings).iter().any(|x| x.0 == id3)
+        });
+        assert_eq!(p.sync.transfer_cancel(&id3), Ok(()));
+        until("手机记拒绝（取消待确认的）", || {
+            p.sink.states_of(&id3).last() == Some(&TRANSFER_STATE_REJECTED)
+        });
+        assert_eq!(lock(&p.sink.dones).len(), 1, "拒绝 / 取消的不落盘");
+        drop(desk);
+        drop(p.sync);
+        cleanup(&p.user);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// 手机经描述符发文件：对方收到的字节一致，发出方向的进度与 Done 报给宿主，描述符用完即关。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clip_send_file_streams_fd_and_closes_it() {
+        use std::os::fd::IntoRawFd;
+        let net = FakeNet::new();
+        let p = phone("transfer_send_fd", &net, false);
+        let tmp = p.user.with_extension("desk");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_desk, link) = desktop_recv(&net, &p.dek, &tmp);
+        p.sync.clip_share_session_start();
+        until("发现桌面", || !p.sync.clip_share_peers().is_empty());
+        let key = p.sync.clip_share_peers()[0].key.clone();
+
+        let src = p.user.with_extension("src.bin");
+        let body = bytes(3 << 20, 9);
+        std::fs::write(&src, &body).unwrap();
+        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
+        let proc_fd = PathBuf::from(format!("/proc/self/fd/{fd}"));
+        let r = p
+            .sync
+            .clip_send_file(&key, fd, "报告.pdf", body.len() as u64);
+        assert_eq!(r.result, ShareResult::Ok);
+        assert!(!r.id.is_empty());
+        let id = r.id;
+        until("发出方向 Done", || {
+            p.sink.states_of(&id).last() == Some(&TRANSFER_STATE_DONE)
+        });
+        let st = lock(&p.sink.states)
+            .iter()
+            .rfind(|x| x.0 == id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (st.3.as_str(), st.4, st.6),
+            ("报告.pdf", body.len() as u64, true)
+        );
+        assert!(
+            lock(&p.sink.progress).iter().any(|x| x.0 == id && x.3),
+            "发出方向的进度"
+        );
+        until("桌面收妥", || {
+            lock(&link.0).iter().any(|t| t.starts_with("[收妥 "))
+        });
+        let path = lock(&link.0)
+            .iter()
+            .find_map(|t| {
+                t.strip_prefix("[收妥 ")
+                    .map(|x| x.trim_end_matches(']').to_string())
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), body);
+        until("描述符已关", || {
+            std::fs::read_link(&proc_fd).ok().as_deref() != Some(src.as_path())
+        });
+        assert_eq!(p.sync.clip_share_pending(), Some(0));
+
+        // 声明的大小与实际不符：不发
+        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
+        assert_eq!(
+            p.sync.clip_send_file(&key, fd, "a.bin", 1).result,
+            ShareResult::Failed
+        );
+        // 管道不是普通文件：不发，描述符照样关
+        let (fd, mut w) = pipe_fd();
+        assert_eq!(
+            p.sync.clip_send_file(&key, fd, "a.bin", 0).result,
+            ShareResult::Failed
+        );
+        assert!(reader_closed(&mut w));
+        p.sync.clip_share_session_end();
+        drop(p.sync);
+        cleanup(&p.user);
+        let _ = std::fs::remove_file(src);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// 手机取消正在发的：宿主收到 Cancelled，对方不落盘。
+    #[test]
+    fn phone_cancels_outgoing_transfer() {
+        use std::os::fd::IntoRawFd;
+        let net = FakeNet::new();
+        let p = phone("transfer_send_cancel", &net, false);
+        let tmp = p.user.with_extension("desk");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (mut desk, _link) = desktop_recv(&net, &p.dek, &tmp);
+        // 对方要确认（上限 1 MB）：发出后停在待确认，手机取消
+        desk.set_settings(ClipSettings {
+            enabled: true,
+            auto_accept_mb: 1,
+            ..ClipSettings::default()
+        });
+        p.sync.clip_share_session_start();
+        until("发现桌面", || !p.sync.clip_share_peers().is_empty());
+        let key = p.sync.clip_share_peers()[0].key.clone();
+        let src = p.user.with_extension("big.bin");
+        std::fs::write(&src, bytes(2 << 20, 1)).unwrap();
+        let fd = std::fs::File::open(&src).unwrap().into_raw_fd();
+        let r = p.sync.clip_send_file(&key, fd, "big.bin", 2 << 20);
+        assert_eq!(r.result, ShareResult::Ok);
+        until("在途 1", || p.sync.clip_share_pending() == Some(1));
+        assert_eq!(p.sync.transfer_cancel(&r.id), Ok(()));
+        until("在途归零", || p.sync.clip_share_pending() == Some(0));
+        until("宿主收到取消", || {
+            p.sink.states_of(&r.id).last() == Some(&TRANSFER_STATE_CANCELLED)
+        });
+        assert!(!tmp.join("recv").join("big.bin").exists());
+        p.sync.clip_share_session_end();
+        drop(desk);
+        drop(p.sync);
+        cleanup(&p.user);
+        let _ = std::fs::remove_file(src);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 }

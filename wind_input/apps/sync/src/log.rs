@@ -10,7 +10,8 @@ pub fn now_unix() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// unix 秒 → `YYYY-MM-DD HH:MM:SS`（UTC）。
+/// unix 秒 → `YYYY-MM-DD HH:MM:SS`（UTC）。Android 的日志走 tracing，用不到。
+#[cfg(not(target_os = "android"))]
 pub fn stamp(unix: u64) -> String {
     let days = (unix / 86400) as i64;
     let rem = unix % 86400;
