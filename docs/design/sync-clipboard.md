@@ -464,6 +464,7 @@ JobScheduler 或前台服务。
   - 恶意 Intent：`file://`、自家 FileProvider 的 `content://`、超过 20 个流的分享，均不崩、不读私有文件。
 - 大图：两台 Windows 互传 30–50 MB 截图，对端取到且逐字节一致、取图期间输入不卡；X11 下 > 16 MiB 的图写入报错而不崩；
   Android 取 50 MB 级原图不 OOM（未验证，见实现报告）。
+- 设备互传第二步（任意文件、大文件确认、前台服务；开关 `any-file` 默认关）：清单见 `sync-transfer.md`「待真机验证」。
 
 ## 13. 发版前待办
 
