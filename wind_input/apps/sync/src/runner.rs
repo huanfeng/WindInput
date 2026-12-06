@@ -1304,6 +1304,16 @@ impl Runner {
                 op: Op::PairJoin,
                 args,
             }) => self.start_pair_join(id, &args),
+            // 接受、拒绝、取消、发送要拨给对端或查磁盘：在工作线程里做
+            Input::Core(ToSync::Command {
+                id,
+                op:
+                    op @ (Op::TransferAccept
+                    | Op::TransferReject
+                    | Op::TransferCancel
+                    | Op::TransferSend),
+                args,
+            }) if wind_sync_ipc::ANY_FILE => self.transfer_command(id, op, &args),
             Input::PairJoined { cmd, result } => self.finish_pair_join(cmd, *result),
             Input::PairGranted { key_check } => self.note_key_given(&key_check),
             Input::Core(ToSync::Command { id, op, args }) => {
@@ -2093,12 +2103,13 @@ impl Runner {
             Op::ClipPeers => self.cmd_clip_peers(),
             // 在 handle 里另起线程处理，不走这里
             Op::ClipFetchImage => Err("取图片须异步处理".into()),
-            // 实现随后续任务接入；开关关闭时一律未启用
+            Op::TransferList if wind_sync_ipc::ANY_FILE => self.cmd_transfer_list(),
+            // 开关打开时在 handle 里另起线程处理；关闭时一律未启用
             Op::TransferAccept
             | Op::TransferReject
             | Op::TransferCancel
             | Op::TransferList
-            | Op::TransferSend => Err("互传文件功能未启用".into()),
+            | Op::TransferSend => Err(crate::clip::TRANSFER_DISABLED.into()),
         }
     }
 }

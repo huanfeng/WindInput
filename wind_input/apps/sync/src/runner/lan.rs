@@ -195,6 +195,54 @@ impl Runner {
         }
     }
 
+    /// 互传的接受 / 拒绝 / 取消 / 发送（开关 `any-file` 打开时）：在工作线程里做完再回执。
+    pub(super) fn transfer_command(&mut self, cmd: u64, op: Op, args: &Value) {
+        let link = self.cfg.link.clone();
+        let Some(s) = self.clip.as_ref().map(|e| e.sender()) else {
+            link.send(FromSync::command_reply(
+                cmd,
+                Err("剪贴板同步没有运行".into()),
+            ));
+            return;
+        };
+        let id = str_arg(args, "id").unwrap_or_default().to_string();
+        let peer = str_arg(args, "peer").unwrap_or_default().to_string();
+        let path = str_arg(args, "path").unwrap_or_default().to_string();
+        let ok = |r: Result<(), String>| r.map(|()| json!({ "ok": true }));
+        let spawned = std::thread::Builder::new()
+            .name("sync-transfer-cmd".into())
+            .spawn(move || {
+                let r = match op {
+                    Op::TransferAccept => ok(s.transfer_accept(&id)),
+                    Op::TransferReject => ok(s.transfer_reject(&id)),
+                    Op::TransferCancel => ok(s.transfer_cancel(&id)),
+                    _ => send_file_by_path(&s, &peer, &path).map(|id| json!({ "id": id })),
+                };
+                link.send(FromSync::command_reply(cmd, r));
+            });
+        if spawned.is_err() {
+            self.cfg.link.send(FromSync::command_reply(
+                cmd,
+                Err("传输操作的线程没能启动".into()),
+            ));
+        }
+    }
+
+    /// 传输记录，最近在前；引擎没在跑时直接读记录文件。
+    pub(super) fn cmd_transfer_list(&mut self) -> Result<Value, String> {
+        let list = match (
+            &self.clip,
+            self.lan.as_ref().and_then(|l| l.transfer_log.clone()),
+        ) {
+            (Some(e), _) => e.sender().transfer_list(),
+            (None, Some(p)) => {
+                crate::transfer::record::TransferLog::shared(p).list(crate::clip::engine::now_ms())
+            }
+            (None, None) => Vec::new(),
+        };
+        serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+
     fn lan_env(&self) -> Result<&LanEnv, String> {
         self.lan
             .as_ref()
@@ -448,6 +496,40 @@ fn distinct_id(base: &str) -> String {
         2
     };
     wind_sync::ids::with_suffix(base, n)
+}
+
+/// 按路径发送文件给 `peer`（实例号或设备号），回传输 id。
+fn send_file_by_path(
+    s: &crate::clip::ClipSender,
+    peer: &str,
+    path: &str,
+) -> Result<String, String> {
+    use crate::clip::{FileSource, SendError, SendWhat};
+    let p = std::path::PathBuf::from(path);
+    if path.is_empty() || !p.is_absolute() {
+        return Err("文件路径须为绝对路径".into());
+    }
+    let target = s.resolve_peer(peer).ok_or("对方设备不在线")?;
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    s.send_to_id(
+        &target,
+        SendWhat::File {
+            source: FileSource::Path(p),
+            name,
+        },
+    )
+    .map_err(|e| match e {
+        SendError::NoPeer | SendError::Offline => "对方设备不在线".to_string(),
+        SendError::TooLarge { max_mb } => format!("文件超过上限 {max_mb} MB"),
+        SendError::TooLong { max_kb } => format!("内容超过上限 {max_kb} KB"),
+        SendError::Disabled => "剪贴板同步或互传文件功能没有开启".into(),
+        SendError::NotRunning => "剪贴板同步没有运行".into(),
+        SendError::Empty => "文件是空的".into(),
+        SendError::Failed => "发送失败（文件打不开、对方拒收或连接失败）".into(),
+    })
 }
 
 /// 交给引擎的剪贴板设置：单张上限不超过环境的封顶（手机）。

@@ -830,15 +830,15 @@ fn image_extension_comes_from_mime_only() {
             files(&b.recv)
         );
     }
-    // 不认得的 mime、任意文件：不合规，拒收
-    for (i, (kind, mime)) in [
+    // 不认得的 mime 不合规，拒收；任意文件只在开关 any-file 关着时拒收（开着见 engine_file_tests）
+    let mut bad = vec![
         (FileKind::Image, "application/x-msdownload"),
         (FileKind::Image, "image/x-unknown"),
-        (FileKind::File, "application/pdf"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    if !wind_sync_ipc::ANY_FILE {
+        bad.push((FileKind::File, "application/pdf"));
+    }
+    for (i, (kind, mime)) in bad.into_iter().enumerate() {
         let id = format!("pc-a-1-7{i:03}");
         assert_eq!(
             inject_offer(&a, &mut b, &id, b"xyz", kind, mime, "f.exe", 3),
