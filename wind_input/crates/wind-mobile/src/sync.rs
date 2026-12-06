@@ -357,6 +357,10 @@ impl CoreLink for InProcLink {
                     s.transfer_failed(&from_name, &reason);
                 }
             }
+            // 待确认、进度与状态的界面接入在后续任务
+            FromSync::TransferPending { .. }
+            | FromSync::TransferProgress { .. }
+            | FromSync::TransferState { .. } => {}
         }
     }
 }

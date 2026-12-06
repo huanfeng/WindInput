@@ -389,7 +389,10 @@ impl Inbox {
             Msg::ImageGet { id } => self.serve_image(from, ip, id),
             Msg::Ping => Verdict::Ignore,
             // 原图只在本机主动取图的连接上出现；Ack 只该出现在发送方等回执时
-            Msg::ImageChunk { .. } | Msg::Ack { .. } | Msg::Busy { .. } => Verdict::Ignore,
+            // Reject 的处理在后续任务接入，先忽略
+            Msg::ImageChunk { .. } | Msg::Ack { .. } | Msg::Busy { .. } | Msg::Reject { .. } => {
+                Verdict::Ignore
+            }
         }
     }
 
@@ -2546,9 +2549,11 @@ fn msg_id(m: &Msg) -> &str {
         Msg::Clip(c) => &c.id,
         Msg::ImageOffer(o) => &o.id,
         Msg::FileOffer(o) => &o.id,
-        Msg::ImageGet { id } | Msg::ImageChunk { id, .. } | Msg::Ack { id } | Msg::Busy { id } => {
-            id
-        }
+        Msg::ImageGet { id }
+        | Msg::ImageChunk { id, .. }
+        | Msg::Ack { id }
+        | Msg::Busy { id }
+        | Msg::Reject { id, .. } => id,
         Msg::Ping => "",
     }
 }

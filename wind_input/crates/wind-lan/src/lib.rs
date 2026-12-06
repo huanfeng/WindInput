@@ -16,7 +16,7 @@ pub use discover::{
 };
 pub use frame::{
     ClipItem, FileKind, FileOffer, ImageOffer, MAX_FILE, MAX_FILE_NAME, MAX_FRAME, MAX_IMAGE_CHUNK,
-    MAX_MIME, MAX_THUMB, Msg,
+    MAX_MIME, MAX_REJECT_REASON, MAX_THUMB, Msg,
 };
 pub use transport::SecureChannel;
 pub use wind_sync::crypto::LanPsk;

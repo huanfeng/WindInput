@@ -14,6 +14,8 @@ pub(super) const TEXT_ON: ClipSettings = ClipSettings {
     notify: wind_sync_ipc::ClipNotify::Full,
     image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
     recv_dir: String::new(),
+    auto_accept_mb: wind_sync_ipc::CLIP_AUTO_ACCEPT_DEFAULT_MB,
+    file_max_mb: wind_sync_ipc::CLIP_FILE_MAX_DEFAULT_MB,
 };
 
 pub(super) fn wait_until(what: &str, mut f: impl FnMut() -> bool) {

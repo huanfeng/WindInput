@@ -248,6 +248,56 @@ fn de_image_max_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Err
     })
 }
 
+/// 互传文件功能的开发期开关（cargo feature `any-file`，默认关）；关闭时第二步的文件传输行为一律不出现。
+pub const ANY_FILE: bool = cfg!(feature = "any-file");
+
+/// 自动接收上限（MB）的默认值。
+pub const CLIP_AUTO_ACCEPT_DEFAULT_MB: u32 = 20;
+/// 单文件上限（MB）的默认值，也是可设的最大值。
+pub const CLIP_FILE_MAX_DEFAULT_MB: u32 = 2048;
+const CLIP_FILE_MB_MIN: u32 = 1;
+const CLIP_FILE_MB_MAX: u32 = 2048;
+
+fn clamp_file_mb(v: i64) -> u32 {
+    v.clamp(CLIP_FILE_MB_MIN as i64, CLIP_FILE_MB_MAX as i64) as u32
+}
+
+fn default_auto_accept_mb() -> u32 {
+    CLIP_AUTO_ACCEPT_DEFAULT_MB
+}
+
+fn is_default_auto_accept_mb(v: &u32) -> bool {
+    *v == CLIP_AUTO_ACCEPT_DEFAULT_MB
+}
+
+fn default_file_max_mb() -> u32 {
+    CLIP_FILE_MAX_DEFAULT_MB
+}
+
+fn is_default_file_max_mb(v: &u32) -> bool {
+    *v == CLIP_FILE_MAX_DEFAULT_MB
+}
+
+/// 读入时把越界值夹到 1..=2048；不是数字时用 `default`。
+fn de_file_mb<'de, D: serde::Deserializer<'de>>(d: D, default: u32) -> Result<u32, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(match v.as_i64() {
+        Some(n) => clamp_file_mb(n),
+        None => match v.as_f64() {
+            Some(f) if f.is_finite() => clamp_file_mb(f as i64),
+            _ => default,
+        },
+    })
+}
+
+fn de_auto_accept_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    de_file_mb(d, CLIP_AUTO_ACCEPT_DEFAULT_MB)
+}
+
+fn de_file_max_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    de_file_mb(d, CLIP_FILE_MAX_DEFAULT_MB)
+}
+
 /// 取一张图的总时限：30 秒起，按 512 KiB/s 随大小放宽，封顶 [`CLIP_FETCH_MAX`]。
 pub fn clip_fetch_deadline(size: u64) -> std::time::Duration {
     let secs = 30 + size / (512 * 1024);
@@ -280,6 +330,20 @@ pub struct ClipSettings {
     /// 互传接收目录；空 = 默认目录（docs/design/sync-transfer.md §4），空时不写出。
     #[serde(skip_serializing_if = "String::is_empty")]
     pub recv_dir: String,
+    /// 不超过它的文件自动接收（MB，1..=2048）；缺省 20，不写出。
+    #[serde(
+        default = "default_auto_accept_mb",
+        deserialize_with = "de_auto_accept_mb",
+        skip_serializing_if = "is_default_auto_accept_mb"
+    )]
+    pub auto_accept_mb: u32,
+    /// 单文件上限（MB，1..=2048）；缺省 2048，不写出。
+    #[serde(
+        default = "default_file_max_mb",
+        deserialize_with = "de_file_max_mb",
+        skip_serializing_if = "is_default_file_max_mb"
+    )]
+    pub file_max_mb: u32,
 }
 
 impl Default for ClipSettings {
@@ -291,6 +355,8 @@ impl Default for ClipSettings {
             notify: ClipNotify::default(),
             image_max_mb: CLIP_IMAGE_DEFAULT_MB,
             recv_dir: String::new(),
+            auto_accept_mb: CLIP_AUTO_ACCEPT_DEFAULT_MB,
+            file_max_mb: CLIP_FILE_MAX_DEFAULT_MB,
         }
     }
 }
@@ -361,6 +427,8 @@ impl SyncSettings {
             self.enabled = false;
         }
         self.clip.image_max_mb = clamp_image_mb(self.clip.image_max_mb as i64);
+        self.clip.auto_accept_mb = clamp_file_mb(self.clip.auto_accept_mb as i64);
+        self.clip.file_max_mb = clamp_file_mb(self.clip.file_max_mb as i64);
         match &mut self.backend {
             Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
@@ -609,6 +677,16 @@ pub enum Op {
     /// 用户点选了同步来的图片：`{id}`（[`FromSync::ClipImageOffer`] 的 id）。同步进程向来源设备取原图、
     /// 写进系统剪贴板图片，回 `{ok, size}`；不在线、已过期、超限等回错误。从不自动发起。
     ClipFetchImage,
+    /// 接受待确认的文件传输：`{id}`。需启用 [`ANY_FILE`]，否则回「未启用」。
+    TransferAccept,
+    /// 拒绝待确认的文件传输：`{id}`。
+    TransferReject,
+    /// 取消进行中的传输：`{id}`。
+    TransferCancel,
+    /// 传输记录，最近在前，回记录数组。
+    TransferList,
+    /// 向同圈设备发送文件：`{peer, path}`，`peer` 为设备号，`path` 为本机文件路径。
+    TransferSend,
 }
 
 impl Op {
@@ -1005,6 +1083,49 @@ pub enum FromSync {
         from_name: String,
         reason: String,
     },
+    /// 有文件待用户确认（超出自动接收上限）；`expires_at_ms` 之后作废。
+    TransferPending {
+        id: String,
+        from_name: String,
+        name: String,
+        size: u64,
+        kind: TransferKind,
+        expires_at_ms: u64,
+    },
+    /// 传输进度（收或发）。
+    TransferProgress {
+        id: String,
+        done: u64,
+        total: u64,
+        dir: Direction,
+    },
+    /// 传输状态变化；`reason` 为失败、拒绝、取消的原因。
+    TransferState {
+        id: String,
+        state: TransferState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+/// 传输方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    In,
+    Out,
+}
+
+/// 传输状态；也是传输记录文件里的状态（序列化名固定，旧记录要能读）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferState {
+    Pending,
+    Active,
+    Done,
+    Rejected,
+    Cancelled,
+    Failed,
 }
 
 /// 互传内容的种类（与 `wind_lan::FileKind` 同形）。
@@ -1084,6 +1205,40 @@ impl std::fmt::Debug for FromSync {
             FromSync::TransferFailed { from_name, reason } => f
                 .debug_struct("TransferFailed")
                 .field("from_name", from_name)
+                .field("reason", reason)
+                .finish(),
+            FromSync::TransferPending {
+                id,
+                from_name,
+                name,
+                size,
+                kind,
+                expires_at_ms,
+            } => f
+                .debug_struct("TransferPending")
+                .field("id", id)
+                .field("from_name", from_name)
+                .field("name", name)
+                .field("size", size)
+                .field("kind", kind)
+                .field("expires_at_ms", expires_at_ms)
+                .finish(),
+            FromSync::TransferProgress {
+                id,
+                done,
+                total,
+                dir,
+            } => f
+                .debug_struct("TransferProgress")
+                .field("id", id)
+                .field("done", done)
+                .field("total", total)
+                .field("dir", dir)
+                .finish(),
+            FromSync::TransferState { id, state, reason } => f
+                .debug_struct("TransferState")
+                .field("id", id)
+                .field("state", state)
                 .field("reason", reason)
                 .finish(),
         }

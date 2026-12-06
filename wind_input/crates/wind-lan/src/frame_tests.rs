@@ -278,3 +278,38 @@ fn file_offer_debug_hides_thumb_and_name_content() {
         "{s}"
     );
 }
+
+fn reject(reason: String) -> Msg {
+    Msg::Reject {
+        id: "r1".into(),
+        reason,
+    }
+}
+
+#[test]
+fn reject_roundtrip() {
+    let m = reject("磁盘空间不足".into());
+    let back = read_frame(&mut Cursor::new(encode(&m).unwrap())).unwrap();
+    assert_eq!(back, m);
+}
+
+#[test]
+fn reject_reason_limit_128_bytes() {
+    let ok = reject("a".repeat(MAX_REJECT_REASON));
+    assert_eq!(
+        read_frame(&mut Cursor::new(encode(&ok).unwrap())).unwrap(),
+        ok
+    );
+    let bad = reject("a".repeat(MAX_REJECT_REASON + 1));
+    assert!(matches!(
+        read_frame(&mut Cursor::new(encode(&bad).unwrap())),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn reject_debug_hides_reason() {
+    let s = format!("{:?}", reject("机密原因".into()));
+    assert!(!s.contains("机密"), "{s}");
+    assert!(s.contains("r1") && s.contains("12"), "{s}");
+}

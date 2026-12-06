@@ -41,3 +41,7 @@ workspace = true
 tempfile = "3"
 # 局域网剪贴板测试用的进程内假网络与加密通道
 wind-lan = { path = "../wind-lan" }
+
+[features]
+# 互传任意文件的开发期开关（默认关），转发给 wind-sync-ipc。
+any-file = ["wind-sync-ipc/any-file"]

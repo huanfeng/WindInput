@@ -2093,6 +2093,12 @@ impl Runner {
             Op::ClipPeers => self.cmd_clip_peers(),
             // 在 handle 里另起线程处理，不走这里
             Op::ClipFetchImage => Err("取图片须异步处理".into()),
+            // 实现随后续任务接入；开关关闭时一律未启用
+            Op::TransferAccept
+            | Op::TransferReject
+            | Op::TransferCancel
+            | Op::TransferList
+            | Op::TransferSend => Err("互传文件功能未启用".into()),
         }
     }
 }

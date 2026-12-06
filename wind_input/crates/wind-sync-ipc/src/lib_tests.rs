@@ -1081,3 +1081,103 @@ fn transfer_failed_text_shows_reason() {
         "接收失败：无法使用接收目录"
     );
 }
+
+#[test]
+fn file_mb_defaults_omitted_and_clamped() {
+    let t = toml::to_string(&ClipSettings::default()).unwrap();
+    assert!(
+        !t.contains("auto_accept_mb") && !t.contains("file_max_mb"),
+        "{t}"
+    );
+    let c = ClipSettings {
+        auto_accept_mb: 5,
+        file_max_mb: 100,
+        ..ClipSettings::default()
+    };
+    let t = toml::to_string(&c).unwrap();
+    assert!(
+        t.contains("auto_accept_mb = 5") && t.contains("file_max_mb = 100"),
+        "{t}"
+    );
+    let back: ClipSettings = toml::from_str(&t).unwrap();
+    assert_eq!(back, c);
+
+    let read = |s: &str| toml::from_str::<ClipSettings>(s).unwrap();
+    assert_eq!(read("auto_accept_mb = 0").auto_accept_mb, 1);
+    assert_eq!(read("auto_accept_mb = 9999").auto_accept_mb, 2048);
+    assert_eq!(read("file_max_mb = -1").file_max_mb, 1);
+    assert_eq!(read("file_max_mb = 99999999999").file_max_mb, 2048);
+    assert_eq!(read("auto_accept_mb = \"x\"").auto_accept_mb, 20);
+    assert_eq!(read("file_max_mb = \"x\"").file_max_mb, 2048);
+    assert_eq!(read("").auto_accept_mb, 20);
+
+    let mut s = SyncSettings::default();
+    s.clip.auto_accept_mb = 0;
+    s.clip.file_max_mb = 5000;
+    s.normalize();
+    assert_eq!((s.clip.auto_accept_mb, s.clip.file_max_mb), (1, 2048));
+}
+
+#[test]
+fn transfer_from_sync_roundtrip() {
+    roundtrip(FromSync::TransferPending {
+        id: "t1".into(),
+        from_name: "手机".into(),
+        name: "a.zip".into(),
+        size: 5 << 30,
+        kind: TransferKind::File,
+        expires_at_ms: 1_700_000_000_000,
+    });
+    roundtrip(FromSync::TransferProgress {
+        id: "t1".into(),
+        done: 10,
+        total: 20,
+        dir: Direction::Out,
+    });
+    for state in [
+        TransferState::Pending,
+        TransferState::Active,
+        TransferState::Done,
+        TransferState::Rejected,
+        TransferState::Cancelled,
+        TransferState::Failed,
+    ] {
+        roundtrip(FromSync::TransferState {
+            id: "t1".into(),
+            state,
+            reason: Some("磁盘空间不足".into()),
+        });
+    }
+    let v = serde_json::to_value(FromSync::TransferState {
+        id: "t1".into(),
+        state: TransferState::Done,
+        reason: None,
+    })
+    .unwrap();
+    assert_eq!(v["state"], "done");
+    assert!(v.get("reason").is_none());
+    assert_eq!(serde_json::to_value(Direction::In).unwrap(), "in");
+}
+
+#[test]
+fn transfer_ops_parse() {
+    for (s, op) in [
+        ("transfer_accept", Op::TransferAccept),
+        ("transfer_reject", Op::TransferReject),
+        ("transfer_cancel", Op::TransferCancel),
+        ("transfer_list", Op::TransferList),
+        ("transfer_send", Op::TransferSend),
+    ] {
+        assert_eq!(Op::parse(s), Some(op));
+    }
+    roundtrip(ToSync::Command {
+        id: 1,
+        op: Op::TransferSend,
+        args: json!({"peer": "d1", "path": "/tmp/a.bin"}),
+    });
+}
+
+#[test]
+fn any_file_follows_feature() {
+    assert_eq!(ANY_FILE, cfg!(feature = "any-file"));
+}

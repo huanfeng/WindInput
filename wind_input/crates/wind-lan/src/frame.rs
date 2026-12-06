@@ -28,6 +28,9 @@ pub const MAX_FILE_NAME: usize = 255;
 /// mime 字符串上限（字节）。
 pub const MAX_MIME: usize = 100;
 
+/// 拒绝原因上限（字节）。
+pub const MAX_REJECT_REASON: usize = 128;
+
 /// 一条剪贴板文本。`Debug` 只打 id、来源与长度，绝不打正文。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipItem {
@@ -96,6 +99,11 @@ pub enum Msg {
     Busy {
         id: String,
     },
+    /// 接收方拒绝（或取消）一次文件传输；`reason` ≤ [`MAX_REJECT_REASON`] 字节。不带附件。
+    Reject {
+        id: String,
+        reason: String,
+    },
     Ping,
 }
 
@@ -153,6 +161,11 @@ impl std::fmt::Debug for Msg {
                 .finish(),
             Msg::Ack { id } => f.debug_struct("Ack").field("id", id).finish(),
             Msg::Busy { id } => f.debug_struct("Busy").field("id", id).finish(),
+            Msg::Reject { id, reason } => f
+                .debug_struct("Reject")
+                .field("id", id)
+                .field("reason_len", &reason.len())
+                .finish(),
             Msg::Ping => f.write_str("Ping"),
         }
     }
@@ -194,6 +207,10 @@ enum Wire {
     /// 取图请求被拒：对方同时在发的原图已满（稍后再试）。不带附件。
     Busy {
         id: String,
+    },
+    Reject {
+        id: String,
+        reason: String,
     },
     Ping,
 }
@@ -239,6 +256,13 @@ fn split(m: &Msg) -> (Wire, &[u8]) {
         ),
         Msg::Ack { id } => (Wire::Ack { id: id.clone() }, &[]),
         Msg::Busy { id } => (Wire::Busy { id: id.clone() }, &[]),
+        Msg::Reject { id, reason } => (
+            Wire::Reject {
+                id: id.clone(),
+                reason: reason.clone(),
+            },
+            &[],
+        ),
         Msg::Ping => (Wire::Ping, &[]),
     }
 }
@@ -313,6 +337,8 @@ fn join(w: Wire, att: &[u8]) -> Result<Msg, LanError> {
         }
         Wire::Ack { id } => no_att(Msg::Ack { id }),
         Wire::Busy { id } => no_att(Msg::Busy { id }),
+        Wire::Reject { reason, .. } if reason.len() > MAX_REJECT_REASON => Err(LanError::Frame),
+        Wire::Reject { id, reason } => no_att(Msg::Reject { id, reason }),
         Wire::Ping => no_att(Msg::Ping),
     }
 }

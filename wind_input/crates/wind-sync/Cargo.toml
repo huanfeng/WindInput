@@ -35,6 +35,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 md-5 = { version = "0.10", optional = true }
 
 [features]
+# 互传任意文件的开发期开关（默认关），转发给 wind-sync-ipc。
+any-file = ["wind-sync-ipc/any-file"]
 net = [
     "dep:ureq",
     "dep:rusty-s3",

@@ -861,6 +861,10 @@ impl SyncHost {
             FromSync::TransferFailed { reason, .. } => {
                 self.notify_now(SyncNotice::TransferFailed(reason))
             }
+            // 待确认、进度与状态由设置端的传输页处理，service 不消费
+            FromSync::TransferPending { .. }
+            | FromSync::TransferProgress { .. }
+            | FromSync::TransferState { .. } => {}
         }
     }
 

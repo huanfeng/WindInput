@@ -70,3 +70,7 @@ workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 tracing = { workspace = true }
+
+[features]
+# 互传任意文件的开发期开关（默认关），转发给 wind-sync-ipc。
+any-file = ["wind-sync-ipc/any-file"]

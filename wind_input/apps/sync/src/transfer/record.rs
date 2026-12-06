@@ -17,23 +17,8 @@ pub const MAX_RECORDS: usize = 200;
 /// 最长保留时间：90 天。
 pub const MAX_AGE_MS: u64 = 90 * 24 * 3600 * 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Direction {
-    In,
-    Out,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TransferState {
-    Pending,
-    Active,
-    Done,
-    Rejected,
-    Cancelled,
-    Failed,
-}
+// 方向与状态定义在 ipc crate，记录文件与界面共用同一份。
+pub use wind_sync_ipc::{Direction, TransferState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferRecord {

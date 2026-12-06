@@ -13,6 +13,8 @@ winresource = "0.1"
 
 [features]
 default = []
+# 互传任意文件的开发期开关（默认关），转发给 wind-sync-ipc。
+any-file = ["wind-sync-ipc/any-file"]
 # Linux 发行形态：协调器/UI/桥接全部按外部宿主（Fcitx5 addon）呈现。
 linux-host = ["wind-coordinator/linux-host", "wind-ui/linux-host", "wind-bridge/linux-host"]
 

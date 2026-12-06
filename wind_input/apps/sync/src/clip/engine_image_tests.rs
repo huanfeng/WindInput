@@ -15,6 +15,8 @@ pub(super) const IMG: ClipSettings = ClipSettings {
     notify: wind_sync_ipc::ClipNotify::Full,
     image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
     recv_dir: String::new(),
+    auto_accept_mb: wind_sync_ipc::CLIP_AUTO_ACCEPT_DEFAULT_MB,
+    file_max_mb: wind_sync_ipc::CLIP_FILE_MAX_DEFAULT_MB,
 };
 const PLAIN: CopyFlags = CopyFlags { excluded: false };
 
