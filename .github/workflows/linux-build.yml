@@ -218,6 +218,26 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # deepin / UOS 应用商店专用包：由上面核对过的通用 .deb 重排而来（不重新编译），人工下载后传商店后台。
+      # 不进 dist-*（release.yml 按 `dist-*` 汇总挂 Release，商店包不是发给最终用户的资产）；
+      # 只收正式版（商店版本号四段纯数字）；早于该脚本的 tag 没有它们，跳过而不是失败。
+      - name: 打商店包并核对
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ ! -f WindInput/scripts/linux/package-store-deb.sh ]; then
+            echo "非正式版或源码里没有商店打包脚本，跳过商店包（VERSION=$VERSION）"
+            exit 0
+          fi
+          shopt -s failglob
+          OUT_DIR="$GITHUB_WORKSPACE/store" bash WindInput/scripts/linux/package-store-deb.sh "$RUNNER_TEMP"/deb-out/windinput_*.deb
+          bash WindInput/scripts/linux/verify-store-deb.sh store/*.deb
+          (cd store && sha256sum ./*.deb > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: store-linux-${{ matrix.arch }}
+          path: store/*
+          if-no-files-found: ignore
+          retention-days: 30
+
   # ───────────────────────── 构建 .rpm ─────────────────────────
   # 试验性:continue-on-error,rpm 失败不影响 deb 与整条发布(release.yml 的 publish 对缺 rpm 只告警)。
   # 在 Fedora 容器里跑 rpmbuild(runner 仍是原生 amd64 / arm64),同一容器里核对 + 真装冒烟;
