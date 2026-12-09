@@ -1,7 +1,6 @@
 //! 「用方向键选候选」现状钉子（GH#399 / GH#397）：默认方向键语义、`session_actions` 把 ←→ 绑成
 //! 高亮移动后的取舍、候选展开（grid_expand）态下四向键。
 //!
-//! 全部是**现状断言**：不论好坏都按实测写下，可疑点在用例注释里标 `【现状】`。
 //! 词典缺失时整族静默跳过——核对 `--nocapture` 里有没有「跳过：」，判据是耗时 0.0x s。
 
 use std::path::PathBuf;
@@ -200,6 +199,36 @@ fn bind_left_right_to_highlight_moves_highlight() {
     assert_eq!(pos(&c), (0, 1), "← 高亮上移");
     assert_eq!(c.debug_ui_caret_bytes(), end, "编码光标没动");
     assert_eq!(c.debug_input_buffer(), "gong");
+}
+
+/// 两组方向键可以一起启用，原有翻页键仍有效，未组字时方向键仍交给应用。
+#[test]
+fn candidate_arrow_groups_move_highlight_and_page() {
+    if !data_ready() {
+        return;
+    }
+    let mut cfg = base();
+    cfg.keys.highlight_keys = vec!["left_right".into(), "tab".into()];
+    cfg.keys.page_keys.push("arrows".into());
+    let c = coord(cfg);
+    for arrow in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN] {
+        assert!(matches!(vk(&c, arrow), KeyAction::PassThrough));
+    }
+
+    typed(&c, "gong");
+    assert!(c.debug_page_info().2 > 1, "前提：gong 有多页候选");
+    vk(&c, VK_RIGHT);
+    assert_eq!(pos(&c), (0, 1));
+    vk(&c, VK_LEFT);
+    assert_eq!(pos(&c), (0, 0));
+    vk(&c, VK_DOWN);
+    assert_eq!(pos(&c), (1, 0));
+    vk(&c, VK_UP);
+    assert_eq!(pos(&c), (0, 0));
+    vk(&c, VK_EQUAL);
+    assert_eq!(pos(&c), (1, 0));
+    vk(&c, VK_MINUS);
+    assert_eq!(pos(&c), (0, 0));
 }
 
 /// 代价：绑上之后编码区光标无法再用 ←→ 移动——「在编码中间插字」失效，新字符只会追加到末尾。

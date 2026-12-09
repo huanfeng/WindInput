@@ -460,20 +460,20 @@ fn select_ordinals_are_range_checked() {
     }
 }
 
-/// page 组优先于 highlight 组，复现 `NavKeys::classify` 的 `.find()` 语义：两组都声明
-/// `tab` 时 Tab 仍是翻页，否则用户什么都没改 Tab 就变成移高亮。
+/// 同一物理键同时配置为翻页和移动高亮时，翻页优先。
 #[test]
 fn nav_fold_gives_page_group_priority_over_highlight() {
-    let mut c = Config::default();
-    c.keys.page_keys = vec!["shift_tab".into()];
-    c.keys.highlight_keys = vec!["tab".into()];
-    let sa = c.keys.effective_session_actions();
-    assert_eq!(
-        sa.get("tab").map(String::as_str),
-        Some("page_next"),
-        "tab 两组都配时 page 组应赢"
-    );
-    assert_eq!(sa.get("shift+tab").map(String::as_str), Some("page_prev"));
+    for (page_group, highlight_group, prev, next) in [
+        ("shift_tab", "tab", "shift+tab", "tab"),
+        ("arrows", "arrows", "up", "down"),
+    ] {
+        let mut c = Config::default();
+        c.keys.page_keys = vec![page_group.into()];
+        c.keys.highlight_keys = vec![highlight_group.into()];
+        let sa = c.keys.effective_session_actions();
+        assert_eq!(sa.get(prev).map(String::as_str), Some("page_prev"));
+        assert_eq!(sa.get(next).map(String::as_str), Some("page_next"));
+    }
 }
 
 /// 用户显式写在 `session_actions` 里的键不被折算覆盖：新配置优先于存量迁移。
@@ -594,6 +594,7 @@ fn nav_group_names_resolve() {
         "brackets",
         "comma_period",
         "shift_tab",
+        "arrows",
     ] {
         assert_eq!(
             page_key_group_binds(g).len(),
@@ -601,7 +602,7 @@ fn nav_group_names_resolve() {
             "page 组 {g} 应展开出两个键"
         );
     }
-    for g in ["arrows", "tab"] {
+    for g in ["arrows", "left_right", "tab"] {
         assert_eq!(
             highlight_key_group_binds(g).len(),
             2,
