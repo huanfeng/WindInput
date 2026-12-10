@@ -510,8 +510,13 @@ pub trait Engine: Send + Sync {
     }
 
     /// 九宫格左栏逐段选拼音：键串 `unit`（`2`-`9`，不含分词键）开头那一段的候选读法——
-    /// 落在这些键上的完整音节与只取声母的单字母，常用的在前。不支持 → 空。
-    fn keypad_readings(&self, _unit: &str, _map: &crate::pinyin::t9::KeypadMap) -> Vec<String> {
+    /// 全拼是落在这些键上的完整音节与只取声母的单字母，双拼是开头一对键的各种读音，
+    /// 常用的在前。不支持 → 空。
+    fn keypad_readings(
+        &self,
+        _unit: &str,
+        _map: &crate::pinyin::t9::KeypadMap,
+    ) -> Vec<crate::pinyin::t9::KeypadReading> {
         Vec::new()
     }
 

@@ -3134,7 +3134,7 @@ impl EngineManager {
 
     /// 九宫格左栏逐段选拼音：键串 `unit` 开头那一段的读法（见 [`Engine::keypad_readings`]）。
     /// 九宫格未生效 → 空。
-    pub fn keypad_readings(&self, unit: &str) -> Vec<String> {
+    pub fn keypad_readings(&self, unit: &str) -> Vec<crate::pinyin::t9::KeypadReading> {
         let Some(map) = self.active_keypad() else {
             return Vec::new();
         };

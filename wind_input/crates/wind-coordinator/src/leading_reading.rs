@@ -249,16 +249,52 @@ impl Coordinator {
             return Vec::new();
         }
         let mut readings = self.engine_mgr.keypad_readings(unit);
-        // 首选用的读法：九宫格预编辑里字母与键一一对应，跳过已锁定的键数，取到下一个隔音符
+        // 首选用的读法：把它挪到第一位
         let query = match applied {
             Some(a) => rewrite_query(buffer, &a.head, a.orig_len),
             None => buffer.to_string(),
         };
         let done = buffer[..start].bytes().filter(|&b| b != b'\'').count();
-        let preedit = self.engine_mgr.convert(&query, 1).preedit_display;
+        if let Some(current) = self.keypad_current_reading(&query, buffer.len() - start, done) {
+            if let Some(i) = readings.iter().position(|r| r.label == current) {
+                let r = readings.remove(i);
+                readings.insert(0, r);
+            }
+        }
+        readings
+            .into_iter()
+            .map(|r| {
+                let new_head = if head.is_empty() {
+                    r.head.clone()
+                } else {
+                    format!("{head}'{}", r.head)
+                };
+                // head 的字母数就是占的键数（全拼 = 音节长度，双拼 = 一对键 2 个）
+                let orig_len = key_offset(buffer, done + r.head.len());
+                (r.label, new_head, orig_len)
+            })
+            .collect()
+    }
+
+    /// 当前首选在「下一段」（查询串末尾 `tail_len` 字节起）用的拼音读法。
+    ///
+    /// - 全拼：预编辑里字母与键一一对应，跳过已完成的 `done` 个键，取到下一个隔音符。
+    /// - 双拼：预编辑里是拼音、与击键不对应，改看首选候选的音节边界（击键坐标，同查询串坐标），
+    ///   取边界落在这一段开头的那个音节。
+    fn keypad_current_reading(&self, query: &str, tail_len: usize, done: usize) -> Option<String> {
+        let result = self.engine_mgr.convert(query, 1);
+        if self.engine_mgr.is_shuangpin() {
+            let top = result.candidates.first()?;
+            let offset = query.len().checked_sub(tail_len)?;
+            if offset >= 64 || top.boundary >> offset & 1 == 0 {
+                return None;
+            }
+            let index = (top.boundary & ((1u64 << offset) - 1)).count_ones() as usize;
+            return top.pinyin.split('\'').nth(index).map(str::to_string);
+        }
         let mut letters = 0;
         let mut current = String::new();
-        for c in preedit.chars() {
+        for c in result.preedit_display.chars() {
             if c == '\'' {
                 if letters > done {
                     break;
@@ -270,22 +306,7 @@ impl Coordinator {
             }
             letters += 1;
         }
-        if let Some(i) = readings.iter().position(|r| *r == current) {
-            let r = readings.remove(i);
-            readings.insert(0, r);
-        }
-        readings
-            .into_iter()
-            .map(|syl| {
-                let new_head = if head.is_empty() {
-                    syl.clone()
-                } else {
-                    format!("{head}'{syl}")
-                };
-                let orig_len = key_offset(buffer, done + syl.len());
-                (syl, new_head, orig_len)
-            })
-            .collect()
+        Some(current)
     }
 
     /// 九宫格退格：有锁定读法时先撤掉最后锁的那一段（不删键）。没有锁定 → `None`。

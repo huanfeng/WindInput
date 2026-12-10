@@ -53,6 +53,15 @@ const ABBREV_LETTERS: &[u8] = b"abcdefghjklmnopqrstwxyz";
 /// 不从开头起的节点（只进整句）每个音节码保留的条数。
 const INNER_NODE_LIMIT: usize = 16;
 
+/// 九宫格左栏的一条读法。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeypadReading {
+    /// 左栏显示的拼音
+    pub label: String,
+    /// 锁定时写进查询的字母：全拼 = 拼音本身，双拼 = 那一对的击键字母。字母数 = 占的键数
+    pub head: String,
+}
+
 /// 键 → 字母集合。字母键恒映射到自身（已锁定），分词键不在表内。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeypadMap {
@@ -513,45 +522,81 @@ impl PinyinEngine {
             .is_none_or(|c| shuangpin_layout_is_letter_only(c.layout()))
     }
 
-    /// 九宫格左栏逐段选拼音的读法：落在 `unit` 开头那几个键上的完整音节，加上首键当声母的
-    /// 单字母（`64` → ni / mi / mo / o / n / m）。只做全拼：双拼的拼音与击键不一一对应。
+    /// 九宫格左栏逐段选拼音的读法（label 显示拼音，head 是锁定时写进查询的字母）。
+    ///
+    /// - 全拼：落在 `unit` 开头那几个键上的完整音节，加上首键当声母的单字母（`64` → ni / mi / mo /
+    ///   o / n / m）。head 就是音节本身，字母数等于键数。
+    /// - 双拼：`unit` 开头两个键是一对，两键字母集的笛卡尔积逐一过配对规则（小鹤 `64` → ni / mi），
+    ///   head 是那一对的击键字母（`dg` 显示 deng）。恒占两个键；落单的一个键没有完整音节，不给读法。
     ///
     /// 顺序：音节按该音节最常用单字的权重降序（长短不论，`yi` 排在 `zhi` 前），单字母声母殿后。
-    pub fn keypad_readings(&self, unit: &str, map: &KeypadMap) -> Vec<String> {
-        if self.shuangpin.is_some() {
-            return Vec::new();
-        }
+    pub fn keypad_readings(&self, unit: &str, map: &KeypadMap) -> Vec<KeypadReading> {
         let keys = unit.as_bytes();
         let Some(&first) = keys.first() else {
             return Vec::new();
         };
-        let fits = |syl: &str| {
-            syl.len() <= keys.len() && syl.bytes().zip(keys).all(|(l, &k)| map.admits(k, l))
+        let mut syllables: Vec<(KeypadReading, i32)> = match &self.shuangpin {
+            Some(conv) => {
+                let Some(&second) = keys.get(1) else {
+                    return Vec::new();
+                };
+                let mut out: Vec<(KeypadReading, i32)> = Vec::new();
+                for l1 in map.letters(first) {
+                    for l2 in map.letters(second) {
+                        for syl in conv.convert_pair(l1, l2) {
+                            if intern(&syl).is_some() && !out.iter().any(|(r, _)| r.label == syl) {
+                                let head = String::from_utf8_lossy(&[l1, l2]).into_owned();
+                                let w = self.syllable_weight(&syl);
+                                out.push((KeypadReading { label: syl, head }, w));
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            None => {
+                let fits = |syl: &str| {
+                    syl.len() <= keys.len() && syl.bytes().zip(keys).all(|(l, &k)| map.admits(k, l))
+                };
+                STANDARD_SYLLABLES
+                    .iter()
+                    .filter(|s| fits(s))
+                    .map(|s| {
+                        let r = KeypadReading {
+                            label: s.to_string(),
+                            head: s.to_string(),
+                        };
+                        (r, self.syllable_weight(s))
+                    })
+                    .collect()
+            }
         };
-        let mut syllables: Vec<(String, i32)> = STANDARD_SYLLABLES
-            .iter()
-            .filter(|s| fits(s))
-            .map(|s| {
-                let w = self
-                    .dict
-                    .search_with_boundary(s)
-                    .into_iter()
-                    .filter(|h| h.text.chars().count() == 1)
-                    .map(|h| h.weight)
-                    .max()
-                    .unwrap_or(i32::MIN);
-                (s.to_string(), w)
-            })
-            .collect();
-        syllables.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        let mut out: Vec<String> = syllables.into_iter().map(|(s, _)| s).collect();
-        for l in map.letters(first) {
-            let s = (l as char).to_string();
-            if ABBREV_LETTERS.contains(&l) && !out.contains(&s) {
-                out.push(s);
+        syllables.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.label.cmp(&b.0.label)));
+        let mut out: Vec<KeypadReading> = syllables.into_iter().map(|(r, _)| r).collect();
+        // 单字母声母：只有全拼有（双拼的击键对必须成对，锁一半会把后面的配对错开）
+        if self.shuangpin.is_none() {
+            for l in map.letters(first) {
+                let s = (l as char).to_string();
+                if ABBREV_LETTERS.contains(&l) && !out.iter().any(|r| r.label == s) {
+                    out.push(KeypadReading {
+                        label: s.clone(),
+                        head: s,
+                    });
+                }
             }
         }
         out
+    }
+
+    /// 音节最常用单字的权重（没有单字 = 最低），读法排序用。
+    fn syllable_weight(&self, syl: &str) -> i32 {
+        self.dict
+            .search_with_boundary(syl)
+            .into_iter()
+            .filter(|h| h.text.chars().count() == 1)
+            .map(|h| h.weight)
+            .max()
+            .unwrap_or(i32::MIN)
     }
 
     /// 九宫格用的模糊组：只取用户开的声母/韵母组。换位纠错针对 26 键的手误，九宫格上

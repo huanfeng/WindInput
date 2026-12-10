@@ -5223,7 +5223,7 @@ impl Engine for PinyinEngine {
         PinyinEngine::keypad_supported(self)
     }
 
-    fn keypad_readings(&self, unit: &str, map: &t9::KeypadMap) -> Vec<String> {
+    fn keypad_readings(&self, unit: &str, map: &t9::KeypadMap) -> Vec<t9::KeypadReading> {
         PinyinEngine::keypad_readings(self, unit, map)
     }
 }
