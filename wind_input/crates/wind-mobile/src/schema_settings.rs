@@ -223,6 +223,18 @@ impl MobileCore {
                 overridden: get_path(&ov, key).is_some(),
                 options: Vec::new(),
             });
+            // 逆切分：满码空码时切成前后两段各取简码（设计见 docs/design/codetable-split-input.md）。
+            // 与整句同属实验组；混输下引擎整体不生效，同样只给纯码表。
+            let key = "engine.codetable.split_input";
+            items.push(SchemaSetting {
+                key: key.to_string(),
+                group: SchemaSettingGroup::Experimental,
+                kind: SchemaSettingKind::Bool,
+                value: merged.engine.codetable.split_input.to_string(),
+                default_value: base.engine.codetable.split_input.to_string(),
+                overridden: get_path(&ov, key).is_some(),
+                options: Vec::new(),
+            });
         }
 
         if (engine_type == "pinyin" || engine_type == "shuangpin") && self.aux_usable(&merged) {
@@ -773,6 +785,26 @@ mod core_tests {
         assert_eq!((t.value.as_str(), t.overridden), (flipped.as_str(), true));
         assert_eq!(t.default_value, top.default_value, "恢复后的值不随覆盖变");
         assert!(item(&s, "engine.codetable.sentence_input").overridden);
+
+        // 逆切分开关：默认关，能写能恢复
+        assert_eq!(item(&s, "engine.codetable.split_input").value, "false");
+        m.set_schema_setting("wubi86", "engine.codetable.split_input", Some("true"))
+            .unwrap();
+        let split = item(
+            &m.schema_settings("wubi86").unwrap(),
+            "engine.codetable.split_input",
+        )
+        .clone();
+        assert_eq!((split.value.as_str(), split.overridden), ("true", true));
+        m.set_schema_setting("wubi86", "engine.codetable.split_input", None)
+            .unwrap();
+        assert!(
+            !item(
+                &m.schema_settings("wubi86").unwrap(),
+                "engine.codetable.split_input"
+            )
+            .overridden
+        );
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(
             text.contains("[punct]") && text.contains("dictionaries"),
