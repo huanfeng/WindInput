@@ -1,4 +1,5 @@
 #include "TextService.h"
+#include "FocusInputScopePolicy.h"
 #include "EditableContextPolicy.h"
 #include "CandidateHotkeyPolicy.h"
 #include "KeyEventSink.h"
@@ -81,9 +82,74 @@ static bool IsScreenPointOutsideAllMonitors(LONG x, LONG y)
     return MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) == nullptr;
 }
 
+// 用已持有的 read cookie 读取焦点 context 的 InputScope 集合 bitmask（bit N = 枚举值 N 存在）。
+// 同步版（CQueryInputScopeEditSession）与异步版（CQueryInputScopeAsyncSession）共用这一份读取逻辑，
+// 单一事实源：改密码框识别只改这里。
+static UINT64 WindReadInputScopeMask(ITfContext* pContext, TfEditCookie ec)
+{
+    UINT64 mask = 0;
+    if (pContext == nullptr)
+        return mask;
+
+    ITfReadOnlyProperty* pProp = nullptr;
+    if (FAILED(pContext->GetAppProperty(kGuidPropInputScope, &pProp)) || pProp == nullptr)
+        return mask;
+
+    // 在两处 range 读取并合并 InputScope：
+    //  - selection（光标/选区所在内容 range）：宿主常把 IS_PASSWORD 等设在内容 range 上
+    //  - 文档起点空 range：兜底，反映文档级提示（如 IS_PRIVATE）
+    // 某些宿主（Chromium 系浏览器）两者不一致，故都读，避免漏掉 IS_PASSWORD。
+    ITfRange* ranges[2] = { nullptr, nullptr };
+    TF_SELECTION sel = {};
+    ULONG fetched = 0;
+    if (SUCCEEDED(pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched > 0)
+        ranges[0] = sel.range; // 持有引用
+    ITfRange* pStart = nullptr;
+    if (SUCCEEDED(pContext->GetStart(ec, &pStart)))
+        ranges[1] = pStart;
+
+    for (int r = 0; r < 2; ++r)
+    {
+        if (ranges[r] == nullptr)
+            continue;
+        VARIANT var;
+        VariantInit(&var);
+        if (SUCCEEDED(pProp->GetValue(ec, ranges[r], &var)) && var.vt == VT_UNKNOWN && var.punkVal != nullptr)
+        {
+            ITfInputScope* pInputScope = nullptr;
+            if (SUCCEEDED(var.punkVal->QueryInterface(IID_ITfInputScope, reinterpret_cast<void**>(&pInputScope))) && pInputScope != nullptr)
+            {
+                InputScope* pScopes = nullptr;
+                UINT count = 0;
+                if (SUCCEEDED(pInputScope->GetInputScopes(&pScopes, &count)) && pScopes != nullptr)
+                {
+                    for (UINT i = 0; i < count; ++i)
+                    {
+                        int v = static_cast<int>(pScopes[i]);
+                        if (v >= 0 && v < 64)
+                            mask |= (1ULL << v);
+                    }
+                    CoTaskMemFree(pScopes);
+                }
+                pInputScope->Release();
+            }
+        }
+        VariantClear(&var);
+    }
+
+    for (int r = 0; r < 2; ++r)
+        if (ranges[r] != nullptr)
+            ranges[r]->Release();
+    pProp->Release();
+    return mask;
+}
+
 // 读焦点 context 的 TSF InputScope 集合，用于识别密码框等语义控件：枚举值按位编码为 bitmask
 // （bit N 表示枚举值 N 存在，如 IS_PASSWORD=31），交由服务端决策。
 // 需要读锁（ITfReadOnlyProperty::GetValue 要 read cookie）；OnSetFocus 期间同步读锁通常可得，失败时返回 0。
+// ⚠ AutoCAD 兼容：焦点路径已改走异步版（见 OnSetFocus 调用点），同步版仅保留给按键等锁可得性
+// 有保障的上下文 —— CAD 的文档锁会被后台线程长期持有，焦点期的 TF_ES_SYNC 请求会让宿主 UI
+// 线程在 RequestEditSession 里等待锁释放（实测 95ms → 1.4s → 191s 随会话老化递增）。
 class CQueryInputScopeEditSession : public ITfEditSession
 {
 public:
@@ -124,57 +190,7 @@ public:
     {
         if (_pContext == nullptr || _pMaskOut == nullptr)
             return E_FAIL;
-
-        ITfReadOnlyProperty* pProp = nullptr;
-        if (FAILED(_pContext->GetAppProperty(kGuidPropInputScope, &pProp)) || pProp == nullptr)
-            return S_OK;
-
-        // 在两处 range 读取并合并 InputScope：
-        //  - selection（光标/选区所在内容 range）：宿主常把 IS_PASSWORD 等设在内容 range 上
-        //  - 文档起点空 range：兜底，反映文档级提示（如 IS_PRIVATE）
-        // 某些宿主（Chromium 系浏览器）两者不一致，故都读，避免漏掉 IS_PASSWORD。
-        ITfRange* ranges[2] = { nullptr, nullptr };
-        TF_SELECTION sel = {};
-        ULONG fetched = 0;
-        if (SUCCEEDED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched > 0)
-            ranges[0] = sel.range; // 持有引用
-        ITfRange* pStart = nullptr;
-        if (SUCCEEDED(_pContext->GetStart(ec, &pStart)))
-            ranges[1] = pStart;
-
-        for (int r = 0; r < 2; ++r)
-        {
-            if (ranges[r] == nullptr)
-                continue;
-            VARIANT var;
-            VariantInit(&var);
-            if (SUCCEEDED(pProp->GetValue(ec, ranges[r], &var)) && var.vt == VT_UNKNOWN && var.punkVal != nullptr)
-            {
-                ITfInputScope* pInputScope = nullptr;
-                if (SUCCEEDED(var.punkVal->QueryInterface(IID_ITfInputScope, reinterpret_cast<void**>(&pInputScope))) && pInputScope != nullptr)
-                {
-                    InputScope* pScopes = nullptr;
-                    UINT count = 0;
-                    if (SUCCEEDED(pInputScope->GetInputScopes(&pScopes, &count)) && pScopes != nullptr)
-                    {
-                        for (UINT i = 0; i < count; ++i)
-                        {
-                            int v = static_cast<int>(pScopes[i]);
-                            if (v >= 0 && v < 64)
-                                *_pMaskOut |= (1ULL << v);
-                        }
-                        CoTaskMemFree(pScopes);
-                    }
-                    pInputScope->Release();
-                }
-            }
-            VariantClear(&var);
-        }
-
-        for (int r = 0; r < 2; ++r)
-            if (ranges[r] != nullptr)
-                ranges[r]->Release();
-        pProp->Release();
+        *_pMaskOut = WindReadInputScopeMask(_pContext, ec);
         return S_OK;
     }
 
@@ -184,6 +200,62 @@ private:
     LONG _refCount;
     ITfContext* _pContext;
     UINT64* _pMaskOut;
+};
+
+// 异步版 InputScope 查询会话（焦点路径专用）：TF_ES_ASYNC 请求立即返回、不阻塞宿主 UI 线程，
+// TSF 在文档锁可得时才执行 DoEditSession。完成后经 CTextService::OnInputScopeMaskReady 做
+// 焦点归属校验并补发 input_state_report，密码框抑制只延迟数毫秒。
+// 背景：CAD 等宿主后台线程持锁时，焦点期的同步会话（TF_ES_SYNC）会把宿主 UI 线程卡在
+// RequestEditSession 里数十秒到数分钟，见 CQueryInputScopeEditSession 注释。
+class CQueryInputScopeAsyncSession : public ITfEditSession
+{
+public:
+    CQueryInputScopeAsyncSession(ITfContext* pContext, CTextService* pOwner, ULONGLONG sessionTag)
+        : _refCount(1), _pContext(pContext), _pOwner(pOwner), _sessionTag(sessionTag)
+    {
+        if (_pContext)
+            _pContext->AddRef();
+    }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppvObj) override
+    {
+        if (ppvObj == nullptr)
+            return E_INVALIDARG;
+        *ppvObj = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession))
+            *ppvObj = static_cast<ITfEditSession*>(this);
+        if (*ppvObj)
+        {
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&_refCount); }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        LONG cr = InterlockedDecrement(&_refCount);
+        if (cr == 0)
+            delete this;
+        return cr;
+    }
+
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override
+    {
+        UINT64 mask = WindReadInputScopeMask(_pContext, ec);
+        if (_pOwner != nullptr)
+            _pOwner->OnInputScopeMaskReady(_sessionTag, mask);
+        return S_OK;
+    }
+
+private:
+    ~CQueryInputScopeAsyncSession() { SafeRelease(_pContext); }
+
+    LONG _refCount;
+    ITfContext* _pContext;
+    CTextService* _pOwner;
+    ULONGLONG _sessionTag;
 };
 
 // 结束组合的编辑会话。接管传入组合指针的所有权：DoEditSession 里结束并释放，请求失败则在析构里释放。
@@ -2853,19 +2925,34 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
 
         // 读取焦点控件的 InputScope（密码框/邮箱/URL 等语义），随 focus_gained 上报给服务端决策。
         // 仅对真正有可编辑上下文的文档查询，避免对无文本控件的 DocMgr 多跑一次同步读锁。
-        UINT64 inputScopeMask = _hasTextInputContext ? _QueryInputScopeMask(pDocMgrFocus) : 0;
+        // ⚠ AutoCAD 卡死修复（焦点路径去同步化）：原为 TF_ES_SYNC 会话，宿主后台线程持文档锁时会把
+        // UI 线程卡在 RequestEditSession 里。改为异步会话，请求发在下面自留状态落定之后（见该处注释）。
+        UINT64 inputScopeMask = 0;
 
         // 密码框信号（同 Weasel）：宿主在 context 上置 GUID_COMPARTMENT_KEYBOARD_DISABLED 表示此控件禁用输入法。
         // Chromium 密码框会置位，无痕模式普通可编辑框不会。
         // 它是 context 级，与线程级 `_bKeyboardDisabled`（OnTestKeyDown 全放行的依据）是两回事：命中时键仍会被
         // DLL 吃下，必须靠补 IS_PASSWORD 位驱动抑制门控（IsPasswordSuppressActive / core apply_input_diag），
         // mask 是这条信号唯一的出口，勿删。密码框判据也复用到加词热键门卫：密码框不注册加词热键。
-        const UINT64 rawScopeMask = inputScopeMask; // 补位前的原始 InputScope，供诊断区分来源
         _focusIsPassword = (_hasTextInputContext && _IsFocusKeyboardDisabled(pDocMgrFocus)) != FALSE;
         if (_focusIsPassword)
             inputScopeMask |= kScopeBitPassword;
         // 自留一份：IsPasswordSuppressActive 的吃键门控须在 OnTestKeyDown 本地算出（早于 IPC）。
         _focusInputScopeMask = inputScopeMask;
+
+        // 异步查 InputScope，必须在上面的自留状态落定之后再发：宿主可能在请求里内联跑完回调（记事本一类），
+        // 回调要在已就位的 _focusIsPassword / _focusInputScopeMask 上叠加，否则会被上面的赋值覆盖而永久丢失。
+        // 内联时回调把结果写进 _focusRawScopeMask / _focusInputScopeMask，这里取回来随 focus_gained 一并上报；
+        // 排队执行的宿主 mask 先按已有值上报，回调到达后经 input_state_report 补全。
+        _focusRawScopeMask = 0;
+        if (_hasTextInputContext)
+        {
+            _deferInputScopeReport = true;
+            _RequestInputScopeMaskAsync(pDocMgrFocus, _focusSessionId);
+            _deferInputScopeReport = false;
+        }
+        const UINT64 rawScopeMask = _focusRawScopeMask; // 补位前的原始 InputScope，供诊断区分来源
+        inputScopeMask = _focusInputScopeMask;
 
         // 诊断汇总：「这个焦点为什么（不）该输入中文」的全部信号打在同一行，含单独记录的 context 级
         // KEYBOARD_DISABLED（否则只体现为 mask 补位，与宿主报的 IS_PASSWORD 分不开）。
@@ -2885,7 +2972,7 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
             _pLangBarItemButton->ForceRefresh();
         }
 
-        // 焦点 caret：先发异步编辑会话请求，再走同步回退链。内联执行的宿主（记事本）会在下面这行里跑完回调，
+        // 焦点 caret：先发异步编辑会话请求，再走不含 TSF 同步会话的回退链（GUI caret / last known）。内联执行的宿主（记事本）会在下面这行里跑完回调，
         // _lastFocusCaretX/Y/Source 当场就是 TSF 值；排队执行的宿主（Word）由回调补发 caret_update。
         // 不能只靠同步链：OnSetFocus 不是按键上下文，同步会话必被拒，回退链交出跨窗口的 Win32 光标却返回 TRUE。
         _lastFocusCaretSource = CARET_SRC_UNKNOWN;
@@ -2903,7 +2990,9 @@ STDAPI CTextService::OnSetFocus(ITfDocumentMgr* pDocMgrFocus, ITfDocumentMgr* pD
             WIND_LOG_DEBUG_FMT(L"OnSetFocus: 异步焦点坐标已内联就位 x=%ld y=%ld h=%ld src=%d",
                                caretX, caretY, caretHeight, caretSource);
         }
-        else if (!GetCaretPosition(&caretX, &caretY, &caretHeight, &caretSource) && _hasLastKnownCaretPos)
+        else if (!GetCaretPosition(&caretX, &caretY, &caretHeight, &caretSource,
+                                   nullptr, nullptr, nullptr, /*bAllowSyncTsfSession=*/FALSE)
+                 && _hasLastKnownCaretPos)
         {
             caretX = _lastKnownCaretX;
             caretY = _lastKnownCaretY;
@@ -5007,6 +5096,70 @@ UINT64 CTextService::_QueryInputScopeMask(ITfDocumentMgr* pDocMgr)
     return mask;
 }
 
+// 焦点路径专用的异步 InputScope 查询：TF_ES_ASYNC 请求立即返回，TSF 在文档锁可得时才执行
+// 会话（DoEditSession → OnInputScopeMaskReady），宿主 UI 线程永不等待锁。
+// 宿主不支持异步会话时请求被拒（TF_E_ASYNCREJECT 等），返回 FALSE —— mask 保持 0，
+// 密码框抑制退化为 compartment 信号（_IsFocusKeyboardDisabled），功能不缺失只是精度略降。
+BOOL CTextService::_RequestInputScopeMaskAsync(ITfDocumentMgr* pDocMgr, ULONGLONG focusSessionId)
+{
+    if (pDocMgr == nullptr)
+        return FALSE;
+
+    ITfContext* pCtx = nullptr;
+    if (FAILED(pDocMgr->GetTop(&pCtx)) || pCtx == nullptr)
+        return FALSE;
+
+    BOOL requested = FALSE;
+    CQueryInputScopeAsyncSession* pES = new CQueryInputScopeAsyncSession(pCtx, this, focusSessionId);
+    if (pES != nullptr)
+    {
+        HRESULT hrSession = S_OK;
+        HRESULT hr = pCtx->RequestEditSession(_tfClientId, pES, TF_ES_READ | TF_ES_ASYNCDONTCARE, &hrSession);
+        if (FAILED(hr) || FAILED(hrSession))
+        {
+            WIND_LOG_DEBUG_FMT(L"_RequestInputScopeMaskAsync: RequestEditSession hr=0x%08X hrSession=0x%08X",
+                               hr, hrSession);
+        }
+        else
+        {
+            requested = TRUE;
+        }
+        // Release 只是放手引用计数：会话若已被 TSF 排队，TSF 持有自己的引用，稍后照常回调。
+        pES->Release();
+    }
+
+    pCtx->Release();
+    return requested;
+}
+
+// 异步 InputScope 会话的回调出口。归属校验通过后补全 _focusInputScopeMask 并经
+// input_state_report（async 写）刷新服务端的密码抑制与 HUD —— focus_gained 时 mask 尚未
+// 就绪（按 0 上报），这一步是语义闭环。
+void CTextService::OnInputScopeMaskReady(ULONGLONG sessionTag, UINT64 mask)
+{
+    // 与 OnSetFocus 同口径折位：context 级 KEYBOARD_DISABLED 折进 IS_PASSWORD 位。
+    const wind::focusscope::Decision d = wind::focusscope::Decide(
+        sessionTag, _focusSessionId, mask, _focusIsPassword, kScopeBitPassword);
+    if (!d.accept)
+    {
+        WIND_LOG_DEBUG_FMT(L"OnInputScopeMaskReady: 焦点已翻篇 tag=%llu now=%llu, dropping",
+                           sessionTag, _focusSessionId);
+        return;
+    }
+
+    _focusRawScopeMask = mask;
+    _focusInputScopeMask = d.finalMask;
+
+    // OnSetFocus 内联场景：结果随随后的 focus_gained 一并上报，不再单独发一次。
+    if (!_deferInputScopeReport && _pIPCClient != nullptr && _pIPCClient->IsConnected())
+    {
+        uint8_t reason = ComputeInputReason(_bKeyboardDisabled != FALSE, mask, _focusIsPassword);
+        _pIPCClient->SendInputStateReport(GetCurrentProcessId(), _bKeyboardDisabled != FALSE, reason, d.finalMask);
+    }
+    WIND_LOG_DEBUG_FMT(L"OnInputScopeMaskReady: mask=0x%016llX focusSession=%llu",
+                       (unsigned long long)d.finalMask, sessionTag);
+}
+
 // 读取焦点 context 上某个 bool 型 compartment（VT_I4），并打诊断日志。未设置时返回 false。
 static bool ReadContextCompartmentBool(ITfContext* pContext, REFGUID guid, const wchar_t* name)
 {
@@ -5417,7 +5570,8 @@ static BOOL GetConsoleCaretPosition(HWND hwndConsole, LONG* px, LONG* py, LONG* 
 }
 
 BOOL CTextService::GetCaretPosition(LONG* px, LONG* py, LONG* pHeight, int* pSource,
-                                    RECT* pCompRect, BOOL* pHasCompRect, BOOL* pRejectedOutsideView)
+                                    RECT* pCompRect, BOOL* pHasCompRect, BOOL* pRejectedOutsideView,
+                                    BOOL bAllowSyncTsfSession)
 {
     if (pSource)
     {
@@ -5435,6 +5589,9 @@ BOOL CTextService::GetCaretPosition(LONG* px, LONG* py, LONG* pHeight, int* pSou
 
     // Method 1: Try TSF APIs first - this is the most reliable for browsers and modern apps
     // ITfContextView::GetTextExt provides accurate caret position in Chrome, Edge, etc.
+    // ⚠ bAllowSyncTsfSession=FALSE（OnSetFocus 焦点路径）时跳过：GetTextExt 走 TF_ES_SYNC 会话，
+    // CAD 后台线程持锁时会把 UI 线程卡死在锁等待上；焦点期的权威坐标本就由异步探针
+    // （RequestFocusCaretAsync → OnAsyncCaretRectReady）补发，此处直接落到 GUI/last-known 回退。
     BOOL usedCompStart = FALSE;
     BOOL isDefaultPos = FALSE;
     BOOL usedImm = FALSE;
@@ -5442,7 +5599,8 @@ BOOL CTextService::GetCaretPosition(LONG* px, LONG* py, LONG* pHeight, int* pSou
     // （OnSetFocus / _ResendFocusGained 都靠它沿用上次坐标），不能只对传了出参的调用方生效。
     BOOL rejectedLocal = FALSE;
     BOOL* pRejected = pRejectedOutsideView ? pRejectedOutsideView : &rejectedLocal;
-    if (GetCaretPositionFromTSF(px, py, pHeight, &usedCompStart, pCompRect, pHasCompRect, &isDefaultPos,
+    if (bAllowSyncTsfSession
+        && GetCaretPositionFromTSF(px, py, pHeight, &usedCompStart, pCompRect, pHasCompRect, &isDefaultPos,
                                 &usedImm, pRejected))
     {
         if (pSource)
