@@ -74,18 +74,32 @@ pub fn detect_native_arch() -> NativeArch {
 fn native_machine() -> Option<u16> {
     use std::ffi::c_void;
 
+    type IsWow64Process2Fn = unsafe extern "system" fn(*mut c_void, *mut u16, *mut u16) -> i32;
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut c_void;
-        fn IsWow64Process2(
-            process: *mut c_void,
-            process_machine: *mut u16,
-            native_machine: *mut u16,
-        ) -> i32;
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     }
+    let kernel32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+    // SAFETY: 参数均为以 NUL 结尾的有效字符串；kernel32 恒已加载，无需释放句柄。
+    let proc = unsafe {
+        let module = GetModuleHandleW(kernel32.as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        // 运行时解析：IsWow64Process2 自 Win10 1709 才有，静态导入会让旧系统直接拒绝启动。
+        GetProcAddress(module, c"IsWow64Process2".as_ptr().cast())
+    };
+    if proc.is_null() {
+        return None;
+    }
+    // SAFETY: 该符号的签名即 IsWow64Process2Fn。
+    let is_wow64_process2: IsWow64Process2Fn = unsafe { std::mem::transmute(proc) };
     let (mut process, mut native) = (0u16, 0u16);
     // SAFETY: 两个出参指向栈上有效的 u16；GetCurrentProcess 返回伪句柄，无需关闭。
-    let ok = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) };
+    let ok = unsafe { is_wow64_process2(GetCurrentProcess(), &mut process, &mut native) };
     (ok != 0 && native != 0).then_some(native)
 }
 
