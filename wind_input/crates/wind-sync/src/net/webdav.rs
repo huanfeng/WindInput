@@ -232,18 +232,33 @@ pub fn effective_url(url: &str) -> String {
     }
 }
 
-/// 发请求；503 在 WebDAV 上多半是服务端限流或过载，归 `RateLimited`，批量操作遇到就停。
-fn send(
-    req: ureq::Request,
-    body: Option<&[u8]>,
-    what: &str,
+/// 503 在 WebDAV 上多半是服务端限流或过载，归 `RateLimited`，批量操作遇到就停。
+fn rate_limited_503(
+    r: Result<ureq::Response, BackendError>,
 ) -> Result<ureq::Response, BackendError> {
-    match super::send(req, body, what) {
+    match r {
         Err(BackendError::Transient(m)) if m.ends_with("HTTP 503") => {
             Err(BackendError::RateLimited(m))
         }
         r => r,
     }
+}
+
+/// 发请求；见 [`rate_limited_503`]。
+fn send(
+    req: ureq::Request,
+    body: Option<&[u8]>,
+    what: &str,
+) -> Result<ureq::Response, BackendError> {
+    rate_limited_503(super::send(req, body, what))
+}
+
+/// GET 最多跟随的重定向跳数。
+const MAX_REDIRECTS: usize = 5;
+
+/// 重定向目标与原地址是否同源（协议、主机、端口都相同）。
+fn same_origin(a: &url::Url, b: &url::Url) -> bool {
+    a.origin() == b.origin()
 }
 
 /// 整棵目录一次 DELETE 的单次请求上限（目录大时服务端要花时间）。
@@ -291,6 +306,35 @@ impl WebDavBackend {
         self.agent
             .request(method, &self.url(rel))
             .set("Authorization", &self.auth)
+    }
+
+    /// GET 并跟随重定向（OpenList 等网盘代理把下载 302 到直链）。
+    /// 同源跳转带凭据；跨源（CDN 直链）不带，免得凭据外泄。只用于 GET，写操作不跟随。
+    fn get_following(&self, key: &str, what: &str) -> Result<ureq::Response, BackendError> {
+        let base = url::Url::parse(&self.base).ok();
+        let mut cur = self.url(key);
+        for _ in 0..=MAX_REDIRECTS {
+            let mut req = self.agent.request("GET", &cur);
+            let cur_url = url::Url::parse(&cur).ok();
+            if let (Some(b), Some(c)) = (&base, &cur_url)
+                && same_origin(b, c)
+            {
+                req = req.set("Authorization", &self.auth);
+            }
+            let r = req.call();
+            let next = match &r {
+                Ok(resp) if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) => resp
+                    .header("Location")
+                    .and_then(|l| cur_url.as_ref()?.join(l).ok())
+                    .filter(|u| matches!(u.scheme(), "http" | "https")),
+                _ => None,
+            };
+            match next {
+                Some(u) => cur = u.to_string(),
+                None => return rate_limited_503(super::classify(r, what)),
+            }
+        }
+        Err(BackendError::Fatal(format!("{what}: 重定向次数过多")))
     }
 
     fn dirs(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
@@ -409,7 +453,7 @@ impl Backend for WebDavBackend {
 
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BackendError> {
         let what = format!("GET {key}");
-        match send(self.req("GET", key), None, &what) {
+        match self.get_following(key, &what) {
             Ok(r) => read_body(r, &what).map(Some),
             Err(e) if is_missing(&e) => Ok(None),
             Err(e) => Err(e),
@@ -763,6 +807,10 @@ mod tests {
             pub delete_dir: Option<u16>,
             /// 收到的请求（`方法 路径`），按顺序。
             pub reqs: Vec<String>,
+            /// GET 这些路径时回 302，值是 Location。
+            pub get_redirect: HashMap<String, String>,
+            /// 每个请求是否带了 Authorization（`方法 路径`, 有无）。
+            pub auth: Vec<(String, bool)>,
         }
 
         /// 目录 `dir` 的直接子项，拼成 multistatus（含自身）。
@@ -840,6 +888,11 @@ mod tests {
                     let mut g = s2.lock().unwrap();
                     let parent_ok = g.dirs.contains(parent(&path)) || parent(&path).is_empty();
                     g.reqs.push(format!("{method} {path}"));
+                    let has_auth = text.to_ascii_lowercase().contains("\r\nauthorization:");
+                    g.auth.push((format!("{method} {path}"), has_auth));
+                    let loc = (method == "GET")
+                        .then(|| g.get_redirect.get(&path).cloned())
+                        .flatten();
                     let listed = listing(&g, &path);
                     let (code, out): (u16, &str) = match method {
                         "PROPFIND" if g.dirs.contains(&path) => (207, listed.as_str()),
@@ -879,6 +932,13 @@ mod tests {
                         }
                         _ => (405, ""),
                     };
+                    if let Some(l) = loc {
+                        let _ = write!(
+                            c,
+                            "HTTP/1.1 302 Found\r\nLocation: {l}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        continue;
+                    }
                     let _ = write!(
                         c,
                         "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
@@ -899,6 +959,66 @@ mod tests {
             skip_cert_verify: false,
         })
         .unwrap()
+    }
+
+    /// GET 被 302 到同源的另一个路径（Workers 代理）：跟随并带凭据。
+    #[test]
+    fn get_follows_same_origin_redirect_with_auth() {
+        let (url, st) = fake::serve();
+        let b = backend_at(&format!("{url}/dav"));
+        {
+            let mut g = st.lock().unwrap();
+            g.files.insert("/dav/real".into(), b"ok".to_vec());
+            g.get_redirect
+                .insert("/dav/probe".into(), "/dav/real".into());
+        }
+        assert_eq!(b.get("probe").unwrap(), Some(b"ok".to_vec()));
+        let g = st.lock().unwrap();
+        assert!(
+            g.auth.contains(&("GET /dav/real".into(), true)),
+            "{:?}",
+            g.auth
+        );
+    }
+
+    /// GET 被 302 到别的源（网盘 CDN 直链）：跟随，但不能把凭据带过去。
+    #[test]
+    fn get_follows_cross_origin_redirect_without_auth() {
+        let (url, st) = fake::serve();
+        let (cdn, cdn_st) = fake::serve();
+        cdn_st
+            .lock()
+            .unwrap()
+            .files
+            .insert("/blob".into(), b"ok".to_vec());
+        let b = backend_at(&format!("{url}/dav"));
+        st.lock()
+            .unwrap()
+            .get_redirect
+            .insert("/dav/probe".into(), format!("{cdn}/blob"));
+        assert_eq!(b.get("probe").unwrap(), Some(b"ok".to_vec()));
+        let g = cdn_st.lock().unwrap();
+        assert!(
+            g.auth.contains(&("GET /blob".into(), false)),
+            "{:?}",
+            g.auth
+        );
+    }
+
+    /// 重定向成环：报错而不是一直跳。
+    #[test]
+    fn get_gives_up_on_redirect_loop() {
+        let (url, st) = fake::serve();
+        let b = backend_at(&format!("{url}/dav"));
+        st.lock()
+            .unwrap()
+            .get_redirect
+            .insert("/dav/a".into(), "/dav/a".into());
+        let e = b.get("a").unwrap_err();
+        assert!(
+            matches!(&e, BackendError::Fatal(m) if m.contains("重定向")),
+            "{e:?}"
+        );
     }
 
     /// 坚果云行为：存储目录没建时，读取回 409 要当作「没有」；询问后创建，再写入才成功。

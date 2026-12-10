@@ -450,6 +450,14 @@ pub(crate) fn send(
         Some(b) => req.send_bytes(b),
         None => req.call(),
     };
+    classify(r, what)
+}
+
+/// 把一次请求的结果归类：2xx 通过，其余映射为 [`BackendError`]。
+pub(crate) fn classify(
+    r: Result<ureq::Response, ureq::Error>,
+    what: &str,
+) -> Result<ureq::Response, BackendError> {
     match r {
         Ok(resp) if (200..300).contains(&resp.status()) => Ok(resp),
         Ok(resp) => Err(map_status(resp.status(), what)),
