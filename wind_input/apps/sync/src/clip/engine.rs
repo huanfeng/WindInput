@@ -36,8 +36,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use wind_lan::{
-    Announce, BrowseFilter, ClipItem, Discovery, FileKind, FileOffer, ImageOffer, LanError, LanPsk,
-    MAX_FILE, Msg, Peer, SecureChannel, ServiceKind, group_tag,
+    Announce, BrowseFilter, CAP_FILES, CAP_TEXT, Caps, ClipItem, Discovery, FileKind, FileOffer,
+    Hello, ImageOffer, LanError, LanPsk, MAX_FILE, Msg, PROTO_MIN, PROTO_VERSION, Peer,
+    REJECT_FILES_OFF, REJECT_TEXT_OFF, SecureChannel, ServiceKind, group_tag, reject_code,
 };
 use wind_sync::crypto::Dek;
 use wind_sync_ipc::{ANY_FILE, ClipNotice, ClipSettings, FromSync, TransferKind};
@@ -47,7 +48,7 @@ use super::filter::{self, CopyFlags, MAX_TEXT};
 use super::image::{is_png, thumbnail};
 use super::image_cache::{Audience, MAX_IMAGE};
 use super::image_share::{ImageShare, SendSlot};
-use super::peers::PeerTable;
+use super::peers::{PeerTable, compatible, takes_files, takes_text};
 use crate::link::CoreLink;
 use crate::local::lock;
 use crate::log::{debug_log, log};
@@ -151,6 +152,18 @@ pub(super) fn new_id(dev: &str, ms: u64) -> String {
         b = (nanos as u16).to_le_bytes();
     }
     format!("{dev}-{ms}-{:04x}", u16::from_le_bytes(b))
+}
+
+/// 本机对外说的能力：按设置的有效开关（总开关与子开关都开）给令牌，握手与 mDNS 公告共用。
+fn caps_for(s: &ClipSettings) -> Caps {
+    let mut t = Vec::new();
+    if s.text_active() {
+        t.push(CAP_TEXT);
+    }
+    if s.files_active() {
+        t.push(CAP_FILES);
+    }
+    Caps::from_tokens(t)
 }
 
 struct InboxState {
@@ -431,6 +444,16 @@ enum Verdict {
 }
 
 impl Inbox {
+    /// 本机此刻的握手自我介绍：能力随设置走，新建连接即用最新的。
+    fn hello(&self) -> Hello {
+        Hello {
+            dev: self.dev.clone(),
+            proto: PROTO_VERSION,
+            min: PROTO_MIN,
+            caps: caps_for(&lock(&self.state).settings),
+        }
+    }
+
     /// `ip` 是连接的来源地址（经 [`ClipEngine::on_inbound`] 进来的没有）。
     fn handle(&self, from: &str, ip: Option<IpAddr>, m: Msg) -> Verdict {
         match m {
@@ -440,6 +463,14 @@ impl Inbox {
                     return Verdict::Reject;
                 }
                 let id = item.id.clone();
+                // 同步剪贴板关着：明确拒收，对端据此记下我们没开（不重试、不入积压）
+                if !lock(&self.state).settings.text_active() {
+                    log!("同步剪贴板已关，拒收来自 {from} 的剪贴板 {id}");
+                    return Verdict::Reply(Msg::Reject {
+                        id,
+                        reason: REJECT_TEXT_OFF.into(),
+                    });
+                }
                 self.accept(item);
                 Verdict::Reply(Msg::Ack { id })
             }
@@ -449,6 +480,14 @@ impl Inbox {
                     return Verdict::Reject;
                 }
                 let id = o.id.clone();
+                // 文件互传关着：明确拒收，发送方即按「对方未开启文件互传」失败，不存盘
+                if !lock(&self.state).settings.files_active() {
+                    log!("文件互传已关，拒收来自 {from} 的预告 {id}");
+                    return Verdict::Reply(Msg::Reject {
+                        id,
+                        reason: REJECT_FILES_OFF.into(),
+                    });
+                }
                 // 先回执、后取数：回执不等下载；回执前已知收不成的回「忙」，发送方即按失败返回
                 if self.accept_file(o, ip) {
                     Verdict::Reply(Msg::Ack { id })
@@ -462,6 +501,13 @@ impl Inbox {
                     return Verdict::Reject;
                 }
                 let id = o.id.clone();
+                if !lock(&self.state).settings.text_active() {
+                    log!("同步剪贴板已关，拒收来自 {from} 的图片预告 {id}");
+                    return Verdict::Reply(Msg::Reject {
+                        id,
+                        reason: REJECT_TEXT_OFF.into(),
+                    });
+                }
                 self.accept_offer(o);
                 Verdict::Reply(Msg::Ack { id })
             }
@@ -474,6 +520,18 @@ impl Inbox {
                 Verdict::Reply(Msg::Ack { id })
             }
             Msg::Ping => Verdict::Ignore,
+            // 对端更新、本机不认识的消息：有 id 就回「不支持」，让对方按版本较旧处理；没有就忽略。
+            // 都不断开，同一通道上其它消息照常
+            Msg::Unknown { t, id } => {
+                log!("忽略来自 {from} 的未知消息类型 {t}");
+                match id {
+                    Some(id) => Verdict::Reply(Msg::Reject {
+                        id,
+                        reason: wind_lan::REJECT_UNSUPPORTED.into(),
+                    }),
+                    None => Verdict::Ignore,
+                }
+            }
             // 原图只在本机主动取图的连接上出现；Ack 只该出现在发送方等回执时；开关关着不认拒绝
             Msg::ImageChunk { .. } | Msg::Ack { .. } | Msg::Busy { .. } | Msg::Reject { .. } => {
                 Verdict::Ignore
@@ -989,12 +1047,18 @@ pub enum SendError {
     TooLarge { max_mb: u32 },
     /// 文字超过单条上限。
     TooLong { max_kb: u32 },
-    /// 本机没开同步剪贴板；或要发任意文件而开关 `any-file` 没开。
+    /// 本机没开设备互联（总开关）；或要发任意文件而开关 `any-file` 没开。
     Disabled,
+    /// 本机关了文件互传（总开关开着）。
+    FilesOff,
     /// 开关开着，但引擎没在跑（发送线程没起来或已退出）。
     NotRunning,
     /// 文字为空白，图片或文件为空。
     Empty,
+    /// 对方没开文件互传（它的公告或回执说的）。
+    PeerNoFiles,
+    /// 对方版本与本机硬不兼容，需升级。
+    PeerIncompatible,
     /// 连接、握手或等回执失败、超时；认不出的图片格式、缓存不了、文件打不开也算；对方回忙（如磁盘空间不足）也算。
     Failed,
 }
@@ -1004,6 +1068,12 @@ pub enum SendError {
 pub struct PeerInfo {
     pub key: String,
     pub name: String,
+    /// 对方收文字与图片吗（版本兼容且公告 / 握手含 `text`）。
+    pub text: bool,
+    /// 对方收文件吗（版本兼容且公告 / 握手含 `files`）。
+    pub files: bool,
+    /// 版本是否兼容；false 即硬不兼容，需升级，此时 `text` / `files` 都为 false。
+    pub compat: bool,
 }
 
 /// 「发送到」等发送线程交回结果时，比推送时限多等的余量（结果在时限到时才交回的情形）。
@@ -1016,6 +1086,8 @@ pub struct ClipEngine {
     peers: PeerTable,
     outbox: Option<Sender<Out>>,
     port: Option<u16>,
+    /// 当前对外公告的内容；设置变了能力就用它重新公告。
+    announced: Option<Announce>,
     psk: LanPsk,
     hs_deadline: Duration,
     /// 启动时刻（停掉时记运行时长）；没启动为 None。
@@ -1085,6 +1157,13 @@ impl ClipSender {
 
     /// 同 [`ClipSender::send_to`]，成功时回这次传输的 id（取消、查记录用）。
     pub fn send_to_id(&self, target: &str, what: SendWhat) -> Result<String, SendError> {
+        {
+            // 总开关关着仍走下面的 Disabled；只关了文件互传才报 FilesOff
+            let st = lock(&self.inbox.state);
+            if st.settings.enabled && !st.settings.files {
+                return Err(SendError::FilesOff);
+            }
+        }
         let what = match what {
             SendWhat::File { source, name } => return self.send_file(target, source, &name),
             SendWhat::Text(t) => Body::Text(t),
@@ -1226,7 +1305,6 @@ impl ClipSender {
 /// 用户点选图片后取原图：可移到工作线程里用（取图要几秒，不占 Runner 主循环）。
 #[derive(Clone)]
 pub struct ImageFetcher {
-    dev: String,
     inbox: Arc<Inbox>,
     peers: PeerTable,
     psk: LanPsk,
@@ -1342,6 +1420,7 @@ impl ClipEngine {
             peers: PeerTable::default(),
             outbox: None,
             port: None,
+            announced: None,
             psk: dek.lan_psk(),
             hs_deadline,
             started: None,
@@ -1381,29 +1460,39 @@ impl ClipEngine {
             Err(e) => log!("剪贴板局域网监听失败（只发不收）: {e}"),
         }
         if let Some(port) = self.port {
-            let a = Announce {
-                dev: self.dev.clone(),
-                port,
-                kind: ServiceKind::Clip { tag },
-            };
+            let mut a = Announce::new(self.dev.clone(), port, ServiceKind::Clip { tag });
+            a.caps = caps_for(&lock(&self.inbox.state).settings);
             if let Err(e) = self.disc.announce(&a) {
                 log!("公告剪贴板服务失败: {e}");
             }
+            self.announced = Some(a);
         }
         let (tx, rx) = mpsc::channel();
         match self.disc.browse(BrowseFilter { own_tag: Some(tag) }) {
             Ok(ev) => {
                 // 同圈设备上线：补发它还没确认的
                 let (up, own, inbox) = (tx.clone(), self.dev.clone(), self.inbox.clone());
-                self.peers = PeerTable::follow_notify(ev, move |p| {
-                    if p.dev == own && inbox.backlog().note_conflict() {
-                        log!("局域网里另有一台设备号也是 {own} 的设备（{}）", p.addr);
-                        inbox.link.send(FromSync::ClipNotice {
-                            kind: ClipNotice::IdConflict,
-                        });
-                    }
-                    let _ = up.send(Out::Flush(Some(p.dev.clone())));
-                });
+                self.peers = PeerTable::follow_notify(
+                    ev,
+                    move |p| {
+                        if p.dev == own && inbox.backlog().note_conflict() {
+                            log!("局域网里另有一台设备号也是 {own} 的设备（{}）", p.addr);
+                            inbox.link.send(FromSync::ClipNotice {
+                                kind: ClipNotice::IdConflict,
+                            });
+                        }
+                        let _ = up.send(Out::Flush(Some(p.dev.clone())));
+                    },
+                    {
+                        // 对端公告变了：新开了文字同步就按上线补发，别的变化只更新表
+                        let flush = tx.clone();
+                        move |old: &Peer, new: &Peer| {
+                            if !takes_text(old) && takes_text(new) {
+                                let _ = flush.send(Out::Flush(Some(new.dev.clone())));
+                            }
+                        }
+                    },
+                );
             }
             Err(e) => log!("浏览局域网设备失败: {e}"),
         }
@@ -1528,8 +1617,18 @@ impl ClipEngine {
 
     /// 设置变了（自动写入、单张上限等），即时生效。开关本身由宿主重建引擎。
     pub fn set_settings(&mut self, s: ClipSettings) {
+        let caps = caps_for(&s);
         lock(&self.inbox.state).settings = s;
         self.inbox.apply_cache_limit();
+        // 子开关切换改变了对外的能力：重新公告（新连接的握手已按最新设置）。没变不重复公告
+        if let Some(a) = &mut self.announced
+            && a.caps != caps
+        {
+            a.caps = caps;
+            if let Err(e) = self.disc.update_announce(a) {
+                log!("更新剪贴板服务公告失败: {e}");
+            }
+        }
     }
 
     /// 监听到本机复制：过了发送过滤就排进待补发队列，推给在线的同圈设备；不在线的上线时补发。
@@ -1539,7 +1638,7 @@ impl ClipEngine {
         };
         {
             let mut st = lock(&self.inbox.state);
-            if !st.settings.enabled {
+            if !st.settings.text_active() {
                 return;
             }
             st.last_image = None;
@@ -1564,7 +1663,7 @@ impl ClipEngine {
         let h = bytes_hash(png);
         {
             let mut st = lock(&self.inbox.state);
-            if !st.settings.enabled || !st.settings.images {
+            if !st.settings.text_active() || !st.settings.images {
                 return;
             }
             let backlog = self.inbox.backlog();
@@ -1693,7 +1792,6 @@ impl ClipEngine {
     /// 取原图用的句柄。
     pub fn image_fetcher(&self) -> ImageFetcher {
         ImageFetcher {
-            dev: self.dev.clone(),
             inbox: self.inbox.clone(),
             peers: self.peers.clone(),
             psk: self.psk.clone(),
@@ -1753,23 +1851,35 @@ impl ClipEngine {
         self.peers.clip().into_iter().map(|p| p.dev).collect()
     }
 
-    /// 在线的同圈设备：（设备号原文, 实例号）。
-    pub fn peer_entries(&self) -> Vec<(String, String)> {
-        self.peers
-            .clip()
-            .into_iter()
-            .map(|p| (p.dev, p.inst))
-            .collect()
-    }
-
-    /// 在线的同圈设备，按实例区分（「发送到」选目标用）。
+    /// 在线的同圈设备，按实例区分（「发送到」选目标用）。版本硬不兼容的也在其中（`compat` 为 false）。
     pub fn peer_list(&self) -> Vec<PeerInfo> {
         self.peers
             .clip()
             .into_iter()
             .map(|p| PeerInfo {
                 name: display_name(&p.dev),
+                text: takes_text(&p),
+                files: takes_files(&p),
+                compat: compatible(&p),
                 key: p.inst,
+            })
+            .collect()
+    }
+
+    /// 在线的同圈设备：（设备号原文, 状态）；`clip_peers` 用。
+    pub fn peer_states(&self) -> Vec<(String, PeerInfo)> {
+        self.peers
+            .clip()
+            .into_iter()
+            .map(|p| {
+                let info = PeerInfo {
+                    name: display_name(&p.dev),
+                    text: takes_text(&p),
+                    files: takes_files(&p),
+                    compat: compatible(&p),
+                    key: p.inst,
+                };
+                (p.dev, info)
             })
             .collect()
     }
@@ -2012,7 +2122,7 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, hs: &HsGua
         Ok(c) => c,
         Err(_) => return,
     };
-    let mut ch = match SecureChannel::accept(s, psk, &inbox.dev) {
+    let mut ch = match SecureChannel::accept(s, psk, inbox.hello()) {
         Ok(c) => c,
         Err(e) => {
             log!("局域网连接握手失败（{addr}）: {e}");
@@ -2020,6 +2130,9 @@ fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, hs: &HsGua
         }
     };
     let peer = ch.peer_dev().to_string();
+    if let Some((peers, _)) = &*lock(&inbox.net) {
+        peers.refresh_hello(None, Some(addr.ip()), ch.peer_hello());
+    }
     while let Ok(m) = ch.recv() {
         if inbox.stopped.load(Ordering::SeqCst) {
             break;
@@ -2482,7 +2595,8 @@ impl ImageFetcher {
         let s = TcpStream::connect_timeout(&peer.addr, CONNECT_TIMEOUT.min(left))?;
         let _ = s.set_nodelay(true);
         let reg = Reg::new(&self.inbox, &s)?;
-        let mut ch = SecureChannel::connect_within(s, &self.psk, &self.dev, end, IO_TIMEOUT)?;
+        let mut ch =
+            SecureChannel::connect_within(s, &self.psk, self.inbox.hello(), end, IO_TIMEOUT)?;
         // 发现到的设备号须与握手认证的一致：同圈的别台设备不能冒名应答
         if ch.peer_dev() != peer.dev {
             log!(
@@ -2634,6 +2748,9 @@ impl ImageFetcher {
                 Err(incoming::PEER_CANCELLED.into())
             }
             Err(LanError::Frame) => Err("对方发来的内容与预告不符".into()),
+            Err(e @ (LanError::Incompatible { .. } | LanError::Unsupported)) => {
+                Err(e.to_string().into())
+            }
             Err(e) => Err(format!("接收中断: {e}").into()),
         }
     }
@@ -2867,6 +2984,7 @@ fn msg_id(m: &Msg) -> &str {
         | Msg::Busy { id }
         | Msg::Reject { id, .. } => id,
         Msg::Ping => "",
+        Msg::Unknown { id, .. } => id.as_deref().unwrap_or(""),
     }
 }
 
@@ -2898,7 +3016,7 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
                     continue;
                 }
                 let mut conn = chans.remove(&peer.addr);
-                let r = deliver_until(&mut conn, &peer, &msg, &psk, &dev, &inbox, end);
+                let r = deliver_until(&mut conn, &peer, &msg, &psk, &inbox, end);
                 if let Some(c) = conn {
                     chans.insert(peer.addr, c);
                 }
@@ -2910,8 +3028,30 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
                     Err(e) => {
                         bump(&inbox.stats.push_failures);
                         log!("发送到 {} 的 {} 失败: {e}", peer.dev, msg_id(&msg));
-                        backoff.failed(&peer, Instant::now());
-                        Err(SendError::Failed)
+                        // 版本与对方开关的问题要让用户看到原因，而不是笼统的发送失败
+                        if matches!(
+                            e,
+                            LanError::Incompatible { .. }
+                                | LanError::Unsupported
+                                | LanError::FilesOff
+                        ) {
+                            inbox.fail_offer(msg_id(&msg), &e.to_string());
+                        }
+                        match e {
+                            // 对方明确说它没开：记在表里，之后发送前就看得到；不是连接故障，不退避
+                            LanError::FilesOff => {
+                                peers.mark_off(&peer.addr, CAP_FILES);
+                                Err(SendError::PeerNoFiles)
+                            }
+                            LanError::Incompatible { .. } => {
+                                backoff.failed(&peer, Instant::now());
+                                Err(SendError::PeerIncompatible)
+                            }
+                            _ => {
+                                backoff.failed(&peer, Instant::now());
+                                Err(SendError::Failed)
+                            }
+                        }
                     }
                 };
                 // 调用方已超时不等了：发送端随之丢弃
@@ -2929,9 +3069,11 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
             _ => None,
         };
         let now = Instant::now();
+        // 补发与图片预告都只给能收文字的设备：对方没开（或版本不兼容）就不发，也不为它排积压
         let targets: Vec<Peer> = online
             .into_iter()
             .filter(|p| target.is_none_or(|t| t == p.dev))
+            .filter(takes_text)
             .filter(|p| !backoff.blocked(&p.addr, now))
             .collect();
         for chunk in targets.chunks(MAX_PARALLEL_SENDS) {
@@ -2939,7 +3081,9 @@ fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbo
                 .iter()
                 .map(|p| (p.clone(), chans.remove(&p.addr)))
                 .collect();
-            let done = fan_out(work, |p, conn| push_job(&job, p, conn, &psk, &dev, &inbox));
+            let done = fan_out(work, |p, conn| {
+                push_job(&job, p, conn, &psk, &dev, &inbox, &peers)
+            });
             for (p, conn, outcome) in done {
                 if let Some(c) = conn {
                     chans.insert(p.addr, c);
@@ -3000,14 +3144,26 @@ fn push_job(
     psk: &LanPsk,
     dev: &str,
     inbox: &Arc<Inbox>,
+    peers: &PeerTable,
 ) -> Option<bool> {
     // 先补它欠的文字（退避到期后的第一个工作顺带补上，排在新消息之前）
     let backlog = inbox.backlog();
-    let items = backlog.pending_for(&p.dev, dev, Instant::now());
+    // 同步剪贴板关着：积压不再补发
+    let items = if lock(&inbox.state).settings.text_active() {
+        backlog.pending_for(&p.dev, dev, Instant::now())
+    } else {
+        Vec::new()
+    };
     let mut sent = None;
     for item in items {
         let id = item.id.clone();
-        if let Err(e) = deliver(conn, p, &Msg::Clip(item), psk, dev, inbox) {
+        if let Err(e) = deliver(conn, p, &Msg::Clip(item), psk, inbox) {
+            // 对方说它关了文字同步：记下，不算故障（不退避），余下的也不再试
+            if matches!(e, LanError::TextOff) {
+                log!("{} 未开启同步剪贴板，剪贴板 {id} 不再发往它", p.dev);
+                peers.mark_off(&p.addr, CAP_TEXT);
+                return None;
+            }
             bump(&inbox.stats.push_failures);
             // 余下的等它下次上线或下一次复制再补，保持顺序
             log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
@@ -3018,8 +3174,17 @@ fn push_job(
     }
     match job {
         Out::Flush(_) | Out::Stop | Out::To { .. } => sent,
-        Out::Msg(m) => match deliver(conn, p, m, psk, dev, inbox) {
+        Out::Msg(m) => match deliver(conn, p, m, psk, inbox) {
             Ok(()) => Some(true),
+            Err(LanError::TextOff) => {
+                log!(
+                    "{} 未开启同步剪贴板，图片预告 {} 不发往它",
+                    p.dev,
+                    msg_id(m)
+                );
+                peers.mark_off(&p.addr, CAP_TEXT);
+                None
+            }
             Err(e) => {
                 bump(&inbox.stats.push_failures);
                 log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(m), p.dev);
@@ -3149,11 +3314,10 @@ fn deliver(
     p: &Peer,
     item: &Msg,
     psk: &LanPsk,
-    dev: &str,
     inbox: &Arc<Inbox>,
 ) -> Result<(), LanError> {
     let end = Instant::now() + *lock(&inbox.deliver_deadline);
-    deliver_until(conn, p, item, psk, dev, inbox, end)
+    deliver_until(conn, p, item, psk, inbox, end)
 }
 
 /// 同 [`deliver`]，总时限截到 `end`。
@@ -3162,7 +3326,6 @@ fn deliver_until(
     p: &Peer,
     item: &Msg,
     psk: &LanPsk,
-    dev: &str,
     inbox: &Arc<Inbox>,
     end: Instant,
 ) -> Result<(), LanError> {
@@ -3176,7 +3339,7 @@ fn deliver_until(
             return Ok(());
         }
     }
-    let mut c = open(p, psk, dev, inbox, end)?;
+    let mut c = open(p, psk, inbox, end)?;
     push(&mut c.ch, item, end)?;
     c.used = Instant::now();
     *conn = Some(c);
@@ -3184,13 +3347,7 @@ fn deliver_until(
 }
 
 /// 连接并握手，都在 `end` 之前；单次读写至多 [`IO_TIMEOUT`]。
-fn open(
-    p: &Peer,
-    psk: &LanPsk,
-    dev: &str,
-    inbox: &Arc<Inbox>,
-    end: Instant,
-) -> Result<Conn, LanError> {
+fn open(p: &Peer, psk: &LanPsk, inbox: &Arc<Inbox>, end: Instant) -> Result<Conn, LanError> {
     if inbox.stopped.load(Ordering::SeqCst) {
         return Err(interrupted());
     }
@@ -3201,7 +3358,11 @@ fn open(
     let s = TcpStream::connect_timeout(&p.addr, CONNECT_TIMEOUT.min(left))?;
     let _ = s.set_nodelay(true);
     let reg = Reg::new(inbox, &s)?;
-    let ch = SecureChannel::connect_within(s, psk, dev, end, IO_TIMEOUT)?;
+    let ch = SecureChannel::connect_within(s, psk, inbox.hello(), end, IO_TIMEOUT)?;
+    // 握手里的自我介绍比 mDNS 更新：刷新这台设备的版本与能力
+    if let Some((peers, _)) = &*lock(&inbox.net) {
+        peers.refresh_hello(Some(&p.addr), None, ch.peer_hello());
+    }
     Ok(Conn {
         ch,
         used: Instant::now(),
@@ -3218,6 +3379,16 @@ fn push(ch: &mut SecureChannel, item: &Msg, end: Instant) -> Result<(), LanError
         }
         match ch.recv()? {
             Msg::Ack { id } if id == msg_id(item) => return Ok(()),
+            // 对方不认识这条消息（版本较旧）：明确告诉用户升级，不当作格式错误
+            Msg::Reject { id, reason } if id == msg_id(item) => {
+                return Err(match reject_code(&reason) {
+                    Some("unsupported") => LanError::Unsupported,
+                    // 对方关了对应功能（我们的表还没跟上）：不是格式错误，调用方据此记下并不再发
+                    Some("text_off") => LanError::TextOff,
+                    Some("files_off") => LanError::FilesOff,
+                    _ => LanError::Frame,
+                });
+            }
             Msg::Ping => {}
             _ => return Err(LanError::Frame),
         }
@@ -3255,3 +3426,11 @@ mod transfer_tests;
 #[cfg(test)]
 #[path = "engine_file_tests.rs"]
 mod file_tests;
+
+#[cfg(test)]
+#[path = "engine_gate_tests.rs"]
+mod gate_tests;
+
+#[cfg(test)]
+#[path = "engine_peers_tests.rs"]
+mod peers_tests;

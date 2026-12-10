@@ -2363,6 +2363,63 @@ fn turning_clip_off_clears_core_history() {
     assert_eq!(without_switch(&got).len(), 1);
 }
 
+fn with_clip(text: bool, files: bool) -> SyncSettings {
+    SyncSettings {
+        clip: wind_sync_ipc::ClipSettings {
+            enabled: true,
+            text,
+            files,
+            ..Default::default()
+        },
+        ..webdav(true)
+    }
+}
+
+/// 只关「同步剪贴板」子开关：告知 core 关掉并清历史、收到的剪贴板与图片预告丢弃，再开则恢复。
+#[test]
+fn text_switch_off_clears_history_and_drops_incoming() {
+    let (mut r, got) = rig_with_clip_hook(with_clip(true, true));
+    r.host
+        .rpc(
+            "sync.setSettings",
+            &json!({ "settings": with_clip(false, true) }),
+        )
+        .unwrap();
+    assert_eq!(switches(&got), [true, false]);
+    assert_eq!(without_switch(&got), vec![ClipEvent::Cleared]);
+    r.stub.send(clip_msg("a", "不该收"));
+    r.stub.send(image_offer("img-1", 10));
+    flush(&mut r);
+    assert!(received_entries(&got).is_empty());
+    r.host
+        .rpc(
+            "sync.setSettings",
+            &json!({ "settings": with_clip(true, true) }),
+        )
+        .unwrap();
+    assert_eq!(switches(&got), [true, false, true]);
+    r.stub.send(clip_msg("b", "恢复"));
+    flush(&mut r);
+    assert_eq!(received_entries(&got).len(), 1);
+}
+
+/// 只关「文件互传」子开关：不影响 core 侧的剪贴板（不切换、不清历史、照常收）。
+#[test]
+fn files_switch_off_leaves_clip_candidates_alone() {
+    let (mut r, got) = rig_with_clip_hook(with_clip(true, true));
+    r.host
+        .rpc(
+            "sync.setSettings",
+            &json!({ "settings": with_clip(true, false) }),
+        )
+        .unwrap();
+    assert_eq!(switches(&got), [true]);
+    assert!(without_switch(&got).is_empty());
+    r.stub.send(clip_msg("a", "照常收"));
+    flush(&mut r);
+    assert_eq!(received_entries(&got).len(), 1);
+}
+
 fn image_offer(id: &str, size: u32) -> FromSync {
     FromSync::ClipImageOffer {
         from_dev: "d2".into(),

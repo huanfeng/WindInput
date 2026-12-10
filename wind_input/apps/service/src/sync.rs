@@ -450,7 +450,9 @@ impl SyncHost {
         if self.clip_hook.set(f).is_ok()
             && let Some(h) = self.clip_hook.get()
         {
-            h(ClipEvent::Switch(lock(&self.inner).settings.clip.enabled));
+            h(ClipEvent::Switch(
+                lock(&self.inner).settings.clip.text_active(),
+            ));
         }
     }
 
@@ -962,7 +964,7 @@ impl SyncHost {
             let inner = lock(&self.inner);
             (
                 inner.link.as_ref().map(|l| l.epoch) == Some(epoch),
-                inner.settings.clip.enabled,
+                inner.settings.clip.text_active(),
             )
         };
         if !current {
@@ -1219,11 +1221,11 @@ impl SyncHost {
         let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
         save_settings(&paths.settings_file, &s)?;
         let now_enabled = s.enabled;
-        let now_clip = s.clip.enabled;
+        let now_clip = s.clip.text_active();
         let (was_enabled, was_clip) = {
             let mut inner = lock(&self.inner);
             let was = inner.settings.enabled;
-            let was_clip = inner.settings.clip.enabled;
+            let was_clip = inner.settings.clip.text_active();
             inner.settings = s.clone();
             if let Some(l) = &inner.link {
                 let _ = l.tx.send(ToSync::Settings(s));
@@ -1450,7 +1452,7 @@ impl SyncHost {
         let (was_enabled, was_clip) = {
             let mut inner = lock(&self.inner);
             let was = inner.settings.enabled;
-            let was_clip = inner.settings.clip.enabled;
+            let was_clip = inner.settings.clip.text_active();
             inner.settings = SyncSettings::default();
             inner.status = Status::default();
             inner.saved_identity = IdentitySnapshot::default();

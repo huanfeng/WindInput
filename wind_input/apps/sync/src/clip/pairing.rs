@@ -116,12 +116,8 @@ impl PairWindow {
             .and_then(|l| l.set_nonblocking(true).map(|()| l))
             .map_err(|e| format!("配对监听失败: {e}"))?;
         let port = l.local_addr().map_err(|e| e.to_string())?.port();
-        disc.announce(&Announce {
-            dev: dev.to_string(),
-            port,
-            kind: ServiceKind::Pair,
-        })
-        .map_err(|e| format!("公告配对服务失败: {e}"))?;
+        disc.announce(&Announce::new(dev.to_string(), port, ServiceKind::Pair))
+            .map_err(|e| format!("公告配对服务失败: {e}"))?;
         let shared = Arc::new(Shared {
             state: Mutex::new((WindowState::Open, MAX_ATTEMPTS)),
             cancel: AtomicBool::new(false),

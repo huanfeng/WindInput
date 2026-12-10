@@ -655,12 +655,8 @@ fn rogue_pair_host(net: &FakeNet, dev: &str) -> wind_lan::FakeDiscovery {
         }
     });
     let mut d = net.node();
-    d.announce(&Announce {
-        dev: dev.into(),
-        port,
-        kind: ServiceKind::Pair,
-    })
-    .unwrap();
+    d.announce(&Announce::new(dev, port, ServiceKind::Pair))
+        .unwrap();
     d
 }
 
@@ -814,6 +810,56 @@ fn turning_clip_off_drops_backlog() {
     });
     std::thread::sleep(Duration::from_millis(300));
     assert!(clip_texts(&core_pc).is_empty());
+}
+
+/// 只关「同步剪贴板」子开关：暂停期间的复制不再排进待补发队列；子开关再开后照常排。
+#[test]
+fn text_off_does_not_queue_paused_copy() {
+    let net = FakeNet::new();
+    let da = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut phone, _, _rx) = clip_device(da.path(), &dek, "phone", &net);
+    phone.set_clip_paused(true);
+    let queued = |p: &Runner| {
+        p.clip_backlog
+            .pending_for("pc", &p.state.device, Instant::now())
+            .len()
+    };
+    phone.settings.clip.text = false;
+    phone.handle(Input::ClipChanged {
+        text: "子开关关着时复制的".into(),
+        excluded: false,
+    });
+    assert_eq!(queued(&phone), 0);
+    phone.settings.clip.text = true;
+    phone.handle(Input::ClipChanged {
+        text: "子开关开着时复制的".into(),
+        excluded: false,
+    });
+    assert_eq!(queued(&phone), 1);
+}
+
+/// 只关「文件互传」：引擎没跑时发送回「文件互传已关闭」而不是「没有运行」。
+#[test]
+fn files_off_reports_files_off_when_engine_absent() {
+    let net = FakeNet::new();
+    let da = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut phone, _, _rx) = clip_device(da.path(), &dek, "phone", &net);
+    phone.set_clip_paused(true);
+    assert!(phone.clip.is_none());
+    let send = |phone: &mut Runner| {
+        let (reply, rx) = std::sync::mpsc::channel();
+        phone.handle(Input::ClipSend {
+            target: "x".into(),
+            what: crate::clip::SendWhat::Text("x".into()),
+            reply,
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap()
+    };
+    assert_eq!(send(&mut phone), Err(crate::clip::SendError::NotRunning));
+    phone.settings.clip.files = false;
+    assert_eq!(send(&mut phone), Err(crate::clip::SendError::FilesOff));
 }
 
 /// 换号（配对加入撞号、改名）后：旧号排着的条目不再发，换号后的新复制照常送达；不换号时照旧。
@@ -1499,5 +1545,62 @@ fn transfer_send_accept_and_list_through_runner() {
     assert_eq!(
         command(&mut b, Op::TransferClear, Value::Null),
         Ok(json!({ "removed": 1 }))
+    );
+}
+
+/// `clip_peers` 的 `peers` 每项带 `text` / `files` / `compat`：对端关了文字后随公告更新，
+/// 硬不兼容的对端也在列表里（三项能力为假）。
+#[test]
+fn clip_peers_reports_capabilities_and_incompatible_peers() {
+    use wind_lan::{Announce, Discovery, ServiceKind, group_tag};
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _ca, _rxa) = device(da.path(), Some(&dek), false, true);
+    a.state.device = "pc-a".into();
+    a.set_lan(LanEnv::fake(net.clone()));
+    let (mut b, _cb, _rxb) = device(db.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    b.set_lan(LanEnv::fake(net.clone()));
+    let find = |r: &mut Runner, dev: &str| {
+        command(r, Op::ClipPeers, Value::Null).unwrap()["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["dev"] == dev)
+            .cloned()
+    };
+    wait_until("a 发现 b", || find(&mut a, "pc-b").is_some());
+    let p = find(&mut a, "pc-b").unwrap();
+    assert_eq!(
+        (&p["text"], &p["files"], &p["compat"]),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    assert!(!p["key"].as_str().unwrap().is_empty());
+
+    let mut s = b.settings.clone();
+    s.clip.text = false;
+    b.handle(Input::Core(ToSync::Settings(s)));
+    wait_until("a 得知 b 关了文字", || {
+        find(&mut a, "pc-b").is_some_and(|p| p["text"] == false && p["files"] == true)
+    });
+
+    let mut future = net.node();
+    let mut ann = Announce::new(
+        "future",
+        1,
+        ServiceKind::Clip {
+            tag: group_tag(&dek.lan_psk()),
+        },
+    );
+    (ann.proto, ann.min) = (wind_lan::PROTO_VERSION + 1, wind_lan::PROTO_VERSION + 1);
+    future.announce(&ann).unwrap();
+    wait_until("a 列出不兼容的对端", || {
+        find(&mut a, "future").is_some()
+    });
+    let f = find(&mut a, "future").unwrap();
+    assert_eq!(
+        (&f["text"], &f["files"], &f["compat"]),
+        (&json!(false), &json!(false), &json!(false))
     );
 }

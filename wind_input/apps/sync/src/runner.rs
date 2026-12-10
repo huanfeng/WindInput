@@ -1399,10 +1399,12 @@ impl Runner {
                     }
                 }
                 None => {
-                    let why = if self.settings.clip.enabled {
-                        crate::clip::SendError::NotRunning
-                    } else {
+                    let why = if !self.settings.clip.enabled {
                         crate::clip::SendError::Disabled
+                    } else if !self.settings.clip.files {
+                        crate::clip::SendError::FilesOff
+                    } else {
+                        crate::clip::SendError::NotRunning
                     };
                     let _ = reply.send(Err(why));
                 }

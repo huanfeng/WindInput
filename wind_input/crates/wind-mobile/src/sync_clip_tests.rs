@@ -454,6 +454,77 @@ fn turning_clip_off_clears_core_history() {
     cleanup(&p.user);
 }
 
+/// 关掉「同步剪贴板」子开关：收不到桌面的复制、已收的历史清空；文件互传（发送到）照常。
+#[test]
+fn text_off_drops_incoming_clip_but_share_works() {
+    let net = FakeNet::new();
+    let p = phone("gate_text_off", &net, false);
+    let entry = || wind_coordinator::clip_history::ClipEntry {
+        id: "x-1-0001".into(),
+        text: "t".into(),
+        from_name: None,
+        ts: 0,
+        image: None,
+    };
+    assert!(p.core.coord.push_received_clip(entry()));
+    p.sync
+        .set_settings(&json!({ "clip": { "enabled": true, "text": false } }).to_string())
+        .unwrap();
+    assert!(
+        p.core.coord.push_received_clip(entry()),
+        "子开关关掉后历史已清空"
+    );
+    let (mut desk, link) = desktop(&net, &p.dek);
+    p.sync.clip_share_session_start();
+    until("发现桌面", || !p.sync.clip_share_peers().is_empty());
+    desk.on_local_copy("不该收到", CopyFlags::default());
+    never("手机收下了被关掉的剪贴板", || {
+        !p.sink.texts().is_empty()
+    });
+    let key = p.sync.clip_share_peers()[0].key.clone();
+    assert_eq!(
+        p.sync
+            .clip_send_to(&key, ShareWhat::Text("发送到照常".into())),
+        ShareResult::Ok
+    );
+    until("桌面收到", || link.has("发送到照常"));
+    p.sync.clip_share_session_end();
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
+/// 关掉「文件互传」子开关：「发送到」与发送文件回 FilesOff；剪贴板照常收。
+#[test]
+#[cfg(unix)]
+fn files_off_blocks_share_but_clip_works() {
+    let net = FakeNet::new();
+    let p = phone("gate_files_off", &net, false);
+    p.sync
+        .set_settings(&json!({ "clip": { "enabled": true, "files": false } }).to_string())
+        .unwrap();
+    let (mut desk, _) = desktop(&net, &p.dek);
+    p.sync.clip_share_session_start();
+    until("发现桌面", || !p.sync.clip_share_peers().is_empty());
+    let key = p.sync.clip_share_peers()[0].key.clone();
+    assert_eq!(
+        p.sync.clip_send_to(&key, ShareWhat::Text("x".into())),
+        ShareResult::FilesOff
+    );
+    // 开关 any-file 关着时发文件在到达互传闸门前就回 Disabled（开着时这里的管道不是普通文件，另有用例）
+    if !wind_sync_ipc::ANY_FILE {
+        let (fd, _w) = pipe_fd();
+        assert_eq!(
+            p.sync.clip_send_file(&key, fd, "a.bin", 0).result,
+            ShareResult::Disabled
+        );
+    }
+    desk.on_local_copy("剪贴板照常", CopyFlags::default());
+    until("手机收到", || p.sink.texts() == ["剪贴板照常"]);
+    p.sync.clip_share_session_end();
+    drop(p.sync);
+    cleanup(&p.user);
+}
+
 fn test_png(seed: u8) -> Vec<u8> {
     use wind_sync_host::clip::image::{Rgba, encode_png};
     let px = (0..8 * 8 * 4)
@@ -628,6 +699,7 @@ fn clip_send_to_maps_errors() {
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].name, "desk");
     assert!(peers[0].online);
+    assert!(peers[0].files && peers[0].compat);
     assert_eq!(
         p.sync.clip_send_to("不存在的实例", text("你好")),
         ShareResult::Offline
@@ -670,6 +742,9 @@ fn share_result_covers_every_send_error() {
             ShareResult::TooLong { max_kb: 16 },
         ),
         (Err(E::Disabled), ShareResult::Disabled),
+        (Err(E::FilesOff), ShareResult::FilesOff),
+        (Err(E::PeerNoFiles), ShareResult::PeerNoFiles),
+        (Err(E::PeerIncompatible), ShareResult::PeerIncompatible),
         (Err(E::NotRunning), ShareResult::NotRunning),
         (Err(E::Empty), ShareResult::Empty),
         (Err(E::Failed), ShareResult::Failed),

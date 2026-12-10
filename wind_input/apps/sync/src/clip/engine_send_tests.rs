@@ -8,6 +8,8 @@ use wind_lan::{FakeDiscovery, FakeNet};
 
 const ON: ClipSettings = ClipSettings {
     enabled: true,
+    text: true,
+    files: true,
     auto_write: false,
     images: false,
     notify: wind_sync_ipc::ClipNotify::Full,
@@ -68,13 +70,13 @@ fn fake_peer(
 }
 
 fn announce(node: &mut FakeDiscovery, dek: &Dek, dev: &str, port: u16) {
-    node.announce(&Announce {
-        dev: dev.into(),
+    node.announce(&Announce::new(
+        dev,
         port,
-        kind: ServiceKind::Clip {
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-    })
+    ))
     .unwrap();
 }
 
@@ -227,12 +229,12 @@ fn failed_peer_is_backed_off_until_it_comes_up_again() {
 }
 
 fn peer_at(dev: &str, port: u16) -> Peer {
-    Peer {
-        dev: dev.into(),
-        addr: SocketAddr::from(([127, 0, 0, 1], port)),
-        kind: ServiceKind::Clip { tag: [0; 8] },
-        inst: "x".into(),
-    }
+    Peer::new(
+        dev,
+        SocketAddr::from(([127, 0, 0, 1], port)),
+        ServiceKind::Clip { tag: [0; 8] },
+        "x",
+    )
 }
 
 /// 退避逐次翻倍、封顶 60 秒；推成、或该设备重新上线即清零；只管失败的那台。

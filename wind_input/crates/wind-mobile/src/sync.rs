@@ -457,7 +457,7 @@ impl CoreLink for InProcLink {
 impl InProcLink {
     /// 收到的剪贴板：进核心内存历史（`cojt` 候选），再交给宿主。日志只记 id 与长度。
     fn clip_received(&self, from_name: String, from_dev: String, id: String, text: String) {
-        if !lock(&self.shared.settings).clip.enabled {
+        if !lock(&self.shared.settings).clip.text_active() {
             tracing::info!("剪贴板同步未开，丢弃 {id}（{} 字节）", text.len());
             return;
         }
@@ -490,7 +490,7 @@ impl InProcLink {
         size: u32,
         thumb: Vec<u8>,
     ) {
-        if !lock(&self.shared.settings).clip.enabled {
+        if !lock(&self.shared.settings).clip.text_active() {
             tracing::info!("剪贴板同步未开，丢弃图片 {id}（{size} 字节）");
             return;
         }
@@ -535,6 +535,10 @@ pub struct SharePeer {
     pub name: String,
     /// 列表只含在线设备；设备下线后下一次刷新就不在了。
     pub online: bool,
+    /// 对方开着文件互传：「发送到」（文字、图片、文件）都走它，关着发不过去。
+    pub files: bool,
+    /// 版本兼容；false 表示对方版本太旧或太新，需升级清风输入法，此时 `files` 也为 false。
+    pub compat: bool,
 }
 
 /// 「发送到」的内容。图片须是 PNG，别的格式由宿主先转好（否则回 `Failed`）。
@@ -550,9 +554,19 @@ pub enum ShareResult {
     Ok,
     NoPeer,
     Offline,
-    TooLarge { max_mb: u32 },
-    TooLong { max_kb: u32 },
+    TooLarge {
+        max_mb: u32,
+    },
+    TooLong {
+        max_kb: u32,
+    },
     Disabled,
+    /// 本机关了文件互传（总开关开着）：「发送到」也走文件互传，发不了。
+    FilesOff,
+    /// 对方没开文件互传。
+    PeerNoFiles,
+    /// 对方版本与本机硬不兼容，请升级清风输入法。
+    PeerIncompatible,
     NotRunning,
     Empty,
     Failed,
@@ -567,6 +581,9 @@ impl From<Result<(), SendError>> for ShareResult {
             Err(SendError::TooLarge { max_mb }) => Self::TooLarge { max_mb },
             Err(SendError::TooLong { max_kb }) => Self::TooLong { max_kb },
             Err(SendError::Disabled) => Self::Disabled,
+            Err(SendError::FilesOff) => Self::FilesOff,
+            Err(SendError::PeerNoFiles) => Self::PeerNoFiles,
+            Err(SendError::PeerIncompatible) => Self::PeerIncompatible,
             Err(SendError::NotRunning) => Self::NotRunning,
             Err(SendError::Empty) => Self::Empty,
             Err(SendError::Failed) => Self::Failed,
@@ -779,9 +796,9 @@ impl MobileSync {
         wind_sync_ipc::save_settings_file(&self.shared.settings_file, &s)?;
         let was_clip = std::mem::replace(&mut *lock(&self.shared.settings), s.clone())
             .clip
-            .enabled;
+            .text_active();
         // 同桌面：剪贴板同步关掉时清空已收到的内容
-        if was_clip && !s.clip.enabled {
+        if was_clip && !s.clip.text_active() {
             self.core.coord.clear_received_clips();
         }
         self.tx
@@ -973,6 +990,8 @@ impl MobileSync {
                 key: p.key,
                 name: p.name,
                 online: true,
+                files: p.files,
+                compat: p.compat,
             })
             .collect()
     }

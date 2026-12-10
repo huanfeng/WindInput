@@ -7,11 +7,7 @@ fn tag(b: u8) -> [u8; 8] {
 }
 
 fn clip(dev: &str, t: [u8; 8]) -> Announce {
-    Announce {
-        dev: dev.into(),
-        port: 7000,
-        kind: ServiceKind::Clip { tag: t },
-    }
+    Announce::new(dev, 7000, ServiceKind::Clip { tag: t })
 }
 
 fn filter(_dev: &str, t: [u8; 8]) -> BrowseFilter {
@@ -90,12 +86,8 @@ fn pair_peers_reported_unfiltered() {
     let net = FakeNet::new();
     let (mut host, mut joiner) = (net.node(), net.node());
     let rx = joiner.browse(BrowseFilter { own_tag: None }).unwrap();
-    host.announce(&Announce {
-        dev: "h".into(),
-        port: 7001,
-        kind: ServiceKind::Pair,
-    })
-    .unwrap();
+    host.announce(&Announce::new("h", 7001, ServiceKind::Pair))
+        .unwrap();
     // 无标签的浏览端看不到任何 Clip 服务，但能看到 Pair。
     let mut other = net.node();
     other.announce(&clip("c", tag(3))).unwrap();
@@ -150,12 +142,7 @@ fn circle_id_is_short_keyed_hash_of_psk() {
 #[test]
 fn filter_logic_matches_spec() {
     let f = filter("me", tag(1));
-    let up = |dev: &str, kind| Peer {
-        dev: dev.into(),
-        addr: "127.0.0.1:1".parse().unwrap(),
-        kind,
-        inst: "other".into(),
-    };
+    let up = |dev: &str, kind| Peer::new(dev, "127.0.0.1:1".parse().unwrap(), kind, "other");
     assert!(f.accepts(&up("x", ServiceKind::Clip { tag: tag(1) })));
     assert!(!f.accepts(&up("x", ServiceKind::Clip { tag: tag(2) })));
     // 设备号与本机相同的别台设备照样报告（撞号要能被看见）；认自己靠实例号
@@ -187,12 +174,8 @@ fn same_dev_on_other_instance_is_reported() {
     let rx_pair = a.browse(BrowseFilter { own_tag: None }).unwrap();
     b.stop();
     let mut c = net.node();
-    c.announce(&Announce {
-        dev: "same".into(),
-        port: 7002,
-        kind: ServiceKind::Pair,
-    })
-    .unwrap();
+    c.announce(&Announce::new("same", 7002, ServiceKind::Pair))
+        .unwrap();
     assert!(matches!(next(&rx_pair), Some(PeerEvent::Up(p)) if p.dev == "same"));
 }
 
@@ -209,11 +192,7 @@ fn mdns_self_check_uses_instance() {
 
 #[test]
 fn mdns_instance_name_is_unique_per_process() {
-    let a = Announce {
-        dev: "pixel-7".into(),
-        port: 1,
-        kind: ServiceKind::Pair,
-    };
+    let a = Announce::new("pixel-7", 1, ServiceKind::Pair);
     let name = instance_name(&a);
     assert!(name.starts_with("pixel-7-"), "{name}");
     assert!(name.ends_with(instance_id()), "{name}");
@@ -246,12 +225,8 @@ fn browse_sees_only_its_own_service_kind() {
     let net = FakeNet::new();
     let (mut a, mut b) = (net.node(), net.node());
     let rx_clip = a.browse(filter("a", tag(1))).unwrap();
-    b.announce(&Announce {
-        dev: "b".into(),
-        port: 7001,
-        kind: ServiceKind::Pair,
-    })
-    .unwrap();
+    b.announce(&Announce::new("b", 7001, ServiceKind::Pair))
+        .unwrap();
     assert!(next(&rx_clip).is_none(), "剪贴板引擎不该看到配对服务");
     let mut c = net.node();
     let rx_pair = c.browse(BrowseFilter { own_tag: None }).unwrap();
@@ -325,4 +300,73 @@ fn non_lan_interfaces_are_recognized() {
     ] {
         assert!(!is_non_lan_interface(n), "{n}");
     }
+}
+
+#[test]
+fn announce_carries_version_and_caps_to_peers() {
+    let net = FakeNet::new();
+    let (mut a, mut b) = (net.node(), net.node());
+    let rx = b.browse(filter("b", tag(1))).unwrap();
+    let mut ann = clip("a", tag(1));
+    ann.proto = 3;
+    ann.min = 2;
+    ann.caps = Caps::from_tokens(["text", "teleport"]);
+    a.announce(&ann).unwrap();
+    match next(&rx) {
+        Some(PeerEvent::Up(p)) => {
+            assert_eq!((p.proto, p.min), (3, 2));
+            assert!(p.caps.contains("teleport"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn update_announce_reemits_up_with_new_caps() {
+    let net = FakeNet::new();
+    let (mut a, mut b) = (net.node(), net.node());
+    let rx = b.browse(filter("b", tag(1))).unwrap();
+    let mut ann = clip("a", tag(1));
+    ann.caps = Caps::baseline();
+    a.announce(&ann).unwrap();
+    assert!(matches!(next(&rx), Some(PeerEvent::Up(p)) if !p.caps.contains("files")));
+    ann.caps = Caps::local();
+    a.update_announce(&ann).unwrap();
+    match next(&rx) {
+        Some(PeerEvent::Up(p)) => {
+            assert_eq!(p.dev, "a");
+            assert!(p.caps.contains("files"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn txt_missing_version_and_caps_default_to_baseline() {
+    let none = |_: &str| None;
+    assert_eq!(txt_proto(none), (1, 1, Caps::baseline()));
+}
+
+#[test]
+fn txt_parses_values_and_ignores_unknown_keys() {
+    let get = |k: &str| match k {
+        "v" => Some("4"),
+        "min" => Some("2"),
+        "cap" => Some("text,files,teleport"),
+        "future" => Some("whatever"),
+        _ => None,
+    };
+    let (v, min, caps) = txt_proto(get);
+    assert_eq!((v, min), (4, 2));
+    assert_eq!(caps, Caps::from_tokens(["text", "files", "teleport"]));
+}
+
+#[test]
+fn txt_garbage_numbers_fall_back_to_one() {
+    let get = |k: &str| match k {
+        "v" => Some("x"),
+        "min" => Some("-3"),
+        _ => None,
+    };
+    assert_eq!(txt_proto(get), (1, 1, Caps::baseline()));
 }

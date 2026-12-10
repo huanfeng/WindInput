@@ -1,6 +1,8 @@
 //! 局域网设备发现（设计 docs/design/sync-clipboard.md §3.1、§5）。
 //!
 //! 剪贴板服务 `_windinput-clip._tcp.local.` 在 TXT 里带 `dev`（设备号）与 `tag`（[`group_tag`] 的 hex）；
+//! 另有 `v`（协议版本）、`min`（最低兼容版本）、`cap`（能力令牌，逗号分隔），缺省按 1 / 1 / 基线，
+//! 读端忽略不认识的键（设计 docs/design/sync-lan-compat.md）；
 //! 同圈判定 = 标签相同，浏览端丢弃标签不同的服务，也不报告自己。「自己」按实例号认（每进程一个随机号，
 //! 进 TXT `inst`），不按设备号：同型号的 Android 设备号可能相同，撞号的别台设备必须看得见。配对服务
 //! `_windinput-pair._tcp.local.` 不带标签（新设备尚无 DEK），不过滤，由用户在界面上挑。
@@ -22,6 +24,7 @@ use sha2::Sha256;
 use wind_sync::crypto::LanPsk;
 
 use crate::LanError;
+use crate::proto::{Caps, PROTO_MIN, PROTO_VERSION};
 
 const CLIP_TYPE: &str = "_windinput-clip._tcp.local.";
 const PAIR_TYPE: &str = "_windinput-pair._tcp.local.";
@@ -39,6 +42,23 @@ pub struct Announce {
     pub dev: String,
     pub port: u16,
     pub kind: ServiceKind,
+    pub proto: u16,
+    pub min: u16,
+    pub caps: Caps,
+}
+
+impl Announce {
+    /// 本机当前版本与全部能力。
+    pub fn new(dev: impl Into<String>, port: u16, kind: ServiceKind) -> Self {
+        Self {
+            dev: dev.into(),
+            port,
+            kind,
+            proto: PROTO_VERSION,
+            min: PROTO_MIN,
+            caps: Caps::local(),
+        }
+    }
 }
 
 /// 发现到的对端。
@@ -49,10 +69,35 @@ pub struct Peer {
     pub kind: ServiceKind,
     /// 对端进程的实例号：区分设备号相同的两台设备、认出自己。
     pub inst: String,
+    /// 对端公告的协议版本、最低兼容版本与能力（TXT 缺省 ⇒ 1 / 1 / 基线）。
+    pub proto: u16,
+    pub min: u16,
+    pub caps: Caps,
+}
+
+impl Peer {
+    /// 本机当前版本与全部能力（测试夹具与默认值用）。
+    pub fn new(
+        dev: impl Into<String>,
+        addr: SocketAddr,
+        kind: ServiceKind,
+        inst: impl Into<String>,
+    ) -> Self {
+        Self {
+            dev: dev.into(),
+            addr,
+            kind,
+            inst: inst.into(),
+            proto: PROTO_VERSION,
+            min: PROTO_MIN,
+            caps: Caps::local(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerEvent {
+    /// 对端上线，或同一实例的公告内容变了（如能力变化）：调用方按「该设备信息更新」处理。
     Up(Peer),
     /// 对端的某项服务消失。带种类：同一设备可同时公告剪贴板与配对服务，
     /// 关掉配对窗口不等于这台设备下线。
@@ -82,6 +127,10 @@ impl BrowseFilter {
 
 pub trait Discovery {
     fn announce(&mut self, a: &Announce) -> Result<(), LanError>;
+    /// 本机公告内容变了（如能力变化）：重新公告同一个实例，浏览端收到 `Up`。默认等同再次 `announce`。
+    fn update_announce(&mut self, a: &Announce) -> Result<(), LanError> {
+        self.announce(a)
+    }
     fn browse(&mut self, filter: BrowseFilter) -> Result<Receiver<PeerEvent>, LanError>;
     /// 撤销公告并停止浏览；对端会收到 `Down`。
     fn stop(&mut self);
@@ -211,6 +260,13 @@ fn to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// 从 TXT 取版本与能力：缺省或解析不了 ⇒ 版本 1、最低 1、能力按基线。不认识的键不看。
+pub(crate) fn txt_proto<'a>(get: impl Fn(&str) -> Option<&'a str>) -> (u16, u16, Caps) {
+    let num = |k: &str| get(k).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let caps = get("cap").map_or_else(Caps::baseline, Caps::from_csv);
+    (num("v"), num("min"), caps)
+}
+
 fn tag_from_hex(s: &str) -> Option<[u8; 8]> {
     if s.len() != 16 || !s.is_ascii() {
         return None;
@@ -241,6 +297,9 @@ impl Bus {
             addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), a.port),
             kind: a.kind,
             inst: format!("fake{owner}"),
+            proto: a.proto,
+            min: a.min,
+            caps: a.caps.clone(),
         }
     }
 }
@@ -372,6 +431,9 @@ impl Discovery for MdnsDiscovery {
         };
         props.push(("dev".to_string(), a.dev.clone()));
         props.push(("inst".to_string(), instance_id().to_string()));
+        props.push(("v".to_string(), a.proto.to_string()));
+        props.push(("min".to_string(), a.min.to_string()));
+        props.push(("cap".to_string(), a.caps.to_csv()));
         // 实例名、主机名都带实例号：设备号相同的两台设备不抢同一个名字；地址交给 mdns-sd 自动填。
         let host = format!("wind-{}.local.", instance_id());
         let info = mdns_sd::ServiceInfo::new(ty, &instance_name(a), &host, "", a.port, &props[..])
@@ -379,7 +441,10 @@ impl Discovery for MdnsDiscovery {
             .enable_addr_auto();
         let full = info.get_fullname().to_string();
         self.daemon()?.register(info).map_err(io_err)?;
-        self.registered.push(full);
+        // 同名再次注册即重新公告同一个实例（更新 TXT），不重复登记
+        if !self.registered.contains(&full) {
+            self.registered.push(full);
+        }
         Ok(())
     }
 
@@ -479,11 +544,15 @@ fn forward(
                 else {
                     continue;
                 };
+                let (proto, min, caps) = txt_proto(|k| info.get_property_val_str(k));
                 let peer = Peer {
                     dev: dev.clone(),
                     addr: SocketAddr::new(ip.to_ip_addr(), info.get_port()),
                     kind,
                     inst: inst.clone(),
+                    proto,
+                    min,
+                    caps,
                 };
                 if !filter.accepts(&peer) {
                     continue;

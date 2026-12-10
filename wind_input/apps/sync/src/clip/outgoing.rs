@@ -171,11 +171,15 @@ pub(super) mod reason {
     pub const CANCELLED: &str = "cancelled";
     pub const NO_SPACE: &str = "no_space";
     pub const FAILED: &str = "failed";
+    pub const UNSUPPORTED: &str = "unsupported";
 }
 
 /// 发送方收到对方的拒绝原因码：记成什么状态、给用户看的文字。
 fn reject_meaning(code: &str) -> (TransferState, &'static str) {
+    // 新码带 `code:` 前缀，较早的几个裸码照旧认
+    let code = wind_lan::reject_code(code).unwrap_or(code);
     match code {
+        reason::UNSUPPORTED => (TransferState::Failed, "对方版本不支持，请升级清风输入法"),
         reason::REJECTED => (TransferState::Rejected, "对方已拒绝"),
         reason::EXPIRED => (TransferState::Rejected, "对方未响应"),
         // 接收方此时记的是失败：两边一致
@@ -197,6 +201,13 @@ impl ClipSender {
             .find(|p| p.inst == target)
             .cloned()
             .ok_or(SendError::Offline)?;
+        // 「发送到」（文字、图片、文件）都走文件互传：先看对端公告的版本与能力，不发过去再被拒
+        if !compatible(&peer) {
+            return Err(SendError::PeerIncompatible);
+        }
+        if !takes_files(&peer) {
+            return Err(SendError::PeerNoFiles);
+        }
         // 同圈另有同号设备时才按地址区分；不撞号只认设备号（对端可能从别的网卡来取）
         let twin = online.iter().any(|p| p.inst != target && p.dev == peer.dev);
         let ip = twin.then(|| peer.addr.ip());
@@ -328,6 +339,14 @@ impl Inbox {
     /// 在途发送 +1，最晚算到 `until`。
     pub(super) fn outgoing_add_until(&self, id: &str, until: Instant) {
         lock(&self.outgoing).insert(id.to_string(), until);
+    }
+
+    /// 预告没发成且原因要让用户看到（如对方版本太旧）：撤掉还没开始发的文件源并记为失败。
+    pub(super) fn fail_offer(&self, id: &str, why: &str) {
+        if let Some(src) = self.take_idle_source(id) {
+            self.outgoing_done(id);
+            self.finish_out(&src, TransferState::Failed, Some(why));
+        }
     }
 
     /// 撤掉一个还没开始发的文件源；正在发或不在册为 None。

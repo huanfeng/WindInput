@@ -9,6 +9,8 @@ use wind_lan::{FakeDiscovery, FakeNet, FileKind, FileOffer};
 
 pub(super) const TEXT_ON: ClipSettings = ClipSettings {
     enabled: true,
+    text: true,
+    files: true,
     auto_write: false,
     images: false,
     notify: wind_sync_ipc::ClipNotify::Full,
@@ -77,27 +79,27 @@ pub(super) fn mute_peer(net: &FakeNet, dek: &Dek, dev: &str) -> FakeDiscovery {
         drop(held);
     });
     let mut node = net.node();
-    node.announce(&Announce {
-        dev: dev.into(),
+    node.announce(&Announce::new(
+        dev,
         port,
-        kind: ServiceKind::Clip {
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-    })
+    ))
     .unwrap();
     node
 }
 
 /// 把一台对端直接记进 `e` 的设备表（不同地址、指定实例号）。
 pub(super) fn inject(e: &ClipEngine, dek: &Dek, dev: &str, ip: [u8; 4], port: u16, inst: &str) {
-    e.peers.apply(wind_lan::PeerEvent::Up(Peer {
-        dev: dev.into(),
-        addr: SocketAddr::from((ip, port)),
-        kind: ServiceKind::Clip {
+    e.peers.apply(wind_lan::PeerEvent::Up(Peer::new(
+        dev,
+        SocketAddr::from((ip, port)),
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-        inst: inst.into(),
-    }));
+        inst,
+    )));
 }
 
 /// 只收 [`FileOffer`] 并回执的假对端：不取正文（接收端落盘不在这里测），收到的预告记下来。
@@ -140,13 +142,13 @@ pub(super) fn capture_peer(net: Option<&FakeNet>, dek: &Dek, dev: &str, ip: [u8;
     });
     let node = net.map(|net| {
         let mut node = net.node();
-        node.announce(&Announce {
-            dev: dev.into(),
+        node.announce(&Announce::new(
+            dev,
             port,
-            kind: ServiceKind::Clip {
+            ServiceKind::Clip {
                 tag: group_tag(&dek.lan_psk()),
             },
-        })
+        ))
         .unwrap();
         node
     });

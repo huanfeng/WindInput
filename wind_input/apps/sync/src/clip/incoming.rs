@@ -502,7 +502,6 @@ impl Inbox {
             lock(&self.net).clone(),
         ) {
             (Some(inbox), Some((peers, psk))) => Some(ImageFetcher {
-                dev: self.dev.clone(),
                 inbox,
                 peers,
                 psk,
@@ -809,7 +808,7 @@ impl Inbox {
             log!("{dev} 不在线，传输 {id} 的结果（{code}）没能告诉它");
             return;
         };
-        let (me, id) = (self.dev.clone(), id.to_string());
+        let (me, id) = (self.hello(), id.to_string());
         if let Err(e) = std::thread::Builder::new()
             .name("sync-clip-notify".into())
             .spawn(move || {
@@ -850,7 +849,7 @@ impl Inbox {
     /// 同 [`Inbox::notify_bg`]，等送达；回是否送达。
     fn notify(&self, dev: &str, ip: Option<IpAddr>, id: &str, code: &str) -> bool {
         match self.find_peer(dev, ip) {
-            Some((p, psk)) => send_reject(&p, &psk, &self.dev, id, code),
+            Some((p, psk)) => send_reject(&p, &psk, &self.hello(), id, code),
             None => {
                 log!("{dev} 不在线，传输 {id} 的结果（{code}）没能告诉它");
                 false
@@ -861,7 +860,7 @@ impl Inbox {
 
 /// 经一条短连接把 [`Msg::Reject`] 发给 `p` 并等回执（同取数的拨号方式）。不看本机引擎是否已停：
 /// 停引擎时丢弃的待确认也要告诉对方。
-fn send_reject(p: &Peer, psk: &LanPsk, me: &str, id: &str, code: &str) -> bool {
+fn send_reject(p: &Peer, psk: &LanPsk, me: &Hello, id: &str, code: &str) -> bool {
     let end = Instant::now() + NOTIFY_DEADLINE;
     let msg = Msg::Reject {
         id: id.to_string(),
@@ -871,7 +870,7 @@ fn send_reject(p: &Peer, psk: &LanPsk, me: &str, id: &str, code: &str) -> bool {
         .map_err(LanError::Io)
         .and_then(|s| {
             let _ = s.set_nodelay(true);
-            SecureChannel::connect_within(s, psk, me, end, IO_TIMEOUT)
+            SecureChannel::connect_within(s, psk, me.clone(), end, IO_TIMEOUT)
         })
         .and_then(|mut ch| push(&mut ch, &msg, end));
     match r {

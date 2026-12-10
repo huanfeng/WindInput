@@ -73,7 +73,7 @@ impl Runner {
         };
         // 关掉开关或没了密钥：待补发的复制一并清掉；换了密钥（另一个互通圈）或设备号（旧号的条目对端会拒收）也不再发旧的
         let key_changed = matches!((&self.clip_key, &want), (Some(a), Some(b)) if a != b);
-        if !self.settings.clip.enabled || self.secrets.dek.is_none() || key_changed {
+        if !self.settings.clip.text_active() || self.secrets.dek.is_none() || key_changed {
             self.clip_backlog.clear();
         }
         if want != self.clip_key {
@@ -156,7 +156,7 @@ impl Runner {
         if self.clip_paused
             && self.lan.is_some()
             && self.secrets.dek.is_some()
-            && self.settings.clip.enabled
+            && self.settings.clip.text_active()
             && self
                 .clip_backlog
                 .queue_local(&self.state.device, text, flags, Instant::now())
@@ -315,10 +315,18 @@ impl Runner {
         let peers: Vec<Value> = self
             .clip
             .as_ref()
-            .map(|e| e.peer_entries())
+            .map(|e| e.peer_states())
             .unwrap_or_default()
             .into_iter()
-            .map(|(dev, key)| json!({ "dev": dev, "key": key }))
+            .map(|(dev, p)| {
+                json!({
+                    "dev": dev,
+                    "key": p.key,
+                    "text": p.text,
+                    "files": p.files,
+                    "compat": p.compat,
+                })
+            })
             .collect();
         let id_conflict = self.clip.as_ref().is_some_and(|e| e.id_conflict());
         let pairing: Vec<Value> = self
@@ -542,8 +550,11 @@ fn send_file_by_path(
         SendError::TooLarge { max_mb } => format!("文件超过上限 {max_mb} MB"),
         SendError::TooLong { max_kb } => format!("内容超过上限 {max_kb} KB"),
         SendError::Disabled => "剪贴板同步或互传文件功能没有开启".into(),
+        SendError::FilesOff => "文件互传已关闭".into(),
         SendError::NotRunning => "剪贴板同步没有运行".into(),
         SendError::Empty => "文件是空的".into(),
+        SendError::PeerNoFiles => "对方未开启文件互传".into(),
+        SendError::PeerIncompatible => "对方版本不兼容，请升级清风输入法".into(),
         SendError::Failed => "发送失败（文件打不开、对方拒收或连接失败）".into(),
     })
 }

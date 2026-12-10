@@ -179,6 +179,16 @@ fn busy(r: Option<Msg>, id: &str) {
     assert_eq!(r, Some(Msg::Busy { id: id.into() }));
 }
 
+fn files_off(r: Option<Msg>, id: &str) {
+    assert_eq!(
+        r,
+        Some(Msg::Reject {
+            id: id.into(),
+            reason: wind_lan::REJECT_FILES_OFF.into()
+        })
+    );
+}
+
 #[test]
 fn jpeg_lands_as_file_with_same_bytes() {
     let net = FakeNet::new();
@@ -517,7 +527,7 @@ fn unusable_receive_dir_fails_without_fetching() {
 }
 
 #[test]
-fn disabled_engine_refuses_with_busy() {
+fn disabled_engine_refuses_with_files_off() {
     let net = FakeNet::new();
     let dek = Dek::generate();
     let (a, mut b) = pair(&net, &dek);
@@ -536,7 +546,7 @@ fn disabled_engine_refuses_with_busy() {
         "o.jpg",
         104,
     );
-    busy(r, "pc-a-1-4001");
+    files_off(r, "pc-a-1-4001");
     std::thread::sleep(Duration::from_millis(300));
     assert!(files(&b.recv).is_empty());
     assert_eq!(a.e.images_served(), 0);
@@ -598,14 +608,14 @@ fn both_sides_keep_a_record() {
     // 发送失败也记一条
     drop(b);
     wait_until("b 下线", || a.e.peer_list().is_empty());
-    a.e.peers.apply(wind_lan::PeerEvent::Up(Peer {
-        dev: "pc-b".into(),
-        addr: SocketAddr::from(([127, 0, 0, 1], 9)),
-        kind: ServiceKind::Clip {
+    a.e.peers.apply(wind_lan::PeerEvent::Up(Peer::new(
+        "pc-b",
+        SocketAddr::from(([127, 0, 0, 1], 9)),
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-        inst: "gone".into(),
-    }));
+        "gone",
+    )));
     a.e.set_deliver_deadline(Duration::from_millis(500));
     assert_eq!(
         a.e.send_to("gone", SendWhat::Text("hi".into())),
@@ -627,13 +637,13 @@ fn fake_sender(
 ) -> FakeDiscovery {
     let port = serve_chunks([127, 0, 0, 1], dek, dev, chunks, close);
     let mut node = net.node();
-    node.announce(&Announce {
-        dev: dev.into(),
+    node.announce(&Announce::new(
+        dev,
         port,
-        kind: ServiceKind::Clip {
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-    })
+    ))
     .unwrap();
     node
 }
@@ -1092,7 +1102,7 @@ fn pending_outgoing_expires_and_clears_on_stop() {
     assert_eq!(sender.pending_outgoing(), 0);
 }
 
-/// 对方回忙（总开关关着）或发不出去：不计在途，发送方即刻失败。
+/// 对方拒收（总开关关着，回 files_off）或发不出去（回忙）：不计在途，发送方即刻失败。
 #[test]
 fn refused_or_failed_send_is_not_pending() {
     let net = FakeNet::new();
@@ -1106,14 +1116,17 @@ fn refused_or_failed_send_is_not_pending() {
     let t = Instant::now();
     assert_eq!(
         a.e.send_to(&key, SendWhat::Text("关着".into())),
-        Err(SendError::Failed)
+        Err(SendError::PeerNoFiles)
     );
     assert!(t.elapsed() < Duration::from_secs(3));
     assert_eq!(a.e.pending_outgoing(), 0);
-    // 超限也回忙
+    // 超限也回忙；先等 a 从公告里得知 b 又开了文件互传
     b.e.set_settings(ClipSettings {
         image_max_mb: 1,
         ..IMG
+    });
+    wait_until("a 看到 b 恢复文件互传", || {
+        a.e.peer_list().iter().all(|p| p.files)
     });
     a.e.set_settings(ClipSettings {
         image_max_mb: 5,

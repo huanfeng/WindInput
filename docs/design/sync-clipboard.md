@@ -48,7 +48,7 @@
 - **设备号**：任何同步功能（文件或剪贴板）首次启用时分配，规则沿用 `sync-device-groups.md` §4.1。
 - **同步密钥（DEK）**：只有一把。剪贴板用 `clip` 子密钥加密，局域网认证用 `lan` 子密钥，文件仍用 `files`
   （`sync-messaging.md` §3.1）。
-- 两个独立开关：**同步文件**、**同步剪贴板**。存储（官方 / WebDAV / S3）是可选项：没有存储时剪贴板只走局域网，
+- 两个独立开关：**同步文件**、**设备互联**（总开关，其下另有同步剪贴板与文件互传两个子开关，见 §8.1）。存储（官方 / WebDAV / S3）是可选项：没有存储时剪贴板只走局域网，
   没有名册，也不做「确认身份」（那是文件同步的概念）。设备组仍只管文件同步里设置怎么共享。
 
 ### 3.1 互通圈与三种状态
@@ -157,6 +157,8 @@
 - **局域网**（P4 的通道，这里先做文本）：mDNS 发现同圈设备，以 `lan` 子密钥为 PSK 做双向认证加密。
   对方确认收到即算送达，不再写服务器。Windows 首次监听会弹防火墙提示，设置页要事先说明：选「专用网络」；
   当前网络是「公用网络」时别的设备连不进来，本机只能发不能收。安装包暂不预置防火墙规则（§13）。
+  握手载荷是 JSON `{dev, proto, min, caps}`（设备号、协议版本、最低兼容版本、能力令牌），mDNS TXT 带 `dev` / `tag` / `inst` / `v` / `min` / `cap`；
+  版本与能力的协商、未知消息的处理与演进规则见 [sync-lan-compat.md](sync-lan-compat.md)。
 - **服务器兜底**：只在存在「局域网没送达的同圈设备」时才写。同圈设备只有自己、或全部局域网送达，就一次请求都不发。
 - 收件方不依赖推送：键盘弹出（Android）或输入活动开始（桌面，由 core 发「活跃」信号，不含内容）时取一次；
   之后活跃期间固定间隔取；活跃结束即停。桌面没有键盘弹出信号，以焦点进入输入框 / 开始输入为准。
@@ -275,7 +277,7 @@ JobScheduler 或前台服务。
 
 - **入口**：Android 系统分享菜单里的「发送到（清风）」，接收 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`（`image/*`、
   `text/plain`）；分享给的是系统临时读权限，不需要存储权限。
-  没开「同步剪贴板」时入口是禁用的、分享菜单里不出现清风：清单默认禁用，启动与同步页读到设置时按开关启停
+  没开「文件互传」（或设备互联总开关）时入口是禁用的、分享菜单里不出现清风：清单默认禁用，启动与同步页读到设置时按开关启停
   （真机清单见 §12）。点开后列出当前在线的同圈设备（电脑、另一台手机），点一个即发。
 - **选路**：目标在局域网内在线就直送；没有在线同圈设备、或选中的设备已下线，直接报错，不排队、不走云端
   （云端「发送到」属下一步）。目标已从发现表消失时报「对方不在线」；刚下线、还没从发现表消失时，连接失败报「发送失败」。
@@ -390,7 +392,7 @@ JobScheduler 或前台服务。
 
 ## 8. 设置与隐私
 
-- 「数据同步」页新增：**同步剪贴板**开关（默认关）、互通圈号、「添加设备 / 加入设备」配对入口（按 §3.2 的状态表）、是否自动写入系统剪贴板、
+- 「数据同步」页新增：**设备互联**总开关（默认关）及其下的「同步剪贴板」「文件互传」两个子开关（见下节）、互通圈号、「添加设备 / 加入设备」配对入口（按 §3.2 的状态表）、是否自动写入系统剪贴板、
   「接收提示」（完整 / 简短 / 关闭）、图片开关、「高级选项…」对话框（单张图片上限 1–200 MB，提示「仅同一局域网内同步；
   大图传输较慢」）。已有设备列表（我的设备）复用。
 - 状态行只占一行：「已启用 · 仅局域网 · 附近 N 台设备 / 附近没有其他设备 / <读取失败原因>」。较长的说明放在卡底的
@@ -402,6 +404,26 @@ JobScheduler 或前台服务。
 - **已知取舍**：mDNS 的 TXT 里以明文带发现标签（`lan` PSK 的 8 字节 HMAC），同一互通圈的标签恒定，
   同一局域网内的人能看到它。它不泄露密钥，但可据此把不同网络里的同一互通圈关联起来。
 - 开源仓文档不写服务端内部实现；服务端设计见 windinput-cloud 仓。
+
+### 8.1 三层开关
+
+`settings.clip` 下三个开关（`ClipSettings`）：`enabled` 是**设备互联总开关**（引擎、发现、配对都看它，关了引擎不跑）；
+`text` 是**同步剪贴板**（文字与图片的收发，默认开）；`files` 是**文件互传**（「发送到」与任意文件的收发，默认开）。
+`text_active()` = `enabled && text`，`files_active()` = `enabled && files`；`SyncSettings::clip_active()` 仍是总开关语义。
+两个子开关互不牵连：关一个，另一个照常。本机开关经握手与 mDNS 公告告诉对端，对端发送前先看这份能力（见 [sync-lan-compat.md](sync-lan-compat.md)「对端能力表」）。
+
+| 闸门 | 位置 | 行为 |
+|---|---|---|
+| 收 Clip / ImageOffer | `clip/engine.rs` `Inbox::handle` | `text` 关：回 `Reject code:text_off`，不进历史、不写剪贴板、不提示；发送方据此记下我们没开，不重试 |
+| 发本机复制 / 图片 | `ClipEngine::on_local_copy` / `on_local_image`；`runner/lan.rs` `queue_paused_copy` | `text` 关：不排队、不发 |
+| 补发积压 | `clip/engine.rs` `push_job`；`runner/lan.rs` `reconcile_clip` | `text` 关：不补发，并清空队列 |
+| 发给哪些对端 | `clip/engine.rs` `send_loop` | 补发与图片预告只给 `takes_text` 的对端（版本兼容且能力含 `text`）：对端没开就跳过、不试连接 |
+| 收 FileOffer | `Inbox::handle` | `files` 关：回 `Reject code:files_off`，发送方记「对方未开启文件互传」，不存盘 |
+| 发「发送到」/ 文件 | `ClipSender::send_to_id`；`runner.rs`（引擎没跑时） | 本机 `files` 关：`SendError::FilesOff`（「文件互传已关闭」），移动端为 `ShareResult::FilesOff` |
+| 发「发送到」/ 文件：对端 | `clip/outgoing.rs` `target_peer` | 对端能力不含 `files`：`SendError::PeerNoFiles`；版本硬不兼容：`PeerIncompatible`；发送前就拦下，不入缓存、不连接 |
+| 本机对外能力 | `clip/engine.rs` `caps_for` / `Inbox::hello` / `ClipEngine::set_settings` | 握手与 mDNS 公告的 `caps` 随 `text_active()` / `files_active()`；子开关变了重新公告 |
+| 服务侧候选来源 | `apps/service/src/sync.rs` `clip_switched` / `clip_accepts` | 用 `text_active()`：`text` 关等同剪贴板关，清掉同步来的候选、丢弃收到的内容 |
+| 移动端收件 | `wind-mobile/src/sync.rs` `clip_received` / `image_offered` / `set_settings` | 同服务侧，用 `text_active()` |
 
 ## 9. 取舍
 

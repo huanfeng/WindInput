@@ -7,6 +7,8 @@ use wind_lan::FakeNet;
 
 const ON: ClipSettings = ClipSettings {
     enabled: true,
+    text: true,
+    files: true,
     auto_write: false,
     images: false,
     notify: wind_sync_ipc::ClipNotify::Full,

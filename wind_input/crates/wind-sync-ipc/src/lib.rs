@@ -234,6 +234,14 @@ fn is_default_image_max_mb(v: &u32) -> bool {
     *v == CLIP_IMAGE_DEFAULT_MB
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 fn clamp_image_mb(v: i64) -> u32 {
     v.clamp(CLIP_IMAGE_MIN_MB as i64, CLIP_IMAGE_MAX_MB as i64) as u32
 }
@@ -309,12 +317,21 @@ pub fn clip_fetch_deadline(size: u64) -> std::time::Duration {
 /// 取图总时限的上限（10 分钟）。等回执的外层超时须长于它，内层时限到了就不再写剪贴板。
 pub const CLIP_FETCH_MAX: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// 剪贴板同步设置（局域网，设计稿 sync-clipboard.md）。默认全关。
+/// 设备互联设置（局域网，设计稿 sync-clipboard.md）。默认全关。
+///
+/// 三层开关：`enabled` 是「设备互联」总开关（引擎、发现、配对），其下 `text`（同步剪贴板）与
+/// `files`（文件互传）各管一类功能。总开关关着时两个子开关都不起作用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipSettings {
-    /// 同步剪贴板总开关。
+    /// 设备互联总开关。
     pub enabled: bool,
+    /// 同步剪贴板（文字与图片的收发）；缺省开，开着时不写出。只在总开关开着时生效。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub text: bool,
+    /// 文件互传（「发送到」、发送与接收文件）；缺省开，开着时不写出。只在总开关开着时生效。
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub files: bool,
     /// 收到内容后自动写入系统剪贴板。
     pub auto_write: bool,
     /// 同步图片（仅局域网、按需拉取）。
@@ -352,6 +369,8 @@ impl Default for ClipSettings {
     fn default() -> Self {
         ClipSettings {
             enabled: false,
+            text: true,
+            files: true,
             auto_write: false,
             images: false,
             notify: ClipNotify::default(),
@@ -366,6 +385,16 @@ impl Default for ClipSettings {
 impl ClipSettings {
     fn is_default(&self) -> bool {
         *self == ClipSettings::default()
+    }
+
+    /// 同步剪贴板此刻在工作：总开关与「同步剪贴板」都开着。
+    pub fn text_active(&self) -> bool {
+        self.enabled && self.text
+    }
+
+    /// 文件互传此刻在工作：总开关与「文件互传」都开着。
+    pub fn files_active(&self) -> bool {
+        self.enabled && self.files
     }
 
     /// 单张图片上限（字节）；越界的值按 1..=200 MB 夹住。
@@ -672,8 +701,11 @@ pub enum Op {
     /// 凭配对码加入（新设备）：`{code, peer}`，`peer` 为 `clip_peers` 回的 `pairing` 里的设备号
     /// （地址由同步进程按发现结果解析，界面不经手 IP）。回 `{ok, host_device, key_check}`。
     PairJoin,
-    /// 局域网设备：回 `{peers: [{dev, key}], pairing: [{dev}], window}`。`peers` 为同圈在线设备
-    /// （`key` 为实例号，设备号撞了时 `transfer_send` 的 `peer` 传它），
+    /// 局域网设备：回 `{peers: [{dev, key, text, files, compat}], pairing: [{dev}], window}`。`peers` 为同圈在线设备
+    /// （`key` 为实例号，设备号撞了时 `transfer_send` 的 `peer` 传它）。`text` / `files` 是对方当前收不收
+    /// 文字与图片 / 文件互传（取自它的公告与握手，被它的拒收回执纠正过），`compat` 为 false 表示与本机版本硬不兼容、
+    /// 需升级清风输入法，此时 `text` / `files` 都为 false；硬不兼容的设备也在列表里。读端对缺这三个字段
+    /// （旧版同步进程的回复）按 `text = true`、`files = true`、`compat = true` 处理。
     /// `pairing` 为正开着配对窗口的设备（首次调用起开始浏览，稍后再取才有结果），
     /// `window` 为本机配对窗口 `{state: "open"|"paired"|"exhausted"|"expired"|"closed", attempts_left}`，没开过为 null。
     ClipPeers,

@@ -843,6 +843,46 @@ fn clip_settings_default_off_and_not_written() {
     assert_eq!(Op::parse("create_key_local"), Some(Op::CreateKeyLocal));
 }
 
+/// 两个子开关缺省开、开着不写出；关掉才写出，且读回来仍是关。旧配置（没有这两项）读成开。
+#[test]
+fn clip_sub_switches_default_on_and_roundtrip() {
+    let on = SyncSettings {
+        clip: ClipSettings {
+            enabled: true,
+            ..ClipSettings::default()
+        },
+        ..SyncSettings::default()
+    };
+    let text = toml::to_string(&on).unwrap();
+    assert!(!text.contains("text") && !text.contains("files"), "{text}");
+    let old: SyncSettings = toml::from_str("[clip]\nenabled = true\n").unwrap();
+    assert!(old.clip.text && old.clip.files);
+
+    let mut off = on.clone();
+    off.clip.text = false;
+    off.clip.files = false;
+    let text = toml::to_string(&off).unwrap();
+    assert!(
+        text.contains("text = false") && text.contains("files = false"),
+        "{text}"
+    );
+    let back: SyncSettings = toml::from_str(&text).unwrap();
+    assert!(!back.clip.text && !back.clip.files);
+}
+
+/// 总开关关着时，子开关再开也不工作；总开关开着才各管各的。
+#[test]
+fn sub_switches_only_work_under_the_master() {
+    let mut c = ClipSettings::default();
+    assert!(!c.text_active() && !c.files_active(), "总开关关");
+    c.enabled = true;
+    assert!(c.text_active() && c.files_active());
+    c.text = false;
+    assert!(!c.text_active() && c.files_active());
+    c.files = false;
+    assert!(!c.files_active());
+}
+
 #[test]
 fn lan_clip_op_wire_names() {
     assert_eq!(Op::parse("pair_open"), Some(Op::PairOpen));

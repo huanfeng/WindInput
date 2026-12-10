@@ -7,6 +7,7 @@ pub mod deadline;
 pub mod discover;
 pub mod frame;
 pub mod pair;
+pub mod proto;
 pub mod transport;
 
 pub use deadline::DeadlineStream;
@@ -16,8 +17,10 @@ pub use discover::{
 };
 pub use frame::{
     ClipItem, FileKind, FileOffer, ImageOffer, MAX_FILE, MAX_FILE_NAME, MAX_FRAME, MAX_IMAGE_CHUNK,
-    MAX_MIME, MAX_REJECT_REASON, MAX_THUMB, Msg,
+    MAX_MIME, MAX_REJECT_REASON, MAX_THUMB, Msg, REJECT_CODE_PREFIX, REJECT_FILES_OFF,
+    REJECT_TEXT_OFF, REJECT_UNSUPPORTED, reject_code,
 };
+pub use proto::{CAP_FILES, CAP_TEXT, Caps, Hello, PROTO_MIN, PROTO_VERSION};
 pub use transport::SecureChannel;
 pub use wind_sync::crypto::LanPsk;
 
@@ -38,4 +41,16 @@ pub enum LanError {
     /// 帧体超过 [`MAX_FRAME`]。
     #[error("局域网帧过大")]
     TooLarge,
+    /// 握手后判定双方协议版本硬不兼容（对方要求更新的版本，或本机不再兼容对方）。
+    #[error("对方版本不兼容，请升级清风输入法")]
+    Incompatible { peer_proto: u16, peer_min: u16 },
+    /// 对方回了 [`REJECT_UNSUPPORTED`]：它不认识我们发的消息。
+    #[error("对方版本不支持，请升级清风输入法")]
+    Unsupported,
+    /// 对方回了 [`REJECT_TEXT_OFF`]：它关了同步剪贴板。
+    #[error("对方未开启同步剪贴板")]
+    TextOff,
+    /// 对方回了 [`REJECT_FILES_OFF`]：它关了文件互传。
+    #[error("对方未开启文件互传")]
+    FilesOff,
 }

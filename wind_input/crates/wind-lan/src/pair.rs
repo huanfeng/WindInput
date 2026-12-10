@@ -67,9 +67,14 @@ impl From<LanError> for PairError {
     fn from(e: LanError) -> Self {
         match e {
             LanError::Io(e) => PairError::Io(e),
-            LanError::Auth | LanError::Frame | LanError::TooLarge | LanError::Busy => {
-                PairError::Frame
-            }
+            LanError::Auth
+            | LanError::Frame
+            | LanError::TooLarge
+            | LanError::Busy
+            | LanError::Incompatible { .. }
+            | LanError::Unsupported
+            | LanError::TextOff
+            | LanError::FilesOff => PairError::Frame,
         }
     }
 }

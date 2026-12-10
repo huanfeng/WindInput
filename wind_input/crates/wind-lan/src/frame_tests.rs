@@ -313,3 +313,90 @@ fn reject_debug_hides_reason() {
     assert!(!s.contains("机密"), "{s}");
     assert!(s.contains("r1") && s.contains("12"), "{s}");
 }
+
+fn raw(json: &str, att: &[u8]) -> Vec<u8> {
+    let mut body = (json.len() as u32).to_be_bytes().to_vec();
+    body.extend_from_slice(json.as_bytes());
+    body.extend_from_slice(att);
+    body
+}
+
+#[test]
+fn unknown_type_decodes_to_unknown_with_id() {
+    let m = decode_body(&raw(r#"{"t":"hologram","id":"h1","depth":9}"#, b"blob")).unwrap();
+    assert_eq!(
+        m,
+        Msg::Unknown {
+            t: "hologram".into(),
+            id: Some("h1".into())
+        }
+    );
+}
+
+#[test]
+fn unknown_type_without_usable_id_has_none() {
+    for j in [
+        r#"{"t":"weather"}"#,
+        r#"{"t":"weather","id":5}"#,
+        r#"{"t":"weather","id":""}"#,
+    ] {
+        assert_eq!(
+            decode_body(&raw(j, &[])).unwrap(),
+            Msg::Unknown {
+                t: "weather".into(),
+                id: None
+            },
+            "{j}"
+        );
+    }
+    let long = "i".repeat(MAX_REJECT_REASON + 1);
+    let j = format!(r#"{{"t":"w","id":"{long}"}}"#);
+    assert!(matches!(
+        decode_body(&raw(&j, &[])).unwrap(),
+        Msg::Unknown { id: None, .. }
+    ));
+}
+
+#[test]
+fn unknown_type_name_is_truncated() {
+    let j = format!(r#"{{"t":"{}"}}"#, "界".repeat(100));
+    let Msg::Unknown { t, .. } = decode_body(&raw(&j, &[])).unwrap() else {
+        panic!("应为 Unknown");
+    };
+    assert!(t.len() <= 64 && !t.is_empty());
+}
+
+#[test]
+fn unknown_is_never_encoded() {
+    let m = Msg::Unknown {
+        t: "x".into(),
+        id: None,
+    };
+    assert!(matches!(encode(&m), Err(LanError::Frame)));
+}
+
+#[test]
+fn known_type_with_extra_fields_still_decodes() {
+    let m = decode_body(&raw(r#"{"t":"ack","id":"a","future":true}"#, &[])).unwrap();
+    assert_eq!(m, Msg::Ack { id: "a".into() });
+}
+
+#[test]
+fn reject_code_helper_splits_machine_codes() {
+    assert_eq!(reject_code(REJECT_UNSUPPORTED), Some("unsupported"));
+    assert_eq!(reject_code(REJECT_TEXT_OFF), Some("text_off"));
+    assert_eq!(reject_code(REJECT_FILES_OFF), Some("files_off"));
+    assert_eq!(reject_code("对方已拒绝"), None);
+}
+
+#[test]
+fn json_without_t_is_still_a_frame_error() {
+    assert!(matches!(
+        decode_body(&raw(r#"{"id":"a"}"#, &[])),
+        Err(LanError::Frame)
+    ));
+    assert!(matches!(
+        decode_body(&raw("not json", &[])),
+        Err(LanError::Frame)
+    ));
+}

@@ -10,6 +10,8 @@ use wind_sync_ipc::ClipNotice;
 
 pub(super) const IMG: ClipSettings = ClipSettings {
     enabled: true,
+    text: true,
+    files: true,
     auto_write: false,
     images: true,
     notify: wind_sync_ipc::ClipNotify::Full,
@@ -682,13 +684,13 @@ fn fake_peer(
         }
     });
     let mut d = net.node();
-    d.announce(&Announce {
-        dev: announce_dev.into(),
+    d.announce(&Announce::new(
+        announce_dev,
         port,
-        kind: ServiceKind::Clip {
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-    })
+    ))
     .unwrap();
     d
 }
@@ -880,13 +882,13 @@ fn slow_trickle_cannot_hold_the_fetch_slot() {
         }
     });
     let mut d = net.node();
-    d.announce(&Announce {
-        dev: "pc-a".into(),
+    d.announce(&Announce::new(
+        "pc-a",
         port,
-        kind: ServiceKind::Clip {
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-    })
+    ))
     .unwrap();
     let mut b = node(&net, "pc-b", &dek, IMG);
     inject_offer(&mut b, "pc-a", "pc-a-1-0001", 5000);
@@ -1032,13 +1034,13 @@ fn raw_peer(
         }
     });
     let mut d = net.node();
-    d.announce(&Announce {
-        dev: dev.into(),
+    d.announce(&Announce::new(
+        dev,
         port,
-        kind: ServiceKind::Clip {
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-    })
+    ))
     .unwrap();
     d
 }

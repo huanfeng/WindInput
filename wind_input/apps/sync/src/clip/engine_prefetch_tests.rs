@@ -57,13 +57,13 @@ fn fake_sender(
         }
     });
     let mut node = net.node();
-    node.announce(&Announce {
-        dev: dev.into(),
+    node.announce(&Announce::new(
+        dev,
         port,
-        kind: ServiceKind::Clip {
+        ServiceKind::Clip {
             tag: group_tag(&dek.lan_psk()),
         },
-    })
+    ))
     .unwrap();
     (node, gets)
 }

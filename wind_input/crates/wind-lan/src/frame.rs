@@ -31,6 +31,23 @@ pub const MAX_MIME: usize = 100;
 /// 拒绝原因上限（字节）。
 pub const MAX_REJECT_REASON: usize = 128;
 
+/// `Reject.reason` 的机器码前缀：带它的是机器码（见 [`reject_code`]），其余视为给用户看的文本。
+pub const REJECT_CODE_PREFIX: &str = "code:";
+/// 对方不认识这条消息（版本较旧）。
+pub const REJECT_UNSUPPORTED: &str = "code:unsupported";
+/// 对方关了文字同步（接收端对 Clip / ImageOffer 回它）。
+pub const REJECT_TEXT_OFF: &str = "code:text_off";
+/// 对方关了文件互传（接收端对 FileOffer 回它）。
+pub const REJECT_FILES_OFF: &str = "code:files_off";
+
+/// 取 `Reject.reason` 里的机器码（去掉前缀）；不是机器码为 `None`。
+pub fn reject_code(reason: &str) -> Option<&str> {
+    reason.strip_prefix(REJECT_CODE_PREFIX)
+}
+
+/// 未知类型 `t` 的长度上限（字节），超出截断；仅用于日志。
+const MAX_UNKNOWN_T: usize = 64;
+
 /// 一条剪贴板文本。`Debug` 只打 id、来源与长度，绝不打正文。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipItem {
@@ -105,6 +122,12 @@ pub enum Msg {
         reason: String,
     },
     Ping,
+    /// 本版本不认识的消息类型（对端更新）。只来自解码，从不编码发送；附件已丢弃。
+    /// `id` 尽力取自 JSON，收方据此回 [`REJECT_UNSUPPORTED`]，没有 id 就忽略。
+    Unknown {
+        t: String,
+        id: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for ClipItem {
@@ -167,6 +190,11 @@ impl std::fmt::Debug for Msg {
                 .field("reason_len", &reason.len())
                 .finish(),
             Msg::Ping => f.write_str("Ping"),
+            Msg::Unknown { t, id } => f
+                .debug_struct("Unknown")
+                .field("t", t)
+                .field("id", id)
+                .finish(),
         }
     }
 }
@@ -213,6 +241,9 @@ enum Wire {
         reason: String,
     },
     Ping,
+    /// 不认识的 `t`：连同其余字段一并忽略，由 [`decode_body`] 另行取 `t` 与 `id`。
+    #[serde(other)]
+    Unknown,
 }
 
 fn split(m: &Msg) -> (Wire, &[u8]) {
@@ -264,6 +295,8 @@ fn split(m: &Msg) -> (Wire, &[u8]) {
             &[],
         ),
         Msg::Ping => (Wire::Ping, &[]),
+        // 编码前已拦下（见 encode）；这里只为穷尽匹配。
+        Msg::Unknown { .. } => (Wire::Unknown, &[]),
     }
 }
 
@@ -340,11 +373,16 @@ fn join(w: Wire, att: &[u8]) -> Result<Msg, LanError> {
         Wire::Reject { reason, .. } if reason.len() > MAX_REJECT_REASON => Err(LanError::Frame),
         Wire::Reject { id, reason } => no_att(Msg::Reject { id, reason }),
         Wire::Ping => no_att(Msg::Ping),
+        // 由 decode_body 处理（需要原始 JSON）。
+        Wire::Unknown => Err(LanError::Frame),
     }
 }
 
 /// 编码成完整的一帧（含 4 字节长度头）；帧体超过 [`MAX_FRAME`] 返回 `TooLarge`。
 pub fn encode(m: &Msg) -> Result<Vec<u8>, LanError> {
+    if matches!(m, Msg::Unknown { .. }) {
+        return Err(LanError::Frame);
+    }
     let (wire, att) = split(m);
     if att.len() > MAX_FRAME {
         return Err(LanError::TooLarge);
@@ -360,6 +398,18 @@ pub fn encode(m: &Msg) -> Result<Vec<u8>, LanError> {
     out.extend_from_slice(&json);
     out.extend_from_slice(att);
     Ok(out)
+}
+
+/// 用任意 JSON 与附件拼一整帧（含长度头）。只供兼容夹具伪造未来版本的消息。
+#[doc(hidden)]
+pub fn raw_frame(json: &str, att: &[u8]) -> Vec<u8> {
+    let body = 4 + json.len() + att.len();
+    let mut out = Vec::with_capacity(4 + body);
+    out.extend_from_slice(&(body as u32).to_be_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    out.extend_from_slice(json.as_bytes());
+    out.extend_from_slice(att);
+    out
 }
 
 /// 校验长度头，返回帧体长度；超限返回 `TooLarge`（调用方据此在分配前拒收）。
@@ -380,7 +430,29 @@ pub fn decode_body(body: &[u8]) -> Result<Msg, LanError> {
     }
     let (json, att) = rest.split_at(json_len);
     let wire: Wire = serde_json::from_slice(json).map_err(|_| LanError::Frame)?;
+    if matches!(wire, Wire::Unknown) {
+        return Ok(unknown(json));
+    }
     join(wire, att)
+}
+
+/// 不认识的消息：尽力取出 `t` 与 `id`（超长或类型不符就当没有），附件丢弃。
+fn unknown(json: &[u8]) -> Msg {
+    let v: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
+    let t = v.get("t").and_then(|x| x.as_str()).unwrap_or_default();
+    let t: String = t
+        .chars()
+        .scan(0, |n, c| {
+            *n += c.len_utf8();
+            (*n <= MAX_UNKNOWN_T).then_some(c)
+        })
+        .collect();
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty() && s.len() <= MAX_REJECT_REASON)
+        .map(str::to_owned);
+    Msg::Unknown { t, id }
 }
 
 /// 从明文流读一帧：先校验长度，超限时不读帧体、不分配。

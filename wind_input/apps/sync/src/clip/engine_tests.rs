@@ -5,6 +5,8 @@ use wind_lan::FakeNet;
 
 const ON: ClipSettings = ClipSettings {
     enabled: true,
+    text: true,
+    files: true,
     auto_write: false,
     images: false,
     notify: wind_sync_ipc::ClipNotify::Full,
@@ -412,4 +414,93 @@ fn copy_with_no_peers_does_not_block_later_send() {
     a.on_local_copy("X", PLAIN);
     wait_until("b 收到 X", || received(&core_b).len() == 1);
     assert_eq!(texts(&core_b), ["X"]);
+}
+
+/// 未来版本的对端发来本机不认识的消息：带 id 的回 `code:unsupported`，不带 id 的忽略；
+/// 通道不断，随后的剪贴板照常收下，握手载荷里的未知字段与能力不影响任何事。
+#[test]
+fn unknown_message_gets_unsupported_reject_and_channel_survives() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (a, core_a) = engine(&net, "pc-a", &dek, ON);
+    let s = TcpStream::connect(("127.0.0.1", a.port().unwrap())).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let hello = wind_lan::Hello {
+        dev: "pc-future".into(),
+        proto: 3,
+        min: 1,
+        caps: wind_lan::Caps::from_tokens(["text", "files", "teleport"]),
+    };
+    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), hello).unwrap();
+
+    ch.send_raw_frame(&wind_lan::frame::raw_frame(
+        r#"{"t":"hologram","id":"holo-1","depth":9}"#,
+        b"blob",
+    ))
+    .unwrap();
+    assert_eq!(
+        ch.recv().unwrap(),
+        Msg::Reject {
+            id: "holo-1".into(),
+            reason: wind_lan::REJECT_UNSUPPORTED.into()
+        }
+    );
+    // 无 id：不回应；随后的 Clip 照常收到并回 Ack
+    ch.send_raw_frame(&wind_lan::frame::raw_frame(
+        r#"{"t":"weather","temp":3}"#,
+        &[],
+    ))
+    .unwrap();
+    ch.send(&clip("pc-future-1-0000", "pc-future", "还能用"))
+        .unwrap();
+    assert!(matches!(ch.recv().unwrap(), Msg::Ack { id } if id == "pc-future-1-0000"));
+    wait_until("a 收到", || received(&core_a).len() == 1);
+}
+
+/// 对方是旧版、不认识我们发的消息而回 `code:unsupported`：发送方得到明确的「对方版本不支持」，
+/// 而不是格式错误；回的是别的 id 时仍按格式错误处理。
+#[test]
+fn push_maps_unsupported_reject_to_upgrade_hint() {
+    let dek = Dek::generate();
+    let psk = dek.lan_psk();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        let mut ch = SecureChannel::accept(s, &psk, "old-peer").unwrap();
+        while let Ok(m) = ch.recv() {
+            let id = match &m {
+                Msg::FileOffer(o) => o.id.clone(),
+                _ => continue,
+            };
+            let id = if id == "other" { "x".into() } else { id };
+            let _ = ch.send(&Msg::Reject {
+                id,
+                reason: wind_lan::REJECT_UNSUPPORTED.into(),
+            });
+        }
+    });
+    let s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut ch = SecureChannel::connect(s, &dek.lan_psk(), "me").unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let offer = |id: &str| {
+        Msg::FileOffer(wind_lan::FileOffer {
+            id: id.into(),
+            from: "me".into(),
+            ts: 1,
+            name: "a.bin".into(),
+            size: 1,
+            mime: "application/octet-stream".into(),
+            kind: wind_lan::FileKind::File,
+            thumb_png: Vec::new(),
+        })
+    };
+    let e = push(&mut ch, &offer("f1"), end).unwrap_err();
+    assert!(matches!(e, LanError::Unsupported));
+    assert_eq!(e.to_string(), "对方版本不支持，请升级清风输入法");
+    assert!(matches!(
+        push(&mut ch, &offer("other"), end),
+        Err(LanError::Frame)
+    ));
 }

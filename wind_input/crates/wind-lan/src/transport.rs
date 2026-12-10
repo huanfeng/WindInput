@@ -1,8 +1,9 @@
 //! Noise PSK 加密通道（`Noise_NNpsk0_25519_ChaChaPoly_SHA256`）。
 //!
 //! PSK 为 `lan` 子密钥：PSK 不同的一方在第一条握手消息上即解密失败（`LanError::Auth`），
-//! 拿不到对端设备号，更收不到任何消息。两条握手消息的载荷各带发送方设备号（都已被
-//! PSK 派生的密钥加密）。
+//! 拿不到对端设备号，更收不到任何消息。两条握手消息的载荷各带发送方的自我介绍（都已被
+//! PSK 派生的密钥加密）。载荷是 JSON 自我介绍（[`Hello`]：设备号、协议版本、能力令牌），握手完成后
+//! 双方各自判定版本是否兼容（不兼容即 `LanError::Incompatible`，两端对称）。
 //!
 //! 线上每条 Noise 消息 = `u16 BE 长度` + 密文（≤ 65535 字节）。一帧明文（见 [`crate::frame`]）
 //! 按 [`MAX_CHUNK`] 切片逐片加密，接收方按首片里的帧长度重组。
@@ -17,6 +18,7 @@ use wind_sync::crypto::LanPsk;
 use crate::LanError;
 use crate::deadline::DeadlineRef;
 use crate::frame::{self, Msg};
+use crate::proto::Hello;
 
 const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
 /// 单条 Noise 消息（密文）上限。
@@ -33,7 +35,7 @@ const MAX_DEV: usize = 256;
 pub struct SecureChannel {
     stream: TcpStream,
     noise: TransportState,
-    peer: String,
+    peer: Hello,
     /// 总时限与单次读写上限（[`Self::set_deadline`]）；没设时只靠套接字自己的超时。
     deadline: Option<(Instant, Duration)>,
 }
@@ -41,7 +43,7 @@ pub struct SecureChannel {
 impl std::fmt::Debug for SecureChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SecureChannel")
-            .field("peer", &self.peer)
+            .field("peer", &self.peer.dev)
             .finish_non_exhaustive()
     }
 }
@@ -95,21 +97,41 @@ fn send_hs<W: Write>(
     write_noise(stream, &buf[..n])
 }
 
-fn recv_hs<R: Read>(stream: &mut R, hs: &mut HandshakeState) -> Result<String, LanError> {
+fn recv_hs<R: Read>(stream: &mut R, hs: &mut HandshakeState) -> Result<Hello, LanError> {
     let msg = read_noise(stream)?;
     let mut buf = vec![0u8; msg.len()];
     let n = hs.read_message(&msg, &mut buf).map_err(noise_err)?;
-    check_dev(&buf[..n])
+    let hello = Hello::decode(&buf[..n])?;
+    check_dev(hello.dev.as_bytes())?;
+    Ok(hello)
 }
 
 impl SecureChannel {
     /// 发起端握手。
-    pub fn connect(mut stream: TcpStream, psk: &LanPsk, local_dev: &str) -> Result<Self, LanError> {
-        check_dev(local_dev.as_bytes())?;
+    /// `local` 可直接传设备号（`&str`，用本机当前版本与全部能力）或完整的 [`Hello`]。
+    pub fn connect(
+        stream: TcpStream,
+        psk: &LanPsk,
+        local: impl Into<Hello>,
+    ) -> Result<Self, LanError> {
+        let local = local.into();
+        let payload = local.encode()?;
+        Self::connect_payload(stream, psk, &local, &payload)
+    }
+
+    /// 同 [`Self::connect`]，握手载荷由调用方给定（测试用：伪造旧版或未来版本的对端）。
+    pub(crate) fn connect_payload(
+        mut stream: TcpStream,
+        psk: &LanPsk,
+        local: &Hello,
+        payload: &[u8],
+    ) -> Result<Self, LanError> {
+        check_dev(local.dev.as_bytes())?;
         let mut hs = builder(psk).build_initiator().map_err(noise_err)?;
-        send_hs(&mut stream, &mut hs, local_dev.as_bytes())?;
+        send_hs(&mut stream, &mut hs, payload)?;
         let peer = recv_hs(&mut stream, &mut hs)?;
         let noise = hs.into_transport_mode().map_err(noise_err)?;
+        local.check_compat(&peer)?;
         Ok(Self {
             stream,
             noise,
@@ -123,11 +145,12 @@ impl SecureChannel {
     pub fn connect_within(
         mut stream: TcpStream,
         psk: &LanPsk,
-        local_dev: &str,
+        local: impl Into<Hello>,
         end: Instant,
         io: Duration,
     ) -> Result<Self, LanError> {
-        check_dev(local_dev.as_bytes())?;
+        let local = local.into();
+        check_dev(local.dev.as_bytes())?;
         let mut hs = builder(psk).build_initiator().map_err(noise_err)?;
         let peer = {
             let mut d = DeadlineRef {
@@ -135,10 +158,11 @@ impl SecureChannel {
                 end,
                 io,
             };
-            send_hs(&mut d, &mut hs, local_dev.as_bytes())?;
+            send_hs(&mut d, &mut hs, &local.encode()?)?;
             recv_hs(&mut d, &mut hs)?
         };
         let noise = hs.into_transport_mode().map_err(noise_err)?;
+        local.check_compat(&peer)?;
         Ok(Self {
             stream,
             noise,
@@ -148,12 +172,29 @@ impl SecureChannel {
     }
 
     /// 响应端握手。
-    pub fn accept(mut stream: TcpStream, psk: &LanPsk, local_dev: &str) -> Result<Self, LanError> {
-        check_dev(local_dev.as_bytes())?;
+    pub fn accept(
+        stream: TcpStream,
+        psk: &LanPsk,
+        local: impl Into<Hello>,
+    ) -> Result<Self, LanError> {
+        let local = local.into();
+        let payload = local.encode()?;
+        Self::accept_payload(stream, psk, &local, &payload)
+    }
+
+    /// 同 [`Self::accept`]，握手载荷由调用方给定（测试用）。
+    pub(crate) fn accept_payload(
+        mut stream: TcpStream,
+        psk: &LanPsk,
+        local: &Hello,
+        payload: &[u8],
+    ) -> Result<Self, LanError> {
+        check_dev(local.dev.as_bytes())?;
         let mut hs = builder(psk).build_responder().map_err(noise_err)?;
         let peer = recv_hs(&mut stream, &mut hs)?;
-        send_hs(&mut stream, &mut hs, local_dev.as_bytes())?;
+        send_hs(&mut stream, &mut hs, payload)?;
         let noise = hs.into_transport_mode().map_err(noise_err)?;
+        local.check_compat(&peer)?;
         Ok(Self {
             stream,
             noise,
@@ -165,6 +206,11 @@ impl SecureChannel {
     /// 对端设备号：由持有同一把 PSK 的一方自报，只说明它在同一互通圈内，
     /// 不能当作设备的唯一身份（同圈任何设备都能报任意设备号）。
     pub fn peer_dev(&self) -> &str {
+        &self.peer.dev
+    }
+
+    /// 对端握手时的自我介绍（版本与能力；缺省项已按基线补齐）。
+    pub fn peer_hello(&self) -> &Hello {
         &self.peer
     }
 
@@ -177,6 +223,12 @@ impl SecureChannel {
     pub fn send(&mut self, m: &Msg) -> Result<(), LanError> {
         let plain = frame::encode(m)?;
         self.write_plain(&plain)
+    }
+
+    /// 发已编码好的整帧明文（含长度头；见 [`frame::raw_frame`]）。只供兼容夹具伪造本版本不会发的消息。
+    #[doc(hidden)]
+    pub fn send_raw_frame(&mut self, frame: &[u8]) -> Result<(), LanError> {
+        self.write_plain(frame)
     }
 
     pub fn recv(&mut self) -> Result<Msg, LanError> {
@@ -244,3 +296,7 @@ impl SecureChannel {
 #[cfg(test)]
 #[path = "transport_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "compat_tests.rs"]
+mod compat_tests;
