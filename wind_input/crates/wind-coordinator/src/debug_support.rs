@@ -31,6 +31,12 @@ impl Coordinator {
         self.per_page(overlay.then_some(ModeKind::TempPinyin))
     }
 
+    /// 当前生效的展开开关与可见行数（测试/诊断用）：全局 ⊕ 活跃方案 `[candidate]` 补丁。
+    pub fn debug_grid_expand(&self) -> (bool, usize) {
+        let c = self.eff_candidate();
+        (c.grid_expand, c.grid_rows())
+    }
+
     /// 切换前是否有未上屏的编码/候选/独占模式缓冲（测试/诊断用，包一层 `has_pending_composition`）。
     pub fn debug_pending_composition(&self) -> bool {
         self.has_pending_composition()

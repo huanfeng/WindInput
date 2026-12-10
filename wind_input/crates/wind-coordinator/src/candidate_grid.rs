@@ -104,7 +104,7 @@ pub(crate) struct GridSnapshot {
 impl Coordinator {
     /// 展开态的生效可见行数。
     pub(crate) fn grid_rows(&self) -> usize {
-        self.rt().config.ui.candidate.grid_rows()
+        self.eff_candidate().grid_rows()
     }
 
     /// 此刻是否处于展开态：有滚动位置**且有候选**。
@@ -121,16 +121,19 @@ impl Coordinator {
     /// 只在**进入**时判一次：展开之后条件若变了（比如鼠标点了别的东西），收起交给
     /// `reset_candidate_view` 那条统一出口——候选一重装就收。
     pub(crate) fn grid_eligible(&self, state: &State) -> bool {
-        if !self.rt().config.ui.candidate.grid_expand {
+        if !self.eff_candidate().grid_expand {
             return false;
         }
         if state.candidates.is_empty() || state.assoc_active() {
             return false;
         }
         // 范围见设计 §9：快捷输入只开文本 / 词组透镜（数字透镜与格式表依赖单页，自由透镜
-        // 只有原文与历史）；辅助码本身就在缩小候选、特殊模式各有自己的码表语义，都不展开。
+        // 只有原文与历史）；辅助码本身就在缩小候选，不展开；特殊方案（含 z 键引导）与主路径同样可展开。
         let mode_ok = match state.active {
-            None | Some(ModeKind::TempPinyin) | Some(ModeKind::TempEnglish) => true,
+            None
+            | Some(ModeKind::TempPinyin)
+            | Some(ModeKind::TempEnglish)
+            | Some(ModeKind::Special(_)) => true,
             Some(ModeKind::Mix(_)) => {
                 matches!(self.mix_lens(state), MixLens::Text | MixLens::Phrase)
             }
@@ -138,7 +141,6 @@ impl Coordinator {
                 ModeKind::Url
                 | ModeKind::Email
                 | ModeKind::Unicode
-                | ModeKind::Special(_)
                 | ModeKind::RareChar
                 | ModeKind::Reverse
                 | ModeKind::AuxCode,
@@ -195,7 +197,7 @@ impl Coordinator {
         if !self.try_expand_grid(state) {
             return false;
         }
-        if self.rt().config.ui.candidate.grid_expand_advance {
+        if self.eff_candidate().grid_expand_advance {
             self.grid_move_row(state, true);
         }
         true
@@ -312,10 +314,10 @@ impl Coordinator {
     ) -> bool {
         let screen = screen_verb
             || (matches!(key_code, keymap::VK_PRIOR | keymap::VK_NEXT)
-                && self.rt().config.ui.candidate.grid_pageupdown_screen);
+                && self.eff_candidate().grid_pageupdown_screen);
         if screen {
             self.grid_page(state, down)
-        } else if down && self.rt().config.ui.candidate.grid_page_skip_numbered {
+        } else if down && self.eff_candidate().grid_page_skip_numbered {
             self.grid_scroll_past_numbered(state)
         } else {
             self.grid_scroll(state, down)
@@ -491,7 +493,7 @@ impl Coordinator {
         let rows_below = (top + self.grid_rows())
             .saturating_sub(state.current_page)
             .max(1);
-        match self.rt().config.ui.candidate.grid_index_fill.as_str() {
+        match self.eff_candidate().grid_index_fill.as_str() {
             "off" => pp,
             "cells" => DIGITS.max(pp).min(rows_below * pp),
             // "rows" 及未知值：只补整行，避免出现半行带号、半行不带号。
@@ -540,8 +542,8 @@ impl Coordinator {
     /// 「全部」恒在首位（配置里漏写也补上）：切走之后总得有一条回到完整列表的路。生僻要求
     /// 常用字表在；符号只在列表里真有非汉字候选时才给——否则就是一个点开必空的标签。
     pub(crate) fn grid_tabs(&self, state: &State) -> Vec<GridTab> {
-        let rt = self.rt();
-        let configured = &rt.config.ui.candidate.grid_categories;
+        let eff = self.eff_candidate();
+        let configured = &eff.grid_categories;
         let full: &[Candidate] = if state.grid_tab == GridTab::All {
             &state.candidates
         } else {

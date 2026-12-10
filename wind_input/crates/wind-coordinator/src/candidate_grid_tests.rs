@@ -110,6 +110,22 @@ fn first_page_key_expands_without_turning_the_page() {
     );
 }
 
+/// 特殊模式（z 键引导等）与主路径一样可展开；辅助码、网址等仍不展开。
+#[test]
+fn special_mode_expands_but_aux_code_does_not() {
+    let (c, _rx) = coord(true);
+    seed(&c, 3 * PP);
+    c.state.lock().unwrap().active = Some(ModeKind::Special(0));
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    assert_eq!(view(&c).2, Some(0), "特殊模式下翻页键应展开");
+
+    let (c, _rx) = coord(true);
+    seed(&c, 3 * PP);
+    c.state.lock().unwrap().active = Some(ModeKind::AuxCode);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    assert_eq!(view(&c).2, None, "辅助码筛选不展开");
+}
+
 /// 只有一页时没什么可展开：翻页键回到原有语义（翻不动）。
 #[test]
 fn single_page_does_not_expand() {

@@ -81,6 +81,7 @@ fn sample_value(key: &str) -> String {
         FieldType::Int => "1".into(),
         FieldType::Float => "1.5".into(),
         FieldType::Str => "\"x\"".into(),
+        FieldType::StrList => "[\"all\"]".into(),
         FieldType::Enum(vs) => format!("{:?}", vs[0]),
         other => panic!("{key} 的类型 {other:?} 在方案级没有标量形态，测试需要单独处理"),
     }

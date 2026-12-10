@@ -98,7 +98,7 @@ grid_top: Option<usize>,
 | 鼠标在候选窗上往下滚、或点翻页栏的 › | 展开（与翻页键同语义） |
 
 **不展开**的情况：只有一页、竖排或旋转布局（v1，见 §9）、TSF UI-less 宿主、候选窗被隐藏、
-联想态、快捷输入的数字 / 自由透镜、临拼 / 临英 / 快捷输入以外的 overlay 模式（辅助码筛选、特殊模式等）。判据收在
+联想态、快捷输入的数字 / 自由透镜、辅助码筛选、网址 / 邮箱 / Unicode / 生僻字 / 反查等 overlay 模式。判据收在
 `Coordinator::grid_eligible` 一处，只在进入时判。
 
 ### 5.2 展开态的按键
@@ -369,6 +369,7 @@ Windows host-render 的气泡窗口纯显示、鼠标移不进去，不存在这
 | 码表、通配 | ✅ 共用同一套机制；是否默认开启见 D2 |
 | 快捷输入 | 文本 / 词组透镜 ✅，且须其有效布局为横排（默认竖排，不展开）；数字透镜与格式表依赖单页 ❌，自由透镜只有原文与历史 ❌ |
 | 辅助码筛选中 | ❌ 辅助码本身就在缩小候选范围，不扩容 |
+| 特殊方案（`special:<id>`、z 键引导） | ✅ 与主路径一致（原先排除，导致同一方案 z 引导不展开、改用单引号引导却能展开） |
 | 竖排 / 旋转（蒙古文） | ❌ 竖排的自然形态是「多列并排」（MS-IME 那种），另立项 |
 | TSF UI-less（游戏） | ❌ 宿主自己画候选，`uielement_page_snapshot` 保持单页 |
 | Windows host-render、macOS、Linux | ✅ 共用渲染器，宿主不用改 |
@@ -388,6 +389,18 @@ grid_pageupdown_screen = true # PageUp/PageDown 翻整屏；其余翻页键恒�
 grid_page_skip_numbered = false # 逐行翻页键一次跳过带序号的行（默认关）；带号行数随 grid_index_fill，off 时仍逐行
 grid_categories     = ["all", "single", "phrase", "rare"]   # P3；可加 "symbol"
 ```
+
+### 10.1 方案级覆盖
+
+`grid_expand` / `grid_rows` / `grid_expand_advance` / `grid_page_skip_numbered` /
+`grid_pageupdown_screen` / `grid_index_fill` / `grid_categories` 已登记为通用折叠键
+（见 [schema-scoped-behavior.md](schema-scoped-behavior.md) §3.4）：方案文件或
+`schema_overrides/{id}.toml` 的 `[candidate]` 下写同名键，即覆盖全局，只对该方案生效；
+写错的值整条丢弃并进降级提示。读取一律走 `Coordinator::eff_candidate()`。
+`grid_cell_max_chars` 属渲染截断，未开放。
+
+**尚未做**：更细的「按模式」覆盖（如只让某个特殊方案不展开）。归属是活跃方案，不随模式逐键变化；
+需要时再给特殊方案的 spec 加字段，读取点已收在 `grid_eligible` 一处。
 
 - Esc 两段式（D4）是固定行为，不设开关。
 - 预置 `data/config.toml` 按惯例列全三个键（`data_config_toml_covers_registry` 守这条）。

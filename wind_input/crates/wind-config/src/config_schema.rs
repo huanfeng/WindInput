@@ -1047,6 +1047,48 @@ pub const SCHEMA_OVERRIDES: &[SchemaOverride] = &[
         note: "方案可覆盖每页候选数；方案没写则用这里的值。临拼、快捷等扩展档不受影响。",
         fold: true,
     },
+    SchemaOverride {
+        key: "ui.candidate.grid_expand",
+        section: "[candidate]",
+        note: "方案可单独开关候选展开；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_rows",
+        section: "[candidate]",
+        note: "方案可覆盖展开态的可见行数；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_expand_advance",
+        section: "[candidate]",
+        note: "方案可覆盖「首次展开时高亮下移一行」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_page_skip_numbered",
+        section: "[candidate]",
+        note: "方案可覆盖「逐行翻页跳过带序号的行」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_pageupdown_screen",
+        section: "[candidate]",
+        note: "方案可覆盖「PageUp/PageDown 翻整屏」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_index_fill",
+        section: "[candidate]",
+        note: "方案可覆盖展开态序号的顺延方式；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_categories",
+        section: "[candidate]",
+        note: "方案可覆盖展开态的分类标签；方案没写则用这里的值。",
+        fold: true,
+    },
 ];
 
 /// 通用折叠键的叶子名（`ui.candidate.` 之后的部分）→ 该登记。非折叠键返回 `None`。

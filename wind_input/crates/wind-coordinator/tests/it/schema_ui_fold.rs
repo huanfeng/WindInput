@@ -150,3 +150,56 @@ fn min_rows_clamp_uses_effective_per_page() {
     let c = Coordinator::new_headless_with_override(conf, Some(&data_dir()), Some(dir));
     assert_eq!(c.debug_candidate_min_rows(), 3);
 }
+
+/// 展开开关可被方案覆盖：全局关、五笔声明开；全局开、五笔声明关；切到没声明的方案回到全局。
+#[test]
+fn grid_expand_overrides_per_scheme() {
+    if !ready() {
+        return;
+    }
+    let c = coord(
+        "grid_on",
+        0,
+        &[("wubi86", "[candidate]\ngrid_expand = true\ngrid_rows = 3\n")],
+    );
+    assert_eq!(c.debug_grid_expand(), (true, 3));
+    c.handle_key_event(&key(VK_P, CTRL_SHIFT));
+    assert_eq!(
+        c.debug_grid_expand(),
+        (false, 5),
+        "english 没声明，应回到全局值"
+    );
+
+    let dir = std::env::temp_dir().join("wind_uifold_grid_off");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("wubi86.toml"),
+        "[candidate]\ngrid_expand = false\n",
+    )
+    .unwrap();
+    let mut conf = cfg(0);
+    conf.ui.candidate.grid_expand = true;
+    let c = Coordinator::new_headless_with_override(conf, Some(&data_dir()), Some(dir));
+    assert!(!c.debug_grid_expand().0, "方案声明关闭应胜过全局开");
+}
+
+/// 展开键写错类型整条丢弃，回落全局，而不是变成 false。
+#[test]
+fn grid_expand_bad_value_falls_back_to_global() {
+    if !ready() {
+        return;
+    }
+    let dir = std::env::temp_dir().join("wind_uifold_grid_bad");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("wubi86.toml"),
+        "[candidate]\ngrid_expand = \"yes\"\n",
+    )
+    .unwrap();
+    let mut conf = cfg(0);
+    conf.ui.candidate.grid_expand = true;
+    let c = Coordinator::new_headless_with_override(conf, Some(&data_dir()), Some(dir));
+    assert!(c.debug_grid_expand().0);
+}
