@@ -21,6 +21,7 @@ fn core_at(root: &Path) -> MobileCore {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     }
 }
 
@@ -143,6 +144,7 @@ fn readonly_rejects_with_reason() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     let err = m
         .set_schema_dict_enabled("pinyin", "cell_idiom", true)

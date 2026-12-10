@@ -586,6 +586,7 @@ mod core_tests {
             auto_spaced: AtomicBool::new(false),
             auto_space: AtomicBool::new(true),
             touch_quick_trigger: AtomicBool::new(false),
+            touch_bindings: Default::default(),
         }
     }
 

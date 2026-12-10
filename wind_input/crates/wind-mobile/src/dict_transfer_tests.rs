@@ -30,6 +30,7 @@ fn core(tag: &str) -> (MobileCore, std::path::PathBuf) {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     (core, user)
 }
@@ -168,6 +169,7 @@ fn readonly_rejects_import_with_reason() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     let err = m.dict_import("pinyin", "aa\t工\n", false).unwrap_err();
     assert!(err.contains("99"), "要把只读原因交给用户: {err}");

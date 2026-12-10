@@ -48,6 +48,7 @@ mod schema_settings;
 mod scheme_form;
 pub mod sync;
 mod touch;
+mod touch_bindings;
 
 pub use schema_settings::{SchemaSetting, SchemaSettingGroup, SchemaSettingKind, SchemaSettings};
 pub use scheme_form::SchemeForm;
@@ -434,6 +435,8 @@ pub struct MobileCore {
     auto_space: AtomicBool,
     /// 触摸键盘的 `;` 是否进快捷输入（宿主设置项，默认关），见 [`Self::set_touch_quick_trigger`]
     touch_quick_trigger: AtomicBool,
+    /// 触屏字符键的按键 → 动作绑定（手机专用，默认空），见 [`Self::set_touch_key_bindings`]
+    touch_bindings: std::sync::RwLock<touch_bindings::TouchKeyBindings>,
 }
 
 impl MobileCore {
@@ -520,6 +523,7 @@ impl MobileCore {
             auto_spaced: AtomicBool::new(false),
             auto_space: AtomicBool::new(true),
             touch_quick_trigger: AtomicBool::new(false),
+            touch_bindings: Default::default(),
         })
     }
 

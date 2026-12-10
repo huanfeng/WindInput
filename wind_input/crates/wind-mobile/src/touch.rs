@@ -117,6 +117,46 @@ impl MobileCore {
         self.touch_quick_trigger.store(on, Ordering::Relaxed);
     }
 
+    /// 触屏字符键的按键 → 动作绑定（格式见 [`crate::touch_bindings`]，空串 = 不绑）。
+    /// 只管触屏点按，电脑端的 `keys.*` 不受影响、也不影响它。
+    pub fn set_touch_key_bindings(&self, spec: &str) {
+        let parsed = crate::touch_bindings::TouchKeyBindings::parse(spec);
+        *self
+            .touch_bindings
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = parsed;
+    }
+
+    /// 命中触屏绑定则执行并返回结果；不满足条件（非触屏、没在组中文码、候选不够）返回 `None`，
+    /// 由调用方照常当普通键处理——绑了动作的标点键不能因为没候选就失灵。
+    fn try_touch_binding(&self, ch: char, shifted: bool, source: KeySource) -> Option<KeyOutcome> {
+        use crate::touch_bindings::TouchKeyAction;
+        if source != KeySource::Touch || shifted {
+            return None;
+        }
+        let action = self
+            .touch_bindings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .action(ch)?;
+        // 中文组码才处理：联想态、英文组码、文本缓冲模式（快捷输入等，标点是缓冲的一部分）一律不拦
+        if !self.coord.is_composing() || self.coord.latin_input() || self.digits_are_input() {
+            return None;
+        }
+        match action {
+            TouchKeyAction::SelectCandidate(index) => {
+                if self.candidates(0, 1).total <= index {
+                    return None;
+                }
+                let mut out = self.select_candidate_plain(index);
+                out.consumed = true;
+                Some(out)
+            }
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
     /// 英文词后是否自动补空格（默认开）。关掉后不补空格、不换位。
     pub fn set_auto_space(&self, on: bool) {
         self.auto_space.store(on, Ordering::Relaxed);
@@ -141,6 +181,12 @@ impl MobileCore {
             PressKey::Char { ch, .. } => Some(ch),
             _ => None,
         };
+
+        if let PressKey::Char { ch, shifted } = key
+            && let Some(out) = self.try_touch_binding(ch, shifted, source)
+        {
+            return out;
+        }
 
         // 触摸键盘的数字不选候选（物理键盘仍选）。条件取自 Kotlin `onKeyAction`：有候选才处理
         let mut leading: Option<KeyOutcome> = None;

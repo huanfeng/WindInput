@@ -29,6 +29,7 @@ fn core(tag: &str) -> (Arc<MobileCore>, PathBuf) {
         auto_spaced: std::sync::atomic::AtomicBool::new(false),
         auto_space: std::sync::atomic::AtomicBool::new(true),
         touch_quick_trigger: std::sync::atomic::AtomicBool::new(false),
+        touch_bindings: Default::default(),
     });
     (core, user)
 }

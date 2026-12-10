@@ -18,6 +18,7 @@ fn core(tag: &str, meta: Option<&str>) -> (MobileCore, std::path::PathBuf) {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     (core, user)
 }
