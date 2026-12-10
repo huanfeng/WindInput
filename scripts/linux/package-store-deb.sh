@@ -135,8 +135,9 @@ INFO
     echo " 另带图形设置程序（应用菜单「清风输入法设置」）。安装后在 Fcitx5 配置里添加「清风输入法」即可使用。"
 } >"$N/DEBIAN/control"
 
+# 商店解析器按传统 gzip 读 control/data，dpkg 默认的 zstd 会报「没有解析到 control 文件」
 chmod -R go-w "$N"
 mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/${APPID}_${VERSION}_${ARCH}.deb"
-dpkg-deb --root-owner-group --build "$N" "$OUT" >/dev/null
+dpkg-deb -Zgzip --root-owner-group --build "$N" "$OUT" >/dev/null
 echo "[store-deb] $OUT"
