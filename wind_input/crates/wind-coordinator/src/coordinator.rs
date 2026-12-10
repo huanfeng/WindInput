@@ -1484,6 +1484,9 @@ pub struct Coordinator {
     pub(crate) trigger_suppressed: std::sync::atomic::AtomicU32,
     /// 触摸数字按字面入临时英文缓冲、不当选词键（移动端）。见 [`Coordinator::set_touch_digits_literal`]。
     pub(crate) touch_digits_literal: std::sync::atomic::AtomicBool,
+    /// 进程内的 CLI 执行器（`wind.cli` 用）。电脑端留空：`wind.cli` 另起本程序的子进程；
+    /// 没有可执行文件可起的宿主（安卓）在构造后注入，见 [`Coordinator::set_cli_runner`]。
+    pub(crate) cli_runner: std::sync::OnceLock<crate::handle_cmdbar::CliRunner>,
     /// 启动时预热全部已装方案（桌面默认开；移动端关，见构造里的说明）
     pub(crate) eager_prewarm: std::sync::atomic::AtomicBool,
     /// 0=Idle 1=Preparing 2=Ready 3=Failed（见 [`Coordinator::readiness`]）
@@ -2244,6 +2247,17 @@ impl Coordinator {
 
     /// 触摸键盘的数字键：临时英文里按字面入缓冲（`D3`），不当选词键（电脑端数字选词，
     /// 手机端数字从来不选候选）。宿主在 `key_down` 前置位、之后立即清除，默认 false，桌面不调用。
+    /// 注入进程内 CLI 执行器：设置后 `wind.cli(...)` 不再起子进程，改在本进程里执行。
+    /// 只能设一次（重复设置忽略）。
+    pub fn set_cli_runner(&self, runner: crate::handle_cmdbar::CliRunner) {
+        let _ = self.cli_runner.set(runner);
+    }
+
+    /// 已注入的进程内 CLI 执行器；电脑端为 `None`。
+    pub fn cli_runner(&self) -> Option<crate::handle_cmdbar::CliRunner> {
+        self.cli_runner.get().cloned()
+    }
+
     pub fn set_touch_digits_literal(&self, on: bool) {
         self.touch_digits_literal
             .store(on, std::sync::atomic::Ordering::Relaxed);
@@ -2839,6 +2853,7 @@ impl Coordinator {
             quiet_reload_toast: std::sync::atomic::AtomicBool::new(false),
             trigger_suppressed: std::sync::atomic::AtomicU32::new(0),
             touch_digits_literal: std::sync::atomic::AtomicBool::new(false),
+            cli_runner: std::sync::OnceLock::new(),
             eager_prewarm: std::sync::atomic::AtomicBool::new(true),
             readiness_state: std::sync::atomic::AtomicU8::new(0),
             pending_first_show: Mutex::new(false),

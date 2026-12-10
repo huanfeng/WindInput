@@ -414,6 +414,16 @@ impl DictService for CoordDict {
     }
 }
 
+/// 进程内 CLI 一次执行的结果（字段含义同子进程的退出码与两路输出）。
+pub struct CliRun {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// 进程内 CLI 执行器：入参是子命令参数（`["schema", "set", ...]`）。
+pub type CliRunner = std::sync::Arc<dyn Fn(&[String]) -> CliRun + Send + Sync>;
+
 /// 进程启动：proc.run 经 TSF 侧执行（前台权限）；proc.shell 仍走本地 shell。
 struct CoordProc(Weak<Coordinator>);
 
@@ -459,6 +469,37 @@ impl ProcessRunner for CoordProc {
         // wind.cli：以服务自身 exe 跑 CLI 子命令。CLI 进程经控制管道回连本服务
         // 执行（热重载/重建等）；GUI 子系统下 spawn 无控制台闪窗。CLI 写在 stdout 的结果
         // 没有控制台可看，这里接回来变成 toast，不另造一套结果描述以免与 CLI 漂移。
+        // 宿主注入了进程内执行器（安卓）：不起进程，在本进程里跑，结果照同一套规则变 toast
+        if let Some(coord) = self.0.upgrade()
+            && let Some(runner) = coord.cli_runner()
+        {
+            let args = spec.args.to_vec();
+            let mode = spec.toast.to_string();
+            let ok_text = spec.ok_text.to_string();
+            let weak = self.0.clone();
+            std::thread::Builder::new()
+                .name("wind-cli-inproc".into())
+                .spawn(move || {
+                    let out = runner(&args);
+                    // 隐私：输出可能带词条 / 路径，只进 toast，日志里只记退出码
+                    if out.code != 0 {
+                        warn!("wind.cli: 子命令失败（退出码 {}）", out.code);
+                    }
+                    let Some(msg) = cli_toast_message(
+                        &mode,
+                        &ok_text,
+                        Some(out.code),
+                        &out.stdout,
+                        &out.stderr,
+                    ) else {
+                        return;
+                    };
+                    if let Some(c) = weak.upgrade() {
+                        c.show_toast(&msg.0, ToastPosition::BottomCenter, msg.1);
+                    }
+                })?;
+            return Ok(());
+        }
         let exe = std::env::current_exe()?;
         let mut cmd = std::process::Command::new(exe);
         cmd.args(spec.args);

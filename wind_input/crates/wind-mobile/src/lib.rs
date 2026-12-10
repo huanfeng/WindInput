@@ -43,6 +43,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod cli_inproc;
 pub mod config_api;
 mod schema_settings;
 mod scheme_form;
@@ -516,7 +517,7 @@ impl MobileCore {
         // 拼音类方案：各声母第一次查询的一次性开销提前在后台付掉（见该函数说明）
         coord.prewarm_single_initials();
 
-        Arc::new(Self {
+        let core = Arc::new(Self {
             coord,
             warming,
             data_dir: data_dir.to_path_buf(),
@@ -524,7 +525,10 @@ impl MobileCore {
             auto_space: AtomicBool::new(true),
             touch_quick_trigger: AtomicBool::new(false),
             touch_bindings: Default::default(),
-        })
+        });
+        // `wind.cli(...)` 在手机上没有子进程可起：改在本进程里执行（见 cli_inproc）
+        cli_inproc::install(&core);
+        core
     }
 
     /// 按下键（`vk` = wind-keys VK 码，`modifiers` 见 [`wind_host::Modifiers`]）。
