@@ -252,7 +252,9 @@ build_core() {
     local suffix="" prof="release"
     [ "$profile" = dev ] && { prof="dev-variant"; suffix="_dev"; }
     say "\n[core] 交叉编译 wind_input ($prof, $TARGET)..."
-    cargo_xwin build --profile "$prof" --target "$TARGET" -p wind_service -p wind_extension_host -p wind_sync_host \
+    # dev 变体默认开启互传任意文件的开发期开关，发布版不开（feature any-file，默认关）
+    local feat=(); [ "$profile" = dev ] && feat=(--features wind_service/any-file,wind_sync_host/any-file)
+    cargo_xwin build --profile "$prof" --target "$TARGET" -p wind_service -p wind_extension_host -p wind_sync_host "${feat[@]}" \
         || { err "wind_input 构建失败!"; return 1; }
     local src="$(cargo_target_dir "$PROJECT_ROOT")/$TARGET/$prof/wind_input.exe"
     [ -f "$src" ] || { err "未找到产物: $src"; return 1; }
@@ -288,6 +290,7 @@ build_setting() {
         target_dir="release"
     else
         suffix="_dev"
+        cargo_args+=(--features any-file)   # dev 变体开互传任意文件开关
     fi
 
     mkdir -p "$outdir"; cd "$SETTING_DIR" || return 1

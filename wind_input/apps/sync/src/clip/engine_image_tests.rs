@@ -14,6 +14,9 @@ pub(super) const IMG: ClipSettings = ClipSettings {
     images: true,
     notify: wind_sync_ipc::ClipNotify::Full,
     image_max_mb: wind_sync_ipc::CLIP_IMAGE_DEFAULT_MB,
+    recv_dir: String::new(),
+    auto_accept_mb: wind_sync_ipc::CLIP_AUTO_ACCEPT_DEFAULT_MB,
+    file_max_mb: wind_sync_ipc::CLIP_FILE_MAX_DEFAULT_MB,
 };
 const PLAIN: CopyFlags = CopyFlags { excluded: false };
 
@@ -492,10 +495,10 @@ fn images_switch_off_neither_offers_nor_lists() {
         images: false,
         ..IMG
     };
-    let mut a = node(&net, "pc-a", &dek, text_only);
+    let mut a = node(&net, "pc-a", &dek, text_only.clone());
     let b = node(&net, "pc-b", &dek, IMG);
     let mut c = node(&net, "pc-c", &dek, IMG);
-    let d = node(&net, "pc-d", &dek, text_only);
+    let d = node(&net, "pc-d", &dek, text_only.clone());
     wait_until("互相发现", || sees(&a.e, "pc-b") && sees(&c.e, "pc-d"));
     // 发送方图片开关关着：不预告、不提示
     a.e.on_local_image(&png(11), PLAIN);
@@ -560,7 +563,7 @@ fn rebuild(net: &FakeNet, dev: &str, dek: &Dek, share: &Arc<ImageShare>) -> Node
     }
 }
 
-fn share_in(dir: &tempfile::TempDir) -> Arc<ImageShare> {
+pub(super) fn share_in(dir: &tempfile::TempDir) -> Arc<ImageShare> {
     ImageShare::new(Some(ImageCache::new(
         dir.path().join("img"),
         DEFAULT_MAX_TOTAL,

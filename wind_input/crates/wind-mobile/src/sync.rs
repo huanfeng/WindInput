@@ -25,10 +25,13 @@ use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_coordinator::external_files;
 use wind_sync::DeviceClass;
 pub use wind_sync_host::DeviceHint;
-use wind_sync_host::clip::{ClipWriter, LanEnv, SendError, SendWhat};
+use wind_sync_host::clip::{ClipWriter, FileSource, LanEnv, SendError, SendWhat};
 use wind_sync_host::secrets;
 use wind_sync_host::{BackendFactory, Config, CoreLink, Input, NetFactory, Runner, Timing};
-use wind_sync_ipc::{ClipNotice, FromSync, Op, Status, SyncSettings, ToSync};
+use wind_sync_ipc::{
+    ClipNotice, ClipNotify, Direction, FromSync, Op, Status, SyncSettings, ToSync, TransferKind,
+    TransferState,
+};
 
 use crate::MobileCore;
 
@@ -73,6 +76,86 @@ pub trait ClipSink: Send + Sync {
     fn write_image(&self, png: &[u8]) -> Result<(), String>;
     /// 给用户的一句提示（图片只在局域网同步、超过上限等），不含内容。
     fn notice(&self, text: &str);
+    /// 互传收妥。文件类已落在宿主给的接收目录（应用私有）里的 `path`，由宿主转存并提示；
+    /// `to_clipboard` 为短文本，已经 [`Self::write_clipboard`] 写进剪贴板，`path` 为空。`kind` 见 [`TRANSFER_KIND_FILE`] 等。
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_done(
+        &self,
+        id: &str,
+        from_name: &str,
+        name: &str,
+        size: u64,
+        kind: u8,
+        path: &str,
+        to_clipboard: bool,
+    );
+    /// 互传没收成；`reason` 可直接展示，不含内容。
+    fn transfer_failed(&self, from_name: &str, reason: &str);
+    /// 有文件待用户确认（开关 `any-file`）：超出自动接收上限，或 `risky`（可执行类，界面须加警示）。
+    /// `expires_at_ms`（unix 毫秒）之后作废。由 [`MobileSync::transfer_accept`] / [`MobileSync::transfer_reject`] 处理。
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_pending(
+        &self,
+        id: &str,
+        from_name: &str,
+        name: &str,
+        size: u64,
+        expires_at_ms: u64,
+        risky: bool,
+    );
+    /// 任意文件的传输进度；`outgoing` 为本机发出。
+    fn transfer_progress(&self, id: &str, done: u64, total: u64, outgoing: bool);
+    /// 任意文件的状态变化（`state` 见 [`TRANSFER_STATE_PENDING`] 等）；`reason` 为失败 / 拒绝 / 取消的原因，没有为空串。
+    /// 每次都带名字、大小与对端设备名：自动接收的文件没有待确认事件，凭这一条就能列出。
+    #[allow(clippy::too_many_arguments)]
+    fn transfer_state(
+        &self,
+        id: &str,
+        state: u8,
+        reason: &str,
+        name: &str,
+        size: u64,
+        peer: &str,
+        outgoing: bool,
+    );
+}
+
+/// [`ClipSink::transfer_state`] 的 `state`。
+pub const TRANSFER_STATE_PENDING: u8 = 0;
+pub const TRANSFER_STATE_ACTIVE: u8 = 1;
+pub const TRANSFER_STATE_DONE: u8 = 2;
+pub const TRANSFER_STATE_REJECTED: u8 = 3;
+pub const TRANSFER_STATE_CANCELLED: u8 = 4;
+pub const TRANSFER_STATE_FAILED: u8 = 5;
+
+fn state_code(s: TransferState) -> u8 {
+    match s {
+        TransferState::Pending => TRANSFER_STATE_PENDING,
+        TransferState::Active => TRANSFER_STATE_ACTIVE,
+        TransferState::Done => TRANSFER_STATE_DONE,
+        TransferState::Rejected => TRANSFER_STATE_REJECTED,
+        TransferState::Cancelled => TRANSFER_STATE_CANCELLED,
+        TransferState::Failed => TRANSFER_STATE_FAILED,
+    }
+}
+
+/// [`ClipSink::transfer_done`] 的 `kind`。
+pub const TRANSFER_KIND_FILE: u8 = 0;
+pub const TRANSFER_KIND_IMAGE: u8 = 1;
+pub const TRANSFER_KIND_TEXT: u8 = 2;
+
+fn kind_code(k: TransferKind) -> u8 {
+    match k {
+        TransferKind::File => TRANSFER_KIND_FILE,
+        TransferKind::Image => TRANSFER_KIND_IMAGE,
+        TransferKind::Text => TRANSFER_KIND_TEXT,
+    }
+}
+
+/// 手机上接收目录只由宿主给（应用私有），设置里的 `clip.recv_dir` 不认。
+fn mobile_settings(mut s: SyncSettings) -> SyncSettings {
+    s.clip.recv_dir.clear();
+    s
 }
 
 fn now_unix() -> i64 {
@@ -132,7 +215,7 @@ impl Shared {
     fn after_import(&self, r: Result<Value, String>) -> Result<Value, String> {
         match wind_sync_ipc::load_settings_file(&self.settings_file) {
             Ok(s) => {
-                *lock(&self.settings) = s;
+                *lock(&self.settings) = mobile_settings(s);
                 r
             }
             Err(e) => {
@@ -290,6 +373,83 @@ impl CoreLink for InProcLink {
                     s.notice(&text);
                 }
             }
+            FromSync::TransferDone {
+                id,
+                from_name,
+                name,
+                size,
+                kind,
+                path,
+                to_clipboard,
+            } => {
+                // 短文本已写进剪贴板：不提示时宿主无事可做；文件总要交给宿主转存
+                if to_clipboard && lock(&self.shared.settings).clip.notify == ClipNotify::Off {
+                    return;
+                }
+                tracing::info!("互传收妥 {id}（{size} 字节）");
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_done(
+                        &id,
+                        &from_name,
+                        &name,
+                        size,
+                        kind_code(kind),
+                        &path,
+                        to_clipboard,
+                    );
+                }
+            }
+            FromSync::TransferFailed { from_name, reason } => {
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_failed(&from_name, &reason);
+                }
+            }
+            FromSync::TransferPending {
+                id,
+                from_name,
+                name,
+                size,
+                expires_at_ms,
+                risky,
+                ..
+            } => {
+                tracing::info!("互传待确认 {id}（{size} 字节）");
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_pending(&id, &from_name, &name, size, expires_at_ms, risky);
+                }
+            }
+            FromSync::TransferProgress {
+                id,
+                done,
+                total,
+                dir,
+            } => {
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_progress(&id, done, total, dir == Direction::Out);
+                }
+            }
+            FromSync::TransferState {
+                id,
+                state,
+                reason,
+                name,
+                size,
+                peer,
+                dir,
+            } => {
+                tracing::info!("互传 {id} → {state:?}");
+                if let Some(s) = lock(&self.shared.clip_sink).clone() {
+                    s.transfer_state(
+                        &id,
+                        state_code(state),
+                        reason.as_deref().unwrap_or(""),
+                        &name,
+                        size,
+                        &peer,
+                        dir == Direction::Out,
+                    );
+                }
+            }
         }
     }
 }
@@ -414,6 +574,38 @@ impl From<Result<(), SendError>> for ShareResult {
     }
 }
 
+/// 「发送文件」的结果：成功时 `id` 为这次传输的 id（取消、对上进度与状态用），否则为空。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareFileResult {
+    pub result: ShareResult,
+    pub id: String,
+}
+
+impl ShareFileResult {
+    fn err(result: ShareResult) -> Self {
+        Self {
+            result,
+            id: String::new(),
+        }
+    }
+}
+
+/// 接过宿主交来的文件描述符：从此只由本方（或引擎）关闭。负数不是描述符。
+#[cfg(unix)]
+fn take_fd(fd: i32) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: 宿主已 detach，所有权整个交过来，别处不会再关它
+    (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn take_fd(_fd: i32) -> Option<std::fs::File> {
+    None
+}
+
+/// 查在途份数等同步线程回话的上限。
+const PENDING_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// 等引擎回「发送到」结果的上限：引擎自己最迟约 8.5 秒交回，再留一点余量。
 const SHARE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -439,12 +631,17 @@ impl MobileSync {
     ///   放进用户目录会把私有状态与机密当用户文件同步出去。
     /// - `device`：宿主取的设备名与型号。设置里没填设备名时设备名作显示名；新设备的设备号优先由型号
     ///   派生（已有同步状态的设备不改号）。
+    /// - `receive_dir`：互传文件先落在这里（应用私有，免权限），收妥后由宿主转存；传输记录放 `state_dir/sync/`。
     pub fn new(
         user_dir: &Path,
         state_dir: &Path,
         core: Arc<MobileCore>,
         device: DeviceHint,
+        receive_dir: &Path,
     ) -> Arc<MobileSync> {
+        let log = state_dir
+            .join("sync")
+            .join(wind_sync_host::transfer::record::LOG_FILE);
         Self::with_parts(
             user_dir,
             state_dir,
@@ -452,11 +649,15 @@ impl MobileSync {
             device,
             Box::new(NetFactory::default()),
             Some(mobile_lan_env()),
+            Some(receive_dir.to_string_lossy().into_owned()),
+            Some(log.to_string_lossy().into_owned()),
         )
     }
 
     /// 可替换存储后端与局域网（测试用内存后端、假网络；`lan` 为 None 则没有剪贴板同步与配对）。
+    /// `receive_dir` / `transfer_log` 填进 `lan`：互传接收目录与传输记录文件，None 为没有。
     /// 目录要求同 [`Self::new`]：`state_dir` 不得位于 `user_dir` 之内。
+    #[allow(clippy::too_many_arguments)]
     pub fn with_parts(
         user_dir: &Path,
         state_dir: &Path,
@@ -464,6 +665,8 @@ impl MobileSync {
         device: DeviceHint,
         factory: Box<dyn BackendFactory>,
         lan: Option<LanEnv>,
+        receive_dir: Option<String>,
+        transfer_log: Option<String>,
     ) -> Arc<MobileSync> {
         let sync_dir = state_dir.join("sync");
         let settings_file = sync_dir.join(wind_sync_ipc::SETTINGS_FILE);
@@ -471,6 +674,7 @@ impl MobileSync {
             tracing::warn!("{e}，按默认值处理");
             SyncSettings::default()
         });
+        let settings = mobile_settings(settings);
         let shared = Arc::new(Shared {
             status: Mutex::default(),
             pending: Mutex::default(),
@@ -506,6 +710,8 @@ impl MobileSync {
             // 本机复制由宿主送来（Android 只有输入法在前台时才读得到剪贴板），写入交给宿主
             env.watcher = None;
             env.writer = Arc::new(SinkWriter(shared.clone()));
+            env.receive_dir = receive_dir.map(PathBuf::from);
+            env.transfer_log = transfer_log.map(PathBuf::from);
             // 键盘收起时不监听：等 clip_start
             runner.set_clip_paused(true);
             runner.set_lan(env);
@@ -562,6 +768,7 @@ impl MobileSync {
         let mut s: SyncSettings =
             serde_json::from_value(raw.clone()).map_err(|e| format!("同步设置格式不对: {e}"))?;
         s.normalize();
+        let s = mobile_settings(s);
         // 查标志到写盘、下发都在这把锁里：之间插不进导入或清除，下发也排在它们的命令之前
         let exclusive = lock(&self.shared.exclusive);
         if let Some(why) = busy_reason(&exclusive, None) {
@@ -637,7 +844,10 @@ impl MobileSync {
         {
             // 判定与登记在同一把锁里：两个并发导入 / 清除不会都放行
             let mut exclusive = lock(&self.shared.exclusive);
-            if let Some(why) = busy_reason(&exclusive, Some(op)) {
+            // 互传的接受 / 拒绝 / 取消不碰同步设置，导入期间也放行
+            if let Some(why) = busy_reason(&exclusive, Some(op))
+                && !wind_sync_ipc::is_transfer_op(op)
+            {
                 return Err(why.into());
             }
             if import || op == Op::ClearConfig {
@@ -767,6 +977,21 @@ impl MobileSync {
             .collect()
     }
 
+    /// 「发送到」已发出、对方还没取完的份数（发送等回执期间已含本份；单份最多算 5 分钟）。宿主据此决定分享会话何时收尾。
+    /// 引擎没在运行、同步线程已退出为 `Some(0)`；同步线程忙（如慢网络的命令占着）答不上来为 None，
+    /// 宿主应当作仍有在途。最多阻塞约 [`PENDING_TIMEOUT`]，宿主应在后台线程调用。
+    pub fn clip_share_pending(&self) -> Option<u32> {
+        let (reply, rx) = mpsc::channel();
+        if self.tx.send(Input::ClipPending { reply }).is_err() {
+            return Some(0);
+        }
+        match rx.recv_timeout(PENDING_TIMEOUT) {
+            Ok(n) => Some(u32::try_from(n).unwrap_or(u32::MAX)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(0),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+        }
+    }
+
     /// 把文字或 PNG 图片只发给 `key` 指的设备，等它回执（最多约 8.5 秒），宿主应在后台线程调用。
     /// 不持任何锁等待；正文不落盘、不写日志。
     pub fn clip_send_to(&self, key: &str, what: ShareWhat) -> ShareResult {
@@ -785,7 +1010,76 @@ impl MobileSync {
         }
         rx.recv_timeout(SHARE_TIMEOUT)
             .unwrap_or(Err(SendError::Failed))
+            .map(|_| ())
             .into()
+    }
+
+    /// 把宿主已打开的文件（`fd`，须是可随机读的普通文件，管道之类宿主先拷成临时文件）只发给 `key` 指的设备，
+    /// 等对方回执预告（最多约 8.5 秒），宿主应在后台线程调用。`fd` 交来即归本方，**不论结果如何**都由这里或引擎关闭，
+    /// 宿主 `detachFd` 后不得再关。`size` 是宿主看到的大小，与描述符实际长度不符时不发（`Failed`）。
+    /// 正文由对方来取，进度与结局经 [`ClipSink::transfer_progress`] / [`ClipSink::transfer_state`] 报告；
+    /// 开关 `any-file` 关闭时回 `Disabled`。
+    pub fn clip_send_file(&self, key: &str, fd: i32, name: &str, size: u64) -> ShareFileResult {
+        let Some(file) = take_fd(fd) else {
+            return ShareFileResult::err(ShareResult::Failed);
+        };
+        if !wind_sync_ipc::ANY_FILE {
+            return ShareFileResult::err(ShareResult::Disabled);
+        }
+        match file.metadata() {
+            Ok(m) if m.is_file() && m.len() == size => {}
+            Ok(m) if m.is_file() => {
+                tracing::warn!("要发送的文件长度 {} 与声明的 {size} 不符，不发", m.len());
+                return ShareFileResult::err(ShareResult::Failed);
+            }
+            _ => {
+                tracing::warn!("要发送的不是普通文件，不发");
+                return ShareFileResult::err(ShareResult::Failed);
+            }
+        }
+        let (reply, rx) = mpsc::channel();
+        let input = Input::ClipSend {
+            target: key.to_string(),
+            what: SendWhat::File {
+                source: FileSource::Fd(file),
+                name: name.to_string(),
+            },
+            reply,
+        };
+        if self.tx.send(input).is_err() {
+            return ShareFileResult::err(ShareResult::NotRunning);
+        }
+        match rx.recv_timeout(SHARE_TIMEOUT) {
+            Ok(Ok(id)) => ShareFileResult {
+                result: ShareResult::Ok,
+                id,
+            },
+            Ok(Err(e)) => ShareFileResult::err(ShareResult::from(Err::<(), _>(e))),
+            Err(_) => ShareFileResult::err(ShareResult::Failed),
+        }
+    }
+
+    /// 接受待确认的文件（[`ClipSink::transfer_pending`] 的 id）。已过期、磁盘不足、已处理时回原因（可直接展示）；
+    /// 开关关闭时回「未启用」。要拨对端、查磁盘，宿主应在后台线程调用。
+    pub fn transfer_accept(&self, id: &str) -> Result<(), String> {
+        self.transfer_op(Op::TransferAccept, id)
+    }
+
+    /// 拒绝待确认的文件，对方随之得知。宿主应在后台线程调用。
+    pub fn transfer_reject(&self, id: &str) -> Result<(), String> {
+        self.transfer_op(Op::TransferReject, id)
+    }
+
+    /// 取消一份传输（收或发、待确认或进行中），对方随之得知。宿主应在后台线程调用。
+    pub fn transfer_cancel(&self, id: &str) -> Result<(), String> {
+        self.transfer_op(Op::TransferCancel, id)
+    }
+
+    fn transfer_op(&self, op: Op, id: &str) -> Result<(), String> {
+        if !wind_sync_ipc::ANY_FILE {
+            return Err(wind_sync_ipc::TRANSFER_DISABLED.into());
+        }
+        self.send_command(op, json!({ "id": id })).map(|_| ())
     }
 
     /// 本机复制了这段文本；`excluded` 为来源标了敏感（密码管理器等），不发送。
@@ -828,10 +1122,16 @@ impl MobileSync {
 
 const CLOSED: &str = "同步已关闭";
 
-/// 手机上的局域网环境：单张图片上限封顶 [`wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB`]。
+/// 手机上的局域网环境：单张图片上限封顶 [`wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB`]；
+/// 收文件按两份大小查磁盘（先落在私有目录，宿主再复制一份到下载目录）。
 fn mobile_lan_env() -> LanEnv {
-    LanEnv::real().image_cap(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB)
+    LanEnv::real()
+        .image_cap(wind_sync_ipc::CLIP_IMAGE_MOBILE_MAX_MB)
+        .space_copies(MOBILE_SPACE_COPIES)
 }
+
+/// 手机收文件时磁盘检查按几份大小算。
+const MOBILE_SPACE_COPIES: u64 = 2;
 
 /// 等命令回执的上限。取图的总时限由同步引擎按大小定（封顶 [`wind_sync_ipc::CLIP_FETCH_MAX`]），
 /// 这里须更长，免得外层先放弃而内层随后写了剪贴板。

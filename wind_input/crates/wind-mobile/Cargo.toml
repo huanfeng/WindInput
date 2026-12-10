@@ -39,6 +39,8 @@ wind-scene-wasm = { path = "../wind-scene-wasm", optional = true }
 
 [features]
 candidate-window = ["dep:wind-scene-wasm"]
+# 互传任意文件的开发期开关（默认关），转发给 wind-sync-ipc 与同步引擎。
+any-file = ["wind-sync-ipc/any-file", "wind_sync_host/any-file"]
 
 [lints]
 workspace = true

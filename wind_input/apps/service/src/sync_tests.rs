@@ -2460,3 +2460,456 @@ fn fetch_clip_image_forwards_and_toasts_result() {
         assert!(text.starts_with(want), "{text}");
     }
 }
+
+fn transfer_done(id: &str, to_clipboard: bool) -> FromSync {
+    FromSync::TransferDone {
+        id: id.into(),
+        from_name: "手机".into(),
+        name: if to_clipboard {
+            "文本.txt"
+        } else {
+            "图片.jpg"
+        }
+        .into(),
+        size: 10,
+        kind: if to_clipboard {
+            wind_sync_ipc::TransferKind::Text
+        } else {
+            wind_sync_ipc::TransferKind::Image
+        },
+        path: if to_clipboard {
+            String::new()
+        } else {
+            "/home/u/下载/清风接收/图片.jpg".into()
+        },
+        to_clipboard,
+    }
+}
+
+/// 互传收妥 / 失败成为提示，不进 core 剪贴板历史（不出 cojt 候选、不取图）；提示关掉时收妥不弹，失败照弹。
+#[test]
+fn transfer_results_become_toasts_not_clip_entries() {
+    use wind_sync_ipc::ClipNotify;
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    r.stub.send(transfer_done("t1", false));
+    r.stub.send(transfer_done("t2", true));
+    r.stub.send(FromSync::TransferFailed {
+        from_name: "手机".into(),
+        reason: "对方发来的内容与预告不符".into(),
+    });
+    flush(&mut r);
+    assert!(received_entries(&got).is_empty(), "互传不进 cojt");
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(
+        texts,
+        [
+            "已收到 图片.jpg，保存在 清风接收",
+            "已收到文本，已放入剪贴板",
+            "接收失败：对方发来的内容与预告不符"
+        ]
+    );
+
+    let (mut r, got) = rig_with_clip_hook(clip_with(ClipNotify::Off, false));
+    r.stub.send(transfer_done("t1", false));
+    r.stub.send(FromSync::TransferFailed {
+        from_name: "手机".into(),
+        reason: "无法使用接收目录".into(),
+    });
+    flush(&mut r);
+    assert!(received_entries(&got).is_empty());
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(texts, ["接收失败：无法使用接收目录"]);
+}
+
+// ── 互传文件：命令转发、待确认提示与拉起、传输列表 ──
+
+const TRANSFER_OPS: [&str; 6] = [
+    "transfer_accept",
+    "transfer_reject",
+    "transfer_cancel",
+    "transfer_list",
+    "transfer_send",
+    "transfer_clear",
+];
+
+fn transfer_pending(id: &str, risky: bool) -> FromSync {
+    transfer_pending_from(id, risky, "手机", "dev-phone")
+}
+
+fn transfer_pending_from(id: &str, risky: bool, name: &str, key: &str) -> FromSync {
+    FromSync::TransferPending {
+        id: id.into(),
+        from_name: name.into(),
+        from_key: key.into(),
+        name: "相册.zip".into(),
+        size: 30 << 20,
+        kind: wind_sync_ipc::TransferKind::File,
+        expires_at_ms: 1_000,
+        risky,
+    }
+}
+
+/// 造一个记录拉起的 rig：提示设为关，证明待确认照样提示。
+fn rig_with_launch() -> (Rig, Arc<Mutex<Vec<String>>>) {
+    let r = rig_with(
+        Some(clip_with(wind_sync_ipc::ClipNotify::Off, false)),
+        COMMAND_TIMEOUT,
+    );
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    {
+        let launched = launched.clone();
+        r.host
+            .set_transfer_open_hook(Box::new(move |id| lock(&launched).push(id.to_string())));
+    }
+    (r, launched)
+}
+
+/// 收到 `dict.reload` 回执前到桩的帧里不能有命令。
+#[cfg(not(feature = "any-file"))]
+fn assert_no_command_forwarded(r: &mut Rig) {
+    r.stub.send(FromSync::Request {
+        id: 99,
+        method: "dict.reload".into(),
+        params: json!({}),
+    });
+    loop {
+        match r.stub.next() {
+            ToSync::Reply { id: 99, .. } => break,
+            ToSync::Command { op, .. } => panic!("不该转给同步进程: {op:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(not(feature = "any-file"))]
+#[test]
+fn transfer_ops_are_disabled_without_feature() {
+    let mut r = rig_with(Some(clip_only()), COMMAND_TIMEOUT);
+    for op in TRANSFER_OPS {
+        let e = r
+            .host
+            .rpc("sync.command", &json!({ "op": op, "args": { "id": "x" } }))
+            .unwrap_err();
+        assert_eq!(e.to_string(), wind_sync_ipc::TRANSFER_DISABLED, "{op}");
+    }
+    assert_no_command_forwarded(&mut r);
+}
+
+#[cfg(feature = "any-file")]
+#[test]
+fn transfer_ops_are_forwarded_with_feature() {
+    let mut r = rig_with(Some(clip_only()), COMMAND_TIMEOUT);
+    for (name, want) in TRANSFER_OPS.iter().zip([
+        Op::TransferAccept,
+        Op::TransferReject,
+        Op::TransferCancel,
+        Op::TransferList,
+        Op::TransferSend,
+        Op::TransferClear,
+    ]) {
+        let h = r.host.clone();
+        let name = name.to_string();
+        let call = std::thread::spawn(move || {
+            h.rpc(
+                "sync.command",
+                &json!({ "op": name, "args": { "id": "x" } }),
+            )
+        });
+        loop {
+            if let ToSync::Command { id, op, args } = r.stub.next() {
+                assert_eq!(op, want);
+                assert_eq!(args, json!({ "id": "x" }));
+                r.stub
+                    .send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+                break;
+            }
+        }
+        assert_eq!(call.join().unwrap().unwrap(), json!({ "ok": true }));
+    }
+}
+
+#[cfg(not(feature = "any-file"))]
+#[test]
+fn pending_is_ignored_without_feature() {
+    let (mut r, launched) = rig_with_launch();
+    r.stub.send(transfer_pending("pc-1-1-0a1f", false));
+    flush(&mut r);
+    assert!(notices(&r).is_empty());
+    assert!(lock(&launched).is_empty());
+    let st = r.host.rpc("sync.status", &Value::Null).unwrap();
+    assert!(st.get("transfers").is_none(), "开关关时状态里没有传输列表");
+}
+
+#[cfg(feature = "any-file")]
+#[test]
+fn pending_toasts_and_launches_once_per_id() {
+    let (mut r, launched) = rig_with_launch();
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    r.stub.send(transfer_pending("pc-1-1-0a1f", false));
+    // 重复预告：不再提示、不再拉起
+    r.stub.send(transfer_pending("pc-1-1-0a1f", false));
+    flush(&mut r);
+    // 隔开限频的间隔
+    *lock(&offset) = Duration::from_secs(6);
+    r.stub.send(transfer_pending("pc-1-2-0b2e", true));
+    // id 不能放进命令行：只提示
+    r.stub.send(transfer_pending("a b --page x", false));
+    flush(&mut r);
+    assert_eq!(*lock(&launched), ["pc-1-1-0a1f", "pc-1-2-0b2e"]);
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(
+        texts,
+        [
+            "手机 要发送 相册.zip（30.0 MB）",
+            "手机 要发送 相册.zip（30.0 MB），可能是可执行文件，请确认来源",
+            "手机 要发送 相册.zip（30.0 MB）",
+        ]
+    );
+}
+
+#[cfg(feature = "any-file")]
+#[test]
+fn status_carries_transfer_list_and_broadcasts_changes() {
+    let (mut r, _launched) = rig_with_launch();
+    let _hello = r.stub.next();
+    r.stub.send(transfer_pending("t1", false));
+    r.stub.send(FromSync::TransferState {
+        id: "t2".into(),
+        state: wind_sync_ipc::TransferState::Active,
+        reason: None,
+        name: "说明.pdf".into(),
+        size: 100,
+        peer: "电脑".into(),
+        dir: wind_sync_ipc::Direction::Out,
+    });
+    r.stub.send(FromSync::TransferProgress {
+        id: "t2".into(),
+        done: 40,
+        total: 100,
+        dir: wind_sync_ipc::Direction::Out,
+    });
+    flush(&mut r);
+    let st = r.host.rpc("sync.status", &Value::Null).unwrap();
+    let list = st["transfers"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["id"], "t2");
+    assert_eq!(list[0]["done"], 40);
+    assert_eq!(list[0]["dir"], "out");
+    assert_eq!(list[1]["id"], "t1");
+    assert_eq!(list[1]["state"], "pending");
+    // 每次变化都经 sync.statusChanged 广播，带全量列表
+    let last = lock(&r.events).last().cloned().unwrap();
+    assert_eq!(last["transfers"].as_array().unwrap().len(), 2);
+
+    // 同步进程退出：没结束的记为失败
+    drop(r.stub);
+    wait_for(|| {
+        let st = r.host.rpc("sync.status", &Value::Null).unwrap();
+        st["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["state"] == "failed")
+    });
+}
+
+/// 收妥 / 失败的提示照旧（第一步行为不变）。
+#[cfg(feature = "any-file")]
+#[test]
+fn step_one_transfer_toasts_unchanged_with_feature() {
+    let (mut r, _got) = rig_with_clip_hook(clip_only());
+    r.stub.send(transfer_done("t1", false));
+    flush(&mut r);
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(texts, ["已收到 图片.jpg，保存在 清风接收"]);
+}
+
+/// 拉起限频：5 秒内第二份只提示不拉起；同一对端一分钟至多拉起 3 次。
+#[cfg(feature = "any-file")]
+#[test]
+fn pending_launches_are_rate_limited() {
+    let (mut r, launched) = rig_with_launch();
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    let at = |s: u64, r: &mut Rig, id: &str| {
+        *lock(&offset) = Duration::from_secs(s);
+        r.stub.send(transfer_pending(id, false));
+        flush(r);
+    };
+    at(0, &mut r, "p-1");
+    at(1, &mut r, "p-2");
+    at(6, &mut r, "p-3");
+    at(12, &mut r, "p-4");
+    at(18, &mut r, "p-5");
+    at(61, &mut r, "p-6");
+    assert_eq!(*lock(&launched), ["p-1", "p-3", "p-4", "p-6"]);
+    // 每份都提示
+    assert_eq!(notices(&r).len(), 6);
+}
+
+/// 拉起限频按对端稳定标识计：改了显示名的同一台照样计入，同名的不同设备各算各的。
+#[cfg(feature = "any-file")]
+#[test]
+fn launch_limit_keys_on_stable_peer_id() {
+    let (mut r, launched) = rig_with_launch();
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    let at = |s: u64, r: &mut Rig, id: &str, name: &str, key: &str| {
+        *lock(&offset) = Duration::from_secs(s);
+        r.stub.send(transfer_pending_from(id, false, name, key));
+        flush(r);
+    };
+    // 同一台设备每次换个显示名：一分钟内第四次不拉起
+    at(0, &mut r, "a-1", "手机一", "dev-a");
+    at(6, &mut r, "a-2", "手机二", "dev-a");
+    at(12, &mut r, "a-3", "手机三", "dev-a");
+    at(18, &mut r, "a-4", "手机四", "dev-a");
+    // 同名的另一台设备不受牵连
+    at(24, &mut r, "b-1", "手机四", "dev-b");
+    assert_eq!(*lock(&launched), ["a-1", "a-2", "a-3", "b-1"]);
+}
+
+/// 旧同步进程迟到的互传事件：不进列表、不提示、不拉起。
+#[cfg(feature = "any-file")]
+#[test]
+fn stale_transfer_events_are_dropped() {
+    let (mut r, launched) = rig_with_launch();
+    lock(&r.host.inner).epoch += 1;
+    lock(&r.host.inner).link.as_mut().unwrap().epoch += 1;
+    r.stub.send(transfer_pending("old-1", false));
+    r.stub.send(FromSync::TransferState {
+        id: "old-2".into(),
+        state: wind_sync_ipc::TransferState::Done,
+        reason: None,
+        name: "a".into(),
+        size: 1,
+        peer: "手机".into(),
+        dir: wind_sync_ipc::Direction::In,
+    });
+    // 哨兵：同一条链路上的消息按序处理，它执行了，前面两条也已处理完
+    let before = lock(&r.executed).len();
+    r.stub.send(FromSync::Request {
+        id: 98,
+        method: "dict.reload".into(),
+        params: json!({}),
+    });
+    wait_for(|| lock(&r.executed).len() > before);
+    assert!(notices(&r).is_empty());
+    assert!(lock(&launched).is_empty());
+    let st = r.host.rpc("sync.status", &Value::Null).unwrap();
+    assert_eq!(st["transfers"], json!([]));
+}
+
+#[cfg(feature = "any-file")]
+fn transfer_state(id: &str, state: wind_sync_ipc::TransferState) -> FromSync {
+    FromSync::TransferState {
+        id: id.into(),
+        state,
+        reason: None,
+        name: format!("{id}.bin"),
+        size: 100,
+        peer: "电脑".into(),
+        dir: wind_sync_ipc::Direction::In,
+    }
+}
+
+#[cfg(feature = "any-file")]
+fn transfer_ids(h: &SyncHost) -> Vec<(String, String)> {
+    let st = h.rpc("sync.status", &Value::Null).unwrap();
+    st["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap().to_string(),
+                i["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// 清除记录成功后，列表里已结束的项一并去掉并广播；进行中、待确认的保留。
+#[cfg(feature = "any-file")]
+#[test]
+fn transfer_clear_drops_ended_items_from_status() {
+    use wind_sync_ipc::TransferState as S;
+    let (mut r, _launched) = rig_with_launch();
+    r.stub.send(transfer_pending("wait", false));
+    r.stub.send(transfer_state("run", S::Active));
+    r.stub.send(transfer_state("ok", S::Done));
+    r.stub.send(transfer_state("bad", S::Failed));
+    flush(&mut r);
+    assert_eq!(transfer_ids(&r.host).len(), 4);
+    let events = lock(&r.events).len();
+    let h = r.host.clone();
+    let call = std::thread::spawn(move || {
+        h.rpc(
+            "sync.command",
+            &json!({ "op": "transfer_clear", "args": {} }),
+        )
+    });
+    loop {
+        if let ToSync::Command { id, op, .. } = r.stub.next() {
+            assert_eq!(op, Op::TransferClear);
+            r.stub.send(FromSync::command_reply(id, Ok(json!(2))));
+            break;
+        }
+    }
+    assert_eq!(call.join().unwrap().unwrap(), json!(2));
+    let want = [
+        ("run".to_string(), "active".to_string()),
+        ("wait".to_string(), "pending".to_string()),
+    ];
+    assert_eq!(transfer_ids(&r.host), want);
+    let last = lock(&r.events)[events..].last().cloned().expect("应广播");
+    assert_eq!(last["transfers"].as_array().unwrap().len(), 2);
+}
+
+/// 同步进程退出前结局已写进记录文件、事件没送到：按记录收尾；没有结局的才记「同步进程已退出」。
+#[cfg(feature = "any-file")]
+#[test]
+fn closed_link_keeps_recorded_outcomes() {
+    use wind_sync_ipc::TransferState as S;
+    let (mut r, _launched) = rig_with_launch();
+    r.stub.send(transfer_state("sent", S::Active));
+    r.stub.send(transfer_state("live", S::Active));
+    flush(&mut r);
+    let log = r
+        .dir
+        .path()
+        .join("state/sync")
+        .join(wind_sync_ipc::TRANSFER_LOG_FILE);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(
+        &log,
+        concat!(
+            r#"{"id":"sent","dir":"out","peer":"p","name":"n","size":100,"ts":1,"state":"done","path":""}"#,
+            "\n",
+            r#"{"id":"live","dir":"in","peer":"p","name":"n","size":100,"ts":1,"state":"active","path":""}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    drop(r.stub);
+    wait_for(|| transfer_ids(&r.host).iter().all(|(_, s)| s != "active"));
+    let st = r.host.rpc("sync.status", &Value::Null).unwrap();
+    let list = st["transfers"].as_array().unwrap();
+    let get = |id: &str| list.iter().find(|i| i["id"] == id).unwrap().clone();
+    assert_eq!(get("sent")["state"], "done");
+    assert_eq!(get("live")["state"], "failed");
+    assert_eq!(get("live")["reason"], "同步进程已退出");
+}

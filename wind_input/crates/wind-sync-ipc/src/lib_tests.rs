@@ -989,3 +989,289 @@ fn clip_messages_roundtrip_and_debug_hides_content() {
     roundtrip(o.clone());
     assert!(!format!("{o:?}").contains("80, 78, 71"));
 }
+
+#[test]
+fn recv_dir_default_empty_not_written_and_round_trips() {
+    let s = SyncSettings {
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(s.clip.recv_dir.is_empty());
+    let t = toml::to_string(&s).unwrap();
+    assert!(!t.contains("recv_dir"), "{t}");
+    let s = SyncSettings {
+        clip: ClipSettings {
+            recv_dir: "D:\\收件".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let t = toml::to_string(&s).unwrap();
+    assert!(t.contains("recv_dir"), "{t}");
+    assert_eq!(toml::from_str::<SyncSettings>(&t).unwrap(), s);
+    let j = serde_json::to_value(&s).unwrap();
+    assert_eq!(j["clip"]["recv_dir"], "D:\\收件");
+    assert_eq!(serde_json::from_value::<SyncSettings>(j).unwrap(), s);
+}
+
+#[test]
+fn transfer_messages_round_trip() {
+    for (kind, wire) in [
+        (TransferKind::File, "file"),
+        (TransferKind::Image, "image"),
+        (TransferKind::Text, "text"),
+    ] {
+        let m = FromSync::TransferDone {
+            id: "ph-1-abcd".into(),
+            from_name: "手机".into(),
+            name: "图片.jpg".into(),
+            size: 1234,
+            kind,
+            path: "/home/u/下载/清风接收/图片.jpg".into(),
+            to_clipboard: kind == TransferKind::Text,
+        };
+        roundtrip(m.clone());
+        let j = serde_json::to_value(&m).unwrap();
+        assert_eq!(j["type"], "transfer_done");
+        assert_eq!(j["kind"], wire);
+        let d = format!("{m:?}");
+        assert!(d.contains("ph-1-abcd") && d.contains("图片.jpg"), "{d}");
+    }
+    let f = FromSync::TransferFailed {
+        from_name: "手机".into(),
+        reason: "无法使用接收目录".into(),
+    };
+    roundtrip(f.clone());
+    assert_eq!(serde_json::to_value(&f).unwrap()["type"], "transfer_failed");
+}
+
+#[test]
+fn transfer_done_text_names_file_and_folder() {
+    assert_eq!(
+        transfer_done_text("图片.jpg", "/home/u/下载/清风接收/图片.jpg", false),
+        "已收到 图片.jpg，保存在 清风接收"
+    );
+    assert_eq!(
+        transfer_done_text("a.txt", r"C:\Users\u\Downloads\清风接收\a.txt", false),
+        "已收到 a.txt，保存在 清风接收"
+    );
+    // 取不到目录名时用泛称
+    assert_eq!(
+        transfer_done_text("a.txt", "", false),
+        "已收到 a.txt，保存在 接收目录"
+    );
+    assert_eq!(
+        transfer_done_text("a.txt", "a.txt", false),
+        "已收到 a.txt，保存在 接收目录"
+    );
+    // 短文本进剪贴板：不提名字与路径
+    assert_eq!(
+        transfer_done_text("文本-1.txt", "", true),
+        "已收到文本，已放入剪贴板"
+    );
+}
+
+#[test]
+fn transfer_failed_text_shows_reason() {
+    assert_eq!(
+        transfer_failed_text("无法使用接收目录"),
+        "接收失败：无法使用接收目录"
+    );
+}
+
+#[test]
+fn file_mb_defaults_omitted_and_clamped() {
+    let t = toml::to_string(&ClipSettings::default()).unwrap();
+    assert!(
+        !t.contains("auto_accept_mb") && !t.contains("file_max_mb"),
+        "{t}"
+    );
+    let c = ClipSettings {
+        auto_accept_mb: 5,
+        file_max_mb: 100,
+        ..ClipSettings::default()
+    };
+    let t = toml::to_string(&c).unwrap();
+    assert!(
+        t.contains("auto_accept_mb = 5") && t.contains("file_max_mb = 100"),
+        "{t}"
+    );
+    let back: ClipSettings = toml::from_str(&t).unwrap();
+    assert_eq!(back, c);
+
+    let read = |s: &str| toml::from_str::<ClipSettings>(s).unwrap();
+    assert_eq!(read("auto_accept_mb = 0").auto_accept_mb, 1);
+    assert_eq!(read("auto_accept_mb = 9999").auto_accept_mb, 2048);
+    assert_eq!(read("file_max_mb = -1").file_max_mb, 1);
+    assert_eq!(read("file_max_mb = 99999999999").file_max_mb, 2048);
+    assert_eq!(read("auto_accept_mb = \"x\"").auto_accept_mb, 20);
+    assert_eq!(read("file_max_mb = \"x\"").file_max_mb, 2048);
+    assert_eq!(read("").auto_accept_mb, 20);
+
+    let mut s = SyncSettings::default();
+    s.clip.auto_accept_mb = 0;
+    s.clip.file_max_mb = 5000;
+    s.normalize();
+    assert_eq!((s.clip.auto_accept_mb, s.clip.file_max_mb), (1, 2048));
+}
+
+#[test]
+fn transfer_from_sync_roundtrip() {
+    roundtrip(FromSync::TransferPending {
+        id: "t1".into(),
+        from_name: "手机".into(),
+        from_key: "dev-phone".into(),
+        name: "a.zip".into(),
+        size: 5 << 30,
+        kind: TransferKind::File,
+        expires_at_ms: 1_700_000_000_000,
+        risky: true,
+    });
+    // 缺 risky 的按 false 读
+    let v = serde_json::json!({
+        "type": "transfer_pending", "id": "t2", "from_name": "a", "name": "b",
+        "size": 1, "kind": "file", "expires_at_ms": 2,
+    });
+    assert!(matches!(
+        serde_json::from_value::<FromSync>(v).unwrap(),
+        FromSync::TransferPending { risky: false, .. }
+    ));
+    roundtrip(FromSync::TransferProgress {
+        id: "t1".into(),
+        done: 10,
+        total: 20,
+        dir: Direction::Out,
+    });
+    for state in [
+        TransferState::Pending,
+        TransferState::Active,
+        TransferState::Done,
+        TransferState::Rejected,
+        TransferState::Cancelled,
+        TransferState::Failed,
+    ] {
+        roundtrip(FromSync::TransferState {
+            id: "t1".into(),
+            state,
+            reason: Some("磁盘空间不足".into()),
+            name: "a.zip".into(),
+            size: 5 << 30,
+            peer: "手机".into(),
+            dir: Direction::In,
+        });
+    }
+    let v = serde_json::to_value(FromSync::TransferState {
+        id: "t1".into(),
+        state: TransferState::Done,
+        reason: None,
+        name: "a.zip".into(),
+        size: 3,
+        peer: "pc".into(),
+        dir: Direction::Out,
+    })
+    .unwrap();
+    assert_eq!(v["state"], "done");
+    assert!(v.get("reason").is_none());
+    assert_eq!(
+        (&v["name"], &v["size"], &v["peer"], &v["dir"]),
+        (&"a.zip".into(), &3.into(), &"pc".into(), &"out".into())
+    );
+    assert_eq!(serde_json::to_value(Direction::In).unwrap(), "in");
+}
+
+#[test]
+fn transfer_ops_parse() {
+    for (s, op) in [
+        ("transfer_accept", Op::TransferAccept),
+        ("transfer_reject", Op::TransferReject),
+        ("transfer_cancel", Op::TransferCancel),
+        ("transfer_list", Op::TransferList),
+        ("transfer_send", Op::TransferSend),
+        ("transfer_clear", Op::TransferClear),
+    ] {
+        assert_eq!(Op::parse(s), Some(op));
+    }
+    roundtrip(ToSync::Command {
+        id: 1,
+        op: Op::TransferSend,
+        args: json!({"peer": "d1", "path": "/tmp/a.bin"}),
+    });
+}
+
+#[test]
+fn any_file_follows_feature() {
+    assert_eq!(ANY_FILE, cfg!(feature = "any-file"));
+}
+
+#[test]
+fn transfer_ops_are_recognised() {
+    for op in [
+        Op::TransferAccept,
+        Op::TransferReject,
+        Op::TransferCancel,
+        Op::TransferList,
+        Op::TransferSend,
+        Op::TransferClear,
+    ] {
+        assert!(is_transfer_op(op), "{op:?}");
+    }
+    for op in [Op::ClipPeers, Op::ClipFetchImage, Op::SyncNow, Op::PairJoin] {
+        assert!(!is_transfer_op(op), "{op:?}");
+    }
+    assert_eq!(TRANSFER_DISABLED, "互传文件功能未启用");
+}
+
+#[test]
+fn transfer_size_text_picks_unit() {
+    assert_eq!(transfer_size_text(0), "0 B");
+    assert_eq!(transfer_size_text(1023), "1023 B");
+    assert_eq!(transfer_size_text(1024), "1 KB");
+    assert_eq!(transfer_size_text(1536), "2 KB");
+    assert_eq!(transfer_size_text(1024 * 1024 - 1), "1024 KB");
+    assert_eq!(transfer_size_text(1024 * 1024), "1.0 MB");
+    assert_eq!(transfer_size_text(25 * 1024 * 1024 + 512 * 1024), "25.5 MB");
+    assert_eq!(transfer_size_text(1 << 30), "1.00 GB");
+    assert_eq!(transfer_size_text(2 << 30), "2.00 GB");
+}
+
+#[test]
+fn transfer_pending_text_names_device_file_and_size() {
+    assert_eq!(
+        transfer_pending_text("我的手机", "相册.zip", 30 * 1024 * 1024, false),
+        "我的手机 要发送 相册.zip（30.0 MB）"
+    );
+    assert_eq!(
+        transfer_pending_text("办公室电脑", "setup.exe", 2048, true),
+        "办公室电脑 要发送 setup.exe（2 KB），可能是可执行文件，请确认来源"
+    );
+    // 设备名为空时不留空洞
+    assert_eq!(
+        transfer_pending_text("  ", "a.bin", 10, false),
+        "对方设备 要发送 a.bin（10 B）"
+    );
+}
+
+#[test]
+fn transfer_id_plain_only_allows_safe_chars() {
+    for ok in ["pc-1-1733450000000-0a1f", "a", "dev_2.x-1-ffff"] {
+        assert!(transfer_id_is_plain(ok), "{ok}");
+    }
+    let long = "a".repeat(161);
+    for bad in [
+        "",
+        "a b",
+        "a\"b",
+        "--page",
+        "-x",
+        "a;b",
+        "a\nb",
+        "设备-1",
+        long.as_str(),
+    ] {
+        assert!(!transfer_id_is_plain(bad), "{bad:?}");
+    }
+    assert!(transfer_id_is_plain(&"a".repeat(160)));
+}

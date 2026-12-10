@@ -28,6 +28,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+# 互传默认文件名取本机本地时间（与 wind-mobile 同版本）
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -68,3 +70,7 @@ workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 tracing = { workspace = true }
+
+[features]
+# 互传任意文件的开发期开关（默认关），转发给 wind-sync-ipc。
+any-file = ["wind-sync-ipc/any-file"]

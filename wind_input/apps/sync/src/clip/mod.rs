@@ -12,6 +12,7 @@ pub mod pairing;
 mod peers;
 pub mod watch;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,8 +20,8 @@ use wind_lan::{Discovery, FakeNet, MdnsDiscovery};
 
 pub use backlog::ClipBacklog;
 pub use engine::{
-    ClipEngine, ClipSender, ClipWriter, NoWriter, PeerInfo, RECENT_IDS, SendError, SendWhat,
-    display_name,
+    ClipEngine, ClipSender, ClipWriter, FileSource, NoWriter, PeerInfo, RECENT_IDS, SendError,
+    SendWhat, TRANSFER_DISABLED, display_name,
 };
 pub use filter::CopyFlags;
 pub use pairing::{Clock, PairWindow, WindowState};
@@ -40,6 +41,13 @@ pub struct LanEnv {
     pub watcher: Option<watch::WatcherFactory>,
     /// 单张图片上限的封顶（MB）：设置里更大的值按它算。None = 只按设置（桌面）。
     pub image_cap_mb: Option<u32>,
+    /// 互传的默认接收目录（设置 `clip.recv_dir` 配了时以设置为准）；两者都没有时文件类内容收不了（报失败），
+    /// 短文本照常写剪贴板。
+    pub receive_dir: Option<PathBuf>,
+    /// 传输记录文件（JSON Lines）；None 不记。
+    pub transfer_log: Option<PathBuf>,
+    /// 收一份文件要占几份它的大小（磁盘检查按「大小 × 份数 + 余量」）：桌面 1；手机 2（私有副本 + 转存到下载目录的副本）。
+    pub space_copies: u64,
 }
 
 impl LanEnv {
@@ -50,7 +58,16 @@ impl LanEnv {
             writer: Arc::new(NoWriter),
             watcher: Some(Arc::new(watch::new_watcher)),
             image_cap_mb: None,
+            receive_dir: None,
+            transfer_log: None,
+            space_copies: 1,
         }
+    }
+
+    /// 收一份文件按 `n` 份大小查磁盘（手机为 2）。
+    pub fn space_copies(mut self, n: u64) -> LanEnv {
+        self.space_copies = n.max(1);
+        self
     }
 
     /// 单张图片上限封顶到 `mb`（手机）。
@@ -67,6 +84,9 @@ impl LanEnv {
             writer: Arc::new(NoWriter),
             watcher: None,
             image_cap_mb: None,
+            receive_dir: None,
+            transfer_log: None,
+            space_copies: 1,
         }
     }
 }

@@ -86,6 +86,8 @@ pub fn allowed_while_importing(op: Op) -> bool {
 
 /// 同步设置文件名，位于同步状态目录下。
 pub const SETTINGS_FILE: &str = "settings.toml";
+/// 互传记录文件名（同步状态目录下，JSONL，同一 id 末行为准）：服务端在同步进程退出时据此判断哪些已有结局。
+pub const TRANSFER_LOG_FILE: &str = "transfer-log.jsonl";
 pub const DEFAULT_INTERVAL_MIN: u32 = 15;
 pub const MAX_INTERVAL_MIN: u32 = 24 * 60;
 /// 设备名的字符数上限。
@@ -248,6 +250,56 @@ fn de_image_max_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Err
     })
 }
 
+/// 互传文件功能的开发期开关（cargo feature `any-file`，默认关）；关闭时第二步的文件传输行为一律不出现。
+pub const ANY_FILE: bool = cfg!(feature = "any-file");
+
+/// 自动接收上限（MB）的默认值。
+pub const CLIP_AUTO_ACCEPT_DEFAULT_MB: u32 = 20;
+/// 单文件上限（MB）的默认值，也是可设的最大值。
+pub const CLIP_FILE_MAX_DEFAULT_MB: u32 = 2048;
+const CLIP_FILE_MB_MIN: u32 = 1;
+const CLIP_FILE_MB_MAX: u32 = 2048;
+
+fn clamp_file_mb(v: i64) -> u32 {
+    v.clamp(CLIP_FILE_MB_MIN as i64, CLIP_FILE_MB_MAX as i64) as u32
+}
+
+fn default_auto_accept_mb() -> u32 {
+    CLIP_AUTO_ACCEPT_DEFAULT_MB
+}
+
+fn is_default_auto_accept_mb(v: &u32) -> bool {
+    *v == CLIP_AUTO_ACCEPT_DEFAULT_MB
+}
+
+fn default_file_max_mb() -> u32 {
+    CLIP_FILE_MAX_DEFAULT_MB
+}
+
+fn is_default_file_max_mb(v: &u32) -> bool {
+    *v == CLIP_FILE_MAX_DEFAULT_MB
+}
+
+/// 读入时把越界值夹到 1..=2048；不是数字时用 `default`。
+fn de_file_mb<'de, D: serde::Deserializer<'de>>(d: D, default: u32) -> Result<u32, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(match v.as_i64() {
+        Some(n) => clamp_file_mb(n),
+        None => match v.as_f64() {
+            Some(f) if f.is_finite() => clamp_file_mb(f as i64),
+            _ => default,
+        },
+    })
+}
+
+fn de_auto_accept_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    de_file_mb(d, CLIP_AUTO_ACCEPT_DEFAULT_MB)
+}
+
+fn de_file_max_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    de_file_mb(d, CLIP_FILE_MAX_DEFAULT_MB)
+}
+
 /// 取一张图的总时限：30 秒起，按 512 KiB/s 随大小放宽，封顶 [`CLIP_FETCH_MAX`]。
 pub fn clip_fetch_deadline(size: u64) -> std::time::Duration {
     let secs = 30 + size / (512 * 1024);
@@ -258,7 +310,7 @@ pub fn clip_fetch_deadline(size: u64) -> std::time::Duration {
 pub const CLIP_FETCH_MAX: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// 剪贴板同步设置（局域网，设计稿 sync-clipboard.md）。默认全关。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipSettings {
     /// 同步剪贴板总开关。
@@ -277,6 +329,23 @@ pub struct ClipSettings {
         skip_serializing_if = "is_default_image_max_mb"
     )]
     pub image_max_mb: u32,
+    /// 互传接收目录；空 = 默认目录（docs/design/sync-transfer.md §4），空时不写出。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub recv_dir: String,
+    /// 不超过它的文件自动接收（MB，1..=2048）；缺省 20，不写出。
+    #[serde(
+        default = "default_auto_accept_mb",
+        deserialize_with = "de_auto_accept_mb",
+        skip_serializing_if = "is_default_auto_accept_mb"
+    )]
+    pub auto_accept_mb: u32,
+    /// 单文件上限（MB，1..=2048）；缺省 2048，不写出。
+    #[serde(
+        default = "default_file_max_mb",
+        deserialize_with = "de_file_max_mb",
+        skip_serializing_if = "is_default_file_max_mb"
+    )]
+    pub file_max_mb: u32,
 }
 
 impl Default for ClipSettings {
@@ -287,6 +356,9 @@ impl Default for ClipSettings {
             images: false,
             notify: ClipNotify::default(),
             image_max_mb: CLIP_IMAGE_DEFAULT_MB,
+            recv_dir: String::new(),
+            auto_accept_mb: CLIP_AUTO_ACCEPT_DEFAULT_MB,
+            file_max_mb: CLIP_FILE_MAX_DEFAULT_MB,
         }
     }
 }
@@ -357,6 +429,8 @@ impl SyncSettings {
             self.enabled = false;
         }
         self.clip.image_max_mb = clamp_image_mb(self.clip.image_max_mb as i64);
+        self.clip.auto_accept_mb = clamp_file_mb(self.clip.auto_accept_mb as i64);
+        self.clip.file_max_mb = clamp_file_mb(self.clip.file_max_mb as i64);
         match &mut self.backend {
             Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
@@ -598,13 +672,27 @@ pub enum Op {
     /// 凭配对码加入（新设备）：`{code, peer}`，`peer` 为 `clip_peers` 回的 `pairing` 里的设备号
     /// （地址由同步进程按发现结果解析，界面不经手 IP）。回 `{ok, host_device, key_check}`。
     PairJoin,
-    /// 局域网设备：回 `{peers: [{dev}], pairing: [{dev}], window}`。`peers` 为同圈在线设备，
+    /// 局域网设备：回 `{peers: [{dev, key}], pairing: [{dev}], window}`。`peers` 为同圈在线设备
+    /// （`key` 为实例号，设备号撞了时 `transfer_send` 的 `peer` 传它），
     /// `pairing` 为正开着配对窗口的设备（首次调用起开始浏览，稍后再取才有结果），
     /// `window` 为本机配对窗口 `{state: "open"|"paired"|"exhausted"|"expired"|"closed", attempts_left}`，没开过为 null。
     ClipPeers,
     /// 用户点选了同步来的图片：`{id}`（[`FromSync::ClipImageOffer`] 的 id）。同步进程向来源设备取原图、
     /// 写进系统剪贴板图片，回 `{ok, size}`；不在线、已过期、超限等回错误。从不自动发起。
     ClipFetchImage,
+    /// 接受待确认的文件传输：`{id}`。需启用 [`ANY_FILE`]，否则回「未启用」。
+    TransferAccept,
+    /// 拒绝待确认的文件传输：`{id}`。
+    TransferReject,
+    /// 取消进行中的传输：`{id}`。
+    TransferCancel,
+    /// 传输记录，最近在前，回记录数组。
+    TransferList,
+    /// 向同圈设备发送文件：`{peer, path}`，`peer` 为实例号（`clip_peers` 的 `key`）或设备号（撞号时须用实例号），
+    /// `path` 为本机文件的绝对路径；回 `{id}`。
+    TransferSend,
+    /// 清除已结束（完成、拒绝、取消、失败）的传输记录，保留待确认与进行中的；无参数，回 `{removed}`。
+    TransferClear,
 }
 
 impl Op {
@@ -924,6 +1012,74 @@ pub fn incoming_too_large_text(max_mb: u32) -> String {
     format!("收到的图片超过本机上限 {max_mb} MB，未接收")
 }
 
+/// 互传收妥的提示文案（桌面 toast 与移动端提示共用，不含内容）：存成文件时说名字与所在目录名，
+/// 短文本进了剪贴板时只说已放入。
+pub fn transfer_done_text(name: &str, path: &str, to_clipboard: bool) -> String {
+    if to_clipboard {
+        return "已收到文本，已放入剪贴板".into();
+    }
+    // 路径来自本机，两种分隔符都认，桌面与移动共用
+    let mut parts = path.rsplit(['/', '\\']).filter(|p| !p.is_empty());
+    let folder = parts.nth(1).unwrap_or("接收目录");
+    format!("已收到 {name}，保存在 {folder}")
+}
+
+/// 互传没收成的提示文案。
+pub fn transfer_failed_text(reason: &str) -> String {
+    format!("接收失败：{reason}")
+}
+
+/// 开关关着时传输操作的回答。
+pub const TRANSFER_DISABLED: &str = "互传文件功能未启用";
+
+/// 是否为互传文件的操作（受 [`ANY_FILE`] 控制）。
+pub fn is_transfer_op(op: Op) -> bool {
+    matches!(
+        op,
+        Op::TransferAccept
+            | Op::TransferReject
+            | Op::TransferCancel
+            | Op::TransferList
+            | Op::TransferSend
+            | Op::TransferClear
+    )
+}
+
+/// 文件大小的显示：B / KB / MB / GB。
+pub fn transfer_size_text(n: u64) -> String {
+    const K: f64 = 1024.0;
+    match n as f64 {
+        b if b < K => format!("{n} B"),
+        b if b < K * K => format!("{:.0} KB", b / K),
+        b if b < K * K * K => format!("{:.1} MB", b / K / K),
+        b => format!("{:.2} GB", b / K / K / K),
+    }
+}
+
+/// 有文件待确认的提示文案（不含内容）；可执行类加警示。
+pub fn transfer_pending_text(from: &str, name: &str, size: u64, risky: bool) -> String {
+    let from = match from.trim() {
+        "" => "对方设备",
+        f => f,
+    };
+    let mut t = format!("{from} 要发送 {name}（{}）", transfer_size_text(size));
+    if risky {
+        t.push_str("，可能是可执行文件，请确认来源");
+    }
+    t
+}
+
+/// 传输 id 能否原样放进命令行（`--transfer <id>`）：id 来自对端，只认 ASCII 字母数字与 `-_.`、
+/// 不以 `-` 开头、不超过 160 字节。
+pub fn transfer_id_is_plain(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 160
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// 撞号提示文案（桌面 toast 与移动端提示共用）。
 pub const ID_CONFLICT_TEXT: &str = "局域网里另有一台设备与本机设备号相同，剪贴板会收不全；在其中一台上「加入设备」加入另一台即可自动换号";
 
@@ -968,6 +1124,85 @@ pub enum FromSync {
     ClipNotice {
         kind: ClipNotice,
     },
+    /// 互传收妥：存成了文件（`path`），或短文本已写进系统剪贴板（`to_clipboard`，`path` 为空）。
+    /// `name` 是清洗后的文件名；不含内容。
+    TransferDone {
+        id: String,
+        from_name: String,
+        name: String,
+        size: u64,
+        kind: TransferKind,
+        path: String,
+        to_clipboard: bool,
+    },
+    /// 互传没收成（接收目录不可用、中断、大小不符等）。
+    TransferFailed {
+        from_name: String,
+        reason: String,
+    },
+    /// 有文件待用户确认（超出自动接收上限，或是可执行 / 脚本 / 快捷方式类文件）；`expires_at_ms` 之后作废。
+    /// `risky` 为可执行类扩展名，界面据此加警示；`from_key` 为对端稳定标识（设备号，取不到时为实例 key），
+    /// 按对端计数时用它而不用可改的显示名。
+    TransferPending {
+        id: String,
+        from_name: String,
+        #[serde(default)]
+        from_key: String,
+        name: String,
+        size: u64,
+        kind: TransferKind,
+        expires_at_ms: u64,
+        #[serde(default)]
+        risky: bool,
+    },
+    /// 传输进度（收或发）。
+    TransferProgress {
+        id: String,
+        done: u64,
+        total: u64,
+        dir: Direction,
+    },
+    /// 传输状态变化；`reason` 为失败、拒绝、取消的原因。每次都带文件名（清洗后）、大小、
+    /// 对端设备名与方向：自动接收的文件没有待确认事件，界面凭这一条就能列出。
+    TransferState {
+        id: String,
+        state: TransferState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        name: String,
+        size: u64,
+        peer: String,
+        dir: Direction,
+    },
+}
+
+/// 传输方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    In,
+    Out,
+}
+
+/// 传输状态；也是传输记录文件里的状态（序列化名固定，旧记录要能读）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferState {
+    Pending,
+    Active,
+    Done,
+    Rejected,
+    Cancelled,
+    Failed,
+}
+
+/// 互传内容的种类（与 `wind_lan::FileKind` 同形）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferKind {
+    File,
+    Image,
+    Text,
 }
 
 impl std::fmt::Debug for FromSync {
@@ -1017,6 +1252,79 @@ impl std::fmt::Debug for FromSync {
             FromSync::ClipNotice { kind } => {
                 f.debug_struct("ClipNotice").field("kind", kind).finish()
             }
+            FromSync::TransferDone {
+                id,
+                from_name,
+                name,
+                size,
+                kind,
+                path,
+                to_clipboard,
+            } => f
+                .debug_struct("TransferDone")
+                .field("id", id)
+                .field("from_name", from_name)
+                .field("name", name)
+                .field("size", size)
+                .field("kind", kind)
+                .field("path", path)
+                .field("to_clipboard", to_clipboard)
+                .finish(),
+            FromSync::TransferFailed { from_name, reason } => f
+                .debug_struct("TransferFailed")
+                .field("from_name", from_name)
+                .field("reason", reason)
+                .finish(),
+            FromSync::TransferPending {
+                id,
+                from_name,
+                from_key,
+                name,
+                size,
+                kind,
+                expires_at_ms,
+                risky,
+            } => f
+                .debug_struct("TransferPending")
+                .field("id", id)
+                .field("from_name", from_name)
+                .field("from_key", from_key)
+                .field("name", name)
+                .field("size", size)
+                .field("kind", kind)
+                .field("expires_at_ms", expires_at_ms)
+                .field("risky", risky)
+                .finish(),
+            FromSync::TransferProgress {
+                id,
+                done,
+                total,
+                dir,
+            } => f
+                .debug_struct("TransferProgress")
+                .field("id", id)
+                .field("done", done)
+                .field("total", total)
+                .field("dir", dir)
+                .finish(),
+            FromSync::TransferState {
+                id,
+                state,
+                reason,
+                name,
+                size,
+                peer,
+                dir,
+            } => f
+                .debug_struct("TransferState")
+                .field("id", id)
+                .field("state", state)
+                .field("reason", reason)
+                .field("name", name)
+                .field("size", size)
+                .field("peer", peer)
+                .field("dir", dir)
+                .finish(),
         }
     }
 }

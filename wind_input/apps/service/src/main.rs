@@ -430,10 +430,20 @@ fn main() {
                     sync::SyncNotice::Failed(_)
                     | sync::SyncNotice::BackgroundFailed(_)
                     | sync::SyncNotice::BackgroundConflict(_)
-                    | sync::SyncNotice::ClipImageFailed(_) => "error",
+                    | sync::SyncNotice::ClipImageFailed(_)
+                    | sync::SyncNotice::TransferFailed(_) => "error",
                     _ => "info",
                 };
                 toast(&weak, &sync::notice_text(&n), kind);
+            }
+        }));
+        // 有文件待确认：拉起设置端的确认小窗
+        sync_host.set_transfer_open_hook(Box::new({
+            let weak = weak.clone();
+            move |id| {
+                if let Some(c) = weak.upgrade() {
+                    c.open_transfer_window(id);
+                }
             }
         }));
         extensions.set_notify(Box::new({

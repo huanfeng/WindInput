@@ -14,7 +14,10 @@ pub use discover::{
     Announce, BrowseFilter, Discovery, FakeDiscovery, FakeNet, MdnsDiscovery, Peer, PeerEvent,
     ServiceKind, circle_id, group_tag,
 };
-pub use frame::{ClipItem, ImageOffer, MAX_FRAME, MAX_IMAGE_CHUNK, MAX_THUMB, Msg};
+pub use frame::{
+    ClipItem, FileKind, FileOffer, ImageOffer, MAX_FILE, MAX_FILE_NAME, MAX_FRAME, MAX_IMAGE_CHUNK,
+    MAX_MIME, MAX_REJECT_REASON, MAX_THUMB, Msg,
+};
 pub use transport::SecureChannel;
 pub use wind_sync::crypto::LanPsk;
 

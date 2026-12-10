@@ -82,16 +82,18 @@ pub enum Input {
     ClipActive(bool),
     /// 分享会话是否在进行（移动端「发送到」页打开期间为真）：引擎该运行 = 键盘显示 || 分享会话。
     ShareActive(bool),
-    /// 「发送到」：在引擎上发一条，结果经 `reply` 交回（发送在独立线程里等回执，不占主循环）。
+    /// 「发送到」：在引擎上发一条，结果经 `reply` 交回（发送在独立线程里等回执，不占主循环）；成功时带传输 id。
     ClipSend {
         target: String,
         what: crate::clip::SendWhat,
-        reply: Sender<Result<(), crate::clip::SendError>>,
+        reply: Sender<Result<String, crate::clip::SendError>>,
     },
     /// 当前在线的同圈设备（引擎没在运行为空）。
     ClipPeers {
         reply: Sender<Vec<crate::clip::PeerInfo>>,
     },
+    /// 「发送到」已发出、对方还没取完的份数（引擎没在运行为 0）。
+    ClipPending { reply: Sender<usize> },
     /// 配对加入的握手结束（工作线程送来）。
     PairJoined {
         cmd: u64,
@@ -134,6 +136,7 @@ impl std::fmt::Debug for Input {
                 f.debug_struct("ClipSend").field("target", target).finish()
             }
             Input::ClipPeers { .. } => f.write_str("ClipPeers"),
+            Input::ClipPending { .. } => f.write_str("ClipPending"),
             Input::PairGranted { .. } => f.write_str("PairGranted"),
             Input::PairJoined { cmd, result } => f
                 .debug_struct("PairJoined")
@@ -1316,6 +1319,16 @@ impl Runner {
                 op: Op::PairJoin,
                 args,
             }) => self.start_pair_join(id, &args),
+            // 接受、拒绝、取消、发送要拨给对端或查磁盘：在工作线程里做
+            Input::Core(ToSync::Command {
+                id,
+                op:
+                    op @ (Op::TransferAccept
+                    | Op::TransferReject
+                    | Op::TransferCancel
+                    | Op::TransferSend),
+                args,
+            }) if wind_sync_ipc::ANY_FILE => self.transfer_command(id, op, &args),
             Input::PairJoined { cmd, result } => self.finish_pair_join(cmd, *result),
             Input::PairGranted { key_check } => self.note_key_given(&key_check),
             Input::Core(ToSync::Command { id, op, args }) => {
@@ -1378,7 +1391,7 @@ impl Runner {
                         .spawn({
                             let reply = reply.clone();
                             move || {
-                                let _ = reply.send(sender.send_to(&target, what));
+                                let _ = reply.send(sender.send_to_id(&target, what));
                             }
                         });
                     if spawned.is_err() {
@@ -1401,6 +1414,13 @@ impl Runner {
                         .map(|e| e.peer_list())
                         .unwrap_or_default(),
                 );
+            }
+            Input::ClipPending { reply } => {
+                let n = self
+                    .clip
+                    .as_ref()
+                    .map_or(0, |e| e.sender().pending_outgoing());
+                let _ = reply.send(n);
             }
             Input::Core(_) | Input::Eof => {}
         }
@@ -2098,6 +2118,15 @@ impl Runner {
             Op::ClipPeers => self.cmd_clip_peers(),
             // 在 handle 里另起线程处理，不走这里
             Op::ClipFetchImage => Err("取图片须异步处理".into()),
+            Op::TransferList if wind_sync_ipc::ANY_FILE => self.cmd_transfer_list(),
+            Op::TransferClear if wind_sync_ipc::ANY_FILE => self.cmd_transfer_clear(),
+            // 开关打开时在 handle 里另起线程处理；关闭时一律未启用
+            Op::TransferAccept
+            | Op::TransferReject
+            | Op::TransferCancel
+            | Op::TransferList
+            | Op::TransferSend
+            | Op::TransferClear => Err(crate::clip::TRANSFER_DISABLED.into()),
         }
     }
 }

@@ -855,8 +855,8 @@ fn image_cap_of_env_bounds_clip_settings() {
         image_max_mb: 200,
         ..ClipSettings::default()
     };
-    assert_eq!(capped_clip(c, Some(50)).image_max_mb, 50);
-    assert_eq!(capped_clip(c, None).image_max_mb, 200);
+    assert_eq!(capped_clip(c.clone(), Some(50)).image_max_mb, 50);
+    assert_eq!(capped_clip(c.clone(), None).image_max_mb, 200);
     let small = ClipSettings {
         image_max_mb: 8,
         ..c
@@ -1213,4 +1213,291 @@ fn locked_joiner_with_other_key_keeps_key_and_flag() {
     let import = e.find("配置文本").expect(&e);
     assert!(!e.contains("重置同步"), "{e}");
     assert!(e.find("关闭文件同步").is_some_and(|i| i > import), "{e}");
+}
+
+/// 局域网能力里给的接收目录与记录文件交到引擎：别的设备发来的图片落进该目录、记一条。
+#[test]
+fn transfer_lands_in_env_receive_dir() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut b, core_b, _rx) = device(d.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    let mut env = LanEnv::fake(net.clone());
+    let recv = d.path().join("收件");
+    let log = d.path().join("transfer.jsonl");
+    env.receive_dir = Some(recv.clone());
+    env.transfer_log = Some(log.clone());
+    b.set_lan(env);
+    let mut a = crate::clip::ClipEngine::new(
+        "pc-a".into(),
+        &dek,
+        wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        Box::new(net.node()),
+        Arc::new(FakeCore::default()),
+    );
+    a.set_image_share(crate::clip::image_share::ImageShare::new(Some(
+        crate::clip::image_cache::ImageCache::new(
+            d.path().join("a-img"),
+            crate::clip::image_cache::DEFAULT_MAX_TOTAL,
+            crate::clip::image_cache::DEFAULT_TTL,
+        ),
+    )));
+    wait_until("a 发现 b", || !a.peer_list().is_empty());
+    let key = a.peer_list()[0].key.clone();
+    let mut jpg = b"\xff\xd8\xff\xe0".to_vec();
+    jpg.extend([9u8; 300]);
+    assert_eq!(
+        a.send_to(&key, crate::clip::SendWhat::Image(jpg.clone())),
+        Ok(())
+    );
+    wait_until("b 收妥", || {
+        core_b
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, FromSync::TransferDone { .. }))
+    });
+    let names: Vec<_> = std::fs::read_dir(&recv).unwrap().flatten().collect();
+    assert_eq!(names.len(), 1);
+    assert_eq!(std::fs::read(names[0].path()).unwrap(), jpg);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    // 记录由后台线程写
+    wait_until("记录落定", || {
+        let recs = crate::transfer::record::TransferLog::open(log.clone()).list(now);
+        recs.len() == 1 && recs[0].state == crate::transfer::record::TransferState::Done
+    });
+}
+
+/// 运行中改了接收目录设置即时生效（不重建引擎）；清空后回到默认目录（LanEnv 给的）。
+#[test]
+fn changed_recv_dir_takes_effect_while_running() {
+    let net = FakeNet::new();
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (mut b, core_b, _rx) = device(d.path(), Some(&dek), false, true);
+    b.state.device = "pc-b".into();
+    let mut env = LanEnv::fake(net.clone());
+    let default = d.path().join("默认");
+    env.receive_dir = Some(default.clone());
+    b.set_lan(env);
+    let mut a = crate::clip::ClipEngine::new(
+        "pc-a".into(),
+        &dek,
+        wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        Box::new(net.node()),
+        Arc::new(FakeCore::default()),
+    );
+    a.set_image_share(crate::clip::image_share::ImageShare::new(Some(
+        crate::clip::image_cache::ImageCache::new(
+            d.path().join("a-img"),
+            crate::clip::image_cache::DEFAULT_MAX_TOTAL,
+            crate::clip::image_cache::DEFAULT_TTL,
+        ),
+    )));
+    wait_until("a 发现 b", || !a.peer_list().is_empty());
+    let key = a.peer_list()[0].key.clone();
+    let done = |n: usize| {
+        core_b
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, FromSync::TransferDone { .. }))
+            .count()
+            >= n
+    };
+    let count = |p: &std::path::Path| std::fs::read_dir(p).map_or(0, |r| r.count());
+    let send = |n: usize, byte: u8| {
+        let mut jpg = b"\xff\xd8\xff\xe0".to_vec();
+        jpg.extend([byte; 300]);
+        assert_eq!(a.send_to(&key, crate::clip::SendWhat::Image(jpg)), Ok(()));
+        wait_until("b 收妥", || done(n));
+    };
+
+    let custom = d.path().join("自选");
+    let mut s = b.settings.clone();
+    s.clip.recv_dir = custom.to_string_lossy().into_owned();
+    b.handle(Input::Core(ToSync::Settings(s.clone())));
+    assert!(b.clip.is_some());
+    send(1, 1);
+    assert_eq!(count(&custom), 1);
+    assert_eq!(count(&default), 0);
+
+    s.clip.recv_dir.clear();
+    b.handle(Input::Core(ToSync::Settings(s)));
+    send(2, 2);
+    assert_eq!(count(&custom), 1);
+    assert_eq!(count(&default), 1);
+}
+
+/// 经主循环发一条命令并等回执（工作线程直接回执，不经输入通道）。
+fn command_async(
+    r: &mut Runner,
+    core: &FakeCore,
+    cmd: u64,
+    op: Op,
+    args: Value,
+) -> Result<Value, String> {
+    r.handle(Input::Core(ToSync::Command { id: cmd, op, args }));
+    wait_until("命令回执", || reply_of(core, cmd).is_some());
+    reply_of(core, cmd).unwrap()
+}
+
+/// 开关关着：传输操作一律回「未启用」，主循环与命令入口都一样。
+#[cfg(not(feature = "any-file"))]
+#[test]
+fn transfer_ops_are_disabled_without_feature() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, core, _rx) = device(d.path(), Some(&Dek::generate()), false, true);
+    r.set_lan(LanEnv::fake(FakeNet::new()));
+    let ops = [
+        Op::TransferAccept,
+        Op::TransferReject,
+        Op::TransferCancel,
+        Op::TransferList,
+        Op::TransferSend,
+        Op::TransferClear,
+    ];
+    for (i, op) in ops.into_iter().enumerate() {
+        let args = json!({ "id": "x", "peer": "pc-b", "path": "/tmp/x" });
+        assert_eq!(
+            command(&mut r, op, args.clone()),
+            Err("互传文件功能未启用".into())
+        );
+        assert_eq!(
+            command_async(&mut r, &core, 600 + i as u64, op, args),
+            Err("互传文件功能未启用".into())
+        );
+    }
+}
+
+/// 开关开着：经 Runner 按路径发文件、对方确认后收妥、两边都能列出记录。
+#[cfg(feature = "any-file")]
+#[test]
+fn transfer_send_accept_and_list_through_runner() {
+    let net = FakeNet::new();
+    let dek = Dek::generate();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let node = |dir: &Path, dev: &str, auto_mb: u32| {
+        let (mut r, core, rx) = device(dir, Some(&dek), false, true);
+        r.state.device = dev.into();
+        let mut s = r.settings.clone();
+        s.clip.auto_accept_mb = auto_mb;
+        r.handle(Input::Core(ToSync::Settings(s)));
+        let mut env = LanEnv::fake(net.clone());
+        env.receive_dir = Some(dir.join("收件"));
+        env.transfer_log = Some(dir.join("transfer.jsonl"));
+        r.set_lan(env);
+        (r, core, rx)
+    };
+    let (mut a, core_a, _rxa) = node(da.path(), "pc-a", 20);
+    let (mut b, core_b, _rxb) = node(db.path(), "pc-b", 1);
+    wait_until("a 发现 b", || {
+        devs(&command(&mut a, Op::ClipPeers, Value::Null).unwrap()["peers"])
+            .contains(&"pc-b".to_string())
+    });
+    // 同圈设备带实例号，发送可以用它指定
+    let peers = command(&mut a, Op::ClipPeers, Value::Null).unwrap()["peers"].clone();
+    let key = peers[0]["key"].as_str().unwrap().to_string();
+    assert!(!key.is_empty());
+    let src = da.path().join("报告.pdf");
+    let body: Vec<u8> = (0..(2 << 20)).map(|i: u32| ((i * 31) >> 3) as u8).collect();
+    std::fs::write(&src, &body).unwrap();
+    let r = command_async(
+        &mut a,
+        &core_a,
+        501,
+        Op::TransferSend,
+        json!({ "peer": key, "path": src.to_string_lossy() }),
+    )
+    .unwrap();
+    let id = r["id"].as_str().unwrap().to_string();
+    wait_until("b 待确认", || {
+        core_b
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, FromSync::TransferPending { id: i, .. } if *i == id))
+    });
+    assert_eq!(
+        command_async(
+            &mut b,
+            &core_b,
+            502,
+            Op::TransferAccept,
+            json!({ "id": id })
+        ),
+        Ok(json!({ "ok": true }))
+    );
+    wait_until("b 收妥", || {
+        core_b
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, FromSync::TransferDone { .. }))
+    });
+    assert_eq!(
+        std::fs::read(db.path().join("收件").join("报告.pdf")).unwrap(),
+        body
+    );
+    for (r, dir) in [(&mut a, "out"), (&mut b, "in")] {
+        wait_until("记录为完成", || {
+            let l = command(r, Op::TransferList, Value::Null).unwrap();
+            l[0]["id"] == id.as_str() && l[0]["state"] == "done" && l[0]["dir"] == dir
+        });
+    }
+    // 不认得的 id、相对路径都回错误
+    assert!(
+        command_async(
+            &mut b,
+            &core_b,
+            503,
+            Op::TransferCancel,
+            json!({ "id": "x" })
+        )
+        .is_err()
+    );
+    assert!(
+        command_async(
+            &mut a,
+            &core_a,
+            504,
+            Op::TransferSend,
+            json!({ "peer": "pc-b", "path": "相对/路径" })
+        )
+        .is_err()
+    );
+    // 引擎停了也能列记录、清记录
+    let mut s = a.settings.clone();
+    s.clip.enabled = false;
+    a.handle(Input::Core(ToSync::Settings(s)));
+    assert!(a.clip.is_none());
+    let l = command(&mut a, Op::TransferList, Value::Null).unwrap();
+    assert_eq!(l[0]["id"], id.as_str());
+    assert_eq!(
+        command(&mut a, Op::TransferClear, Value::Null),
+        Ok(json!({ "removed": 1 }))
+    );
+    assert_eq!(
+        command(&mut a, Op::TransferList, Value::Null),
+        Ok(json!([]))
+    );
+    // 引擎在跑时同样可清
+    assert_eq!(
+        command(&mut b, Op::TransferClear, Value::Null),
+        Ok(json!({ "removed": 1 }))
+    );
 }

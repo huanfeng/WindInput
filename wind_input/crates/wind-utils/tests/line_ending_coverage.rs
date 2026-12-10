@@ -175,6 +175,23 @@ const DELEGATED: &[(&str, &str)] = &[
         "misread.rs::head_has_entries",
         "入参来自 MisreadTable::parse 已 normalize_input 的全文",
     ),
+    // 互传记录是本程序按行追加的 JSON Lines，逐行 serde 解析，lines() 已吃掉 CRLF；
+    // 孤立 \r 只会让那一行解析失败而被跳过，不会拖垮整份文件。
+    (
+        "transfers.rs::recorded_states",
+        "自写 JSON Lines，逐行解析、坏行跳过",
+    ),
+    ("record.rs::valid", "同上"),
+    // 系统生成的 user-dirs.dirs（xdg-user-dirs-update 写，LF），只取一行 XDG_DOWNLOAD_DIR。
+    (
+        "dir.rs::parse_user_dirs",
+        "系统生成文件，只 find 一行键值，不存在整份吞成一行的注释头",
+    ),
+    // 只取剪贴板正文第一行做列表预览，不是文件解析。
+    (
+        "value.rs::fn_sync_clip_label",
+        "展示用的首行预览，不解析文件",
+    ),
 ];
 
 /// 尚未处理、但已经确认存在的口子，清空它是目标。

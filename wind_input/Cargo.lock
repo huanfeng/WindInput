@@ -3804,6 +3804,7 @@ name = "wind_sync_host"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "chrono",
  "getrandom 0.2.17",
  "libc",
  "notify",
