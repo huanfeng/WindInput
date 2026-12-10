@@ -21,5 +21,6 @@ mod learn_model;
 mod learn_state;
 mod learn_table;
 mod multi_device;
+mod reset_resume;
 mod scope_layout;
 mod usage;

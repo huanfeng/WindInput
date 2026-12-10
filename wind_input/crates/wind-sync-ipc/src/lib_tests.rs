@@ -841,6 +841,7 @@ fn clip_settings_default_off_and_not_written() {
     assert_eq!(s.clip, ClipSettings::default());
     assert!(!toml::to_string(&s).unwrap().contains("clip"));
     assert_eq!(Op::parse("create_key_local"), Some(Op::CreateKeyLocal));
+    assert_eq!(Op::parse("set_key"), Some(Op::SetKey));
 }
 
 /// 两个子开关缺省开、开着不写出；关掉才写出，且读回来仍是关。旧配置（没有这两项）读成开。

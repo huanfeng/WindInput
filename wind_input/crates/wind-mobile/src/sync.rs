@@ -840,7 +840,7 @@ impl MobileSync {
     /// 同桌面 `sync.command`：`op` 为 `sync_now` / `test_connection` / `create_key` / `import_key` /
     /// `export_key` / `reset_remote` / `set_secret` / `confirm_mass_delete` / `list_devices` /
     /// `remove_device` / `export_link` / `import_link` / `inspect_link` / `clear_config` 与设备组、身份类命令，
-    /// `args_json` 为参数对象（空串当无参数）。阻塞到有回执（最多 60 秒，`import_link` 180 秒），超时回「等待同步
+    /// `args_json` 为参数对象（空串当无参数）。阻塞到有回执（最多 60 秒，`import_link` 与清空远端、建库、导入密钥 180 秒），超时回「等待同步
     /// 回应超时」；导入、清除超时分别回 [`IMPORT_UNKNOWN`]、[`CLEAR_UNKNOWN`] 而非失败，回执到达前期间仍互斥。
     /// 宿主应在后台线程调用。回执 JSON 可能含同步密钥
     /// （`create_key` / `export_key` / `reset_remote` / `export_link`），不要记日志。
@@ -1157,6 +1157,9 @@ const MOBILE_SPACE_COPIES: u64 = 2;
 fn command_timeout(op: Op) -> Duration {
     if op == Op::ClipFetchImage {
         wind_sync_ipc::CLIP_FETCH_MAX + Duration::from_secs(15)
+    } else if matches!(op, Op::ResetRemote | Op::CreateKey | Op::ImportKey) {
+        // 慢存储上清空远端、建库、核对密钥要逐个请求
+        IMPORT_TIMEOUT
     } else {
         COMMAND_TIMEOUT
     }

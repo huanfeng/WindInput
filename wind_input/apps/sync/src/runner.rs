@@ -264,6 +264,17 @@ struct OfficialSeen {
     checked_at: u64,
 }
 
+/// 会连着存储跑很久的命令在 `Status.phase` 里的阶段：`resetting` 正在清空远端、`creating` 正在建库、
+/// `checking` 正在连接并核对（导入同步密钥 / 配置文本）。
+fn command_phase(op: Op) -> Option<&'static str> {
+    match op {
+        Op::ResetRemote => Some("resetting"),
+        Op::CreateKey => Some("creating"),
+        Op::ImportKey | Op::ImportLink => Some("checking"),
+        _ => None,
+    }
+}
+
 pub struct Runner {
     cfg: Config,
     settings: SyncSettings,
@@ -275,6 +286,8 @@ pub struct Runner {
     tx: Sender<Input>,
     cancel: Arc<AtomicBool>,
     syncing: bool,
+    /// 正在执行的长命令的阶段，见 [`command_phase`]；`status()` 优先报它。
+    cmd_phase: Option<&'static str>,
     /// 同步进行中用户改了设置：本轮结束后再解除停止态。
     clear_halt_after_round: bool,
     force_now: bool,
@@ -836,6 +849,7 @@ impl Runner {
             tx,
             cancel: Arc::new(AtomicBool::new(false)),
             syncing: false,
+            cmd_phase: None,
             clear_halt_after_round: false,
             force_now: false,
             auto_now: false,
@@ -1002,7 +1016,9 @@ impl Runner {
 
     pub fn status(&self) -> Status {
         let unknown = self.settings.backend_unknown();
-        let phase = if unknown {
+        let phase = if let Some(p) = self.cmd_phase {
+            p
+        } else if unknown {
             "error"
         } else if !self.configured() {
             "not_configured"
@@ -2061,6 +2077,7 @@ impl Runner {
                 | Op::CreateKey
                 | Op::CreateKeyLocal
                 | Op::ImportKey
+                | Op::SetKey
                 | Op::ResetRemote
                 | Op::ConfirmMassDelete
                 | Op::RemoveDevice
@@ -2085,11 +2102,23 @@ impl Runner {
         if mutating && op != Op::ClearConfig {
             self.cleared = false;
         }
+        // 长命令先把阶段报给 core，设置端据此显示进度；命令结束后由主循环的 report 复位
+        self.cmd_phase = command_phase(op);
+        if self.cmd_phase.is_some() {
+            self.report();
+        }
+        let r = self.dispatch(op, args);
+        self.cmd_phase = None;
+        r
+    }
+
+    fn dispatch(&mut self, op: Op, args: &Value) -> Result<Value, String> {
         match op {
             Op::ConfirmMassDelete => self.cmd_confirm_mass_delete(),
             Op::SetSecret => self.cmd_set_secret(args),
             Op::TestConnection => self.cmd_test_connection(args),
-            Op::CreateKey => self.cmd_create_key(),
+            Op::CreateKey => self.cmd_create_key(args),
+            Op::SetKey => self.cmd_set_key(args),
             Op::CreateKeyLocal => self.cmd_create_key_local(),
             Op::ImportKey => self.cmd_import_key(args),
             Op::ExportKey => self.cmd_export_key(),

@@ -416,6 +416,17 @@ impl Runner {
     ///
     /// 发码端设备号与本机相同（同型号设备撞号）时本机改用带随机后缀的新号，
     /// 否则两台设备互相把对方的内容当成自己的。
+    /// 换成另一把密钥并记为已共用：之前在某个存储上的核对结论不再适用，与密钥一并写入（失败则原样不动）。
+    /// 配对「加入」与 `set_key` 共用。
+    pub(super) fn switch_key(&mut self, dek: &Dek) -> Result<(), String> {
+        let prev_bound = self.secrets.dek_backend_id.take();
+        if let Err(e) = self.store_dek(dek, true) {
+            self.secrets.dek_backend_id = prev_bound;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     fn adopt_grant(&mut self, grant: PairGrant) -> Result<Value, String> {
         let dek = Dek::from_base64(&grant.dek_b64).map_err(|e| crypto_error(&e))?;
         let own = self.secrets.dek.as_deref().map(Dek::from_base64);
@@ -441,12 +452,7 @@ impl Runner {
                 self.state.device
             ));
         }
-        // 换了密钥：之前在某个存储上的核对结论不再适用，与密钥一并写入
-        let prev_bound = self.secrets.dek_backend_id.take();
-        if let Err(e) = self.store_dek(&dek, true) {
-            self.secrets.dek_backend_id = prev_bound;
-            return Err(e);
-        }
+        self.switch_key(&dek)?;
         log!("已凭配对码从 {} 取得同步密钥", grant.host_device);
         let renamed = grant.host_device == self.state.device;
         if renamed {
@@ -478,7 +484,7 @@ pub(crate) const OTHER_KEY_ADVICE: &str = "这台设备的文件同步正在使�
 const PAIR_PEER_WAIT: Duration = Duration::from_secs(3);
 
 /// 两把密钥是否相同：常量时间比较（逐字节异或累计，不因前缀相同而提早返回）。
-fn same_key(a: &Dek, b: &Dek) -> bool {
+pub(super) fn same_key(a: &Dek, b: &Dek) -> bool {
     // 比派生出的局域网子密钥（与 DEK 一一对应），不碰 DEK 原文
     let (a, b) = (a.lan_psk(), b.lan_psk());
     a.expose()

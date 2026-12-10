@@ -38,6 +38,8 @@ use transfers::TransferBoard;
 const TICK: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// 清空远端、建库、导入同步密钥等慢命令的等待时长是 [`COMMAND_TIMEOUT`] 的几倍。
+const LONG_COMMAND_FACTOR: u32 = 6;
 /// 设置端等导入配置文本的上限：连接、核对密钥加一次口令派生，慢网络下可能很久。
 const IMPORT_WAIT: Duration = Duration::from_secs(180);
 /// 后台等导入真正结束的上限（同步进程退出时会立刻结束等待）。
@@ -1322,6 +1324,10 @@ impl SyncHost {
             // 局域网剪贴板与配对：同步进程须已因「同步剪贴板」开关在运行，不临时拉起
             Op::PairOpen | Op::PairClose | Op::PairJoin | Op::ClipPeers => {
                 self.forward(op, args, Some(self.command_timeout))
+            }
+            // 连着存储逐个对象操作的命令（清空远端、建库、核对密钥）：慢存储上远超一般命令
+            Op::ResetRemote | Op::CreateKey | Op::ImportKey => {
+                self.forward(op, args, Some(self.command_timeout * LONG_COMMAND_FACTOR))
             }
             _ => self.forward(op, args, Some(self.command_timeout)),
         }

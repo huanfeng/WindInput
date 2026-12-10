@@ -409,7 +409,8 @@ pub(crate) fn map_status(code: u16, what: &str) -> BackendError {
         401 | 403 => BackendError::Auth(msg),
         404 => BackendError::NotFound(msg),
         507 => BackendError::Fatal(msg),
-        408 | 423 | 425 | 429 | 500..=599 => BackendError::Transient(msg),
+        429 => BackendError::RateLimited(msg),
+        408 | 423 | 425 | 500..=599 => BackendError::Transient(msg),
         _ => BackendError::Fatal(msg),
     }
 }
@@ -452,8 +453,37 @@ pub(crate) fn send(
     match r {
         Ok(resp) if (200..300).contains(&resp.status()) => Ok(resp),
         Ok(resp) => Err(map_status(resp.status(), what)),
+        Err(ureq::Error::Status(403, resp)) => Err(map_forbidden(resp, what)),
         Err(ureq::Error::Status(code, _)) => Err(map_status(code, what)),
         Err(ureq::Error::Transport(t)) => Err(map_transport(&t, what)),
+    }
+}
+
+/// 403 的响应正文是否在说请求过于频繁（坚果云等把限流也回成 403）。
+pub(crate) fn body_says_rate_limited(body: &str) -> bool {
+    let b = body.to_ascii_lowercase();
+    [
+        "too many request",
+        "rate limit",
+        "request limit",
+        "requests exceed",
+        "exceeds the limit",
+        "频繁",
+        "请求次数",
+        "限流",
+    ]
+    .iter()
+    .any(|k| b.contains(k))
+}
+
+/// 403：正文说限流的归 `RateLimited`，否则按凭据被拒。
+fn map_forbidden(resp: ureq::Response, what: &str) -> BackendError {
+    let mut buf = Vec::new();
+    let _ = resp.into_reader().take(4096).read_to_end(&mut buf);
+    if body_says_rate_limited(&String::from_utf8_lossy(&buf)) {
+        BackendError::RateLimited(format!("{what}: HTTP 403"))
+    } else {
+        map_status(403, what)
     }
 }
 
@@ -531,6 +561,7 @@ mod tests {
         assert!(matches!(map_status(401, "x"), BackendError::Auth(_)));
         assert!(matches!(map_status(403, "x"), BackendError::Auth(_)));
         assert!(matches!(map_status(404, "x"), BackendError::NotFound(_)));
+        assert!(matches!(map_status(429, "x"), BackendError::RateLimited(_)));
         for c in [408, 429, 500, 502, 503, 504] {
             assert!(map_status(c, "x").retryable(), "{c}");
         }
@@ -550,6 +581,16 @@ mod tests {
         assert!(!text.contains("X-Amz-"), "{text}");
         assert!(!text.contains("127.0.0.1"), "{text}");
         assert!(text.contains("下载 k"), "{text}");
+    }
+
+    #[test]
+    fn forbidden_body_rate_limit_detection() {
+        assert!(body_says_rate_limited(
+            "<s:message>Too Many Requests</s:message>"
+        ));
+        assert!(body_says_rate_limited("请求过于频繁，请稍后再试"));
+        assert!(!body_says_rate_limited("<s:message>Forbidden</s:message>"));
+        assert!(!body_says_rate_limited(""));
     }
 
     #[test]

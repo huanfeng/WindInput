@@ -634,13 +634,16 @@ pub fn save_settings_file(path: &std::path::Path, s: &SyncSettings) -> Result<()
 pub enum Op {
     SyncNow,
     TestConnection,
-    /// 远端还没有同步库时生成同步密钥并建库，回 `{ok, key}`。
+    /// 远端还没有同步库时生成同步密钥并建库，回 `{ok, key}`；可带 `{key}` 用指定的密钥（弱密钥拒绝）。
     CreateKey,
+    /// 本机直接设置用户指定的同步密钥：`{key, confirm?}`，回 `{ok, same}`；锁定态拒绝，互联圈内需 `confirm`。
+    SetKey,
     /// 无存储时在本机生成同步密钥（剪贴板同步用）；已有密钥则原样返回，回 `{device, key_check}`。
     CreateKeyLocal,
     /// 粘贴同步密钥加入已有的同步库：`{key}`。
     ImportKey,
     ExportKey,
+    /// 清空远端重建：`{confirm: true, key?}`，`key` 指定新密钥，否则随机生成；回 `{ok, key}`。
     ResetRemote,
     SetSecret,
     /// 确认大批量删除（同步因护栏停止后）：下一轮放行一次。

@@ -1,6 +1,6 @@
 //! WebDAV 后端：Basic 认证；PROPFIND Depth:1 逐层递归列目录；写入前逐级 MKCOL。
 
-use super::{host_of, new_agent, parse_http_date, read_body, send};
+use super::{host_of, new_agent, parse_http_date, read_body};
 use crate::backend::{Backend, BackendError, ObjMeta, ProviderUsage};
 use base64::Engine as _;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -232,6 +232,23 @@ pub fn effective_url(url: &str) -> String {
     }
 }
 
+/// 发请求；503 在 WebDAV 上多半是服务端限流或过载，归 `RateLimited`，批量操作遇到就停。
+fn send(
+    req: ureq::Request,
+    body: Option<&[u8]>,
+    what: &str,
+) -> Result<ureq::Response, BackendError> {
+    match super::send(req, body, what) {
+        Err(BackendError::Transient(m)) if m.ends_with("HTTP 503") => {
+            Err(BackendError::RateLimited(m))
+        }
+        r => r,
+    }
+}
+
+/// 整棵目录一次 DELETE 的单次请求上限（目录大时服务端要花时间）。
+const TREE_DELETE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// 对象不存在：404；部分服务（坚果云）在上级目录缺失时对读取回 409，同样表示没有这个对象。
 fn is_missing(e: &BackendError) -> bool {
     match e {
@@ -455,6 +472,39 @@ impl Backend for WebDavBackend {
         } else {
             Err(BackendError::Fatal("MKCOL 后存储目录仍不存在".into()))
         }
+    }
+
+    /// 对集合 URL 一次 `DELETE`（RFC 4918 递归删除），成功或 404 即完成；服务端不支持、返回 207
+    /// 部分失败或出错时回退逐个删除。限流不回退（再发几百个请求只会更糟），原样报出。
+    fn delete_tree(&self, prefix: &str) -> Result<(), BackendError> {
+        let dir = prefix.trim_matches('/');
+        if prefix.ends_with('/') && !dir.is_empty() {
+            let req = self
+                .agent
+                .request("DELETE", &format!("{}/", self.url(dir)))
+                .set("Authorization", &self.auth)
+                .timeout(TREE_DELETE_TIMEOUT);
+            match send(req, None, &format!("DELETE {dir}/")) {
+                Ok(resp) if resp.status() != 207 => {
+                    self.dirs()
+                        .retain(|d| d != dir && !d.starts_with(&format!("{dir}/")));
+                    return Ok(());
+                }
+                Err(BackendError::NotFound(_)) => {
+                    self.dirs()
+                        .retain(|d| d != dir && !d.starts_with(&format!("{dir}/")));
+                    return Ok(());
+                }
+                Err(e @ BackendError::RateLimited(_)) => return Err(e),
+                _ => {}
+            }
+        }
+        for o in self.list(prefix)? {
+            if crate::manifest::listed_within(&o.key, prefix) {
+                self.delete(&o.key)?;
+            }
+        }
+        Ok(())
     }
 
     fn delete(&self, key: &str) -> Result<(), BackendError> {
@@ -709,6 +759,35 @@ mod tests {
         pub struct State {
             pub dirs: HashSet<String>,
             pub files: HashMap<String, Vec<u8>>,
+            /// 对集合的 DELETE 固定回这个状态码（None = 真删）。
+            pub delete_dir: Option<u16>,
+            /// 收到的请求（`方法 路径`），按顺序。
+            pub reqs: Vec<String>,
+        }
+
+        /// 目录 `dir` 的直接子项，拼成 multistatus（含自身）。
+        fn listing(g: &State, dir: &str) -> String {
+            let mut out = String::from("<d:multistatus xmlns:d=\"DAV:\">");
+            out.push_str(&format!(
+                "<d:response><d:href>{dir}/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>"
+            ));
+            for d in &g.dirs {
+                if parent(d) == dir && d != dir {
+                    out.push_str(&format!(
+                        "<d:response><d:href>{d}/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>"
+                    ));
+                }
+            }
+            for (f, v) in &g.files {
+                if parent(f) == dir {
+                    out.push_str(&format!(
+                        "<d:response><d:href>{f}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>{}</d:getcontentlength></d:prop></d:propstat></d:response>",
+                        v.len()
+                    ));
+                }
+            }
+            out.push_str("</d:multistatus>");
+            out
         }
 
         fn parent(p: &str) -> &str {
@@ -760,10 +839,10 @@ mod tests {
                         .to_vec();
                     let mut g = s2.lock().unwrap();
                     let parent_ok = g.dirs.contains(parent(&path)) || parent(&path).is_empty();
+                    g.reqs.push(format!("{method} {path}"));
+                    let listed = listing(&g, &path);
                     let (code, out): (u16, &str) = match method {
-                        "PROPFIND" if g.dirs.contains(&path) => {
-                            (207, "<d:multistatus xmlns:d=\"DAV:\"/>")
-                        }
+                        "PROPFIND" if g.dirs.contains(&path) => (207, listed.as_str()),
                         "PROPFIND" if g.files.contains_key(&path) => {
                             (207, "<d:multistatus xmlns:d=\"DAV:\"/>")
                         }
@@ -785,6 +864,15 @@ mod tests {
                         "PUT" => (409, ""),
                         "GET" if g.files.contains_key(&path) => (200, "ok"),
                         "GET" => (404, ""),
+                        "DELETE" if g.dirs.contains(&path) => match g.delete_dir {
+                            Some(c) => (c, ""),
+                            None => {
+                                let under = format!("{path}/");
+                                g.dirs.retain(|d| d != &path && !d.starts_with(&under));
+                                g.files.retain(|f, _| !f.starts_with(&under));
+                                (204, "")
+                            }
+                        },
                         "DELETE" => {
                             g.files.remove(&path);
                             (204, "")
@@ -856,5 +944,81 @@ mod tests {
         b.create_base().unwrap();
         let g = st.lock().unwrap();
         assert!(g.dirs.contains("/dav/a") && g.dirs.contains("/dav/a/b"));
+    }
+
+    fn seeded(url: &str) -> WebDavBackend {
+        let b = backend_at(&format!("{url}/dav/WindInput"));
+        b.create_base().unwrap();
+        for k in ["meta.json", "devices/a/m", "blobs/b1", "blobs/b2"] {
+            b.put(&format!("windinput-sync/v1/{k}"), b"x").unwrap();
+        }
+        b.put("other/keep", b"x").unwrap();
+        b
+    }
+
+    fn reqs(st: &std::sync::Mutex<fake::State>) -> Vec<String> {
+        st.lock().unwrap().reqs.clone()
+    }
+
+    /// 集合 DELETE 成功：一次请求清掉整棵目录，不逐个列举删除，目录外的对象不动，之后还能写。
+    #[test]
+    fn delete_tree_uses_one_collection_delete() {
+        let (url, st) = fake::serve();
+        let b = seeded(&url);
+        st.lock().unwrap().reqs.clear();
+        b.delete_tree("windinput-sync/v1/").unwrap();
+        let r = reqs(&st);
+        assert_eq!(r, vec!["DELETE /dav/WindInput/windinput-sync/v1"], "{r:?}");
+        assert!(b.list("windinput-sync/v1/").unwrap().is_empty());
+        assert_eq!(b.list("other/").unwrap().len(), 1);
+        b.put("windinput-sync/v1/meta.json", b"y").unwrap();
+    }
+
+    /// 服务端不支持集合 DELETE（405 / 403 / 501）：回退逐个删，结果相同。
+    #[test]
+    fn delete_tree_falls_back_when_collection_delete_unsupported() {
+        for code in [405u16, 403, 501] {
+            let (url, st) = fake::serve();
+            let b = seeded(&url);
+            {
+                let mut g = st.lock().unwrap();
+                g.delete_dir = Some(code);
+                g.reqs.clear();
+            }
+            b.delete_tree("windinput-sync/v1/").unwrap();
+            let r = reqs(&st);
+            let deletes = r.iter().filter(|x| x.starts_with("DELETE")).count();
+            assert!(deletes >= 4, "{code}: {r:?}");
+            assert!(b.list("windinput-sync/v1/").unwrap().is_empty(), "{code}");
+            assert_eq!(b.list("other/").unwrap().len(), 1, "{code}");
+        }
+    }
+
+    /// 限流（429 / 503）：立即报 RateLimited，不回退成逐个删（那会再发一大批请求）。
+    #[test]
+    fn delete_tree_stops_on_rate_limit() {
+        for code in [429u16, 503] {
+            let (url, st) = fake::serve();
+            let b = seeded(&url);
+            {
+                let mut g = st.lock().unwrap();
+                g.delete_dir = Some(code);
+                g.reqs.clear();
+            }
+            let e = b.delete_tree("windinput-sync/v1/").unwrap_err();
+            assert!(matches!(e, BackendError::RateLimited(_)), "{code}: {e:?}");
+            assert!(e.retryable());
+            assert_eq!(reqs(&st).len(), 1, "{code}");
+            assert_eq!(b.list("windinput-sync/v1/").unwrap().len(), 4, "{code}");
+        }
+    }
+
+    /// 目录本来就不存在（404）算成功。
+    #[test]
+    fn delete_tree_on_missing_dir_is_ok() {
+        let (url, _st) = fake::serve();
+        let b = backend_at(&format!("{url}/dav/WindInput"));
+        b.create_base().unwrap();
+        b.delete_tree("windinput-sync/v1/").unwrap();
     }
 }
