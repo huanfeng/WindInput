@@ -456,6 +456,29 @@ fn status_view_fields_and_omission() {
     assert_eq!(v["usage_error"], "断网");
 }
 
+/// 互通圈状态与圈号原样进视图（界面据此决定配对按钮与圈号行）。
+#[test]
+fn status_view_carries_key_state_and_circle() {
+    let host = StatusHost {
+        installed: true,
+        enabled: true,
+        running: true,
+        phase: "idle",
+        last_error: None,
+    };
+    let st = Status {
+        has_key: true,
+        key_state: "circle".into(),
+        circle: "ab12cd".into(),
+        ..Default::default()
+    };
+    let v = status_view(&st, &host);
+    assert_eq!(v["key_state"], "circle");
+    assert_eq!(v["circle"], "ab12cd");
+    let back: Status = serde_json::from_value(serde_json::to_value(&st).unwrap()).unwrap();
+    assert_eq!(back, st);
+}
+
 /// 存储地址末尾的斜杠在写盘前去掉，多少个都一样；其余字段不动。
 #[test]
 fn normalize_strips_trailing_slashes_from_storage_urls() {

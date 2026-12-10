@@ -12,7 +12,7 @@ pub mod transport;
 pub use deadline::DeadlineStream;
 pub use discover::{
     Announce, BrowseFilter, Discovery, FakeDiscovery, FakeNet, MdnsDiscovery, Peer, PeerEvent,
-    ServiceKind, group_tag,
+    ServiceKind, circle_id, group_tag,
 };
 pub use frame::{ClipItem, ImageOffer, MAX_FRAME, MAX_IMAGE_CHUNK, MAX_THUMB, Msg};
 pub use transport::SecureChannel;

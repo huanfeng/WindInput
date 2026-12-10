@@ -6,6 +6,12 @@ use learn_round::{Joined, LearnCtx};
 use wind_sync::backend::{AccountState, BASE_MISSING, NOT_ACTIVATED};
 use wind_sync::link::{self, LinkPayload};
 
+/// 换密钥前的密钥与它的 key_shared，供发布失败时回滚。
+pub(super) struct PrevKey {
+    pub(super) dek: Option<String>,
+    shared: bool,
+}
+
 impl Runner {
     /// 以当前库与本机号构造学习数据上下文执行 `f`；没有库标识（未配置或无密钥）返回 None。
     pub(super) fn with_learn<T>(&self, f: impl FnOnce(&LearnCtx) -> T) -> Option<T> {
@@ -172,18 +178,24 @@ impl Runner {
     }
 
     /// 本机先存下密钥（发布远端 meta 之前），返回旧值供回滚。保存失败则不改动。
-    pub(super) fn store_dek(&mut self, dek: &Dek) -> Result<Option<String>, String> {
-        let prev = self.secrets.dek.replace(dek.to_base64());
+    /// `shared`：这把密钥是否已与别的设备共用（见 [`Secrets::key_shared`]），与密钥一起落盘。
+    pub(super) fn store_dek(&mut self, dek: &Dek, shared: bool) -> Result<PrevKey, String> {
+        let prev = PrevKey {
+            dek: self.secrets.dek.replace(dek.to_base64()),
+            shared: std::mem::replace(&mut self.secrets.key_shared, shared),
+        };
         if let Err(e) = self.save_secrets() {
-            self.secrets.dek = prev;
+            self.secrets.dek = prev.dek;
+            self.secrets.key_shared = prev.shared;
             return Err(e);
         }
         Ok(prev)
     }
 
-    /// 远端发布失败：把本机密钥退回原值。
-    pub(super) fn rollback_dek(&mut self, prev: Option<String>) {
-        self.secrets.dek = prev;
+    /// 远端发布失败：把本机密钥（连同它的 key_shared）退回原值。
+    pub(super) fn rollback_dek(&mut self, prev: PrevKey) {
+        self.secrets.dek = prev.dek;
+        self.secrets.key_shared = prev.shared;
         if let Err(e) = self.save_secrets() {
             log!("回滚本机同步密钥失败: {e}");
         }
@@ -209,8 +221,8 @@ impl Runner {
     }
 
     pub(super) fn adopt_dek(&mut self, dek: &Dek, init: bool) -> Result<(), String> {
-        let prev = self.store_dek(dek)?;
-        let changed = prev.as_deref() != Some(dek.to_base64().as_str());
+        let prev = self.store_dek(dek, true)?;
+        let changed = prev.dek.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, init);
         Ok(())
     }
@@ -230,8 +242,9 @@ impl Runner {
         // 之前无存储时已在本机生成过同步密钥（尚未绑定任何存储）：沿用它，不丢已配对设备
         let reuse = self.secrets.dek_backend_id.is_none() && self.dek().is_ok();
         let dek = if reuse { self.dek()? } else { Dek::generate() };
-        // 先存本机再发布：本机存不下就不建库，免得远端有库而用户没拿到密钥
-        let prev = self.store_dek(&dek)?;
+        // 先存本机再发布：本机存不下就不建库，免得远端有库而用户没拿到密钥。
+        // 建了库，密钥就是同步库的，别的设备凭它加入：算已共用
+        let prev = self.store_dek(&dek, true)?;
         // 学习数据状态也先落盘：建库后若写不下，下一轮会被误判为重新加入
         if let Err(e) = self.learn_join(Joined::ResetByMe, &*b) {
             self.drop_learn_state();
@@ -249,7 +262,7 @@ impl Runner {
             self.rollback_dek(prev);
             return Err(e);
         }
-        let changed = reuse || prev.as_deref() != Some(dek.to_base64().as_str());
+        let changed = reuse || prev.dek.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, true);
         log!("已生成同步密钥");
         Ok(json!({ "ok": true, "key": dek.to_key_string() }))
@@ -261,7 +274,7 @@ impl Runner {
             Ok(d) => d,
             Err(_) if self.secrets.dek.is_none() => {
                 let d = Dek::generate();
-                self.store_dek(&d)?;
+                self.store_dek(&d, false)?;
                 log!("已在本机生成同步密钥（无存储）");
                 d
             }
@@ -405,6 +418,7 @@ impl Runner {
         self.secrets.password = Some(password.clone());
         self.secrets.backend_id = backend_fingerprint(settings.backend.as_ref());
         let prev = self.secrets.dek.replace(dek.to_base64());
+        self.secrets.key_shared = true;
         if let Err(e) = self.save_secrets() {
             self.secrets = old_secrets;
             let restored = match old_file {
@@ -603,7 +617,8 @@ impl Runner {
         }
         let b = self.fresh_backend(None)?;
         let dek = Dek::generate();
-        let prev = self.store_dek(&dek)?;
+        // 新密钥进了同步库：其他设备凭它重新加入，算已共用
+        let prev = self.store_dek(&dek, true)?;
         if let Err(e) = self.learn_join(Joined::ResetByMe, &*b) {
             self.drop_learn_state();
             self.rollback_dek(prev);

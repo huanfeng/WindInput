@@ -1,4 +1,4 @@
-//! 局域网剪贴板与配对：引擎启停、配对窗口、加入（设计 docs/design/sync-clipboard.md §3.1、§5.3）。
+//! 局域网剪贴板与配对：引擎启停、配对窗口、加入（设计 docs/design/sync-clipboard.md §3.2、§5.3）。
 
 use super::*;
 use crate::clip::image_cache::{self, ImageCache};
@@ -198,16 +198,21 @@ impl Runner {
             .ok_or_else(|| "本机不支持局域网配对".into())
     }
 
-    /// 打开配对窗口（同时只开一个，再开即换新码）。
+    /// 打开配对窗口（同时只开一个，再开即换新码）。文件同步开着也能开：加入方只拿到密钥，拿不到存储凭据。
     pub(super) fn cmd_pair_open(&mut self) -> Result<Value, String> {
         let env = self.lan_env()?.clone();
         let dek = self.secrets.dek.clone().ok_or("本机还没有同步密钥")?;
+        let key_check = Meta::new(&Dek::from_base64(&dek).map_err(|e| crypto_error(&e))?).check;
+        let tx = self.tx.clone();
         self.pair_window = None;
         let w = PairWindow::open(
             &self.state.device,
             dek,
             (env.discovery)(),
             env.clock.clone(),
+            Box::new(move || {
+                let _ = tx.send(Input::PairGranted { key_check });
+            }),
         )?;
         let r = json!({ "code": w.code, "expires_in": secs_up(w.expires_in()) });
         self.pair_window = Some(w);
@@ -329,18 +334,19 @@ impl Runner {
         self.cfg.link.send(FromSync::command_reply(cmd, r));
     }
 
-    /// 采用配对拿到的密钥。文件同步开着时本机密钥不能换：对方是同一把就回 `already_shared`（什么都不写），
-    /// 不是就拒绝。发码端设备号与本机相同（同型号设备撞号）时本机改用带随机后缀的新号，
+    /// 采用配对拿到的密钥（设计 sync-clipboard.md §3.2 的操作表）：
+    /// - 对方与本机本就是同一把（任何状态）：回 `already_shared`，什么都不写。
+    /// - 本机锁定（文件同步开着、有密钥）：密钥属于同步库，不能换，拒绝。
+    /// - 其余（没有密钥、自由、在别的圈里）：换成对方的密钥，记为已共用；离开原来的圈由界面先确认。
+    ///
+    /// 发码端设备号与本机相同（同型号设备撞号）时本机改用带随机后缀的新号，
     /// 否则两台设备互相把对方的内容当成自己的。
     fn adopt_grant(&mut self, grant: PairGrant) -> Result<Value, String> {
         let dek = Dek::from_base64(&grant.dek_b64).map_err(|e| crypto_error(&e))?;
-        if self.settings.files_enabled()
-            && let Some(own) = self.secrets.dek.as_deref()
+        let own = self.secrets.dek.as_deref().map(Dek::from_base64);
+        if let Some(Ok(own)) = &own
+            && same_key(own, &dek)
         {
-            let own = Dek::from_base64(own).map_err(|e| crypto_error(&e))?;
-            if !same_key(&own, &dek) {
-                return Err(OTHER_KEY_ADVICE.into());
-            }
             log!("与 {} 已是同一把同步密钥，无需配对", grant.host_device);
             self.pair_scan = None;
             return Ok(json!({
@@ -351,19 +357,20 @@ impl Runner {
                 "renamed": false,
             }));
         }
+        if self.key_locked() {
+            return Err(OTHER_KEY_ADVICE.into());
+        }
         if grant.host_device == self.state.device && self.settings.files_enabled() {
             return Err(format!(
                 "本机设备号与对方相同（{}），请先在设备列表里给本机改名再加入",
                 self.state.device
             ));
         }
-        if self.secrets.dek.as_deref() != Some(dek.to_base64().as_str()) {
-            // 换了密钥：之前在某个存储上的核对结论不再适用，与密钥一并写入
-            let prev_bound = self.secrets.dek_backend_id.take();
-            if let Err(e) = self.store_dek(&dek) {
-                self.secrets.dek_backend_id = prev_bound;
-                return Err(e);
-            }
+        // 换了密钥：之前在某个存储上的核对结论不再适用，与密钥一并写入
+        let prev_bound = self.secrets.dek_backend_id.take();
+        if let Err(e) = self.store_dek(&dek, true) {
+            self.secrets.dek_backend_id = prev_bound;
+            return Err(e);
         }
         log!("已凭配对码从 {} 取得同步密钥", grant.host_device);
         let renamed = grant.host_device == self.state.device;
@@ -389,8 +396,8 @@ impl Runner {
     }
 }
 
-/// 文件同步开着、对方是另一把密钥时的拒绝原因。
-pub(crate) const OTHER_KEY_ADVICE: &str = "这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。要让两台设备互通，可在「添加设备」的那台设备上导入本机的配置文本（它的存储设置也会一并换成本机的），或在本机重置同步后再加入。";
+/// 本机锁定（文件同步开着）、对方是另一把密钥时的拒绝原因。
+pub(crate) const OTHER_KEY_ADVICE: &str = "这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。要让两台设备互通，可在「添加设备」的那台设备上导入本机的配置文本（它的存储设置也会一并换成本机的）；或先在本机关闭文件同步再加入（本机会离开原来的同步库）。";
 
 /// 加入时浏览刚起，等对方的配对服务出现的上限。
 const PAIR_PEER_WAIT: Duration = Duration::from_secs(3);

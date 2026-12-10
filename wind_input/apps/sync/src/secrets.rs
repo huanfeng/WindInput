@@ -35,6 +35,10 @@ pub struct Secrets {
     /// 同步密钥上次在哪个存储位置核对通过（指纹）；与当前存储位置不同则视为尚未加入该库。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dek_backend_id: Option<String>,
+    /// 同步密钥已交给过别的设备或取自别的设备（配对发出 / 收下、导入密钥或配置文本、建库）；
+    /// 本机新生成、从没给出去的为假。只在本机，不进同步；换密钥时随之重置（设计 sync-clipboard.md §3.3）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_shared: bool,
 }
 
 impl fmt::Debug for Secrets {

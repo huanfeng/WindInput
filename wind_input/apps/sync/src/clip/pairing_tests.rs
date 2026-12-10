@@ -49,7 +49,14 @@ fn wait_down(rx: &Receiver<PeerEvent>) {
 }
 
 fn open(net: &FakeNet, clock: &FakeClock) -> PairWindow {
-    PairWindow::open("host", DEK.into(), Box::new(net.node()), clock.clock()).unwrap()
+    PairWindow::open(
+        "host",
+        DEK.into(),
+        Box::new(net.node()),
+        clock.clock(),
+        Box::new(|| {}),
+    )
+    .unwrap()
 }
 
 fn wait_state(w: &PairWindow, want: WindowState) {
@@ -239,6 +246,7 @@ fn handshake_beyond_total_deadline_is_dropped() {
         Box::new(net.node()),
         clock.clock(),
         Duration::from_millis(600),
+        Box::new(|| {}),
     )
     .unwrap();
     let p = up(&rx);
@@ -285,4 +293,50 @@ fn join_against_slow_host_times_out() {
         "{:?}",
         t.elapsed()
     );
+}
+
+/// 授权发出才回调一次；错码、取消都不回调。
+#[test]
+fn on_paired_fires_only_after_a_grant() {
+    use std::sync::atomic::AtomicUsize;
+    let net = FakeNet::new();
+    let clock = FakeClock::new();
+    let (_d, rx) = browse_pair(&net);
+    let n = Arc::new(AtomicUsize::new(0));
+    let n2 = n.clone();
+    let w = PairWindow::open(
+        "host",
+        DEK.into(),
+        Box::new(net.node()),
+        clock.clock(),
+        Box::new(move || {
+            n2.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .unwrap();
+    let p = up(&rx);
+    assert!(join(p.addr, &wrong(&w.code)).is_err());
+    assert_eq!(n.load(Ordering::SeqCst), 0, "错码不算");
+    join(p.addr, &w.code).unwrap();
+    wait_state(&w, WindowState::Paired);
+    w.close();
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+
+    // 取消的窗口不回调
+    let (_d2, rx2) = browse_pair(&net);
+    let n3 = Arc::new(AtomicUsize::new(0));
+    let n4 = n3.clone();
+    let w2 = PairWindow::open(
+        "host",
+        DEK.into(),
+        Box::new(net.node()),
+        clock.clock(),
+        Box::new(move || {
+            n4.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .unwrap();
+    let _ = up(&rx2);
+    w2.close();
+    assert_eq!(n3.load(Ordering::SeqCst), 0);
 }

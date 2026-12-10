@@ -1027,3 +1027,190 @@ fn pair_join_without_running_scan_waits_for_peer() {
     .unwrap();
     assert_eq!(rep["host_device"], "pc-a");
 }
+
+// ── 互通圈：A 自由 / B 在圈里 / C 锁定（设计 sync-clipboard.md §3） ──
+
+fn stored(dir: &Path) -> Secrets {
+    Secrets::load(&FileSecretStore::new(
+        dir.join("state").join(crate::secrets::FILE_NAME),
+    ))
+    .unwrap()
+}
+
+/// 把 `rx` 里已到的输入交给 Runner（发码端靠它收到「授权已发出」）。
+fn drain(r: &mut Runner, rx: &Receiver<Input>) {
+    while let Ok(i) = rx.try_recv() {
+        r.handle(i);
+    }
+}
+
+/// 打开 `host` 的配对窗口，等 `joiner` 看见它，回配对码。
+fn open_and_wait(host: &mut Runner, host_dev: &str, joiner: &mut Runner) -> String {
+    let code = command(host, Op::PairOpen, Value::Null).unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_until("加入方发现配对服务", || {
+        devs(&command(joiner, Op::ClipPeers, Value::Null).unwrap()["pairing"])
+            .contains(&host_dev.to_string())
+    });
+    code
+}
+
+/// 本机生成、没给过别人的密钥（A）发码：对方拿到后本机转为「在圈里」并落盘；加入方同样在圈里。
+#[test]
+fn host_grant_and_join_mark_key_shared() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _core_a, rxa) = clip_device(da.path(), &dek, "pc-a", &net);
+    assert_eq!(a.status().key_state, "free");
+    let (mut b, core_b, rxb) = device(db.path(), None, false, true);
+    b.state.device = "pc-b".into();
+    b.set_lan(LanEnv::fake(net.clone()));
+    assert_eq!(b.status().key_state, "none");
+
+    let code = open_and_wait(&mut a, "pc-a", &mut b);
+    pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert!(b.secrets.key_shared && stored(db.path()).key_shared);
+    assert_eq!(b.status().key_state, "circle");
+
+    wait_until("发码端记下密钥已给出", || {
+        drain(&mut a, &rxa);
+        a.secrets.key_shared
+    });
+    assert!(stored(da.path()).key_shared, "发码端落盘");
+    assert_eq!(a.status().key_state, "circle");
+    assert_eq!(a.status().circle, b.status().circle, "同圈同号");
+}
+
+/// 文件同步开着（C）也能当发码端；授权发出后本机仍是 C，密钥不变。
+#[test]
+fn locked_device_can_host() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _core_a, rxa) = device(da.path(), Some(&dek), true, true);
+    a.state.device = "pc-a".into();
+    a.set_lan(LanEnv::fake(net.clone()));
+    assert_eq!(a.status().key_state, "locked");
+    let (mut b, core_b, rxb) = device(db.path(), None, false, true);
+    b.set_lan(LanEnv::fake(net.clone()));
+    let code = open_and_wait(&mut a, "pc-a", &mut b);
+    pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert_eq!(b.secrets.dek, Some(dek.to_base64()));
+    wait_until("发码端记下密钥已给出", || {
+        drain(&mut a, &rxa);
+        a.secrets.key_shared
+    });
+    assert_eq!(a.status().key_state, "locked");
+    assert_eq!(a.secrets.dek, Some(dek.to_base64()));
+}
+
+/// A 态加入：本机生成的另一把密钥被直接换掉，之后在圈里。
+#[test]
+fn free_joiner_key_is_replaced() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (dek_a, dek_b) = (Dek::generate(), Dek::generate());
+    let (mut a, _, _rxa) = clip_device(da.path(), &dek_a, "pc-a", &net);
+    let (mut b, core_b, rxb) = clip_device(db.path(), &dek_b, "pc-b", &net);
+    assert_eq!(b.status().key_state, "free");
+    let code = open_and_wait(&mut a, "pc-a", &mut b);
+    let rep = pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert!(rep.get("already_shared").is_none(), "{rep}");
+    assert_eq!(b.secrets.dek, Some(dek_a.to_base64()));
+    assert_eq!(stored(db.path()).dek, Some(dek_a.to_base64()));
+    assert!(stored(db.path()).key_shared);
+    assert_eq!(b.status().key_state, "circle");
+}
+
+/// B 态（已在别的圈里）加入：换成对方的密钥，仍在圈里（确认是界面的事）。
+#[test]
+fn circle_joiner_moves_to_the_new_circle() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (dek_a, dek_b) = (Dek::generate(), Dek::generate());
+    let (mut a, _, _rxa) = clip_device(da.path(), &dek_a, "pc-a", &net);
+    let (mut b, core_b, rxb) = clip_device(db.path(), &dek_b, "pc-b", &net);
+    b.secrets.key_shared = true;
+    b.save_secrets().unwrap();
+    assert_eq!(b.status().key_state, "circle");
+    let old_circle = b.status().circle;
+    let code = open_and_wait(&mut a, "pc-a", &mut b);
+    pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert_eq!(b.secrets.dek, Some(dek_a.to_base64()));
+    assert!(stored(db.path()).key_shared);
+    assert_ne!(b.status().circle, old_circle);
+    assert_eq!(b.status().circle, a.status().circle);
+}
+
+/// 两边本就是同一把密钥（没开文件同步也一样）：回 `already_shared`，什么都不写。
+#[test]
+fn same_key_without_files_reports_already_shared() {
+    let net = FakeNet::new();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dek = Dek::generate();
+    let (mut a, _, _rxa) = clip_device(da.path(), &dek, "pc-a", &net);
+    let (mut b, core_b, rxb) = clip_device(db.path(), &dek, "pc-b", &net);
+    let before = (b.secrets.clone(), b.state.device.clone());
+    let file_before = secrets_file(db.path());
+    let code = open_and_wait(&mut a, "pc-a", &mut b);
+    let rep = pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap();
+    assert_eq!(rep["already_shared"], true, "{rep}");
+    assert_eq!((b.secrets.clone(), b.state.device.clone()), before);
+    assert_eq!(secrets_file(db.path()), file_before, "机密文件不该被重写");
+}
+
+/// C 态加入、对方是另一把密钥：拒绝，本机密钥与 key_shared 都不变，机密文件不重写；
+/// 文案先给「导入配置文本」，不把「重置同步」当头一条办法。
+#[test]
+fn locked_joiner_with_other_key_keeps_key_and_flag() {
+    let (dek_a, dek_b) = (Dek::generate(), Dek::generate());
+    let (_net, dirs, _a, mut b, core_b, rxb, code) = files_pair(&dek_a, &dek_b);
+    assert_eq!(b.status().key_state, "locked");
+    let before = b.secrets.clone();
+    let file_before = secrets_file(dirs[1].path());
+    let e = pair_join(
+        &mut b,
+        &core_b,
+        &rxb,
+        json!({ "code": code, "peer": "pc-a" }),
+    )
+    .unwrap_err();
+    assert_eq!(b.secrets, before);
+    assert_eq!(secrets_file(dirs[1].path()), file_before);
+    let import = e.find("配置文本").expect(&e);
+    assert!(!e.contains("重置同步"), "{e}");
+    assert!(e.find("关闭文件同步").is_some_and(|i| i > import), "{e}");
+}

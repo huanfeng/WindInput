@@ -688,6 +688,11 @@ pub struct Status {
     /// 本机持有同步密钥（含没配存储时本地生成的、配对得来的）；`joined` 还要求在当前存储上核对过，
     /// 无存储时恒为假，判断「本机已有密钥」要看这个。
     pub has_key: bool,
+    /// 本机所处的互通圈状态（设计 sync-clipboard.md §3）：`none` 没有密钥；`free` 本机生成、从没给过别的设备；
+    /// `circle` 密钥已与别的设备共用（配对、导入、建库）；`locked` 文件同步开着，密钥是同步库的、不能被配对换掉。
+    pub key_state: String,
+    /// 互通圈号（6 位 hex，由密钥单向派生，见 `wind_lan::circle_id`）；没有密钥为空。
+    pub circle: String,
     /// 本机设备号。
     pub device: String,
     /// 本机在名册里的显示名：设置里的设备名，为空时同步进程取的默认名（主机名 / 宿主给的设备名）。
@@ -792,6 +797,8 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
         "has_secret": st.has_secret,
         "joined": st.joined,
         "has_key": st.has_key,
+        "key_state": st.key_state,
+        "circle": st.circle,
         "device": st.device,
         "device_name": st.device_name,
         "same_id_default": st.same_id_default,

@@ -85,6 +85,8 @@ pub enum Input {
         cmd: u64,
         result: Box<Result<wind_lan::pair::PairGrant, String>>,
     },
+    /// 发码端的配对窗口把密钥交给了加入方（发码端线程送来）；`key_check` 认是哪把密钥。
+    PairGranted { key_check: String },
 }
 
 impl std::fmt::Debug for Input {
@@ -115,6 +117,7 @@ impl std::fmt::Debug for Input {
                 .field("text_len", &text.len())
                 .finish(),
             Input::ClipActive(on) => f.debug_tuple("ClipActive").field(on).finish(),
+            Input::PairGranted { .. } => f.write_str("PairGranted"),
             Input::PairJoined { cmd, result } => f
                 .debug_struct("PairJoined")
                 .field("cmd", cmd)
@@ -904,6 +907,45 @@ impl Runner {
         self.secrets.password.is_some() && self.secrets.dek.is_some()
     }
 
+    /// 互通圈的「锁定」态：文件同步开着且有密钥，密钥是同步库的，配对不能换掉它（设计 sync-clipboard.md §3）。
+    pub(super) fn key_locked(&self) -> bool {
+        self.settings.files_enabled() && self.secrets.dek.is_some()
+    }
+
+    /// [`Status::key_state`]：`none` / `free` / `circle` / `locked`。
+    fn key_state(&self) -> &'static str {
+        if self.secrets.dek.is_none() {
+            "none"
+        } else if self.key_locked() {
+            "locked"
+        } else if self.secrets.key_shared {
+            "circle"
+        } else {
+            "free"
+        }
+    }
+
+    /// 互通圈号（单向派生，可公开显示，见 [`wind_lan::circle_id`]）；没有或解析不了密钥为空。
+    fn circle_id(&self) -> String {
+        self.dek()
+            .map(|d| wind_lan::circle_id(&d.lan_psk()))
+            .unwrap_or_default()
+    }
+
+    /// 配对窗口把 `key_check` 对应的密钥交了出去：仍是本机现用的那把，就记为已共用并落盘。
+    pub(super) fn note_key_given(&mut self, key_check: &str) {
+        let current = self.dek().is_ok_and(|d| Meta::new(&d).check == key_check);
+        if !current || self.secrets.key_shared {
+            return;
+        }
+        self.secrets.key_shared = true;
+        match self.save_secrets() {
+            Ok(()) => log!("同步密钥已交给配对的设备，本机进入互通圈"),
+            Err(e) => log!("记下「密钥已共用」失败: {e}"),
+        }
+        self.report();
+    }
+
     /// 能自动调度：已配置、机密齐全、身份已确认、没停在错误态。
     fn runnable(&self) -> bool {
         self.configured()
@@ -978,6 +1020,8 @@ impl Runner {
             has_secret: self.ready(),
             joined: self.joined(),
             has_key: self.secrets.dek.is_some(),
+            key_state: self.key_state().into(),
+            circle: self.circle_id(),
             device: self.state.device.clone(),
             device_name: display_name(&self.settings, &self.cfg.device_hint),
             same_id_default: same_id_default(self.state.id_source).into(),
@@ -1253,6 +1297,7 @@ impl Runner {
                 args,
             }) => self.start_pair_join(id, &args),
             Input::PairJoined { cmd, result } => self.finish_pair_join(cmd, *result),
+            Input::PairGranted { key_check } => self.note_key_given(&key_check),
             Input::Core(ToSync::Command { id, op, args }) => {
                 let r = self.command(op, &args);
                 // 先报状态再回执：core 收到回执时已见到命令带来的状态变化
