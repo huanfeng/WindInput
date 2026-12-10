@@ -2065,3 +2065,392 @@ fn login_hold_released_when_link_closes() {
     wait_for(|| lock(&host.inner).holds == 0);
     assert!(!lock(&host.inner).sup.wanted());
 }
+
+/// 只开剪贴板、不配存储。
+fn clip_only() -> SyncSettings {
+    SyncSettings {
+        enabled: true,
+        clip: wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn clip_msg(id: &str, text: &str) -> FromSync {
+    clip_msg_written(id, text, false)
+}
+
+fn clip_msg_written(id: &str, text: &str, written: bool) -> FromSync {
+    FromSync::ClipReceived {
+        from_name: "手机".into(),
+        from_dev: "d2".into(),
+        id: id.into(),
+        text: text.into(),
+        written,
+    }
+}
+
+/// 收到的剪贴板交给 core 的历史钩子：按序、不合并，带上设备名。
+fn rig_with_clip_hook(settings: SyncSettings) -> (Rig, Arc<Mutex<Vec<ClipEvent>>>) {
+    let r = rig_with(Some(settings), COMMAND_TIMEOUT);
+    let got = Arc::new(Mutex::new(Vec::new()));
+    {
+        let got = got.clone();
+        r.host.set_clip_hook(Box::new(move |e| {
+            let mut g = lock(&got);
+            // 同 core 的历史：同 id 已有即不算新的
+            let fresh = match &e {
+                ClipEvent::Received(c) => !g
+                    .iter()
+                    .any(|x| matches!(x, ClipEvent::Received(o) if o.id == c.id)),
+                _ => true,
+            };
+            g.push(e);
+            fresh
+        }));
+    }
+    (r, got)
+}
+
+fn without_switch(got: &Mutex<Vec<ClipEvent>>) -> Vec<ClipEvent> {
+    lock(got)
+        .iter()
+        .filter(|e| !matches!(e, ClipEvent::Switch(_)))
+        .cloned()
+        .collect()
+}
+
+fn switches(got: &Mutex<Vec<ClipEvent>>) -> Vec<bool> {
+    lock(got)
+        .iter()
+        .filter_map(|e| match e {
+            ClipEvent::Switch(on) => Some(*on),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 同一条重复送到（补发、同步进程重启后去重表为空）：core 认出是旧的，不再提示。
+#[test]
+fn duplicate_clip_is_not_toasted_again() {
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    assert_eq!(clip_notices(&r).len(), 1);
+    *lock(&offset) = CLIP_TOAST_MERGE + Duration::from_millis(1);
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    assert_eq!(clip_notices(&r).len(), 1, "重复的不再提示");
+    assert_eq!(received_entries(&got).len(), 2, "照样交给 core 去重");
+}
+
+/// 剪贴板开关告知 core（只用来选空历史时的提示措辞）：接上时一次，之后每次变化一次。
+#[test]
+fn clip_switch_is_told_to_core() {
+    let (r, got) = rig_with_clip_hook(webdav(true));
+    assert_eq!(switches(&got), [false]);
+    let on = SyncSettings {
+        clip: wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..webdav(true)
+    };
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": on }))
+        .unwrap();
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(switches(&got), [false, true, false]);
+}
+
+fn received_entries(got: &Mutex<Vec<ClipEvent>>) -> Vec<ClipEntry> {
+    lock(got)
+        .iter()
+        .filter_map(|e| match e {
+            ClipEvent::Received(c) => Some(c.clone()),
+            ClipEvent::Cleared | ClipEvent::Switch(_) => None,
+        })
+        .collect()
+}
+
+/// 发一条白名单请求并等它的回复：读线程按序处理，回复到了说明前面的消息都已处理完。
+fn flush(r: &mut Rig) {
+    r.stub.send(FromSync::Request {
+        id: 99,
+        method: "dict.reload".into(),
+        params: json!({}),
+    });
+    loop {
+        if let ToSync::Reply { id: 99, .. } = r.stub.next() {
+            break;
+        }
+    }
+}
+
+fn clip_notices(r: &Rig) -> Vec<SyncNotice> {
+    notices(r)
+        .into_iter()
+        .filter(|n| matches!(n, SyncNotice::ClipReceived { .. }))
+        .collect()
+}
+
+#[test]
+fn received_clips_reach_core_history_in_order() {
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    r.stub.send(clip_msg("a", "账号"));
+    r.stub.send(clip_msg("b", "密码"));
+    flush(&mut r);
+    let got = received_entries(&got);
+    let texts: Vec<_> = got.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["账号", "密码"]);
+    assert_eq!(got[0].id, "a");
+    assert_eq!(got[0].from_name.as_deref(), Some("手机"));
+}
+
+#[test]
+fn received_clips_are_dropped_while_clip_is_disabled() {
+    // 文件同步开着、剪贴板关着
+    let (mut r, got) = rig_with_clip_hook(webdav(true));
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    assert!(without_switch(&got).is_empty(), "剪贴板同步关着时不收");
+    assert!(clip_notices(&r).is_empty(), "关着时不提示");
+}
+
+/// 收到时提示一次去哪儿取；提示不含正文；短时间内连到的几条只提示一次。
+#[test]
+fn received_clip_toast_is_merged_and_never_shows_text() {
+    let (mut r, _got) = rig_with_clip_hook(clip_only());
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    {
+        let offset = offset.clone();
+        r.host.set_clock(Box::new(move || base + *lock(&offset)));
+    }
+    r.stub.send(clip_msg("a", "secret-account"));
+    r.stub.send(clip_msg("b", "secret-password"));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(shown.len(), 1, "连发两条只提示一次: {shown:?}");
+    let text = notice_text(&shown[0]);
+    assert!(text.contains("手机") && text.contains("cojt"), "{text}");
+    assert!(!text.contains("secret"), "提示不得带正文: {text}");
+
+    *lock(&offset) = CLIP_TOAST_MERGE + Duration::from_millis(1);
+    r.stub.send(clip_msg("c", "secret-later"));
+    flush(&mut r);
+    assert_eq!(clip_notices(&r).len(), 2, "隔开之后再到的另提示");
+}
+
+/// 取图等回执的外层超时长于内层取图总时限的上限：内层到时就不写剪贴板，外层不会先放弃。
+#[test]
+fn clip_fetch_outer_timeout_outlasts_inner_deadline() {
+    assert!(CLIP_FETCH_TIMEOUT > wind_sync_ipc::CLIP_FETCH_MAX);
+    assert!(CLIP_FETCH_TIMEOUT > wind_sync_ipc::clip_fetch_deadline(u64::MAX));
+}
+
+/// 收到提示的文案：提示方式 × 自动写入 × 文字 / 图片。
+#[test]
+fn clip_received_text_matrix() {
+    use notices::clip_received_text as t;
+    // 完整：自动写入时不再提 cojt
+    assert_eq!(
+        t("书房", false, false, true),
+        "收到来自 书房 的剪贴板，已写入系统剪贴板，可直接粘贴"
+    );
+    assert_eq!(
+        t("书房", false, false, false),
+        "收到来自 书房 的剪贴板，输入 cojt 上屏"
+    );
+    // 图片从不自动写入
+    assert_eq!(
+        t("书房", true, false, false),
+        "收到来自 书房 的图片，输入 cojt 取用"
+    );
+    assert_eq!(
+        t("书房", true, false, true),
+        "收到来自 书房 的图片，输入 cojt 取用"
+    );
+    // 简短：只说来源
+    for w in [false, true] {
+        assert_eq!(t("书房", false, true, w), "收到来自 书房 的剪贴板");
+        assert_eq!(t("书房", true, true, w), "收到来自 书房 的图片");
+    }
+}
+
+fn clip_with(notify: wind_sync_ipc::ClipNotify, auto_write: bool) -> SyncSettings {
+    let mut s = clip_only();
+    s.clip.notify = notify;
+    s.clip.auto_write = auto_write;
+    s
+}
+
+/// 提示方式按设置：关闭时不弹，但内容照样进 core 历史；简短 / 自动写入改变文案。
+#[test]
+fn received_clip_toast_follows_notify_setting() {
+    use wind_sync_ipc::ClipNotify;
+    let (mut r, got) = rig_with_clip_hook(clip_with(ClipNotify::Off, false));
+    r.stub.send(clip_msg("a", "账号"));
+    r.stub.send(image_offer("img-1", 2048));
+    flush(&mut r);
+    assert_eq!(received_entries(&got).len(), 2, "关掉提示也照样收");
+    assert!(clip_notices(&r).is_empty(), "关掉提示后不弹");
+
+    let (mut r, _got) = rig_with_clip_hook(clip_with(ClipNotify::Brief, true));
+    r.stub.send(clip_msg("a", "账号"));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(notice_text(&shown[0]), "收到来自 手机 的剪贴板");
+
+    let (mut r, _got) = rig_with_clip_hook(clip_with(ClipNotify::Full, true));
+    r.stub.send(clip_msg_written("a", "账号", true));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(
+        notice_text(&shown[0]),
+        "收到来自 手机 的剪贴板，已写入系统剪贴板，可直接粘贴"
+    );
+}
+
+/// 开了自动写入但同步进程没写成（无 DISPLAY 等）：提示退回「输入 cojt 上屏」，不说已写入。
+#[test]
+fn failed_auto_write_toast_falls_back_to_cojt() {
+    use wind_sync_ipc::ClipNotify;
+    let (mut r, _got) = rig_with_clip_hook(clip_with(ClipNotify::Full, true));
+    r.stub.send(clip_msg_written("a", "账号", false));
+    flush(&mut r);
+    let shown = clip_notices(&r);
+    assert_eq!(
+        notice_text(&shown[0]),
+        "收到来自 手机 的剪贴板，输入 cojt 上屏"
+    );
+}
+
+/// 关掉剪贴板同步：通知 core 清空内存历史；文件同步的启停不受影响。
+#[test]
+fn turning_clip_off_clears_core_history() {
+    let (r, got) = rig_with_clip_hook(SyncSettings {
+        clip: wind_sync_ipc::ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..webdav(true)
+    });
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(without_switch(&got), vec![ClipEvent::Cleared]);
+    // 再存一次同样的设置不再重复清
+    r.host
+        .rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(without_switch(&got).len(), 1);
+}
+
+fn image_offer(id: &str, size: u32) -> FromSync {
+    FromSync::ClipImageOffer {
+        from_dev: "d2".into(),
+        from_name: "书房".into(),
+        id: id.into(),
+        size,
+        thumb_png: vec![0x89, b'P'],
+    }
+}
+
+/// 收到的图片预告进 core 历史（带大小、不带正文），同样提示去 `cojt` 取；关着时丢弃。
+#[test]
+fn received_image_offer_reaches_core_as_image_entry() {
+    let (mut r, got) = rig_with_clip_hook(clip_only());
+    r.stub.send(image_offer("img-1", 2048));
+    flush(&mut r);
+    let got = received_entries(&got);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id, "img-1");
+    assert!(got[0].text.is_empty());
+    assert_eq!(
+        got[0].image,
+        Some(ClipImage {
+            from_dev: "d2".into(),
+            size: 2048
+        })
+    );
+    let shown = clip_notices(&r);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        notice_text(&shown[0]),
+        "收到来自 书房 的图片，输入 cojt 取用"
+    );
+
+    let (mut r, got) = rig_with_clip_hook(webdav(true));
+    r.stub.send(image_offer("img-2", 10));
+    flush(&mut r);
+    assert!(without_switch(&got).is_empty());
+}
+
+/// 同步进程的图片提示原样成为 toast。
+#[test]
+fn clip_image_notices_become_toasts() {
+    let (mut r, _got) = rig_with_clip_hook(clip_only());
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::ImageLanOnly,
+    });
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::ImageTooLarge { max_mb: 4 },
+    });
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::IdConflict,
+    });
+    r.stub.send(FromSync::ClipNotice {
+        kind: wind_sync_ipc::ClipNotice::IncomingTooLarge { max_mb: 30 },
+    });
+    flush(&mut r);
+    let texts: Vec<String> = notices(&r).iter().map(notice_text).collect();
+    assert_eq!(
+        texts,
+        [
+            "图片仅在同一局域网内同步",
+            "图片超过 4 MB，未同步",
+            wind_sync_ipc::ID_CONFLICT_TEXT,
+            "收到的图片超过本机上限 30 MB，未接收"
+        ]
+    );
+}
+
+/// 选中图片：转成 `clip_fetch_image{id}` 发给同步进程，不阻塞调用方；结果成为 toast。
+#[test]
+fn fetch_clip_image_forwards_and_toasts_result() {
+    let (mut r, _got) = rig_with_clip_hook(clip_only());
+    for (reply, want) in [
+        (Ok(json!({ "ok": true, "size": 10 })), "图片已放入剪贴板"),
+        (
+            Err("对方设备不在线".to_string()),
+            "图片获取失败：对方设备不在线",
+        ),
+    ] {
+        let before = notices(&r).len();
+        let t = Instant::now();
+        r.host.fetch_clip_image("img-1");
+        assert!(t.elapsed() < Duration::from_millis(500), "不阻塞按键线程");
+        let (id, op, args) = loop {
+            if let ToSync::Command { id, op, args } = r.stub.next() {
+                break (id, op, args);
+            }
+        };
+        assert_eq!(op, Op::ClipFetchImage);
+        assert_eq!(args, json!({ "id": "img-1" }));
+        r.stub.send(FromSync::command_reply(id, reply));
+        wait_for(|| notices(&r).len() > before);
+        let text = notice_text(&notices(&r)[before]);
+        assert!(text.starts_with(want), "{text}");
+    }
+}

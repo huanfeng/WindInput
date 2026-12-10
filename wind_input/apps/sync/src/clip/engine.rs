@@ -1,0 +1,1536 @@
+//! 剪贴板引擎：本机复制 → 过滤 → 推给同圈在线设备；局域网收到 → 去重 → 交给 core
+//! （设计 docs/design/sync-clipboard.md §4、§5、§5.3）。
+//!
+//! 线程：
+//! - 监听线程：在临时端口上接受连接，每个连接一个处理线程（握手 → 收消息 → 回 Ack）。
+//! - 发送线程：本机复制先排进 [`ClipBacklog`]（Runner 持有，跨引擎重建保留），再按复制顺序推给每个在线
+//!   同圈设备（各台并行），等对方 Ack 后记为该设备已收到；连接复用，出错即丢弃重连一次。每次推送有总时限，
+//!   失败的设备退避，见 [`send_loop`]。发现到某台同圈设备上线时，把它还没确认的条目按序补发（最近 10 条、
+//!   10 分钟内）。没有服务器兜底。
+//! - 设备表线程：见 [`super::peers`]。
+//!
+//! 图片（§7）：本机复制的图片进 [`ImageCache`]，只向在线同圈设备发预告（缩略图）；接收方交给 core 列出，
+//! 用户点选后才经 [`ImageFetcher`] 建一条连接取原图、写进系统剪贴板。图片绝不自动拉取。
+//!
+//! 日志只记 id 与长度，绝不记正文。
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use wind_lan::{
+    Announce, BrowseFilter, ClipItem, Discovery, ImageOffer, LanError, LanPsk, Msg, Peer,
+    SecureChannel, ServiceKind, group_tag,
+};
+use wind_sync::crypto::Dek;
+use wind_sync_ipc::{ClipNotice, ClipSettings, FromSync};
+
+use super::backlog::ClipBacklog;
+use super::filter::{self, CopyFlags, MAX_TEXT};
+use super::image::{is_png, thumbnail};
+use super::image_cache::MAX_IMAGE;
+use super::image_share::{ImageShare, SendSlot};
+use super::peers::PeerTable;
+use crate::link::CoreLink;
+use crate::local::lock;
+use crate::log::{debug_log, log};
+
+/// 去重记住的最近 id 数。
+pub const RECENT_IDS: usize = 256;
+/// id 长度上限（设备号 + 时间戳 + 随机，远小于此）。
+const MAX_ID: usize = 160;
+/// 同时处理的入站连接上限：局域网里的陌生设备不能靠开连接耗尽线程。
+const MAX_INBOUND: usize = 16;
+/// 握手与单条收发（含等 Ack）的读写超时。
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// 建连超时。
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// 入站连接空闲多久后关闭（已收到过一条合规消息之后）。
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// 入站连接从接受到收到第一条合规消息的总时限：没有密钥的设备慢吐字节、重放握手都占不住名额。
+pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
+/// 取图时等预告方出现在设备表里的上限（引擎刚重建、对端还没被重新发现）。
+const FETCH_PEER_WAIT: Duration = Duration::from_secs(5);
+/// 来源设备名显示长度上限（字符）。
+const MAX_NAME: usize = 24;
+/// 出站连接空闲多久后不再复用（短于对端的 [`IDLE_TIMEOUT`]，免得撞上对端正在关）。
+const REUSE_FOR: Duration = Duration::from_secs(45);
+/// 原图每块的大小（协议允许到 [`wind_lan::MAX_IMAGE_CHUNK`]；块小一点，单块的读写超时才好定）。
+const IMAGE_CHUNK: usize = 1024 * 1024;
+/// 原图逐块收发时单块的读写超时：1 MiB 在 30 秒内到即可（约 35 KiB/s）。
+const CHUNK_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// 推一条给一台设备的总时限：连接、握手、发送与等 Ack 都算在内。
+pub(crate) const DELIVER_DEADLINE: Duration = Duration::from_secs(8);
+/// 同时推送的设备数上限。
+const MAX_PARALLEL_SENDS: usize = 4;
+/// 推送失败后多久内不再试这台设备（连续失败逐次翻倍）。
+const BACKOFF_BASE: Duration = Duration::from_secs(4);
+/// 退避的上限。
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// 非阻塞 accept 的轮询间隔（只剩配对窗口在用，窗口开着时才轮询）。
+pub(crate) const POLL: Duration = Duration::from_millis(50);
+/// accept 出错（如文件描述符耗尽）后歇多久再接。
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_secs(1);
+
+/// 把收到的内容写入系统剪贴板（`clip.auto_write` 时）。由剪贴板监听一侧实现。
+pub trait ClipWriter: Send + Sync {
+    fn write_text(&self, text: &str) -> Result<(), String>;
+    /// 把 PNG 写成系统剪贴板图片（用户点选了同步来的图片）。不支持的平台返回错误。
+    fn write_image(&self, _png: &[u8]) -> Result<(), String> {
+        Err("本机不支持写入剪贴板图片".into())
+    }
+    /// 一次能写进剪贴板的最大图片字节数；None = 不受限（X11 受单个请求长度限制）。
+    fn max_image_write(&self) -> Option<usize> {
+        None
+    }
+}
+
+/// 没有剪贴板监听时的占位：什么都不写。
+pub struct NoWriter;
+
+impl ClipWriter for NoWriter {
+    fn write_text(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// `<dev>-<毫秒时间戳>-<4 位随机 hex>`。
+pub(super) fn new_id(dev: &str, ms: u64) -> String {
+    let mut b = [0u8; 2];
+    if getrandom::getrandom(&mut b).is_err() {
+        // 随机源不可用时退回时间的低位：只用于区分同一毫秒内的两条，不涉及安全
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        b = (nanos as u16).to_le_bytes();
+    }
+    format!("{dev}-{ms}-{:04x}", u16::from_le_bytes(b))
+}
+
+struct InboxState {
+    settings: ClipSettings,
+    /// 上一次预告出去的图片指纹（同一张重复复制不再发）。
+    last_image: Option<u64>,
+}
+
+/// 对端自报的设备号拿来显示前的清洗：去掉控制字符、换行与双向文本控制符，截到 [`MAX_NAME`] 个字符。
+/// 它会进 toast、`cojt` 候选与 Android 提示，不能让对端插入换行或倒转显示方向。
+pub fn display_name(raw: &str) -> String {
+    let bidi = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let s: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !bidi(*c))
+        .take(MAX_NAME)
+        .collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "?".into() } else { s }
+}
+
+/// 收件处理：监听线程与 [`ClipEngine::on_inbound`] 共用。
+struct Inbox {
+    dev: String,
+    link: Arc<dyn CoreLink>,
+    writer: Arc<dyn ClipWriter>,
+    state: Mutex<InboxState>,
+    stopped: AtomicBool,
+    /// 图片缓存与收到的预告：Runner 持有、跨引擎重建保留；没注入时是空的一份（复制图片不发）。
+    images: Mutex<Arc<ImageShare>>,
+    /// 待补发队列、发送过滤与去重：Runner 持有、跨引擎重建保留；没注入时是引擎自己的一份。
+    backlog: Mutex<Arc<ClipBacklog>>,
+    /// 应答过的取图请求数（测试看「从不自动拉取」）。
+    served: AtomicUsize,
+    /// 发一张原图的总时限（测试用短值）；没设时按大小定（[`wind_sync_ipc::clip_fetch_deadline`]）。
+    send_deadline: Mutex<Option<Duration>>,
+    /// 推一条给一台设备（连接、握手、发送、等 Ack）的总时限。
+    deliver_deadline: Mutex<Duration>,
+    /// 推送失败后的首次退避（测试用短值）。
+    backoff_base: Mutex<Duration>,
+    /// 发送线程的出站连接，停掉时关掉。
+    inflight: Inflight,
+    /// 只计次数的运行计数（耗电排查用，停掉时以调试级记一行）。
+    stats: ClipStats,
+}
+
+/// 引擎各线程醒来 / 干活的次数。空闲时（没有连接、没有复制）各项都不该增长。
+#[derive(Default)]
+pub(crate) struct ClipStats {
+    /// 监听线程从 accept 返回的次数（含停止时的自连）。
+    pub(crate) listen_wakeups: AtomicUsize,
+    /// 握手看门狗醒来的次数。
+    pub(crate) watchdog_wakeups: AtomicUsize,
+    /// 发送线程取到的工作数。
+    pub(crate) send_jobs: AtomicUsize,
+    /// 接受的入站连接数。
+    pub(crate) inbound: AtomicUsize,
+    /// 推送失败次数。
+    pub(crate) push_failures: AtomicUsize,
+}
+
+fn bump(c: &AtomicUsize) {
+    c.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 本进程起过 / 停过几次引擎（移动端键盘反复弹出收起时看重建得勤不勤）。
+static STARTS: AtomicUsize = AtomicUsize::new(0);
+static STOPS: AtomicUsize = AtomicUsize::new(0);
+
+/// 图片内容指纹（只在本进程内比对）。
+fn bytes_hash(b: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    b.hash(&mut h);
+    h.finish()
+}
+
+/// 对一条入站消息的处理结论。
+enum Verdict {
+    Reply(Msg),
+    /// 回原图：逐块发出（见 [`send_image`]）；`slot` 是发送名额，发完才归还。
+    Image {
+        id: String,
+        bytes: Vec<u8>,
+        slot: SendSlot,
+    },
+    Ignore,
+    /// 取图请求但发送名额已满：回一条「忙」再关连接（不解密、不分配）。
+    Busy(String),
+    /// 不合规：关掉连接。
+    Reject,
+}
+
+impl Inbox {
+    fn handle(&self, from: &str, m: Msg) -> Verdict {
+        match m {
+            Msg::Clip(item) => {
+                if !self.valid(from, &item) {
+                    log!("拒收来自 {from} 的剪贴板（格式不符）");
+                    return Verdict::Reject;
+                }
+                let id = item.id.clone();
+                self.accept(item);
+                Verdict::Reply(Msg::Ack { id })
+            }
+            Msg::ImageOffer(o) => {
+                if !self.valid_offer(from, &o) {
+                    log!("拒收来自 {from} 的图片预告（格式不符）");
+                    return Verdict::Reject;
+                }
+                let id = o.id.clone();
+                self.accept_offer(o);
+                Verdict::Reply(Msg::Ack { id })
+            }
+            Msg::ImageGet { id } => self.serve_image(from, id),
+            Msg::Ping => Verdict::Ignore,
+            // 原图只在本机主动取图的连接上出现；Ack 只该出现在发送方等回执时
+            Msg::ImageChunk { .. } | Msg::Ack { .. } | Msg::Busy { .. } => Verdict::Ignore,
+        }
+    }
+
+    fn share(&self) -> Arc<ImageShare> {
+        lock(&self.images).clone()
+    }
+
+    /// 图片缓存的单张 / 总量上限跟着设置走。
+    fn apply_cache_limit(&self) {
+        let limit = lock(&self.state).settings.image_limit();
+        if let Some(c) = lock(&self.share().cache).as_mut() {
+            c.set_single_limit(limit);
+        }
+    }
+
+    fn backlog(&self) -> Arc<ClipBacklog> {
+        lock(&self.backlog).clone()
+    }
+
+    /// 设备号可以与本机相同（同型号设备撞号）：通道已认证且本机从不连自己（浏览按实例号排除自己），
+    /// 认证过的对端就是别的设备。本机发出的 id 回到这里才算自己的（见 [`Inbox::own_id`]）。
+    /// 大小只按协议的绝对上限 [`MAX_IMAGE`] 判合规；本机设的上限在 [`Inbox::accept_offer`] 里另看。
+    fn valid_offer(&self, from: &str, o: &ImageOffer) -> bool {
+        o.from == from
+            && !o.id.is_empty()
+            && o.id.len() <= MAX_ID
+            && o.size > 0
+            && o.size as usize <= MAX_IMAGE
+    }
+
+    /// 记下预告并交给 core 列出；图片开关关着、或超过本机设的单张上限时只回执、不列出（对方不必重发，
+    /// 本机也不会去取），后者提示一次（接收提示设为关闭时不提示）。不拉取原图。
+    fn accept_offer(&self, o: ImageOffer) {
+        let settings = lock(&self.state).settings;
+        if !settings.images {
+            return;
+        }
+        if o.size as usize > settings.image_limit() {
+            let max_mb = (settings.image_limit() >> 20) as u32;
+            log!(
+                "来自 {} 的图片预告 {}（{} 字节）超过本机上限 {max_mb} MB，不列出",
+                o.from,
+                o.id,
+                o.size
+            );
+            if settings.notify != wind_sync_ipc::ClipNotify::Off {
+                self.link.send(FromSync::ClipNotice {
+                    kind: ClipNotice::IncomingTooLarge { max_mb },
+                });
+            }
+            return;
+        }
+        if !self.backlog().first_sight(&o.id) {
+            return;
+        }
+        lock(&self.share().offers).push(&o.id, &o.from, o.size, Instant::now());
+        log!("收到图片预告 {}（来自 {}，{} 字节）", o.id, o.from, o.size);
+        self.link.send(FromSync::ClipImageOffer {
+            from_name: display_name(&o.from),
+            from_dev: o.from,
+            id: o.id,
+            size: o.size,
+            thumb_png: o.thumb_png,
+        });
+    }
+
+    /// 同圈设备（通道已认证）来取原图：只给缓存里有的；图片开关关了或没有该 id 就关连接。
+    fn serve_image(&self, from: &str, id: String) -> Verdict {
+        if !lock(&self.state).settings.images {
+            return Verdict::Reject;
+        }
+        let share = self.share();
+        // 先占名额再解密：满了不把整张图读进内存
+        let Some(slot) = SendSlot::take(&share) else {
+            log!("{from} 要图片 {id}，但已有多张在发送，回忙");
+            return Verdict::Busy(id);
+        };
+        let bytes = lock(&share.cache).as_ref().and_then(|c| c.get(&id));
+        match bytes {
+            Some(bytes) => {
+                self.served.fetch_add(1, Ordering::SeqCst);
+                log!("向 {from} 发送图片 {id}（{} 字节）", bytes.len());
+                Verdict::Image { id, bytes, slot }
+            }
+            None => {
+                log!("{from} 要的图片 {id} 不在缓存里（已过期或从未有过）");
+                Verdict::Reject
+            }
+        }
+    }
+
+    /// 条目自报的来源须与通道认证的设备号一致；正文与 id 在限额内。设备号与本机相同的也收（见
+    /// [`Inbox::valid_offer`]）。
+    fn valid(&self, from: &str, item: &ClipItem) -> bool {
+        item.from == from
+            && !item.id.is_empty()
+            && item.id.len() <= MAX_ID
+            && !item.text.trim().is_empty()
+            && item.text.len() <= MAX_TEXT
+    }
+
+    fn accept(&self, item: ClipItem) {
+        let backlog = self.backlog();
+        // 本机发出的条目绕回来（撞号的设备转不回来，只防万一）：当作重复
+        if backlog.contains(&item.id) || !backlog.first_sight(&item.id) {
+            log!("重复的剪贴板 {}，已忽略", item.id);
+            return;
+        }
+        // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
+        backlog.note_received(filter::text_hash(&item.text));
+        let auto_write = lock(&self.state).settings.auto_write;
+        log!(
+            "收到剪贴板 {}（来自 {}，{} 字节）",
+            item.id,
+            item.from,
+            item.text.len()
+        );
+        // 先写再报：core 的提示要按是否真写成功说话（写不进去时不能说「已写入」）
+        let written = auto_write
+            && match self.writer.write_text(&item.text) {
+                Ok(()) => true,
+                Err(e) => {
+                    log!("写入系统剪贴板失败: {e}");
+                    false
+                }
+            };
+        self.link.send(FromSync::ClipReceived {
+            from_name: display_name(&item.from),
+            from_dev: item.from,
+            id: item.id,
+            text: item.text,
+            written,
+        });
+    }
+}
+
+/// 发送线程的工作。
+enum Out {
+    /// 把待补发队列里对方还没确认的推过去；`None` = 所有在线同圈设备。
+    Flush(Option<String>),
+    /// 一条不进队列的消息（图片预告），推给当时在线的同圈设备。
+    Msg(Msg),
+    /// 引擎停掉：发送线程退出（设备表线程还握着发送端，通道不会自己关）。
+    Stop,
+}
+
+pub struct ClipEngine {
+    dev: String,
+    inbox: Arc<Inbox>,
+    disc: Box<dyn Discovery + Send>,
+    peers: PeerTable,
+    outbox: Option<Sender<Out>>,
+    port: Option<u16>,
+    psk: LanPsk,
+    hs_deadline: Duration,
+    /// 启动时刻（停掉时记运行时长）；没启动为 None。
+    started: Option<Instant>,
+}
+
+/// 用户点选图片后取原图：可移到工作线程里用（取图要几秒，不占 Runner 主循环）。
+#[derive(Clone)]
+pub struct ImageFetcher {
+    dev: String,
+    inbox: Arc<Inbox>,
+    peers: PeerTable,
+    psk: LanPsk,
+    /// 取一张图的总时限；缺省按大小定（[`wind_sync_ipc::clip_fetch_deadline`]）。过了就不再写剪贴板。
+    deadline: Option<Duration>,
+    /// 等预告方出现在设备表里的上限。
+    peer_wait: Duration,
+}
+
+impl ClipEngine {
+    pub fn new(
+        dev: String,
+        dek: &Dek,
+        settings: ClipSettings,
+        disc: Box<dyn Discovery + Send>,
+        link: Arc<dyn CoreLink>,
+    ) -> ClipEngine {
+        Self::with_writer(dev, dek, settings, disc, link, Arc::new(NoWriter))
+    }
+
+    /// `settings.enabled` 为假时引擎是空壳：不监听、不公告、不浏览、不发送。
+    pub fn with_writer(
+        dev: String,
+        dek: &Dek,
+        settings: ClipSettings,
+        disc: Box<dyn Discovery + Send>,
+        link: Arc<dyn CoreLink>,
+        writer: Arc<dyn ClipWriter>,
+    ) -> ClipEngine {
+        Self::build(
+            dev,
+            dek,
+            settings,
+            disc,
+            link,
+            writer,
+            None,
+            HANDSHAKE_DEADLINE,
+        )
+    }
+
+    /// `backlog` 在启动前接上：引擎一起来就要按它补发。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build(
+        dev: String,
+        dek: &Dek,
+        settings: ClipSettings,
+        disc: Box<dyn Discovery + Send>,
+        link: Arc<dyn CoreLink>,
+        writer: Arc<dyn ClipWriter>,
+        backlog: Option<Arc<ClipBacklog>>,
+        hs_deadline: Duration,
+    ) -> ClipEngine {
+        let inbox = Arc::new(Inbox {
+            dev: dev.clone(),
+            link,
+            writer,
+            state: Mutex::new(InboxState {
+                settings,
+                last_image: None,
+            }),
+            stopped: AtomicBool::new(false),
+            images: Mutex::new(ImageShare::new(None)),
+            backlog: Mutex::new(backlog.unwrap_or_default()),
+            served: AtomicUsize::new(0),
+            send_deadline: Mutex::new(None),
+            deliver_deadline: Mutex::new(DELIVER_DEADLINE),
+            backoff_base: Mutex::new(BACKOFF_BASE),
+            inflight: Inflight::default(),
+            stats: ClipStats::default(),
+        });
+        let mut e = ClipEngine {
+            dev,
+            inbox,
+            disc,
+            peers: PeerTable::default(),
+            outbox: None,
+            port: None,
+            psk: dek.lan_psk(),
+            hs_deadline,
+            started: None,
+        };
+        if settings.enabled {
+            e.start(e.psk.clone());
+        }
+        e
+    }
+
+    /// 接上 Runner 持有的图片状态（建引擎后调用）；没接时复制图片不发。
+    pub fn set_image_share(&mut self, s: Arc<ImageShare>) {
+        *lock(&self.inbox.images) = s;
+        self.inbox.apply_cache_limit();
+    }
+
+    /// 同圈里有设备号与本机相同的别台设备（同型号 Android 等）。
+    pub fn id_conflict(&self) -> bool {
+        self.peers.clip().iter().any(|p| p.dev == self.dev)
+    }
+
+    fn start(&mut self, psk: LanPsk) {
+        let tag = group_tag(&psk);
+        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .and_then(|l| Ok((l.local_addr()?.port(), l)))
+        {
+            Ok((port, l)) => {
+                let (inbox, psk, hs) = (self.inbox.clone(), psk.clone(), self.hs_deadline);
+                let spawned = std::thread::Builder::new()
+                    .name("sync-clip-listen".into())
+                    .spawn(move || listen(l, inbox, psk, hs));
+                match spawned {
+                    Ok(_) => self.port = Some(port),
+                    Err(e) => log!("剪贴板监听线程启动失败: {e}"),
+                }
+            }
+            Err(e) => log!("剪贴板局域网监听失败（只发不收）: {e}"),
+        }
+        if let Some(port) = self.port {
+            let a = Announce {
+                dev: self.dev.clone(),
+                port,
+                kind: ServiceKind::Clip { tag },
+            };
+            if let Err(e) = self.disc.announce(&a) {
+                log!("公告剪贴板服务失败: {e}");
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        match self.disc.browse(BrowseFilter { own_tag: Some(tag) }) {
+            Ok(ev) => {
+                // 同圈设备上线：补发它还没确认的
+                let (up, own, inbox) = (tx.clone(), self.dev.clone(), self.inbox.clone());
+                self.peers = PeerTable::follow_notify(ev, move |p| {
+                    if p.dev == own && inbox.backlog().note_conflict() {
+                        log!("局域网里另有一台设备号也是 {own} 的设备（{}）", p.addr);
+                        inbox.link.send(FromSync::ClipNotice {
+                            kind: ClipNotice::IdConflict,
+                        });
+                    }
+                    let _ = up.send(Out::Flush(Some(p.dev.clone())));
+                });
+            }
+            Err(e) => log!("浏览局域网设备失败: {e}"),
+        }
+        let (peers, dev, inbox) = (self.peers.clone(), self.dev.clone(), self.inbox.clone());
+        let spawned = std::thread::Builder::new()
+            .name("sync-clip-send".into())
+            .spawn(move || send_loop(rx, peers, psk, dev, inbox));
+        match spawned {
+            Ok(_) => self.outbox = Some(tx),
+            Err(e) => log!("剪贴板发送线程启动失败: {e}"),
+        }
+        if self.disc.interface_count() == Some(0) {
+            log!(
+                "mDNS 没有可用的局域网网卡（IPv6、回环、移动数据、VPN、容器网卡不用），发现不到也不会被发现"
+            );
+        }
+        log!("剪贴板同步已启动（端口 {:?}）", self.port);
+        self.started = Some(Instant::now());
+        let n = STARTS.fetch_add(1, Ordering::Relaxed) + 1;
+        debug_log!("剪贴板引擎启动：本进程第 {n} 次");
+    }
+
+    /// 设置变了（自动写入、单张上限等），即时生效。开关本身由宿主重建引擎。
+    pub fn set_settings(&mut self, s: ClipSettings) {
+        lock(&self.inbox.state).settings = s;
+        self.inbox.apply_cache_limit();
+    }
+
+    /// 监听到本机复制：过了发送过滤就排进待补发队列，推给在线的同圈设备；不在线的上线时补发。
+    pub fn on_local_copy(&mut self, text: &str, flags: CopyFlags) {
+        let Some(outbox) = &self.outbox else {
+            return;
+        };
+        {
+            let mut st = lock(&self.inbox.state);
+            if !st.settings.enabled {
+                return;
+            }
+            st.last_image = None;
+        }
+        if !self
+            .inbox
+            .backlog()
+            .queue_local(&self.dev, text, flags, Instant::now())
+        {
+            return;
+        }
+        log!("发出剪贴板（{} 字节）", text.len());
+        let _ = outbox.send(Out::Flush(None));
+    }
+
+    /// 监听到本机复制了图片（PNG）。开了图片同步才处理：缓存原图、向在线同圈设备发预告。
+    /// 超过单张上限、没有在线对端时不发并提示（后者本次运行只提示一次）。
+    pub fn on_local_image(&mut self, png: &[u8], flags: CopyFlags) {
+        let Some(outbox) = &self.outbox else {
+            return;
+        };
+        let h = bytes_hash(png);
+        {
+            let mut st = lock(&self.inbox.state);
+            if !st.settings.enabled || !st.settings.images {
+                return;
+            }
+            let backlog = self.inbox.backlog();
+            let echo = backlog.check_echo(h);
+            // 剪贴板已换成图片：之后再复制同一段文字是新的一次
+            backlog.forget_last_sent();
+            if flags.excluded || echo || st.last_image == Some(h) || !is_png(png) {
+                return;
+            }
+            if png.len() > st.settings.image_limit() {
+                let max_mb = (st.settings.image_limit() >> 20) as u32;
+                drop(st);
+                log!("复制的图片 {} 字节，超过上限 {max_mb} MB，不发", png.len());
+                self.inbox.link.send(FromSync::ClipNotice {
+                    kind: ClipNotice::ImageTooLarge { max_mb },
+                });
+                return;
+            }
+            if self.peers.clip().is_empty() {
+                drop(st);
+                if self.inbox.share().note_lan_only() {
+                    self.inbox.link.send(FromSync::ClipNotice {
+                        kind: ClipNotice::ImageLanOnly,
+                    });
+                }
+                return;
+            }
+            st.last_image = Some(h);
+        }
+        let ts = now_ms();
+        let id = new_id(&self.dev, ts);
+        {
+            let share = self.inbox.share();
+            let mut cache = lock(&share.cache);
+            let Some(cache) = cache.as_mut() else {
+                return;
+            };
+            cache.purge_expired(Instant::now());
+            if let Err(e) = cache.put(&id, png) {
+                log!("图片 {id} 未能缓存，不发: {e}");
+                return;
+            }
+        }
+        let offer = ImageOffer {
+            id,
+            from: self.dev.clone(),
+            ts,
+            size: png.len() as u32,
+            thumb_png: thumbnail(png),
+        };
+        log!(
+            "发出图片预告 {}（{} 字节，缩略图 {} 字节）",
+            offer.id,
+            offer.size,
+            offer.thumb_png.len()
+        );
+        let _ = outbox.send(Out::Msg(Msg::ImageOffer(offer)));
+    }
+
+    /// 取原图用的句柄。
+    pub fn image_fetcher(&self) -> ImageFetcher {
+        ImageFetcher {
+            dev: self.dev.clone(),
+            inbox: self.inbox.clone(),
+            peers: self.peers.clone(),
+            psk: self.psk.clone(),
+            deadline: None,
+            peer_wait: FETCH_PEER_WAIT,
+        }
+    }
+
+    /// 应答过的取图请求数。
+    #[cfg(test)]
+    pub(crate) fn images_served(&self) -> usize {
+        self.inbox.served.load(Ordering::SeqCst)
+    }
+
+    /// 运行计数（测试看空闲时不醒）。
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> &ClipStats {
+        &self.inbox.stats
+    }
+
+    /// 改首次退避（测试用短值）。
+    #[cfg(test)]
+    pub(crate) fn set_backoff_base(&self, d: Duration) {
+        *lock(&self.inbox.backoff_base) = d;
+    }
+
+    /// 改推送总时限（测试用短值）。
+    #[cfg(test)]
+    pub(crate) fn set_deliver_deadline(&self, d: Duration) {
+        *lock(&self.inbox.deliver_deadline) = d;
+    }
+
+    /// 一条入站消息（监听线程走同一处理）；回应该回给对端的消息。原图只经连接逐块发，这里不回。
+    pub fn on_inbound(&mut self, from: &str, m: Msg) -> Option<Msg> {
+        match self.inbox.handle(from, m) {
+            Verdict::Reply(r) => Some(r),
+            Verdict::Busy(id) => Some(Msg::Busy { id }),
+            Verdict::Image { .. } | Verdict::Ignore | Verdict::Reject => None,
+        }
+    }
+
+    /// 登记刚写入系统剪贴板的内容：监听随后报上来同一内容时不发出。
+    pub fn written_by_us(&mut self, text: &str) {
+        self.inbox.backlog().note_written(filter::text_hash(text));
+    }
+
+    /// 在线的同圈设备号。
+    pub fn peers(&self) -> Vec<String> {
+        self.peers.clip().into_iter().map(|p| p.dev).collect()
+    }
+
+    /// 监听端口；没在监听为 None。
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+}
+
+impl Drop for ClipEngine {
+    fn drop(&mut self) {
+        self.inbox.stopped.store(true, Ordering::SeqCst);
+        if let Some(tx) = self.outbox.take() {
+            let _ = tx.send(Out::Stop);
+        }
+        // 卡在慢对端上的推送不等时限：直接关掉连接
+        self.inbox.inflight.cut_all();
+        // 监听阻塞在 accept 上：自连一次叫醒它，它看到已停即退出、关掉端口
+        if let Some(port) = self.port {
+            let me = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            if let Err(e) = TcpStream::connect_timeout(&me, CONNECT_TIMEOUT) {
+                log!("叫醒剪贴板监听失败（端口 {port} 留到下一个连接进来）: {e}");
+            }
+        }
+        if let Some(t) = self.started {
+            self.log_stats(t);
+        }
+        self.disc.stop();
+    }
+}
+
+impl ClipEngine {
+    /// 停掉时以调试级记一行运行计数（只有次数，不含内容）；mDNS 计数取自发现后端（取得到时）。
+    fn log_stats(&self, started: Instant) {
+        let n = STOPS.fetch_add(1, Ordering::Relaxed) + 1;
+        if !crate::log::debug_enabled() {
+            return;
+        }
+        let st = &self.inbox.stats;
+        let get = |c: &AtomicUsize| c.load(Ordering::Relaxed);
+        let mdns: Vec<String> = self
+            .disc
+            .metrics()
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        debug_log!(
+            "剪贴板引擎停止：本进程第 {n} 次，运行 {} 秒；监听醒 {}、看门狗醒 {}、入站连接 {}、发送工作 {}、推送失败 {}；mDNS [{}]",
+            started.elapsed().as_secs(),
+            get(&st.listen_wakeups),
+            get(&st.watchdog_wakeups),
+            get(&st.inbound),
+            get(&st.send_jobs),
+            get(&st.push_failures),
+            mdns.join(" ")
+        );
+    }
+}
+
+fn set_timeouts(s: &TcpStream, t: Duration) -> std::io::Result<()> {
+    s.set_read_timeout(Some(t))?;
+    s.set_write_timeout(Some(t))
+}
+
+/// 还没收到第一条合规消息的入站连接：到期由看门狗强行关掉。
+struct Pending {
+    sock: TcpStream,
+    until: Instant,
+    id: usize,
+}
+
+/// 一条入站连接在看门狗里的登记：收到第一条合规消息或连接结束即注销（不留着克隆的句柄占描述符）。
+struct HsGuard {
+    dog: Arc<Watchdog>,
+    id: usize,
+    ready: AtomicBool,
+}
+
+impl HsGuard {
+    /// 记为就绪；第一次时回 true。
+    fn mark_ready(&self) -> bool {
+        let first = !self.ready.swap(true, Ordering::SeqCst);
+        if first {
+            self.dog.forget(self.id);
+        }
+        first
+    }
+}
+
+impl Drop for HsGuard {
+    fn drop(&mut self) {
+        self.dog.forget(self.id);
+    }
+}
+
+/// 入站握手的看门狗：只在有待查的连接时按最近的到期时刻醒，没有就一直睡（空闲不耗电）。
+#[derive(Default)]
+struct Watchdog {
+    state: Mutex<(Vec<Pending>, bool)>,
+    cv: Condvar,
+    next_id: AtomicUsize,
+}
+
+impl Watchdog {
+    fn push(&self, sock: TcpStream, until: Instant) -> usize {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        lock(&self.state).0.push(Pending { sock, until, id });
+        self.cv.notify_one();
+        id
+    }
+
+    /// 不再看管（已就绪或已结束）。不叫醒线程：它至多在原定的到期时刻空醒一次。
+    fn forget(&self, id: usize) {
+        lock(&self.state).0.retain(|p| p.id != id);
+    }
+
+    /// 停止：关掉所有还没就绪的连接，线程退出。
+    fn stop(&self) {
+        lock(&self.state).1 = true;
+        self.cv.notify_one();
+    }
+
+    fn run(&self, stats: &ClipStats) {
+        let mut st = lock(&self.state);
+        loop {
+            let now = Instant::now();
+            let stopping = st.1;
+            // 握手（含第一条消息）超过总时限的连接：关掉，阻塞在读上的处理线程随即出错退出、让出名额
+            st.0.retain(|p| {
+                if stopping || now >= p.until {
+                    let _ = p.sock.shutdown(std::net::Shutdown::Both);
+                    return false;
+                }
+                true
+            });
+            if stopping {
+                return;
+            }
+            st = match st.0.iter().map(|p| p.until).min() {
+                None => self.cv.wait(st).unwrap_or_else(|e| e.into_inner()),
+                Some(t) => {
+                    self.cv
+                        .wait_timeout(st, t.saturating_duration_since(now))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0
+                }
+            };
+            bump(&stats.watchdog_wakeups);
+        }
+    }
+}
+
+/// accept 出错后要不要歇一下：资源耗尽（描述符、缓冲区、内存）时立刻重试只会空转；对端在握手队列里就断开
+/// 之类的单条连接错误直接接下一条。
+fn accept_error_needs_pause(e: &std::io::Error) -> bool {
+    // EMFILE、ENFILE、ENOBUFS、ENOMEM（Windows：WSAEMFILE、WSAENOBUFS）
+    #[cfg(windows)]
+    const EXHAUSTED: &[i32] = &[10024, 10055];
+    #[cfg(all(unix, target_vendor = "apple"))]
+    const EXHAUSTED: &[i32] = &[24, 23, 55, 12];
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    const EXHAUSTED: &[i32] = &[24, 23, 105, 12];
+    e.kind() == std::io::ErrorKind::OutOfMemory
+        || e.raw_os_error().is_some_and(|c| EXHAUSTED.contains(&c))
+}
+
+/// 阻塞在 accept 上，空闲时不醒；引擎停掉时由 [`ClipEngine`] 的 `Drop` 自连一次叫醒。
+fn listen(l: TcpListener, inbox: Arc<Inbox>, psk: LanPsk, hs_deadline: Duration) {
+    let active = Arc::new(AtomicUsize::new(0));
+    let dog = Arc::new(Watchdog::default());
+    let (dog2, inbox2) = (dog.clone(), inbox.clone());
+    if let Err(e) = std::thread::Builder::new()
+        .name("sync-clip-watchdog".into())
+        .spawn(move || dog2.run(&inbox2.stats))
+    {
+        // 没有看门狗就挡不住慢吐字节的连接占名额：不收
+        log!("剪贴板握手看门狗启动失败（只发不收）: {e}");
+        return;
+    }
+    loop {
+        let r = l.accept();
+        bump(&inbox.stats.listen_wakeups);
+        if inbox.stopped.load(Ordering::SeqCst) {
+            break;
+        }
+        match r {
+            Ok((s, addr)) => {
+                if active.load(Ordering::SeqCst) >= MAX_INBOUND {
+                    continue;
+                }
+                let Ok(sock) = s.try_clone() else {
+                    continue;
+                };
+                bump(&inbox.stats.inbound);
+                active.fetch_add(1, Ordering::SeqCst);
+                // 先登记再起线程：连接若立刻结束，注销也落在登记之后
+                let hs = HsGuard {
+                    id: dog.push(sock, Instant::now() + hs_deadline),
+                    dog: dog.clone(),
+                    ready: AtomicBool::new(false),
+                };
+                let (inbox, psk, active2) = (inbox.clone(), psk.clone(), active.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("sync-clip-conn".into())
+                    .spawn(move || {
+                        serve(s, addr, &inbox, &psk, &hs);
+                        drop(hs);
+                        active2.fetch_sub(1, Ordering::SeqCst);
+                    });
+                if spawned.is_err() {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            Err(e) => {
+                log!("剪贴板监听 accept 出错: {e}");
+                if accept_error_needs_pause(&e) {
+                    std::thread::sleep(ACCEPT_ERROR_PAUSE);
+                }
+            }
+        }
+    }
+    dog.stop();
+}
+
+/// 一条入站连接：握手、逐条收、回 Ack。任何错误即关闭连接。收到第一条合规消息前登记在看门狗里，
+/// 按总时限兜底；之后才放宽到 [`IDLE_TIMEOUT`] 供对端复用连接。
+fn serve(s: TcpStream, addr: SocketAddr, inbox: &Inbox, psk: &LanPsk, hs: &HsGuard) {
+    let ctl = match s
+        .set_nonblocking(false)
+        .and_then(|()| set_timeouts(&s, IO_TIMEOUT))
+        .and_then(|()| s.try_clone())
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut ch = match SecureChannel::accept(s, psk, &inbox.dev) {
+        Ok(c) => c,
+        Err(e) => {
+            log!("局域网连接握手失败（{addr}）: {e}");
+            return;
+        }
+    };
+    let peer = ch.peer_dev().to_string();
+    while let Ok(m) = ch.recv() {
+        if inbox.stopped.load(Ordering::SeqCst) {
+            break;
+        }
+        // 能发出合规密文即证明握手不是重放：先置就绪、放宽空闲，再处理——回复可能是大图，
+        // 慢网上要传很久，不能被握手时限切断
+        if hs.mark_ready() && ctl.set_read_timeout(Some(IDLE_TIMEOUT)).is_err() {
+            break;
+        }
+        match inbox.handle(&peer, m) {
+            Verdict::Reply(r) => {
+                if ch.send(&r).is_err() {
+                    break;
+                }
+            }
+            Verdict::Image { id, bytes, slot } => {
+                // 取图连接只为这一张：发完（或发不动、停了、超时）就关，名额随之归还
+                let r = send_image(&mut ch, inbox, &id, &bytes);
+                drop(slot);
+                if let Err(e) = r {
+                    log!("向 {peer} 发送图片 {id} 中断: {e}");
+                }
+                break;
+            }
+            Verdict::Busy(id) => {
+                let _ = ch.send(&Msg::Busy { id });
+                break;
+            }
+            Verdict::Ignore => {}
+            Verdict::Reject => break,
+        }
+    }
+}
+
+/// 逐块发出原图。整张受总时限约束（按大小定，慢读的对端占不住线程与内存里的明文图）；
+/// 每块发出前看引擎是否已停、剪贴板 / 图片同步是否已关，是就中断。
+fn send_image(
+    ch: &mut SecureChannel,
+    inbox: &Inbox,
+    id: &str,
+    bytes: &[u8],
+) -> Result<(), LanError> {
+    let total_time = lock(&inbox.send_deadline)
+        .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(bytes.len() as u64));
+    ch.set_deadline(Instant::now() + total_time, CHUNK_IO_TIMEOUT);
+    let total = bytes.len() as u64;
+    let mut offset = 0u64;
+    for part in bytes.chunks(IMAGE_CHUNK) {
+        let on = {
+            let st = lock(&inbox.state);
+            st.settings.enabled && st.settings.images
+        };
+        if inbox.stopped.load(Ordering::SeqCst) || !on {
+            return Err(LanError::Io(std::io::ErrorKind::Interrupted.into()));
+        }
+        ch.send(&Msg::ImageChunk {
+            id: id.to_string(),
+            offset,
+            total,
+            bytes: part.to_vec(),
+        })?;
+        offset += part.len() as u64;
+    }
+    Ok(())
+}
+
+/// 逐块收原图：块须按序衔接、每块的 `total` 一致且不超过 `max`、收齐恰好 `total` 字节；
+/// 任何不符即报错（调用方丢弃整条连接、不写剪贴板）。过了 `end` 也报错。
+fn recv_image(
+    ch: &mut SecureChannel,
+    id: &str,
+    max: u64,
+    end: Instant,
+) -> Result<Vec<u8>, LanError> {
+    let timed_out = || LanError::Io(std::io::ErrorKind::TimedOut.into());
+    let mut buf: Vec<u8> = Vec::new();
+    let mut want: Option<u64> = None;
+    // 总时限落到每次读：慢吐字节的对端拖不过 `end`
+    ch.set_deadline(end, CHUNK_IO_TIMEOUT);
+    loop {
+        if Instant::now() >= end {
+            return Err(timed_out());
+        }
+        let (got, offset, total, bytes) = match ch.recv()? {
+            Msg::ImageChunk {
+                id,
+                offset,
+                total,
+                bytes,
+            } => (id, offset, total, bytes),
+            Msg::Busy { .. } if want.is_none() => return Err(LanError::Busy),
+            _ => return Err(LanError::Frame),
+        };
+        let total_ok = match want {
+            None => total > 0 && total <= max,
+            Some(t) => t == total,
+        };
+        if got != id || !total_ok || offset != buf.len() as u64 {
+            return Err(LanError::Frame);
+        }
+        if want.is_none() {
+            want = Some(total);
+            buf.reserve_exact(total as usize);
+        }
+        // 解码时已保证 offset + len ≤ total
+        buf.extend_from_slice(&bytes);
+        if buf.len() as u64 == total {
+            return Ok(buf);
+        }
+    }
+}
+
+/// 同时只取一张图：守卫在 drop 时放开。
+struct FetchSlot<'a>(&'a AtomicBool);
+
+impl<'a> FetchSlot<'a> {
+    fn take(flag: &'a AtomicBool) -> Option<Self> {
+        (!flag.swap(true, Ordering::SeqCst)).then_some(FetchSlot(flag))
+    }
+}
+
+impl Drop for FetchSlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl ImageFetcher {
+    /// 向预告它的设备取原图并写进系统剪贴板，回原图字节数。只在用户点选时调用。
+    pub fn fetch(&self, id: &str) -> Result<usize, String> {
+        let start = Instant::now();
+        let limit = {
+            let st = lock(&self.inbox.state);
+            if !st.settings.enabled || !st.settings.images {
+                return Err("未开启图片同步".into());
+            }
+            st.settings.image_limit()
+        };
+        let (from, size) = lock(&self.inbox.share().offers)
+            .get(id, Instant::now())
+            .ok_or("这张图片已不在列表里")?;
+        // 收到预告后才把上限调低：不去取
+        if size as usize > limit {
+            return Err(format!("图片超过本机设置的上限 {} MB", limit >> 20));
+        }
+        // 本机剪贴板一次写不下（X11 单请求上限）：取了也写不进去
+        if let Some(max) = self.inbox.writer.max_image_write()
+            && size as usize > max
+        {
+            return Err(format!(
+                "图片超过本机可写入剪贴板的大小（约 {} MB）",
+                max >> 20
+            ));
+        }
+        let share = self.inbox.share();
+        let _slot = FetchSlot::take(&share.fetching).ok_or("正在取另一张图片，请稍后再试")?;
+        let deadline = self
+            .deadline
+            .unwrap_or_else(|| wind_sync_ipc::clip_fetch_deadline(size as u64));
+        let end = start + deadline;
+        let peer = self
+            .wait_peer(&from, end)
+            .ok_or("对方设备不在线（图片仅在同一局域网内同步）")?;
+        let bytes = self.get(&peer, id, size as u64, end).map_err(|e| match e {
+            LanError::Busy => format!("{from} 正忙（同时在发的图片已满），请稍后再试"),
+            e => format!("从 {from} 取图片失败（可能已过期）: {e}"),
+        })?;
+        if Instant::now() >= end {
+            log!("图片 {id} 到得太晚（超过 {deadline:?}），不写剪贴板");
+            return Err("取图片超时".into());
+        }
+        if bytes.len() > size as usize || bytes.len() > limit || !is_png(&bytes) {
+            log!(
+                "{from} 发来的图片 {id} 与预告不符（{} 字节，预告 {size}），丢弃",
+                bytes.len()
+            );
+            return Err("对方发来的图片与预告不符".into());
+        }
+        {
+            // 取图期间引擎停了、或剪贴板 / 图片同步被关掉：不写
+            let mut st = lock(&self.inbox.state);
+            if self.inbox.stopped.load(Ordering::SeqCst)
+                || !st.settings.enabled
+                || !st.settings.images
+            {
+                log!("图片 {id} 取回时剪贴板同步已停止或关闭，不写剪贴板");
+                return Err("剪贴板同步已关闭，图片未写入".into());
+            }
+            st.last_image = None;
+        }
+        // 先记指纹再写剪贴板：监听可能在写入返回前就报上来
+        self.inbox.backlog().note_received(bytes_hash(&bytes));
+        self.inbox.writer.write_image(&bytes)?;
+        log!("图片 {id} 已写入系统剪贴板（{} 字节）", bytes.len());
+        Ok(bytes.len())
+    }
+
+    /// 预告方可能刚因引擎重建还没被重新发现：在总时限内至多等 [`FETCH_PEER_WAIT`]。
+    fn wait_peer(&self, from: &str, end: Instant) -> Option<Peer> {
+        let until = end.min(Instant::now() + self.peer_wait);
+        loop {
+            if let Some(p) = self.peers.clip().into_iter().find(|p| p.dev == from) {
+                return Some(p);
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn get(&self, peer: &Peer, id: &str, size: u64, end: Instant) -> Result<Vec<u8>, LanError> {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(LanError::Io(std::io::ErrorKind::TimedOut.into()));
+        }
+        // 连接、握手与之后的收发都受 `end` 约束：冒充的对端在握手阶段慢吐或不应答也占不住取图名额
+        let s = TcpStream::connect_timeout(&peer.addr, CONNECT_TIMEOUT.min(left))?;
+        let _ = s.set_nodelay(true);
+        let mut ch = SecureChannel::connect_within(s, &self.psk, &self.dev, end, IO_TIMEOUT)?;
+        // 发现到的设备号须与握手认证的一致：同圈的别台设备不能冒名应答
+        if ch.peer_dev() != peer.dev {
+            log!(
+                "取图片时对端自报 {}，与发现的 {} 不符，放弃",
+                ch.peer_dev(),
+                peer.dev
+            );
+            return Err(LanError::Frame);
+        }
+        ch.send(&Msg::ImageGet { id: id.into() })?;
+        recv_image(&mut ch, id, size, end)
+    }
+
+    /// 改发原图的总时限（测试用短值看慢读的对端被断开）。
+    #[cfg(test)]
+    pub(crate) fn set_send_deadline(&self, d: Duration) {
+        *lock(&self.inbox.send_deadline) = Some(d);
+    }
+
+    /// 改总时限（测试用短时限看迟到的原图不被写入）。
+    #[cfg(test)]
+    pub(crate) fn with_deadline(mut self, d: Duration) -> Self {
+        self.deadline = Some(d);
+        self
+    }
+
+    /// 这段内容的指纹是否已登记为「刚写入」（测试看写入前是否已登记）。
+    #[cfg(test)]
+    pub(crate) fn remembers(&self, bytes: &[u8]) -> bool {
+        self.inbox.backlog().remembers(bytes_hash(bytes))
+    }
+
+    /// 改等对端出现的上限（测试用）。
+    #[cfg(test)]
+    pub(crate) fn with_peer_wait(mut self, d: Duration) -> Self {
+        self.peer_wait = d;
+        self
+    }
+}
+
+fn msg_id(m: &Msg) -> &str {
+    match m {
+        Msg::Clip(c) => &c.id,
+        Msg::ImageOffer(o) => &o.id,
+        Msg::ImageGet { id } | Msg::ImageChunk { id, .. } | Msg::Ack { id } | Msg::Busy { id } => {
+            id
+        }
+        Msg::Ping => "",
+    }
+}
+
+/// 发送线程：按复制顺序逐个处理工作，每个工作同时推给至多 [`MAX_PARALLEL_SENDS`] 台设备。每台设备的每次推送都有
+/// 总时限（[`DELIVER_DEADLINE`]），失败过的设备退避（[`Backoff`]），所以一台慢或恶意的设备拖不住发给别的设备，
+/// 也只在它自己的时限内拖住下一个工作一次。阻塞等工作，空闲时不醒；引擎停掉时收到 [`Out::Stop`] 退出。
+fn send_loop(rx: Receiver<Out>, peers: PeerTable, psk: LanPsk, dev: String, inbox: Arc<Inbox>) {
+    let mut chans: HashMap<SocketAddr, Conn> = HashMap::new();
+    let mut backoff = Backoff::new(*lock(&inbox.backoff_base));
+    while let Ok(job) = rx.recv() {
+        bump(&inbox.stats.send_jobs);
+        if matches!(job, Out::Stop) || inbox.stopped.load(Ordering::SeqCst) {
+            break;
+        }
+        backoff.base = *lock(&inbox.backoff_base);
+        let online = peers.clip();
+        chans.retain(|a, _| online.iter().any(|p| &p.addr == a));
+        // 指名补发只来自发现到它上线：之前的失败不再算数
+        let target = match &job {
+            Out::Flush(Some(d)) => {
+                backoff.reset_dev(d);
+                Some(d.as_str())
+            }
+            _ => None,
+        };
+        let now = Instant::now();
+        let targets: Vec<Peer> = online
+            .into_iter()
+            .filter(|p| target.is_none_or(|t| t == p.dev))
+            .filter(|p| !backoff.blocked(&p.addr, now))
+            .collect();
+        for chunk in targets.chunks(MAX_PARALLEL_SENDS) {
+            let work = chunk
+                .iter()
+                .map(|p| (p.clone(), chans.remove(&p.addr)))
+                .collect();
+            let done = fan_out(work, |p, conn| send_to(&job, p, conn, &psk, &dev, &inbox));
+            for (p, conn, outcome) in done {
+                if let Some(c) = conn {
+                    chans.insert(p.addr, c);
+                }
+                match outcome {
+                    Some(true) => backoff.ok(&p.addr),
+                    Some(false) => backoff.failed(&p, Instant::now()),
+                    None => {}
+                }
+            }
+            if inbox.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+        }
+    }
+}
+
+/// 每台设备一个线程并行做 `f`（只有一台时就地做），等全部做完。每台的结果连同复用的连接一起交回。
+fn fan_out<F>(work: Vec<(Peer, Option<Conn>)>, f: F) -> Vec<(Peer, Option<Conn>, Option<bool>)>
+where
+    F: Fn(&Peer, &mut Option<Conn>) -> Option<bool> + Sync,
+{
+    let run = |(p, mut conn): (Peer, Option<Conn>)| {
+        let r = f(&p, &mut conn);
+        (p, conn, r)
+    };
+    if work.len() <= 1 {
+        return work.into_iter().map(run).collect();
+    }
+    std::thread::scope(|s| {
+        let mut handles = Vec::new();
+        let mut done = Vec::new();
+        for w in work {
+            let run = &run;
+            match std::thread::Builder::new()
+                .name("sync-clip-push".into())
+                .spawn_scoped(s, move || run(w))
+            {
+                Ok(h) => handles.push(h),
+                // 这台这次跳过（复用的连接随之丢弃），等下次复制或上线再补
+                Err(e) => log!("剪贴板推送线程启动失败: {e}"),
+            }
+        }
+        for h in handles {
+            if let Ok(r) = h.join() {
+                done.push(r);
+            }
+        }
+        done
+    })
+}
+
+/// 把一个工作推给一台设备，先补它欠的积压：`Some(true)` 推成、`Some(false)` 失败、`None` 没有要推的。
+fn send_to(
+    job: &Out,
+    p: &Peer,
+    conn: &mut Option<Conn>,
+    psk: &LanPsk,
+    dev: &str,
+    inbox: &Arc<Inbox>,
+) -> Option<bool> {
+    // 先补它欠的文字（退避到期后的第一个工作顺带补上，排在新消息之前）
+    let backlog = inbox.backlog();
+    let items = backlog.pending_for(&p.dev, dev, Instant::now());
+    let mut sent = None;
+    for item in items {
+        let id = item.id.clone();
+        if let Err(e) = deliver(conn, p, &Msg::Clip(item), psk, dev, inbox) {
+            bump(&inbox.stats.push_failures);
+            // 余下的等它下次上线或下一次复制再补，保持顺序
+            log!("剪贴板 {id} 发往 {} 失败: {e}", p.dev);
+            return Some(false);
+        }
+        backlog.ack(&id, &p.dev);
+        sent = Some(true);
+    }
+    match job {
+        Out::Flush(_) | Out::Stop => sent,
+        Out::Msg(m) => match deliver(conn, p, m, psk, dev, inbox) {
+            Ok(()) => Some(true),
+            Err(e) => {
+                bump(&inbox.stats.push_failures);
+                log!("剪贴板 {} 发往 {} 失败: {e}", msg_id(m), p.dev);
+                Some(false)
+            }
+        },
+    }
+}
+
+/// 一条复用中的出站连接。登记在 [`Inflight`] 里，引擎停掉时被直接关掉。
+struct Conn {
+    ch: SecureChannel,
+    used: Instant,
+    _reg: Reg,
+}
+
+/// 进行中 / 复用中的出站连接（克隆的句柄）：引擎停掉时全部关掉，阻塞在读写上的推送随即出错返回。
+#[derive(Default)]
+struct Inflight {
+    next: AtomicUsize,
+    socks: Mutex<HashMap<usize, TcpStream>>,
+}
+
+impl Inflight {
+    fn cut_all(&self) {
+        for s in lock(&self.socks).values() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// [`Inflight`] 里的一项，丢弃即注销。
+struct Reg {
+    inbox: Arc<Inbox>,
+    id: usize,
+}
+
+impl Reg {
+    /// 登记后再看一次停止：引擎恰在登记前停掉、关过一轮时，这条也不能漏网。
+    fn new(inbox: &Arc<Inbox>, s: &TcpStream) -> Result<Reg, LanError> {
+        let clone = s.try_clone()?;
+        let id = inbox.inflight.next.fetch_add(1, Ordering::SeqCst);
+        lock(&inbox.inflight.socks).insert(id, clone);
+        let reg = Reg {
+            inbox: inbox.clone(),
+            id,
+        };
+        if inbox.stopped.load(Ordering::SeqCst) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            return Err(interrupted());
+        }
+        Ok(reg)
+    }
+}
+
+impl Drop for Reg {
+    fn drop(&mut self) {
+        lock(&self.inbox.inflight.socks).remove(&self.id);
+    }
+}
+
+fn interrupted() -> LanError {
+    LanError::Io(std::io::ErrorKind::Interrupted.into())
+}
+
+fn timed_out() -> LanError {
+    LanError::Io(std::io::ErrorKind::TimedOut.into())
+}
+
+/// 推送失败的设备（按地址）：失败后 [`BACKOFF_BASE`] 内不再试，连续失败逐次翻倍、封顶 [`BACKOFF_MAX`]；
+/// 推成或它重新上线即清零。
+struct Backoff {
+    base: Duration,
+    by_addr: HashMap<SocketAddr, (String, u32, Instant)>,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Backoff::new(BACKOFF_BASE)
+    }
+}
+
+impl Backoff {
+    fn new(base: Duration) -> Self {
+        Backoff {
+            base,
+            by_addr: HashMap::new(),
+        }
+    }
+
+    fn blocked(&self, addr: &SocketAddr, now: Instant) -> bool {
+        self.by_addr
+            .get(addr)
+            .is_some_and(|(_, _, until)| now < *until)
+    }
+
+    fn failed(&mut self, p: &Peer, now: Instant) {
+        let fails = self.by_addr.get(&p.addr).map_or(0, |e| e.1) + 1;
+        let wait = self
+            .base
+            .saturating_mul(1 << (fails - 1).min(16))
+            .min(BACKOFF_MAX);
+        self.by_addr
+            .insert(p.addr, (p.dev.clone(), fails, now + wait));
+    }
+
+    fn ok(&mut self, addr: &SocketAddr) {
+        self.by_addr.remove(addr);
+    }
+
+    fn reset_dev(&mut self, dev: &str) {
+        self.by_addr.retain(|_, (d, _, _)| d != dev);
+    }
+}
+
+/// 推一条给一个设备：先试复用的连接，失败（对端可能已关）再新建一次。连接、握手、发送与等 Ack 合计不超过
+/// 推送总时限：对端慢吐字节、只回 Ping 不回 Ack 都拖不过它。
+fn deliver(
+    conn: &mut Option<Conn>,
+    p: &Peer,
+    item: &Msg,
+    psk: &LanPsk,
+    dev: &str,
+    inbox: &Arc<Inbox>,
+) -> Result<(), LanError> {
+    let end = Instant::now() + *lock(&inbox.deliver_deadline);
+    if let Some(mut c) = conn.take()
+        && c.used.elapsed() < REUSE_FOR
+    {
+        c.ch.set_deadline(end, IO_TIMEOUT);
+        if push(&mut c.ch, item, end).is_ok() {
+            c.used = Instant::now();
+            *conn = Some(c);
+            return Ok(());
+        }
+    }
+    let mut c = open(p, psk, dev, inbox, end)?;
+    push(&mut c.ch, item, end)?;
+    c.used = Instant::now();
+    *conn = Some(c);
+    Ok(())
+}
+
+/// 连接并握手，都在 `end` 之前；单次读写至多 [`IO_TIMEOUT`]。
+fn open(
+    p: &Peer,
+    psk: &LanPsk,
+    dev: &str,
+    inbox: &Arc<Inbox>,
+    end: Instant,
+) -> Result<Conn, LanError> {
+    if inbox.stopped.load(Ordering::SeqCst) {
+        return Err(interrupted());
+    }
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(timed_out());
+    }
+    let s = TcpStream::connect_timeout(&p.addr, CONNECT_TIMEOUT.min(left))?;
+    let _ = s.set_nodelay(true);
+    let reg = Reg::new(inbox, &s)?;
+    let ch = SecureChannel::connect_within(s, psk, dev, end, IO_TIMEOUT)?;
+    Ok(Conn {
+        ch,
+        used: Instant::now(),
+        _reg: reg,
+    })
+}
+
+/// 发出并等对应的 Ack；期间的 Ping 跳过，但合计不过 `end`。
+fn push(ch: &mut SecureChannel, item: &Msg, end: Instant) -> Result<(), LanError> {
+    ch.send(item)?;
+    loop {
+        if Instant::now() >= end {
+            return Err(timed_out());
+        }
+        match ch.recv()? {
+            Msg::Ack { id } if id == msg_id(item) => return Ok(()),
+            Msg::Ping => {}
+            _ => return Err(LanError::Frame),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "engine_image_tests.rs"]
+mod image_tests;
+
+#[cfg(test)]
+#[path = "engine_backlog_tests.rs"]
+mod backlog_tests;
+
+#[cfg(test)]
+#[path = "engine_send_tests.rs"]
+mod send_tests;

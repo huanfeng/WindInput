@@ -151,6 +151,7 @@ mod shadow_delete_readd;
 mod single_char;
 mod smart_symbol;
 mod special_mode_commit_accounting;
+mod sync_clip_candidates;
 mod temp_english_freq;
 mod temp_english_hotword_recall;
 mod temp_english_mode_switch_stats;

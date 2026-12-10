@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{error, info, warn};
 use wind_config::Config;
+use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_supervise::backoff::Decision;
 use wind_supervise::{Event, Job, Supervisor};
 use wind_sync_ipc::{
@@ -137,6 +138,7 @@ fn save_settings(path: &Path, s: &SyncSettings) -> Result<(), String> {
 struct IdentitySnapshot {
     has_secret: bool,
     joined: bool,
+    has_key: bool,
     device: String,
     device_name: String,
     group: String,
@@ -148,6 +150,7 @@ impl IdentitySnapshot {
         IdentitySnapshot {
             has_secret: s.has_secret,
             joined: s.joined,
+            has_key: s.has_key,
             device: s.device.clone(),
             device_name: s.device_name.clone(),
             group: s.group.clone(),
@@ -160,6 +163,7 @@ impl IdentitySnapshot {
         Status {
             has_secret: self.has_secret,
             joined: self.joined,
+            has_key: self.has_key,
             device: self.device.clone(),
             device_name: self.device_name.clone(),
             group: self.group.clone(),
@@ -213,6 +217,32 @@ type Notify = Box<dyn Fn(SyncNotice) + Send + Sync>;
 type EnabledHook = Box<dyn Fn(bool) + Send + Sync>;
 /// 同步进程报的本机未同步改动数变了。
 type ChangesHook = Box<dyn Fn(u32) + Send + Sync>;
+
+/// 回值只对 `Received` 有意义：core 历史里是新的（不是同 id 的重复）。
+type ClipHook = Box<dyn Fn(ClipEvent) -> bool + Send + Sync>;
+
+/// 交给 core 剪贴板历史的事件。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClipEvent {
+    Received(ClipEntry),
+    /// 剪贴板同步被关掉：清空内存历史。
+    Cleared,
+    /// 剪贴板同步开关（接上时一次，之后每次变化一次）：core 据此选空历史时的提示措辞。
+    Switch(bool),
+}
+
+/// 这么久之内连到的几条只提示一次。
+pub(crate) const CLIP_TOAST_MERGE: Duration = Duration::from_secs(3);
+/// 取图等回执的上限：长于同步进程取图的总时限（按大小放宽，封顶 [`wind_sync_ipc::CLIP_FETCH_MAX`]），
+/// 由内层时限负责「超时后不写剪贴板」，这里只防同步进程失联。
+const CLIP_FETCH_TIMEOUT: Duration =
+    Duration::from_secs(wind_sync_ipc::CLIP_FETCH_MAX.as_secs() + 15);
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
 struct Hooks {
@@ -257,6 +287,10 @@ pub struct SyncHost {
     notify: OnceLock<Notify>,
     enabled_hook: OnceLock<EnabledHook>,
     changes_hook: OnceLock<ChangesHook>,
+    /// 收到的剪贴板交给 core 内存历史（候选 `cojt` 的来源）。
+    clip_hook: OnceLock<ClipHook>,
+    /// 上次「收到剪贴板」提示的时刻（合并连到的几条）。
+    clip_toast_at: Mutex<Option<Instant>>,
     /// 测试注入的时钟；生产用 `Instant::now`。
     clock: OnceLock<Clock>,
     command_timeout: Duration,
@@ -351,6 +385,8 @@ impl SyncHost {
             notify: OnceLock::new(),
             enabled_hook: OnceLock::new(),
             changes_hook: OnceLock::new(),
+            clip_hook: OnceLock::new(),
+            clip_toast_at: Mutex::new(None),
             clock: OnceLock::new(),
             command_timeout,
             link_wait: OnceLock::new(),
@@ -391,6 +427,52 @@ impl SyncHost {
     /// 接上未同步改动数回调：每次状态里的数量变了就调。
     pub fn set_changes_hook(&self, f: ChangesHook) {
         let _ = self.changes_hook.set(f);
+    }
+
+    /// 接上剪贴板收件：同步进程报来的内容交给 core 的内存历史，关掉剪贴板同步时让它清空。
+    pub fn set_clip_hook(&self, f: ClipHook) {
+        if self.clip_hook.set(f).is_ok()
+            && let Some(h) = self.clip_hook.get()
+        {
+            h(ClipEvent::Switch(lock(&self.inner).settings.clip.enabled));
+        }
+    }
+
+    /// 提示「收到了、去哪儿取」，不带正文；[`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
+    /// 提示方式按设置：完整 / 只说来源 / 不提示。
+    /// `written`：同步进程报告已写进系统剪贴板（开了自动写入且写成功）。
+    fn toast_clip_received(&self, from: String, image: bool, written: bool) {
+        let clip = lock(&self.inner).settings.clip;
+        if clip.notify == wind_sync_ipc::ClipNotify::Off {
+            return;
+        }
+        let now = self.now();
+        {
+            let mut at = lock(&self.clip_toast_at);
+            if at.is_some_and(|t| now.saturating_duration_since(t) < CLIP_TOAST_MERGE) {
+                return;
+            }
+            *at = Some(now);
+        }
+        self.notify_now(SyncNotice::ClipReceived {
+            from,
+            image,
+            brief: clip.notify == wind_sync_ipc::ClipNotify::Brief,
+            written: written && !image,
+        });
+    }
+
+    /// 剪贴板同步开关变了：告知 core；从开到关时让它清掉已收到的内容。
+    fn clip_switched(&self, was: bool, now: bool) {
+        let Some(h) = self.clip_hook.get() else {
+            return;
+        };
+        if was != now {
+            h(ClipEvent::Switch(now));
+        }
+        if was && !now {
+            h(ClipEvent::Cleared);
+        }
     }
 
     #[cfg(test)]
@@ -512,7 +594,9 @@ impl SyncHost {
             return;
         }
         inner.last_reconcile = Some(now);
-        if (inner.settings.enabled || inner.holds > 0) && (self.installed)() {
+        if (inner.settings.enabled || inner.settings.clip.enabled || inner.holds > 0)
+            && (self.installed)()
+        {
             inner.sup.set_wanted(true, now);
             if manual && inner.link.is_none() {
                 inner.sup.retry(now);
@@ -714,6 +798,111 @@ impl SyncHost {
                     let _ = tx.send(r);
                 }
             }
+            // 只进 core 内存历史；写系统剪贴板（clip.auto_write）由同步进程自己做，这里不再写一遍。
+            // 日志只记 id 与长度，绝不记正文。
+            FromSync::ClipReceived {
+                from_name,
+                from_dev,
+                id,
+                text,
+                written,
+            } => {
+                if !self.clip_accepts(epoch, &id, text.len()) {
+                    return;
+                }
+                info!("收到剪贴板 {id}（来自 {from_dev}，{} 字节）", text.len());
+                self.clip_to_core(id, text, from_name, from_dev, None, written);
+            }
+            // 只有元数据：原图留在来源设备，用户在 `cojt` 里选中后才经 `clip_fetch_image` 去取。
+            // 缩略图桌面候选用不上，不进 core。
+            FromSync::ClipImageOffer {
+                from_dev,
+                from_name,
+                id,
+                size,
+                ..
+            } => {
+                if !self.clip_accepts(epoch, &id, size as usize) {
+                    return;
+                }
+                info!("收到图片预告 {id}（来自 {from_dev}，{size} 字节）");
+                let image = ClipImage {
+                    from_dev: from_dev.clone(),
+                    size,
+                };
+                self.clip_to_core(id, String::new(), from_name, from_dev, Some(image), false);
+            }
+            FromSync::ClipNotice { kind } => self.notify_now(SyncNotice::Clip(kind)),
+        }
+    }
+
+    /// 剪贴板内容只收当前同步进程发来的、且剪贴板同步开着时的。日志只记 id 与长度。
+    fn clip_accepts(&self, epoch: u64, id: &str, len: usize) -> bool {
+        let (current, enabled) = {
+            let inner = lock(&self.inner);
+            (
+                inner.link.as_ref().map(|l| l.epoch) == Some(epoch),
+                inner.settings.clip.enabled,
+            )
+        };
+        if !current {
+            info!("丢弃旧同步进程迟到的剪贴板 {id}（{len} 字节）");
+        } else if !enabled {
+            info!("剪贴板同步未开，丢弃 {id}（{len} 字节）");
+        }
+        current && enabled
+    }
+
+    fn clip_to_core(
+        &self,
+        id: String,
+        text: String,
+        from_name: String,
+        from_dev: String,
+        image: Option<ClipImage>,
+        written: bool,
+    ) {
+        let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
+        let shown_name = from_name.clone().unwrap_or(from_dev);
+        let is_image = image.is_some();
+        let fresh = self.clip_hook.get().is_none_or(|h| {
+            h(ClipEvent::Received(ClipEntry {
+                id,
+                text,
+                from_name,
+                ts: unix_ms(),
+                image,
+            }))
+        });
+        // 同 id 已在 core 历史里（补发、同步进程重启后重复送到）：不再提示
+        if fresh {
+            self.toast_clip_received(shown_name, is_image, written);
+        }
+    }
+
+    /// 用户在候选里选中了同步来的图片：后台线程请同步进程取原图写进剪贴板，结果以 toast 告知。
+    /// 在按键线程上调用，立即返回。
+    pub fn fetch_clip_image(&self, id: &str) {
+        let Some(me) = self.me.upgrade() else { return };
+        let id = id.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("sync-clip-fetch".into())
+            .spawn(move || {
+                let r = me.forward(
+                    Op::ClipFetchImage,
+                    json!({ "id": id }),
+                    Some(CLIP_FETCH_TIMEOUT),
+                );
+                me.notify_now(match r {
+                    Ok(_) => SyncNotice::ClipImageReady,
+                    Err(e) => {
+                        info!("取图片 {id} 失败: {e}");
+                        SyncNotice::ClipImageFailed(e)
+                    }
+                });
+            });
+        if let Err(e) = spawned {
+            warn!("取图片的线程没能启动: {e}");
         }
     }
 
@@ -876,9 +1065,11 @@ impl SyncHost {
         let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
         save_settings(&paths.settings_file, &s)?;
         let now_enabled = s.enabled;
-        let was_enabled = {
+        let now_clip = s.clip.enabled;
+        let (was_enabled, was_clip) = {
             let mut inner = lock(&self.inner);
             let was = inner.settings.enabled;
+            let was_clip = inner.settings.clip.enabled;
             inner.settings = s.clone();
             if let Some(l) = &inner.link {
                 let _ = l.tx.send(ToSync::Settings(s));
@@ -894,13 +1085,14 @@ impl SyncHost {
                 inner.holds = inner.holds.saturating_sub(1);
             }
             self.reconcile(&mut inner, Instant::now(), true);
-            was
+            (was, was_clip)
         };
         if was_enabled != now_enabled
             && let Some(h) = self.enabled_hook.get()
         {
             h(now_enabled);
         }
+        self.clip_switched(was_clip, now_clip);
         self.emit_status();
         Ok(())
     }
@@ -915,7 +1107,8 @@ impl SyncHost {
                 if inner.link.is_some() {
                     return true;
                 }
-                let wanted = inner.settings.enabled || inner.holds > 0;
+                let wanted =
+                    inner.settings.enabled || inner.settings.clip.enabled || inner.holds > 0;
                 if !wanted || !(self.installed)() || inner.sup.is_tripped() {
                     return false;
                 }
@@ -957,6 +1150,10 @@ impl SyncHost {
                 let r = self.forward(op, args, Some(self.command_timeout));
                 self.release_login_hold();
                 r
+            }
+            // 局域网剪贴板与配对：同步进程须已因「同步剪贴板」开关在运行，不临时拉起
+            Op::PairOpen | Op::PairClose | Op::PairJoin | Op::ClipPeers => {
+                self.forward(op, args, Some(self.command_timeout))
             }
             _ => self.forward(op, args, Some(self.command_timeout)),
         }
@@ -1084,15 +1281,17 @@ impl SyncHost {
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
-        let was_enabled = {
+        let (was_enabled, was_clip) = {
             let mut inner = lock(&self.inner);
             let was = inner.settings.enabled;
+            let was_clip = inner.settings.clip.enabled;
             inner.settings = SyncSettings::default();
             inner.status = Status::default();
             inner.saved_identity = IdentitySnapshot::default();
             inner.track = Track::default();
-            was
+            (was, was_clip)
         };
+        self.clip_switched(was_clip, false);
         // 收到清除前的状态帧时可能刚写过快照
         if let Some(p) = &self.paths {
             match std::fs::remove_file(IdentitySnapshot::file(&p.state_dir)) {

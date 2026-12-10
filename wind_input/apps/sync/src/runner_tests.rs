@@ -529,6 +529,58 @@ fn create_key_on_empty_remote_confirms_identity() {
     r.command(Op::SyncNow, &Value::Null).unwrap();
 }
 
+/// 没配存储、只开剪贴板的 Runner。
+fn clip_only_runner(dir: &std::path::Path) -> (Runner, Receiver<Input>) {
+    let (mut r, rx) = runner_with(dir, Box::new(MemFactory(MemBackend::new())), None, "pc");
+    r.settings.backend = None;
+    r.settings.clip.enabled = true;
+    (r, rx)
+}
+
+/// 无存储时本地生成同步密钥：回设备号与密钥校验值，不绑定任何存储。
+#[test]
+fn create_key_local_without_backend() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    let rep = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    assert!(!rep["device"].as_str().unwrap().is_empty());
+    assert!(!rep["key_check"].as_str().unwrap().is_empty());
+    assert!(r.secrets.dek.is_some());
+    assert!(r.secrets.dek_backend_id.is_none());
+}
+
+/// 已有密钥时幂等：不重新生成。
+#[test]
+fn create_key_local_is_idempotent() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    let a = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    let dek = r.secrets.dek.clone();
+    let b = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(r.secrets.dek, dek);
+}
+
+/// 之后再配存储建库：沿用本地密钥，并绑定到该存储。
+#[test]
+fn later_backend_reuses_local_dek() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    let a = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    let dek = r.secrets.dek.clone();
+    r.settings.backend = Some(test_target(TEST_URL));
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    assert_eq!(r.secrets.dek, dek);
+    assert_eq!(
+        r.secrets.dek_backend_id,
+        backend_fingerprint(Some(&test_target(TEST_URL)))
+    );
+    assert_eq!(
+        r.command(Op::CreateKeyLocal, &Value::Null).unwrap()["key_check"],
+        a["key_check"]
+    );
+}
+
 /// 远端已有同步库时不能再生成密钥。
 #[test]
 fn create_key_on_existing_remote_is_rejected() {

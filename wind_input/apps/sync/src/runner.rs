@@ -36,6 +36,8 @@ use wind_sync_ipc::{
 
 use crate::backends::BackendFactory;
 use crate::backup;
+use crate::clip::watch::SharedWatcher;
+use crate::clip::{ClipEngine, CopyFlags, LanEnv, PairWindow, PeerTable};
 use crate::errors::{backend_error, crypto_error, sync_error};
 use crate::learn_round;
 use crate::link::CoreLink;
@@ -50,10 +52,10 @@ mod clear;
 mod commands;
 mod conflict;
 mod groups;
+mod lan;
 mod login;
 
-/// 主循环的输入。
-#[derive(Debug)]
+/// 主循环的输入。`Debug` 不打剪贴板正文。
 #[allow(clippy::large_enum_variant)] // 一次只在 channel 里排几个，不值得 Box
 pub enum Input {
     /// core 发来的帧（`Reply` 由读线程处理，不会出现在这里）。
@@ -70,6 +72,56 @@ pub enum Input {
     LoginDone(Box<login::LoginDone>),
     /// 后台扫描出的「相对上次同步有变化的本机文件」：(扫描序号, 相对路径)。序号不是当前的就是过期结果。
     LocalDirty(Box<(u64, Vec<String>)>),
+    /// 本机剪贴板变成了这段文本（由剪贴板监听送来）；`excluded` 为来源标了「不要同步」（密码管理器等）。
+    ClipChanged { text: String, excluded: bool },
+    /// 本机复制了图片（PNG；只在开了图片同步时由监听送来）。
+    ClipImageChanged { png: Vec<u8> },
+    /// 宿主把这段文本写进了系统剪贴板（移动端点选同步来的条目等）：监听随后报上来同一内容时不发出。
+    ClipWrittenByUs(String),
+    /// 剪贴板引擎是否该运行（移动端：键盘显示期间为真）。
+    ClipActive(bool),
+    /// 配对加入的握手结束（工作线程送来）。
+    PairJoined {
+        cmd: u64,
+        result: Box<Result<wind_lan::pair::PairGrant, String>>,
+    },
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Input::Core(m) => f.debug_tuple("Core").field(m).finish(),
+            Input::Fs(p) => f.debug_tuple("Fs").field(p).finish(),
+            Input::Eof => f.write_str("Eof"),
+            Input::RoundDone(r) => f.debug_tuple("RoundDone").field(r).finish(),
+            Input::UsageDone(u) => f.debug_tuple("UsageDone").field(u).finish(),
+            Input::LoginDone(d) => f.debug_tuple("LoginDone").field(d).finish(),
+            Input::LocalDirty(d) => f
+                .debug_struct("LocalDirty")
+                .field("epoch", &d.0)
+                .field("paths", &d.1.len())
+                .finish(),
+            Input::ClipChanged { text, excluded } => f
+                .debug_struct("ClipChanged")
+                .field("text_len", &text.len())
+                .field("excluded", excluded)
+                .finish(),
+            Input::ClipImageChanged { png } => f
+                .debug_struct("ClipImageChanged")
+                .field("len", &png.len())
+                .finish(),
+            Input::ClipWrittenByUs(text) => f
+                .debug_struct("ClipWrittenByUs")
+                .field("text_len", &text.len())
+                .finish(),
+            Input::ClipActive(on) => f.debug_tuple("ClipActive").field(on).finish(),
+            Input::PairJoined { cmd, result } => f
+                .debug_struct("PairJoined")
+                .field("cmd", cmd)
+                .field("ok", &result.is_ok())
+                .finish(),
+        }
+    }
 }
 
 /// 一轮同步的结果（工作线程 → 主循环）。
@@ -263,6 +315,29 @@ pub struct Runner {
     login_session: Option<login::LoginSession>,
     /// 登录线程的编号，用来认出已作废的结果。
     login_seq: u64,
+    /// 局域网能力；None 时不起剪贴板引擎与配对。
+    lan: Option<LanEnv>,
+    /// 剪贴板引擎暂停（移动端键盘收起时）：引擎不运行，配对照常可用。
+    clip_paused: bool,
+    /// 图片缓存与收到的预告，跨引擎重建保留（见 `lan::clip_images`）。
+    clip_images: Option<Arc<crate::clip::image_share::ImageShare>>,
+    /// 本进程已把引擎所用的设备号落过盘：移动端每次弹出键盘都重建引擎，不必每次写盘。
+    clip_state_saved: bool,
+    /// 运行中的剪贴板引擎及其建起时的 (设备号, 同步密钥)：二者变了就重建。
+    clip: Option<ClipEngine>,
+    clip_key: Option<(String, String)>,
+    /// 随引擎启停的系统剪贴板监听（也是引擎的写入端）。
+    clip_watch: Option<Arc<SharedWatcher>>,
+    /// 已记过「本机剪贴板不可用」：只记一次。
+    clip_watch_noted: bool,
+    /// 本机的配对窗口（关闭后仍留着，供界面查结果）。
+    pair_window: Option<PairWindow>,
+    /// 加入方浏览配对服务：发现后端、设备表、最近一次被查询的时刻。
+    pair_scan: Option<lan::PairScan>,
+    /// 配对加入的握手正在工作线程里进行。
+    pair_joining: bool,
+    /// 待补发的本机复制、发送过滤与去重，跨引擎重建保留（见 `clip::backlog`）。
+    clip_backlog: Arc<crate::clip::ClipBacklog>,
     _watch: Option<watch::Watch>,
 }
 
@@ -773,6 +848,18 @@ impl Runner {
             login: None,
             login_session: None,
             login_seq: 0,
+            lan: None,
+            clip_paused: false,
+            clip_images: None,
+            clip_state_saved: false,
+            clip: None,
+            clip_key: None,
+            clip_watch: None,
+            clip_watch_noted: false,
+            pair_window: None,
+            pair_scan: None,
+            pair_joining: false,
+            clip_backlog: Arc::default(),
             _watch: watch.flatten(),
         }
     }
@@ -890,6 +977,7 @@ impl Runner {
                 .collect(),
             has_secret: self.ready(),
             joined: self.joined(),
+            has_key: self.secrets.dek.is_some(),
             device: self.state.device.clone(),
             device_name: display_name(&self.settings, &self.cfg.device_hint),
             same_id_default: same_id_default(self.state.id_source).into(),
@@ -1081,8 +1169,13 @@ impl Runner {
                 self.start_round();
                 continue;
             }
-            let timeout = wake.map_or(Duration::from_secs(3600), |w| w - now);
-            match rx.recv_timeout(timeout) {
+            self.expire_lan(now);
+            // 没有到期事项就一直等输入：手机上空闲时这条线程不醒
+            let r = match [wake, self.lan_wake()].into_iter().flatten().min() {
+                Some(w) => rx.recv_timeout(w - now),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match r {
                 Ok(Input::Core(ToSync::Shutdown)) | Ok(Input::Eof) => {
                     self.wind_down(&rx);
                     break;
@@ -1092,6 +1185,11 @@ impl Runner {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        // 撤销局域网公告、停掉监听
+        self.clip = None;
+        self.stop_clip_watch();
+        self.pair_window = None;
+        self.pair_scan = None;
         self.save_state();
         log!("同步进程退出");
     }
@@ -1144,6 +1242,17 @@ impl Runner {
                 self.report();
             }
             Input::Core(ToSync::Settings(s)) => self.on_settings(s),
+            Input::Core(ToSync::Command {
+                id,
+                op: Op::ClipFetchImage,
+                args,
+            }) => self.fetch_clip_image(id, &args),
+            Input::Core(ToSync::Command {
+                id,
+                op: Op::PairJoin,
+                args,
+            }) => self.start_pair_join(id, &args),
+            Input::PairJoined { cmd, result } => self.finish_pair_join(cmd, *result),
             Input::Core(ToSync::Command { id, op, args }) => {
                 let r = self.command(op, &args);
                 // 先报状态再回执：core 收到回执时已见到命令带来的状态变化
@@ -1170,8 +1279,31 @@ impl Runner {
                     }
                 }
             }
+            Input::ClipChanged { text, excluded } => {
+                if let Some(e) = &mut self.clip {
+                    e.on_local_copy(&text, CopyFlags { excluded });
+                } else {
+                    self.queue_paused_copy(&text, CopyFlags { excluded });
+                }
+            }
+            Input::ClipImageChanged { png } => {
+                if let Some(e) = &mut self.clip {
+                    e.on_local_image(&png, CopyFlags::default());
+                }
+            }
+            Input::ClipWrittenByUs(text) => {
+                if let Some(e) = &mut self.clip {
+                    e.written_by_us(&text);
+                } else {
+                    self.clip_backlog
+                        .note_written(crate::clip::filter::text_hash(&text));
+                }
+            }
+            Input::ClipActive(on) => self.clip_paused = !on,
             Input::Core(_) | Input::Eof => {}
         }
+        // 设置、密钥、设备号都可能变了：按现状启停剪贴板引擎
+        self.reconcile_clip();
     }
 
     fn on_settings(&mut self, s: SyncSettings) {
@@ -1803,6 +1935,7 @@ impl Runner {
             op,
             Op::SetSecret
                 | Op::CreateKey
+                | Op::CreateKeyLocal
                 | Op::ImportKey
                 | Op::ResetRemote
                 | Op::ConfirmMassDelete
@@ -1818,6 +1951,7 @@ impl Runner {
                 | Op::ImportLink
                 | Op::ClearConfig
                 | Op::ResolveConflict
+                | Op::PairJoin
         );
         // 统计中再点刷新：不算冲突，回「进行中」
         let busy = self.syncing || (self.usage_busy && op != Op::RefreshUsage);
@@ -1832,6 +1966,7 @@ impl Runner {
             Op::SetSecret => self.cmd_set_secret(args),
             Op::TestConnection => self.cmd_test_connection(args),
             Op::CreateKey => self.cmd_create_key(),
+            Op::CreateKeyLocal => self.cmd_create_key_local(),
             Op::ImportKey => self.cmd_import_key(args),
             Op::ExportKey => self.cmd_export_key(),
             Op::SyncNow => self.cmd_sync_now(args),
@@ -1854,6 +1989,13 @@ impl Runner {
             Op::LoginStart => self.cmd_login_start(args),
             Op::LoginCallback => self.cmd_login_callback(args),
             Op::LoginCancel => self.cmd_login_cancel(),
+            Op::PairOpen => self.cmd_pair_open(),
+            Op::PairClose => self.cmd_pair_close(),
+            // 在 handle 里另起线程握手，不走这里
+            Op::PairJoin => Err("配对加入须异步处理".into()),
+            Op::ClipPeers => self.cmd_clip_peers(),
+            // 在 handle 里另起线程处理，不走这里
+            Op::ClipFetchImage => Err("取图片须异步处理".into()),
         }
     }
 }
@@ -1869,3 +2011,7 @@ mod official_tests;
 #[cfg(test)]
 #[path = "runner/login_tests.rs"]
 mod login_tests;
+
+#[cfg(test)]
+#[path = "runner/lan_tests.rs"]
+mod lan_tests;

@@ -37,6 +37,20 @@ pub trait EvalContext {
     /// 拿到空串却只表现为「候选出来了但内容是空的」，没有任何报错。给了默认实现，
     /// 这种漏接就再也没有编译期的抓手。
     fn reverse_lookup(&self, text: &str, format: &str, min_len: usize) -> String;
+    /// 同步来的剪贴板：第 n 条（1 起，1 为最新）；越界返回 `None`。
+    ///
+    /// **不给默认实现**，理由同 [`Self::reverse_lookup`]：漏接时候选只表现为「没收到」。
+    fn sync_clip(&self, n: i64) -> Option<SyncClip>;
+    /// 用户选中了第 n 条同步来的图片：请宿主去取原图（写进系统剪贴板，不上屏文字）。
+    ///
+    /// **默认什么都不做**：只有执行命令（选中上屏）的上下文该取图；短语显示、前缀列举、
+    /// 快捷输入这些求值上下文漏接时「不取」才是对的——显示一下候选就去拉 10 MB 原图是错的。
+    fn fetch_sync_image(&self, _n: i64) {}
+    /// 剪贴板同步开着（宿主内存里的一个开关，不读盘）。只用来选空历史时的提示措辞；
+    /// 默认 `false`：没接时仍提示「需开启」，与接之前一致。
+    fn sync_clip_enabled(&self) -> bool {
+        false
+    }
     /// 当前时间（测试可注入固定时钟）。
     fn now(&self) -> DateTime<Local>;
     /// 副作用服务束；纯求值场景可为 None，动作函数须自行防御。
@@ -118,6 +132,46 @@ impl History {
     }
 }
 
+/// 同步来的剪贴板一条：文本，或图片的元数据（原图由用户选中后宿主另取）。
+/// `Debug` 不打正文。
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct SyncClip {
+    /// 来源设备名；取不到时为空串。
+    pub from: String,
+    /// 正文；图片为空。
+    pub text: String,
+    /// 图片字节数；文本为 `None`。
+    pub image_size: Option<u32>,
+}
+
+impl SyncClip {
+    pub fn text(from: &str, text: &str) -> SyncClip {
+        SyncClip {
+            from: from.into(),
+            text: text.into(),
+            image_size: None,
+        }
+    }
+
+    pub fn image(from: &str, size: u32) -> SyncClip {
+        SyncClip {
+            from: from.into(),
+            text: String::new(),
+            image_size: Some(size),
+        }
+    }
+}
+
+impl std::fmt::Debug for SyncClip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncClip")
+            .field("from", &self.from)
+            .field("text_len", &self.text.len())
+            .field("image_size", &self.image_size)
+            .finish()
+    }
+}
+
 /// 内存实现的 [`EvalContext`]，主要供测试与纯求值（无宿主）使用。
 #[derive(Default)]
 pub struct MemoryContext {
@@ -127,6 +181,12 @@ pub struct MemoryContext {
     pub clip: String,
     /// 剪贴板历史，index 0 为最新。
     pub clip_stack: Vec<String>,
+    /// 同步来的剪贴板，index 0 为最新。
+    pub sync_clips: Vec<SyncClip>,
+    /// 剪贴板同步开着。
+    pub sync_clip_on: bool,
+    /// 收到的取图请求（第几条），供测试断言。
+    pub image_fetches: std::sync::Mutex<Vec<i64>>,
     pub sel: String,
     pub app: String,
     pub title: String,
@@ -200,6 +260,19 @@ impl EvalContext for MemoryContext {
             Some(f) => f(text, format, min_len),
             None => String::new(),
         }
+    }
+    fn sync_clip(&self, n: i64) -> Option<SyncClip> {
+        let i = usize::try_from(n).ok()?.checked_sub(1)?;
+        self.sync_clips.get(i).cloned()
+    }
+    fn sync_clip_enabled(&self) -> bool {
+        self.sync_clip_on
+    }
+    fn fetch_sync_image(&self, n: i64) {
+        self.image_fetches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(n);
     }
     fn now(&self) -> DateTime<Local> {
         self.clock.unwrap_or_else(Local::now)

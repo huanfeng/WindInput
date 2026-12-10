@@ -1,0 +1,178 @@
+use super::*;
+use std::io::Cursor;
+
+fn clip() -> Msg {
+    Msg::Clip(ClipItem {
+        id: "d1-1700000000000-ab".into(),
+        from: "d1".into(),
+        ts: 1_700_000_000_000,
+        text: "账号 abc".into(),
+    })
+}
+
+fn roundtrip(m: &Msg) -> Msg {
+    let bytes = encode(m).unwrap();
+    read_frame(&mut Cursor::new(bytes)).unwrap()
+}
+
+#[test]
+fn every_variant_roundtrips() {
+    let msgs = [
+        clip(),
+        Msg::ImageOffer(ImageOffer {
+            id: "i1".into(),
+            from: "d2".into(),
+            ts: 5,
+            size: 1234,
+            thumb_png: vec![0x89, b'P', b'N', b'G', 0, 255],
+        }),
+        Msg::ImageGet { id: "i1".into() },
+        Msg::ImageChunk {
+            id: "i1".into(),
+            offset: 30_000,
+            total: 100_000,
+            bytes: (0..=255u8).cycle().take(70_000).collect(),
+        },
+        Msg::Ack { id: "x".into() },
+        Msg::Ping,
+    ];
+    for m in &msgs {
+        assert_eq!(&roundtrip(m), m);
+    }
+}
+
+fn chunk(offset: u64, total: u64, len: usize) -> Msg {
+    Msg::ImageChunk {
+        id: "big".into(),
+        offset,
+        total,
+        bytes: vec![7u8; len],
+    }
+}
+
+#[test]
+fn full_image_chunk_fits_in_a_frame() {
+    // 二进制不走 JSON：帧体只比一块多一点头部；整张大小只受 `total` 声明约束，不受帧上限。
+    let m = chunk(196 << 20, 200 << 20, MAX_IMAGE_CHUNK);
+    let bytes = encode(&m).unwrap();
+    assert!(bytes.len() < MAX_IMAGE_CHUNK + 1024);
+    assert_eq!(read_frame(&mut Cursor::new(bytes)).unwrap(), m);
+}
+
+/// 块为空、超过块上限、越过声明总量：解码即拒。
+#[test]
+fn bad_image_chunks_are_frame_errors() {
+    for m in [
+        chunk(0, 10, 0),
+        chunk(0, 16 << 20, MAX_IMAGE_CHUNK + 1),
+        chunk(8, 10, 3),
+        chunk(u64::MAX, u64::MAX, 1),
+    ] {
+        let bytes = encode(&m).unwrap();
+        assert!(
+            matches!(read_frame(&mut Cursor::new(bytes)), Err(LanError::Frame)),
+            "{m:?}"
+        );
+    }
+}
+
+#[test]
+fn oversize_frame_rejected() {
+    // 只给出声明 13 MiB 的长度头：必须在读取/分配帧体之前拒绝。
+    let header = (13u32 * 1024 * 1024).to_be_bytes();
+    assert!(matches!(
+        read_frame(&mut Cursor::new(header.to_vec())),
+        Err(LanError::TooLarge)
+    ));
+}
+
+#[test]
+fn oversize_message_not_encoded() {
+    let m = chunk(0, 13 << 20, 13 << 20);
+    assert!(matches!(encode(&m), Err(LanError::TooLarge)));
+}
+
+#[test]
+fn garbage_body_is_frame_error() {
+    let mut bytes = 6u32.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 2, b'{', b'x']);
+    assert!(matches!(
+        read_frame(&mut Cursor::new(bytes)),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn inner_json_length_beyond_body_is_frame_error() {
+    let mut bytes = 4u32.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&100u32.to_be_bytes());
+    assert!(matches!(
+        read_frame(&mut Cursor::new(bytes)),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn truncated_body_is_io_error() {
+    let mut bytes = encode(&clip()).unwrap();
+    bytes.truncate(bytes.len() - 3);
+    assert!(matches!(
+        read_frame(&mut Cursor::new(bytes)),
+        Err(LanError::Io(_))
+    ));
+}
+
+/// 手工拼一帧（绕过 encode 的检查）。
+fn raw_frame(json: &[u8], att: &[u8]) -> Vec<u8> {
+    let body = 4 + json.len() + att.len();
+    let mut out = (body as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    out.extend_from_slice(json);
+    out.extend_from_slice(att);
+    out
+}
+
+#[test]
+fn oversize_thumbnail_rejected() {
+    let json = br#"{"t":"image_offer","id":"i","from":"d","ts":1,"size":9}"#;
+    let ok = raw_frame(json, &vec![1u8; MAX_THUMB]);
+    assert!(read_frame(&mut Cursor::new(ok)).is_ok());
+    let big = raw_frame(json, &vec![1u8; MAX_THUMB + 1]);
+    assert!(matches!(
+        read_frame(&mut Cursor::new(big)),
+        Err(LanError::Frame)
+    ));
+}
+
+#[test]
+fn debug_never_prints_content() {
+    let c = ClipItem {
+        id: "id1".into(),
+        from: "d1".into(),
+        ts: 1,
+        text: "secret".into(),
+    };
+    let s = format!("{c:?}");
+    assert!(!s.contains("secret"), "{s}");
+    assert!(s.contains("id1") && s.contains("d1"), "{s}");
+    let s = format!("{:?}", Msg::Clip(c));
+    assert!(!s.contains("secret"), "{s}");
+
+    let data = Msg::ImageChunk {
+        id: "i".into(),
+        offset: 0,
+        total: 3,
+        bytes: vec![0xAB; 3],
+    };
+    let s = format!("{data:?}");
+    assert!(!s.contains("171") && !s.contains("AB"), "{s}");
+    let offer = ImageOffer {
+        id: "i".into(),
+        from: "d".into(),
+        ts: 1,
+        size: 3,
+        thumb_png: vec![0xAB; 3],
+    };
+    let s = format!("{offer:?}");
+    assert!(!s.contains("171") && !s.contains("AB"), "{s}");
+}

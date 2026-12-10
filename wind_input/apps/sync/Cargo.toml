@@ -18,6 +18,12 @@ winresource = "0.1"
 wind-sync = { path = "../../crates/wind-sync", features = ["net"] }
 wind-sync-ipc = { path = "../../crates/wind-sync-ipc" }
 wind-supervise = { path = "../../crates/wind-supervise" }
+# 局域网剪贴板通道与配对（帧、Noise PSK、PAKE、mDNS）
+wind-lan = { path = "../../crates/wind-lan" }
+getrandom = { workspace = true }
+# 剪贴板图片：缓存文件用进程内临时密钥加密；缩略图与平台位图格式转换
+chacha20poly1305 = { workspace = true }
+png = "0.18"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -26,11 +32,31 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# 剪贴板监听（X11，纯 Rust 协议实现，不链 libxcb）；Wayland 会话经 XWayland
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Security_Cryptography"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# 剪贴板监听（NSPasteboard）；与 wind-ui 同版本，只开用到的 feature
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSString",
+    "NSArray",
+    "NSEnumerator",
+    "NSData",
+    "NSDictionary",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSPasteboard",
+    "NSImageRep",
+    "NSBitmapImageRep",
+] }
 
 [dev-dependencies]
 tempfile = "3"

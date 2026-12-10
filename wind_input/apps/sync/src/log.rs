@@ -46,6 +46,35 @@ macro_rules! log {
 }
 pub(crate) use log;
 
+/// 调试级日志（只记次数、id 之类，绝不记内容）。Android 走 `tracing::debug!`，跟宿主设的日志级别；
+/// 桌面默认不记，设环境变量 `WIND_SYNC_DEBUG=1` 才写进 `sync.log`。
+#[cfg(not(target_os = "android"))]
+macro_rules! debug_log {
+    ($($a:tt)*) => {
+        if $crate::log::debug_enabled() {
+            eprintln!("{} UTC [sync:debug] {}", $crate::log::stamp($crate::log::now_unix()), format_args!($($a)*))
+        }
+    };
+}
+#[cfg(target_os = "android")]
+macro_rules! debug_log {
+    ($($a:tt)*) => {
+        tracing::debug!(target: "sync", "{}", format_args!($($a)*))
+    };
+}
+pub(crate) use debug_log;
+
+/// 调试级日志是否开着（要额外取数时先问一句，关着就不取）。
+#[cfg(not(target_os = "android"))]
+pub fn debug_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WIND_SYNC_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0"))
+}
+#[cfg(target_os = "android")]
+pub fn debug_enabled() -> bool {
+    tracing::enabled!(target: "sync", tracing::Level::DEBUG)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

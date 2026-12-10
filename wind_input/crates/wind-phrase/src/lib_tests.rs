@@ -213,6 +213,8 @@ fn clipboard_reverse_renders_and_drops_when_nothing_found() {
     let host = PhraseHost {
         clip: &clip,
         reverse: &reverse,
+        sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     let hits = layer.lookup_at("cofc", fixed(), &[], &host, &PhraseScope::ALL);
     assert_eq!(hits.len(), 1);
@@ -227,6 +229,8 @@ fn clipboard_reverse_renders_and_drops_when_nothing_found() {
     let host = PhraseHost {
         clip: &empty_clip,
         reverse: &reverse,
+        sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     assert!(
         layer
@@ -255,6 +259,8 @@ fn reverse_group_drops_tail_when_clipboard_is_shorter() {
     let host = PhraseHost {
         clip: &clip,
         reverse: &reverse,
+        sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     let texts: Vec<String> = layer
         .lookup_at("cofc", fixed(), &[], &host, &PhraseScope::ALL)
@@ -506,6 +512,8 @@ fn dict_value_clipboard_reverse_both_outcomes() {
     let host = PhraseHost {
         clip: &clip,
         reverse: &ok,
+        sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     assert_eq!(
         expand_dict_value("{dict.rev(clip())}", "fc", fixed(), &[], &host),
@@ -521,6 +529,8 @@ fn dict_value_clipboard_reverse_both_outcomes() {
     let host = PhraseHost {
         clip: &clip,
         reverse: &miss,
+        sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
     assert_eq!(
         expand_dict_value("{dict.rev(clip())}", "fc", fixed(), &[], &host),
@@ -1192,5 +1202,78 @@ fn lookup_prefix_lists_static_phrases() {
     assert!(
         cmd_hit.unwrap().command_src.is_some(),
         "$CC 命令短语 command_src 应非 None"
+    );
+}
+
+fn sync_seed(code: &str, text: &str) -> PhraseSeed {
+    PhraseSeed {
+        code: code.into(),
+        text: text.into(),
+        weight: 2000,
+        position: 0,
+        is_system: true,
+        category: String::new(),
+    }
+}
+
+/// 同步来的剪贴板：每条一个命令候选，新的在前；没有第 n 条时那条不出（而不是一条空白候选）。
+#[test]
+fn sync_clip_commands_list_newest_first_and_drop_absent() {
+    let layer = PhraseLayer::from_records(vec![
+        sync_seed(
+            "cojt",
+            r#"$CC(default(sync.clip_label(1), "同步来的剪贴板"), type(sync.clip(1)))"#,
+        ),
+        sync_seed("cojt", r#"$CC(sync.clip_label(2), type(sync.clip(2)))"#),
+        sync_seed("cojt", r#"$CC(sync.clip_label(3), type(sync.clip(3)))"#),
+    ]);
+    let items = [("手机", "密码"), ("手机", "账号")];
+    let sync_clip = |n: i64| {
+        let i = usize::try_from(n).ok()?.checked_sub(1)?;
+        items.get(i).map(|(f, t)| wind_cmdbar::SyncClip::text(f, t))
+    };
+    let host = PhraseHost {
+        sync_clip: &sync_clip,
+        sync_clip_on: &|| false,
+        ..PhraseHost::empty()
+    };
+    let hits = layer.lookup_at("cojt", fixed(), &[], &host, &PhraseScope::ALL);
+    let texts: Vec<_> = hits.iter().map(|h| h.text.as_str()).collect();
+    assert_eq!(texts, ["来自 手机：密码", "来自 手机：账号"]);
+    assert!(hits.iter().all(|h| h.command_src.is_some()));
+
+    // 一条都没有：只剩首条的提示
+    let hits = layer.lookup_at("cojt", fixed(), &[], &no_clip(), &PhraseScope::ALL);
+    let texts: Vec<_> = hits.iter().map(|h| h.text.as_str()).collect();
+    assert_eq!(texts, ["同步来的剪贴板"]);
+}
+
+/// display 求值为空的 `$CC` 在前缀列举里同样不出空白导航。
+#[test]
+fn empty_command_display_is_not_listed_in_prefix_nav() {
+    let layer = PhraseLayer::from_records(vec![
+        sync_seed(
+            "cojt",
+            r#"$CC(default(sync.clip_label(1), "同步来的剪贴板"), type(sync.clip(1)))"#,
+        ),
+        sync_seed("cojt", r#"$CC(sync.clip_label(2), type(sync.clip(2)))"#),
+    ]);
+    let got = layer.lookup_prefix_at("co", fixed(), &[], 2, &PhraseScope::ALL);
+    let texts: Vec<_> = got.iter().map(|h| h.text.as_str()).collect();
+    assert_eq!(texts, ["同步来的剪贴板"]);
+}
+
+/// 词库路径：display 为空的 `$CC` 整条丢弃。
+#[test]
+fn dict_value_empty_command_display_drops() {
+    assert_eq!(
+        expand_dict_value(
+            r#"$CC(sync.clip_label(1), type(sync.clip(1)))"#,
+            "cojt",
+            fixed(),
+            &[],
+            &no_clip()
+        ),
+        DictExpansion::Drop
     );
 }

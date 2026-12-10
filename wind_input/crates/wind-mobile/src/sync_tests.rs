@@ -73,6 +73,7 @@ fn mobile_with(
         core.clone(),
         device,
         Box::new(MemFactory(remote.clone())),
+        None,
     );
     (sync, core, user)
 }
@@ -291,6 +292,7 @@ fn slow_import_reports_unknown_then_settings_catch_up() {
         core,
         DeviceHint::default(),
         Box::new(Gate(remote.clone(), gate.clone())),
+        None,
     );
     b.import_timeout_ms.store(100, Ordering::Relaxed);
     let e = b
@@ -337,6 +339,7 @@ fn settings_changes_are_refused_while_importing() {
         core,
         DeviceHint::default(),
         Box::new(Gate(remote.clone(), gate.clone())),
+        None,
     );
     let call = {
         let b = b.clone();
@@ -770,6 +773,7 @@ fn unknown_backend_settings_are_kept_until_reconfigured() {
         core,
         DeviceHint::default(),
         Box::new(MemFactory(MemBackend::new())),
+        None,
     );
     let got: Value = serde_json::from_str(&sync.get_settings()).unwrap();
     assert_eq!(got["settings"]["backend"]["type"], "unknown");
@@ -786,3 +790,6 @@ fn unknown_backend_settings_are_kept_until_reconfigured() {
     sync.shutdown();
     cleanup(&user);
 }
+
+#[path = "sync_clip_tests.rs"]
+mod clip;

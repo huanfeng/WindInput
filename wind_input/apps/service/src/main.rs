@@ -429,7 +429,8 @@ fn main() {
                 let kind = match n {
                     sync::SyncNotice::Failed(_)
                     | sync::SyncNotice::BackgroundFailed(_)
-                    | sync::SyncNotice::BackgroundConflict(_) => "error",
+                    | sync::SyncNotice::BackgroundConflict(_)
+                    | sync::SyncNotice::ClipImageFailed(_) => "error",
                     _ => "info",
                 };
                 toast(&weak, &sync::notice_text(&n), kind);
@@ -452,6 +453,35 @@ fn main() {
             move |n| {
                 if let Some(c) = weak.upgrade() {
                     c.set_sync_local_changes(n);
+                }
+            }
+        }));
+        // 选中同步来的图片：交给同步进程去取（后台线程，不阻塞按键）
+        coordinator.set_clip_image_fetch(Box::new({
+            let sync = Arc::downgrade(&sync_host);
+            move |id| {
+                if let Some(s) = sync.upgrade() {
+                    s.fetch_clip_image(id);
+                }
+            }
+        }));
+        // 同步来的剪贴板进 core 内存历史（候选 `cojt`）；关掉剪贴板同步时清空
+        sync_host.set_clip_hook(Box::new({
+            let weak = weak.clone();
+            move |e| {
+                let Some(c) = weak.upgrade() else {
+                    return false;
+                };
+                match e {
+                    sync::ClipEvent::Received(entry) => c.push_received_clip(entry),
+                    sync::ClipEvent::Cleared => {
+                        c.clear_received_clips();
+                        true
+                    }
+                    sync::ClipEvent::Switch(on) => {
+                        c.set_sync_clip_enabled(on);
+                        true
+                    }
                 }
             }
         }));

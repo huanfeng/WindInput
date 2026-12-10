@@ -23,6 +23,9 @@ pub fn specs() -> Vec<FuncSpec> {
         "time" : Value (0, 1) pure => fn_time,  "当前时间; 默认 fmt='HH:mm:ss'", "time(\"HH:mm\")";
         "now"  : Value (0, 0) pure => fn_now,   "当前日期时间, 等价 date('YYYY-MM-DD HH:mm:ss')", "now()";
         "env"  : Value (1, 1) pure => fn_env,   "读取环境变量", "env(\"HOME\")";
+        "sync.clip"      : Clip (0, 1) pure => fn_sync_clip,       "同步来的剪贴板第 n 条 (1 起, 省略=最新) 的全文, 越界返回空串; 图片返回空串并在执行时请宿主取原图写入剪贴板", "type(sync.clip(1))";
+        "sync.clip_label": Clip (0, 1) pure => fn_sync_clip_label, "同步来的剪贴板第 n 条的标签「来自 设备：预览」(图片为「[图片] 来自 设备（大小）」), 预览只取首行并截短, 越界返回空串", "sync.clip_label(1)";
+        "sync.clip_empty": Value (0, 0) pure => fn_sync_clip_empty, "还没收到同步剪贴板时的提示：开关开着为「暂无同步内容」，关着写明要开开关", "default(sync.clip_label(1), sync.clip_empty())";
         "uuid" : Value (0, 1) pure => fn_uuid,  "随机 UUID (v4); flags 含 'n' 去横杠、'u' 转大写, 可组合", "uuid(\"n\")";
     }
 }
@@ -60,6 +63,70 @@ fn fn_clip(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
         0
     };
     Ok(ctx.clip(n))
+}
+
+/// `sync.clip_label` 预览的字数上限（只影响显示，上屏取全文）。
+pub(crate) const SYNC_CLIP_PREVIEW_CHARS: usize = 20;
+
+fn sync_clip_arg(name: &str, args: &[String]) -> Result<i64> {
+    match args.first() {
+        Some(a) => parse_arg_int(name, a),
+        None => Ok(1),
+    }
+}
+
+fn fn_sync_clip(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
+    let n = sync_clip_arg("sync.clip", args)?;
+    match ctx.sync_clip(n) {
+        // 图片不上屏文字：执行上下文去取原图（显示上下文里是空操作）
+        Some(c) if c.image_size.is_some() => {
+            ctx.fetch_sync_image(n);
+            Ok(String::new())
+        }
+        Some(c) => Ok(c.text),
+        None => Ok(String::new()),
+    }
+}
+
+fn fn_sync_clip_empty(ctx: &dyn EvalContext, _args: &[String]) -> Result<String> {
+    Ok(if ctx.sync_clip_enabled() {
+        "同步来的剪贴板（暂无同步内容）"
+    } else {
+        "同步来的剪贴板（暂无，需开启「同步剪贴板」）"
+    }
+    .into())
+}
+
+/// 图片大小的显示：B / KB / MB。
+fn human_size(n: u32) -> String {
+    const K: f64 = 1024.0;
+    match n as f64 {
+        b if b < K => format!("{n} B"),
+        b if b < K * K => format!("{:.0} KB", b / K),
+        b => format!("{:.1} MB", b / K / K),
+    }
+}
+
+fn fn_sync_clip_label(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
+    let n = sync_clip_arg("sync.clip_label", args)?;
+    let Some(c) = ctx.sync_clip(n) else {
+        return Ok(String::new());
+    };
+    let from = if c.from.trim().is_empty() {
+        "其他设备"
+    } else {
+        c.from.trim()
+    };
+    if let Some(size) = c.image_size {
+        return Ok(format!("[图片] 来自 {from}（{}）", human_size(size)));
+    }
+    let trimmed = c.text.trim();
+    let first = trimmed.lines().next().unwrap_or("").trim_end();
+    let mut preview: String = first.chars().take(SYNC_CLIP_PREVIEW_CHARS).collect();
+    if preview.len() < trimmed.len() {
+        preview.push('…');
+    }
+    Ok(format!("来自 {from}：{preview}"))
 }
 
 fn fn_sel(ctx: &dyn EvalContext, _args: &[String]) -> Result<String> {

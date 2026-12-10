@@ -426,8 +426,9 @@ impl PhraseLayer {
                     }) if actions.is_empty() && !display.is_empty() => {
                         out.push(PhraseHit::plain(display, e.weight).with_source(&e.text))
                     }
-                    // 无动作且 display 为空：整条丢弃（不落候选）。
-                    Ok(PhraseEval::Single { actions, .. }) if actions.is_empty() => {}
+                    // display 为空：整条丢弃（不落候选）。`$CC` 也一样——空白命令候选既看不出是什么，
+                    // 也常常什么都不上屏（如 `sync.clip_label(n)` 没有第 n 条时）。
+                    Ok(PhraseEval::Single { display, .. }) if display.is_empty() => {}
                     // $CC 命令短语（有动作）：携带命令源，选中时由 coordinator 执行动作。
                     Ok(PhraseEval::Single { display, .. }) => out.push(PhraseHit {
                         text: display,
@@ -649,6 +650,10 @@ impl PhraseLayer {
                             Ok(ev) => ev.display,
                             Err(_) => continue,
                         };
+                        // 空白导航同上不出：display 依赖瞬时状态的命令在 NavCtx 下必然求值为空。
+                        if display.is_empty() {
+                            continue;
+                        }
                         out.push(
                             PhraseHit::command_nav(
                                 display,
@@ -735,9 +740,7 @@ pub fn expand_dict_value(
         match evaluate_phrase(text, &ctx, default_registry()) {
             // 纯 literal/template（如 {date()}）：display 即上屏文本。
             // 空展开 → Drop（整条丢弃），不是 None —— 见 `DictExpansion::Drop`。
-            Ok(PhraseEval::Single {
-                display, actions, ..
-            }) if actions.is_empty() && display.is_empty() => DictExpansion::Drop,
+            Ok(PhraseEval::Single { display, .. }) if display.is_empty() => DictExpansion::Drop,
             Ok(PhraseEval::Single {
                 display, actions, ..
             }) if actions.is_empty() => DictExpansion::Single {
@@ -811,16 +814,26 @@ pub struct PhraseHost<'a> {
     /// 反查渲染：`(待查文本, format 模板) -> 渲染结果`；查不到返回空串。
     /// 供 `dict.rev(...)` 使用。模板语法与候选注释段一致，渲染在宿主侧完成。
     pub reverse: &'a dyn Fn(&str, &str, usize) -> String,
+    /// 同步来的剪贴板第 n 条（1 起，新的在前），越界 `None`。
+    /// 供 `sync.clip(n)` / `sync.clip_label(n)`；实现方只读内存，不得读盘。
+    /// 短语求值只做显示，不取图片原图（`fetch_sync_image` 用默认的空操作）。
+    pub sync_clip: &'a dyn Fn(i64) -> Option<wind_cmdbar::SyncClip>,
+    /// 剪贴板同步开着（内存开关）：供 `sync.clip_empty()` 选提示措辞。
+    pub sync_clip_on: &'a dyn Fn() -> bool,
 }
 
 impl PhraseHost<'static> {
-    /// 全空宿主：剪贴板与反查都返回空串。供测试与无平台能力的 headless 路径。
+    /// 全空宿主：剪贴板与反查都返回空串，没有同步来的剪贴板。供测试与无平台能力的 headless 路径。
     pub fn empty() -> Self {
         const CLIP: &dyn Fn(i64) -> String = &|_| String::new();
         const REVERSE: &dyn Fn(&str, &str, usize) -> String = &|_, _, _| String::new();
+        const SYNC_CLIP: &dyn Fn(i64) -> Option<wind_cmdbar::SyncClip> = &|_| None;
+        const SYNC_CLIP_ON: &dyn Fn() -> bool = &|| false;
         PhraseHost {
             clip: CLIP,
             reverse: REVERSE,
+            sync_clip: SYNC_CLIP,
+            sync_clip_on: SYNC_CLIP_ON,
         }
     }
 }
@@ -849,6 +862,12 @@ impl wind_cmdbar::EvalContext for PhraseCtx<'_> {
     }
     fn reverse_lookup(&self, text: &str, format: &str, min_len: usize) -> String {
         (self.host.reverse)(text, format, min_len)
+    }
+    fn sync_clip(&self, n: i64) -> Option<wind_cmdbar::SyncClip> {
+        (self.host.sync_clip)(n)
+    }
+    fn sync_clip_enabled(&self) -> bool {
+        (self.host.sync_clip_on)()
     }
     fn sel(&self) -> String {
         String::new()
@@ -898,6 +917,10 @@ impl wind_cmdbar::EvalContext for NavCtx<'_> {
         // 代价是 `cofc` 这类反查命令前缀列举时求值为空被丢弃，只在打全码时出现；它们的
         // display 本就依赖剪贴板等瞬时状态，列举阶段给不出真值。
         String::new()
+    }
+    fn sync_clip(&self, _n: i64) -> Option<wind_cmdbar::SyncClip> {
+        // 同 clip：列举阶段给不出瞬时内容，首条靠 `default(...)` 显示命令名，其余整条不出。
+        None
     }
     fn sel(&self) -> String {
         String::new()

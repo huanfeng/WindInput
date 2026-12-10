@@ -1866,6 +1866,11 @@ pub struct Coordinator {
     pub(crate) sync_enabled: std::sync::atomic::AtomicBool,
     /// 同步进程报的本机未同步改动数：菜单里「立即同步」据此带上提示。
     pub(crate) sync_local_changes: std::sync::atomic::AtomicU32,
+    /// 同步来的剪贴板（只在内存），见 `clip_history`。
+    pub(crate) received_clips: Mutex<crate::clip_history::ReceivedClips>,
+    /// 用户选中同步来的图片时请宿主取原图（见 `set_clip_image_fetch`）。
+    #[allow(clippy::type_complexity)]
+    pub(crate) clip_image_fetch: std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>>,
     /// 「不可输入」呈现的迟滞闸门（判定本身见 [`Coordinator::input_block`]）。
     ///
     /// 两个方向不对称：恢复立即生效（误显「英」很刺眼）；进入延迟 [`INPUT_BLOCK_DELAY`]（晚一点
@@ -2958,6 +2963,8 @@ impl Coordinator {
             sync_hook: std::sync::OnceLock::new(),
             sync_enabled: std::sync::atomic::AtomicBool::new(false),
             sync_local_changes: std::sync::atomic::AtomicU32::new(0),
+            received_clips: Mutex::new(Default::default()),
+            clip_image_fetch: std::sync::OnceLock::new(),
             password_suppress_enabled: std::sync::atomic::AtomicBool::new(
                 password_suppress_enabled_init,
             ),

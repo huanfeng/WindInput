@@ -195,6 +195,113 @@ impl SyncContent {
     }
 }
 
+/// 收到同步剪贴板时的提示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipNotify {
+    /// 只提示来源。
+    Brief,
+    /// 不提示。
+    Off,
+    /// 提示来源并说明去哪儿取（兜底变体：不认识的值也落到这里）。
+    #[default]
+    #[serde(other)]
+    Full,
+}
+
+impl ClipNotify {
+    fn is_default(&self) -> bool {
+        *self == ClipNotify::default()
+    }
+}
+
+/// 单张图片上限（MB）的出厂值。
+pub const CLIP_IMAGE_DEFAULT_MB: u32 = 50;
+/// 手机上单张图片上限的封顶值：整张图在 Rust、UniFFI 回调与 Java 堆里各有一份，再大容易 OOM。
+/// 设置里更大的值（比如从电脑导入）在手机上按它算。
+pub const CLIP_IMAGE_MOBILE_MAX_MB: u32 = 50;
+/// 单张图片上限（MB）可设的最大值，也是协议上接受的预告大小上限（原图分块传，不受单帧上限约束）。
+pub const CLIP_IMAGE_MAX_MB: u32 = 200;
+const CLIP_IMAGE_MIN_MB: u32 = 1;
+
+fn default_image_max_mb() -> u32 {
+    CLIP_IMAGE_DEFAULT_MB
+}
+
+fn is_default_image_max_mb(v: &u32) -> bool {
+    *v == CLIP_IMAGE_DEFAULT_MB
+}
+
+fn clamp_image_mb(v: i64) -> u32 {
+    v.clamp(CLIP_IMAGE_MIN_MB as i64, CLIP_IMAGE_MAX_MB as i64) as u32
+}
+
+/// 读入时把越界的单张上限夹到 1..=200，不让整份设置解析失败；不是数字时用出厂值。
+fn de_image_max_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(match v.as_i64() {
+        Some(n) => clamp_image_mb(n),
+        None => match v.as_f64() {
+            Some(f) if f.is_finite() => clamp_image_mb(f as i64),
+            _ => CLIP_IMAGE_DEFAULT_MB,
+        },
+    })
+}
+
+/// 取一张图的总时限：30 秒起，按 512 KiB/s 随大小放宽，封顶 [`CLIP_FETCH_MAX`]。
+pub fn clip_fetch_deadline(size: u64) -> std::time::Duration {
+    let secs = 30 + size / (512 * 1024);
+    std::time::Duration::from_secs(secs).min(CLIP_FETCH_MAX)
+}
+
+/// 取图总时限的上限（10 分钟）。等回执的外层超时须长于它，内层时限到了就不再写剪贴板。
+pub const CLIP_FETCH_MAX: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// 剪贴板同步设置（局域网，设计稿 sync-clipboard.md）。默认全关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClipSettings {
+    /// 同步剪贴板总开关。
+    pub enabled: bool,
+    /// 收到内容后自动写入系统剪贴板。
+    pub auto_write: bool,
+    /// 同步图片（仅局域网、按需拉取）。
+    pub images: bool,
+    /// 收到时的提示；缺省为完整提示，不写出。
+    #[serde(skip_serializing_if = "ClipNotify::is_default")]
+    pub notify: ClipNotify,
+    /// 单张图片上限（MB，1..=200）；缺省 50，不写出。
+    #[serde(
+        default = "default_image_max_mb",
+        deserialize_with = "de_image_max_mb",
+        skip_serializing_if = "is_default_image_max_mb"
+    )]
+    pub image_max_mb: u32,
+}
+
+impl Default for ClipSettings {
+    fn default() -> Self {
+        ClipSettings {
+            enabled: false,
+            auto_write: false,
+            images: false,
+            notify: ClipNotify::default(),
+            image_max_mb: CLIP_IMAGE_DEFAULT_MB,
+        }
+    }
+}
+
+impl ClipSettings {
+    fn is_default(&self) -> bool {
+        *self == ClipSettings::default()
+    }
+
+    /// 单张图片上限（字节）；越界的值按 1..=200 MB 夹住。
+    pub fn image_limit(&self) -> usize {
+        clamp_image_mb(self.image_max_mb as i64) as usize * 1024 * 1024
+    }
+}
+
 /// 同步设置（设备本地，不进 config.toml）。**不含任何密码 / secret。**
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -216,6 +323,9 @@ pub struct SyncSettings {
     /// 同步哪些内容；全开时不写出。
     #[serde(skip_serializing_if = "SyncContent::is_all_on")]
     pub content: SyncContent,
+    /// 剪贴板同步；全关时不写出。
+    #[serde(skip_serializing_if = "ClipSettings::is_default")]
+    pub clip: ClipSettings,
 }
 
 impl Default for SyncSettings {
@@ -228,6 +338,7 @@ impl Default for SyncSettings {
             device_name: String::new(),
             skip_cert_verify: false,
             content: SyncContent::default(),
+            clip: ClipSettings::default(),
         }
     }
 }
@@ -238,13 +349,29 @@ pub fn normalize_url(url: &str) -> String {
 }
 
 impl SyncSettings {
-    /// 写盘前规范化存储地址（见 [`normalize_url`]）。
+    /// 写盘前规范化：存储地址（见 [`normalize_url`]）；只开剪贴板、没有存储时「启用」（文件同步）
+    /// 规范为关——留着会卡在关掉剪贴板后校验不过、改不回来的状态。剪贴板也关着时不动，照常由
+    /// [`Self::validate`] 报「须先配置存储」。
     pub fn normalize(&mut self) {
+        if self.backend.is_none() && self.clip.enabled {
+            self.enabled = false;
+        }
+        self.clip.image_max_mb = clamp_image_mb(self.clip.image_max_mb as i64);
         match &mut self.backend {
             Some(Backend::Webdav { url, .. }) => *url = normalize_url(url),
             Some(Backend::S3 { endpoint, .. }) => *endpoint = normalize_url(endpoint),
             Some(Backend::Official { .. } | Backend::Unknown) | None => {}
         }
+    }
+
+    /// 文件同步开着：已启用且配了存储。
+    pub fn files_enabled(&self) -> bool {
+        self.enabled && self.backend.is_some()
+    }
+
+    /// 剪贴板同步开着（不依赖存储）。
+    pub fn clip_active(&self) -> bool {
+        self.clip.enabled
     }
 
     /// 存储类型是本版本不认识的。
@@ -270,7 +397,9 @@ impl SyncSettings {
             return Err(format!("设备名不能超过 {MAX_DEVICE_NAME_CHARS} 个字符"));
         }
         match &self.backend {
-            None if self.enabled => return Err("启用同步前须先配置存储后端".into()),
+            None if self.enabled => {
+                return Err("启用同步前须先配置存储后端".into());
+            }
             None => {}
             Some(Backend::Unknown) => return Err(BACKEND_UNKNOWN.into()),
             Some(Backend::Webdav { url, .. }) => {
@@ -404,6 +533,8 @@ pub enum Op {
     TestConnection,
     /// 远端还没有同步库时生成同步密钥并建库，回 `{ok, key}`。
     CreateKey,
+    /// 无存储时在本机生成同步密钥（剪贴板同步用）；已有密钥则原样返回，回 `{device, key_check}`。
+    CreateKeyLocal,
     /// 粘贴同步密钥加入已有的同步库：`{key}`。
     ImportKey,
     ExportKey,
@@ -459,6 +590,21 @@ pub enum Op {
     LoginCallback,
     /// 取消进行中的登录。
     LoginCancel,
+    /// 打开配对窗口（发码端，须已有同步密钥）：回 `{code, expires_in}`。同时只开一个，再开即换新码；
+    /// 码 5 分钟有效、一次有效、最多错 3 次，用掉或作废后窗口自动关闭（见 `clip_peers` 的 `window`）。
+    PairOpen,
+    /// 关闭配对窗口；没开也回成功。
+    PairClose,
+    /// 凭配对码加入（新设备）：`{code, peer}`，`peer` 为 `clip_peers` 回的 `pairing` 里的设备号
+    /// （地址由同步进程按发现结果解析，界面不经手 IP）。回 `{ok, host_device, key_check}`。
+    PairJoin,
+    /// 局域网设备：回 `{peers: [{dev}], pairing: [{dev}], window}`。`peers` 为同圈在线设备，
+    /// `pairing` 为正开着配对窗口的设备（首次调用起开始浏览，稍后再取才有结果），
+    /// `window` 为本机配对窗口 `{state: "open"|"paired"|"exhausted"|"expired"|"closed", attempts_left}`，没开过为 null。
+    ClipPeers,
+    /// 用户点选了同步来的图片：`{id}`（[`FromSync::ClipImageOffer`] 的 id）。同步进程向来源设备取原图、
+    /// 写进系统剪贴板图片，回 `{ok, size}`；不在线、已过期、超限等回错误。从不自动发起。
+    ClipFetchImage,
 }
 
 impl Op {
@@ -539,6 +685,9 @@ pub struct Status {
     pub has_secret: bool,
     /// 本机已持有同步密钥（已生成或已粘贴加入）。
     pub joined: bool,
+    /// 本机持有同步密钥（含没配存储时本地生成的、配对得来的）；`joined` 还要求在当前存储上核对过，
+    /// 无存储时恒为假，判断「本机已有密钥」要看这个。
+    pub has_key: bool,
     /// 本机设备号。
     pub device: String,
     /// 本机在名册里的显示名：设置里的设备名，为空时同步进程取的默认名（主机名 / 宿主给的设备名）。
@@ -642,6 +791,7 @@ pub fn status_view(st: &Status, host: &StatusHost) -> Value {
         "conflict_paths": st.conflict_paths,
         "has_secret": st.has_secret,
         "joined": st.joined,
+        "has_key": st.has_key,
         "device": st.device,
         "device_name": st.device_name,
         "same_id_default": st.same_id_default,
@@ -743,8 +893,35 @@ pub struct RoundStats {
     pub forced: bool,
 }
 
-/// 同步进程 → core。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// 剪贴板同步给用户的一次性提示（同步进程发起，core 弹 toast）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipNotice {
+    /// 复制了图片但局域网里没有同圈设备在线：不发，本次引擎运行期间只提示一次。
+    ImageLanOnly,
+    /// 复制的图片超过单张上限（`max_mb`，即当时的设置值）：不发。
+    ImageTooLarge { max_mb: u32 },
+    /// 收到的图片预告超过本机设的单张上限（`max_mb`）：不列出、不拉取。
+    IncomingTooLarge { max_mb: u32 },
+    /// 同圈里另有一台设备号与本机相同的设备（同型号手机常见）：会互相收不全。每进程只提示一次。
+    IdConflict,
+}
+
+/// 图片超限提示文案（桌面 toast 与移动端提示共用）。
+pub fn image_too_large_text(max_mb: u32) -> String {
+    format!("图片超过 {max_mb} MB，未同步")
+}
+
+/// 收到的图片超过本机上限的提示文案。
+pub fn incoming_too_large_text(max_mb: u32) -> String {
+    format!("收到的图片超过本机上限 {max_mb} MB，未接收")
+}
+
+/// 撞号提示文案（桌面 toast 与移动端提示共用）。
+pub const ID_CONFLICT_TEXT: &str = "局域网里另有一台设备与本机设备号相同，剪贴板会收不全；在其中一台上「加入设备」加入另一台即可自动换号";
+
+/// 同步进程 → core。`Debug` 不打剪贴板正文与缩略图。
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)] // 逐帧收发即用即弃；只 Box 用量仍超阈值，不值得
 pub enum FromSync {
@@ -763,6 +940,78 @@ pub enum FromSync {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// 局域网收到的剪贴板文本（已按 id 去重）。`from_name` 为来源设备的显示名，取不到时同设备号。
+    ClipReceived {
+        from_name: String,
+        from_dev: String,
+        id: String,
+        text: String,
+        /// 同步进程已把它写进了系统剪贴板（开了自动写入且写成功）；提示据此说「可直接粘贴」。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        written: bool,
+    },
+    /// 局域网收到的图片预告：只有缩略图，原图由用户点选后再拉取。
+    ClipImageOffer {
+        from_dev: String,
+        from_name: String,
+        id: String,
+        size: u32,
+        thumb_png: Vec<u8>,
+    },
+    ClipNotice {
+        kind: ClipNotice,
+    },
+}
+
+impl std::fmt::Debug for FromSync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FromSync::Status(s) => f.debug_tuple("Status").field(s).finish(),
+            FromSync::Request { id, method, params } => f
+                .debug_struct("Request")
+                .field("id", id)
+                .field("method", method)
+                .field("params", params)
+                .finish(),
+            FromSync::CommandReply { id, result, error } => f
+                .debug_struct("CommandReply")
+                .field("id", id)
+                .field("result", result)
+                .field("error", error)
+                .finish(),
+            FromSync::ClipReceived {
+                from_name,
+                from_dev,
+                id,
+                text,
+                written,
+            } => f
+                .debug_struct("ClipReceived")
+                .field("from_name", from_name)
+                .field("from_dev", from_dev)
+                .field("id", id)
+                .field("text_len", &text.len())
+                .field("written", written)
+                .finish(),
+            FromSync::ClipImageOffer {
+                from_dev,
+                from_name,
+                id,
+                size,
+                thumb_png,
+            } => f
+                .debug_struct("ClipImageOffer")
+                .field("from_dev", from_dev)
+                .field("from_name", from_name)
+                .field("id", id)
+                .field("size", size)
+                .field("thumb_len", &thumb_png.len())
+                .finish(),
+            FromSync::ClipNotice { kind } => {
+                f.debug_struct("ClipNotice").field("kind", kind).finish()
+            }
+        }
+    }
 }
 
 impl FromSync {

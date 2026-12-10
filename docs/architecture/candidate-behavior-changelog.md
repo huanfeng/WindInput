@@ -58,6 +58,35 @@
   `score_node_zero_weight_is_far_below_weight_one`）
 - 来源：内部（输入 `sangedian` 出现「三个丶」）
 
+## 2026-11-30 · `cojt` 列出同步来的图片，选中写剪贴板、不上屏（0.136）
+- 范围：桌面与移动端核心的 `cojt`（仅开了「同步剪贴板」与「同步图片」时）。
+- 变化：别的设备复制了图片。前：`cojt` 里没有它 → 后：与文字按到达顺序混排，显示
+  「[图片] 来自 设备（大小）」；选中**不上屏任何文字**，由同步进程经局域网向来源设备取原图写进系统剪贴板，
+  完成后提示「图片已放入剪贴板，可按 Ctrl+V 粘贴」（失败提示原因）。显示候选从不取图；同一次选中只取一次。
+  已知局限：码表顶码（满码后再按键把首选顶上屏）若首选恰是图片条目，走的是只求文本的路径，
+  上屏空文本、不取图；要取图须用选择键选中。
+- 触发条件：需开「同步剪贴板」与「同步图片」，且收到过图片预告。
+- 回退旧行为：关闭「同步图片」。
+- 钉住的测试：`wind-coordinator/tests/sync_clip_candidates.rs::{received_image_is_listed_and_picking_it_fetches_without_text, image_arriving_while_shown_does_not_shift_the_fetch}`、
+  `wind-cmdbar/src/funcs/value_tests.rs::{sync_clip_label_marks_images_with_device_and_size, sync_clip_on_image_inserts_nothing_and_requests_fetch}`
+- 来源：内部（剪贴板同步，docs/design/sync-clipboard.md §7）
+
+## 2026-11-30 · 新增 `cojt` 同步来的剪贴板；display 为空的 `$CC` 命令不再出空白候选（0.136）
+- 范围：桌面所有方案的短语（含前缀列举与词库值里的 `$CC`）。
+- 变化：
+  - 打 `cojt`。前：无此短语 → 后：列出别的设备经「同步剪贴板」发来的内容，新的在前，
+    显示「来自 设备：预览」，选中上屏全文；一条都没收到时只出一条提示，选中不上屏：开关开着为
+    「同步来的剪贴板（暂无同步内容）」，关着为「同步来的剪贴板（暂无，需开启「同步剪贴板」）」。`cojt` 不进前缀列举（打 `co`、`coj` 时不列）。
+  - 显示部分求值为空的 `$CC` 命令（如上屏历史为空时的 `coll`）。前：出一条空白候选 / 空白前缀导航 →
+    后：整条不出，与无动作短语的空展开同处置。用户自写的短语若拿 `sel()` / `app()` / `title()` 等在短语上下文
+    恒为空的取值当 display，以前出一条空白但选中仍会执行的候选，现在整条不出——给 display 换成固定文字或包一层
+    `default(..., "说明")` 即可恢复。
+- 触发条件：`cojt` 需开「同步剪贴板」并收到过内容；空白 `$CC` 那条出厂即生效。
+- 回退旧行为：无（设计变更）；不想要 `cojt` 可在短语管理里停用。
+- 钉住的测试：`wind-coordinator/tests/sync_clip_candidates.rs`、
+  `wind-phrase/src/lib_tests.rs::{sync_clip_commands_list_newest_first_and_drop_absent, empty_command_display_is_not_listed_in_prefix_nav, dict_value_empty_command_display_drops}`
+- 来源：内部（剪贴板同步，docs/design/sync-clipboard.md §6）
+
 ## 2026-11-28 · 空码时入缓冲符号（出厂 `-`）也进编码栏（0.134）
 - 范围：所有方案；以五笔等码表方案最明显。
 - 变化：五笔打 `qqqx`（4 码无候选）再按 `-`。前：`-` 不进编码栏，被「空码时标点键功能」

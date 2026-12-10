@@ -744,3 +744,225 @@ fn status_view_carries_update_notice_only_when_set() {
     let back: Status = serde_json::from_value(serde_json::to_value(&st).unwrap()).unwrap();
     assert_eq!(back.update_notice.as_deref(), Some("请更新"));
 }
+
+#[test]
+fn validate_allows_clip_only_without_backend() {
+    let s = SyncSettings {
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(s.validate().is_ok());
+    assert!(!s.files_enabled());
+    assert!(s.clip_active());
+}
+
+/// 没有存储时「启用」规范化为关：只开剪贴板合法，之后关掉剪贴板也不会卡在校验不过的状态。
+#[test]
+fn normalize_turns_off_enabled_without_backend() {
+    let mut s = SyncSettings {
+        enabled: true,
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    s.normalize();
+    assert!(!s.enabled);
+    assert!(s.validate().is_ok());
+    s.clip.enabled = false;
+    s.normalize();
+    assert!(s.validate().is_ok(), "关掉剪贴板仍能保存");
+    // 有存储时不动
+    let mut w = SyncSettings {
+        enabled: true,
+        backend: Some(Backend::Webdav {
+            url: "https://dav.example.com/x".into(),
+            user: "u".into(),
+        }),
+        ..Default::default()
+    };
+    w.normalize();
+    assert!(w.enabled);
+}
+
+#[test]
+fn validate_rejects_enabled_without_backend_even_with_clip() {
+    let s = SyncSettings {
+        enabled: true,
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(s.validate().is_err());
+}
+
+#[test]
+fn validate_rejects_files_without_backend() {
+    let s = SyncSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    assert!(s.validate().is_err());
+    assert!(!s.clip_active());
+}
+
+#[test]
+fn clip_settings_default_off_and_not_written() {
+    let s = SyncSettings::default();
+    assert_eq!(s.clip, ClipSettings::default());
+    assert!(!toml::to_string(&s).unwrap().contains("clip"));
+    assert_eq!(Op::parse("create_key_local"), Some(Op::CreateKeyLocal));
+}
+
+#[test]
+fn lan_clip_op_wire_names() {
+    assert_eq!(Op::parse("pair_open"), Some(Op::PairOpen));
+    assert_eq!(Op::parse("pair_close"), Some(Op::PairClose));
+    assert_eq!(Op::parse("pair_join"), Some(Op::PairJoin));
+    assert_eq!(Op::parse("clip_peers"), Some(Op::ClipPeers));
+    assert_eq!(Op::parse("clip_fetch_image"), Some(Op::ClipFetchImage));
+}
+
+#[test]
+fn clip_notice_wire_form() {
+    let m = FromSync::ClipNotice {
+        kind: ClipNotice::ImageLanOnly,
+    };
+    roundtrip(m.clone());
+    let wire = serde_json::to_value(&m).unwrap();
+    assert_eq!(wire["type"], "clip_notice");
+    assert_eq!(wire["kind"], "image_lan_only");
+    let t = FromSync::ClipNotice {
+        kind: ClipNotice::ImageTooLarge { max_mb: 4 },
+    };
+    roundtrip(t.clone());
+    let t = serde_json::to_value(t).unwrap();
+    assert_eq!(t["kind"]["image_too_large"]["max_mb"], 4);
+    assert_eq!(image_too_large_text(4), "图片超过 4 MB，未同步");
+    let i = serde_json::to_value(FromSync::ClipNotice {
+        kind: ClipNotice::IncomingTooLarge { max_mb: 8 },
+    })
+    .unwrap();
+    assert_eq!(i["kind"]["incoming_too_large"]["max_mb"], 8);
+    assert!(incoming_too_large_text(8).contains("8 MB"));
+}
+
+#[test]
+fn clip_notify_and_image_limit_default_not_written() {
+    let s = SyncSettings {
+        clip: ClipSettings {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let t = toml::to_string(&s).unwrap();
+    assert!(!t.contains("notify"), "{t}");
+    assert!(!t.contains("image_max_mb"), "{t}");
+    let back: SyncSettings = toml::from_str(&t).unwrap();
+    assert_eq!(back.clip.notify, ClipNotify::Full);
+    assert_eq!(back.clip.image_max_mb, 50);
+    assert_eq!(back.clip.image_limit(), 50 * 1024 * 1024);
+}
+
+#[test]
+fn clip_notify_and_image_limit_round_trip() {
+    for (n, wire) in [(ClipNotify::Brief, "brief"), (ClipNotify::Off, "off")] {
+        let s = SyncSettings {
+            clip: ClipSettings {
+                notify: n,
+                image_max_mb: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let t = toml::to_string(&s).unwrap();
+        assert!(t.contains(&format!("notify = \"{wire}\"")), "{t}");
+        assert!(t.contains("image_max_mb = 3"), "{t}");
+        assert_eq!(toml::from_str::<SyncSettings>(&t).unwrap(), s);
+        let j = serde_json::to_value(&s).unwrap();
+        assert_eq!(j["clip"]["notify"], wire);
+        assert_eq!(serde_json::from_value::<SyncSettings>(j).unwrap(), s);
+    }
+}
+
+/// 越界的单张上限读入时夹到 1..=200，不让整份设置失败；不认识的提示方式按完整提示。
+#[test]
+fn clip_settings_clamp_and_tolerate_on_read() {
+    let read = |body: &str| {
+        toml::from_str::<SyncSettings>(&format!("[clip]\n{body}\n"))
+            .unwrap()
+            .clip
+    };
+    assert_eq!(read("image_max_mb = 120").image_max_mb, 120);
+    assert_eq!(read("image_max_mb = 0").image_max_mb, 1);
+    assert_eq!(read("image_max_mb = -3").image_max_mb, 1);
+    assert_eq!(read("image_max_mb = 300").image_max_mb, 200);
+    assert_eq!(read("image_max_mb = 99999999999").image_max_mb, 200);
+    assert_eq!(read("image_max_mb = \"x\"").image_max_mb, 50);
+    assert_eq!(read("notify = \"loud\"").notify, ClipNotify::Full);
+    let j: SyncSettings = serde_json::from_str(r#"{"clip":{"image_max_mb":2.0}}"#).unwrap();
+    assert_eq!(j.clip.image_max_mb, 2);
+    // 程序里直接构造的越界值：上限按夹过的算，规范化时改写
+    let mut s = SyncSettings {
+        clip: ClipSettings {
+            image_max_mb: 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(s.clip.image_limit(), 1024 * 1024);
+    s.clip.image_max_mb = 500;
+    assert_eq!(s.clip.image_limit(), 200 * 1024 * 1024);
+    s.normalize();
+    assert_eq!(s.clip.image_max_mb, 200);
+}
+
+/// 取图总时限随大小放宽：30 秒起、512 KiB/s，封顶 10 分钟。
+#[test]
+fn fetch_deadline_grows_with_size_and_is_capped() {
+    use std::time::Duration;
+    assert_eq!(clip_fetch_deadline(0), Duration::from_secs(30));
+    assert_eq!(clip_fetch_deadline(10 << 20), Duration::from_secs(50));
+    assert_eq!(clip_fetch_deadline(200 << 20), Duration::from_secs(430));
+    assert_eq!(clip_fetch_deadline(u64::MAX), CLIP_FETCH_MAX);
+    assert_eq!(CLIP_FETCH_MAX, Duration::from_secs(600));
+}
+
+#[test]
+fn clip_messages_roundtrip_and_debug_hides_content() {
+    let m = FromSync::ClipReceived {
+        from_name: "书房".into(),
+        from_dev: "pc-a".into(),
+        id: "pc-a-1-abcd".into(),
+        text: "账号密码 secret-xyz".into(),
+        written: false,
+    };
+    roundtrip(m.clone());
+    assert!(
+        serde_json::to_value(&m).unwrap().get("written").is_none(),
+        "没写入时不带"
+    );
+    let d = format!("{m:?}");
+    assert!(!d.contains("secret-xyz"), "{d}");
+    assert!(d.contains("pc-a-1-abcd"), "{d}");
+    let wire = serde_json::to_value(&m).unwrap();
+    assert_eq!(wire["type"], "clip_received");
+    assert_eq!(wire["text"], "账号密码 secret-xyz");
+
+    let o = FromSync::ClipImageOffer {
+        from_dev: "pc-a".into(),
+        from_name: "书房".into(),
+        id: "img-1".into(),
+        size: 1234,
+        thumb_png: vec![0x89, b'P', b'N', b'G'],
+    };
+    roundtrip(o.clone());
+    assert!(!format!("{o:?}").contains("80, 78, 71"));
+}
