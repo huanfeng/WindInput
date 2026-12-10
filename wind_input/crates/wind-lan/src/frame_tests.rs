@@ -25,6 +25,15 @@ fn every_variant_roundtrips() {
             ts: 5,
             size: 1234,
             thumb_png: vec![0x89, b'P', b'N', b'G', 0, 255],
+            direct: false,
+        }),
+        Msg::ImageOffer(ImageOffer {
+            id: "i2".into(),
+            from: "d2".into(),
+            ts: 6,
+            size: 99,
+            thumb_png: Vec::new(),
+            direct: true,
         }),
         Msg::ImageGet { id: "i1".into() },
         Msg::ImageChunk {
@@ -172,7 +181,20 @@ fn debug_never_prints_content() {
         ts: 1,
         size: 3,
         thumb_png: vec![0xAB; 3],
+        direct: false,
     };
     let s = format!("{offer:?}");
     assert!(!s.contains("171") && !s.contains("AB"), "{s}");
+}
+
+/// 不带 `direct` 的图片预告（广播的）按非定向解出。
+#[test]
+fn image_offer_without_direct_field_is_broadcast() {
+    let json = br#"{"t":"image_offer","id":"i","from":"d","ts":1,"size":3}"#;
+    let mut body = (json.len() as u32).to_be_bytes().to_vec();
+    body.extend_from_slice(json);
+    match decode_body(&body).unwrap() {
+        Msg::ImageOffer(o) => assert!(!o.direct),
+        m => panic!("{m:?}"),
+    }
 }

@@ -58,7 +58,7 @@
   `score_node_zero_weight_is_far_below_weight_one`）
 - 来源：内部（输入 `sangedian` 出现「三个丶」）
 
-## 2026-11-30 · `cojt` 列出同步来的图片，选中写剪贴板、不上屏（0.136）
+## 2026-11-30 · `cojt` 列出同步来的图片，选中写剪贴板、不上屏（0.137）
 - 范围：桌面与移动端核心的 `cojt`（仅开了「同步剪贴板」与「同步图片」时）。
 - 变化：别的设备复制了图片。前：`cojt` 里没有它 → 后：与文字按到达顺序混排，显示
   「[图片] 来自 设备（大小）」；选中**不上屏任何文字**，由同步进程经局域网向来源设备取原图写进系统剪贴板，
@@ -71,7 +71,7 @@
   `wind-cmdbar/src/funcs/value_tests.rs::{sync_clip_label_marks_images_with_device_and_size, sync_clip_on_image_inserts_nothing_and_requests_fetch}`
 - 来源：内部（剪贴板同步，docs/design/sync-clipboard.md §7）
 
-## 2026-11-30 · 新增 `cojt` 同步来的剪贴板；display 为空的 `$CC` 命令不再出空白候选（0.136）
+## 2026-11-30 · 新增 `cojt` 同步来的剪贴板；display 为空的 `$CC` 命令不再出空白候选（0.137）
 - 范围：桌面所有方案的短语（含前缀列举与词库值里的 `$CC`）。
 - 变化：
   - 打 `cojt`。前：无此短语 → 后：列出别的设备经「同步剪贴板」发来的内容，新的在前，

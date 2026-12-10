@@ -36,6 +36,8 @@ pub struct ImageOffer {
     pub ts: u64,
     pub size: u32,
     pub thumb_png: Vec<u8>,
+    /// 「发送到」只发给这一台：接收方收到即在后台取原图，发送方不必一直等着被取。
+    pub direct: bool,
 }
 
 /// 局域网通道上的消息。`Debug` 不打正文与二进制内容。
@@ -81,6 +83,7 @@ impl std::fmt::Debug for ImageOffer {
             .field("from", &self.from)
             .field("size", &self.size)
             .field("thumb_len", &self.thumb_png.len())
+            .field("direct", &self.direct)
             .finish_non_exhaustive()
     }
 }
@@ -120,6 +123,8 @@ enum Wire {
         from: String,
         ts: u64,
         size: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
     },
     ImageGet {
         id: String,
@@ -148,6 +153,7 @@ fn split(m: &Msg) -> (Wire, &[u8]) {
                 from: o.from.clone(),
                 ts: o.ts,
                 size: o.size,
+                direct: o.direct,
             },
             &o.thumb_png,
         ),
@@ -182,12 +188,19 @@ fn join(w: Wire, att: &[u8]) -> Result<Msg, LanError> {
     match w {
         Wire::Clip(c) => no_att(Msg::Clip(c)),
         Wire::ImageOffer { .. } if att.len() > MAX_THUMB => Err(LanError::Frame),
-        Wire::ImageOffer { id, from, ts, size } => Ok(Msg::ImageOffer(ImageOffer {
+        Wire::ImageOffer {
+            id,
+            from,
+            ts,
+            size,
+            direct,
+        } => Ok(Msg::ImageOffer(ImageOffer {
             id,
             from,
             ts,
             size,
             thumb_png: att.to_vec(),
+            direct,
         })),
         Wire::ImageGet { id } => no_att(Msg::ImageGet { id }),
         Wire::ImageChunk { id, offset, total } => {
