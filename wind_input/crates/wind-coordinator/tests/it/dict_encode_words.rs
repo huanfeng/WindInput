@@ -185,3 +185,80 @@ fn single_char_encodes_for_both_engine_kinds() {
     assert!(empty.is_empty(), "这些单字出不了码: {empty:?}");
     assert!(mismatch.is_empty(), "单条与批量出码不一致: {mismatch:?}");
 }
+
+fn all_codes_of(c: &Coordinator, schema: &str, params: Value) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut p = json!({ "schemaId": schema });
+    p.as_object_mut()
+        .unwrap()
+        .extend(params.as_object().unwrap().clone());
+    let v = c
+        .web_data_rpc("dict.encodeWords", &p)
+        .expect("dict.encodeWords 应已注册");
+    let strs = |a: &Value| -> Vec<String> {
+        a.as_array()
+            .expect("应为数组")
+            .iter()
+            .map(|x| x.as_str().unwrap_or("").to_string())
+            .collect()
+    };
+    let codes = strs(&v["codes"]);
+    let all = v["allCodes"]
+        .as_array()
+        .expect("返回必须含 allCodes 数组")
+        .iter()
+        .map(&strs)
+        .collect();
+    (codes, all)
+}
+
+/// 拼音纯词表导入：词库里没有的词，多音字默认补常用备选读音，`polyphone=false` 回到只有主读音；
+/// 无论哪种，`codes` 都是主读音且与 `allCodes` 首项一致。
+#[test]
+fn pinyin_import_adds_alternate_readings_unless_disabled() {
+    if !has_schema("pinyin") {
+        eprintln!("跳过：pinyin schema 不存在");
+        return;
+    }
+    let c = coord("pinyin");
+    // 「乐行善」不在词库里：「乐」「行」两位都没被整词 / 子词定下读音。
+    let texts = json!(["乐行善", "银行卡"]);
+
+    let (codes, all) = all_codes_of(&c, "pinyin", json!({ "texts": texts }));
+    assert_eq!(codes.len(), 2);
+    assert_eq!(all.len(), 2);
+    for (i, a) in all.iter().enumerate() {
+        assert_eq!(a.first(), Some(&codes[i]), "主读音必须是 allCodes 首项");
+    }
+    assert!(
+        all[0].iter().any(|r| r.starts_with("le ")) && all[0].iter().any(|r| r.starts_with("yue ")),
+        "「乐行善」应同时有 le / yue 两种读音，实际: {all:?}"
+    );
+    assert_eq!(all[1].len(), 1, "整词命中的「银行卡」不补备选: {all:?}");
+    assert!(all[0].len() <= 4, "每词备选读音不超过 4 条: {all:?}");
+
+    let (codes_off, all_off) =
+        all_codes_of(&c, "pinyin", json!({ "texts": texts, "polyphone": false }));
+    assert_eq!(codes_off, codes, "关掉备选不改变主读音");
+    assert!(
+        all_off.iter().all(|a| a.len() == 1),
+        "polyphone=false 时每词只有主读音: {all_off:?}"
+    );
+}
+
+/// 码表方案不受 `polyphone` / `asName` 影响。
+#[test]
+fn codetable_import_ignores_pinyin_reading_options() {
+    if !has_schema("wubi86") {
+        eprintln!("跳过：wubi86 schema 不存在");
+        return;
+    }
+    let c = coord("wubi86");
+    let texts = json!(["中国", "我们"]);
+    let (c1, a1) = all_codes_of(&c, "wubi86", json!({ "texts": texts }));
+    let (c2, a2) = all_codes_of(
+        &c,
+        "wubi86",
+        json!({ "texts": texts, "polyphone": false, "asName": true }),
+    );
+    assert_eq!((c1, a1), (c2, a2));
+}

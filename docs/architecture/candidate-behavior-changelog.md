@@ -46,7 +46,7 @@
 
 ## 2026-12-03 · 拼音纯词表导入补多音备选读音、可按人名注音（0.137）
 - 合入：3c2aa030b；范围：拼音方案的纯词表导入（`dict.encodeWords`）
-- 变化：没被整词 / 子词定下读音的多音字，额外写入常用次读音（每词 ≤4，备选行权重减半），如「行人」前：只有 xing ren → 后：xing ren + hang ren；勾「按人名处理」时姓氏按姓氏读音，如「曾国藩」zeng guo fan 在首位。手工加词仍只用主读音
+- 变化：没被整词 / 子词定下读音的多音字，额外写入常用次读音（每词 ≤4，备选行权重减半），如词库里没有的「乐行善」前：只有 le xing shan → 后：le xing shan + yue xing shan（词库已有的整词不补）；勾「按人名处理」时姓氏按姓氏读音，如「曾国藩」zeng guo fan 在首位。手工加词仍只用主读音
 - 触发条件：导入纯词表时「多音字生成备选读音」默认开；「按人名处理」默认关
 - 回退旧行为：导入时取消勾选「多音字生成备选读音」
 - 钉住的测试：`wind-engine/src/pinyin/generate_tests.rs::unresolved_polyphone_gets_common_alternate`、`::name_mode_uses_surname_reading_first`
