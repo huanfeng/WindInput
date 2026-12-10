@@ -579,6 +579,7 @@ cargo test -p wind-rpc --test wind_setting_assets
 - Linux 包（`.deb`，amd64 + arm64；另有试验性 `.rpm`，x86_64 + aarch64，设计见 [docs/design/linux-rpm.md](docs/design/linux-rpm.md)）由 `release.yml` 并行调 `linux-build.yml` 构建，与 Windows/macOS **同为硬依赖**（任一平台失败都不建草稿；rpm 不在其内，缺了只告警）；
   想先单独发 Linux：手动触发 `release-linux.yml`（可填 tag 挂到该 tag 的 Release）。设计与取舍见
   [docs/design/linux-port.md](docs/design/linux-port.md) §9；本机出包 `scripts/linux/package-deb.sh`（rpm：随后 `package-rpm.sh`），核对 `scripts/linux/verify-deb.sh` / `verify-rpm.sh`。
+  deepin / UOS 商店包由通用 deb 重排而来（正式版 CI 产出 artifact `store-linux-<arch>`，人工传商店后台）：`scripts/linux/package-store-deb.sh` + `verify-store-deb.sh`，规范对照与待官方认可项见 [docs/design/deepin-store.md](docs/design/deepin-store.md)。
 - Windows ARM64 是独立的 `-arm64` 正式包（`WindInput-Setup-<版本>-arm64.exe` / `WindInput-Portable-<版本>-arm64.zip`），与 x64 同版同发：
   `release.yml` 的 `build-windows-arm64`（windows-2022 + MSVC 交叉）是 `publish` 的硬依赖，`sign-draft` 同一次会话里签两个架构，
   升级清单以 `exes.arm64` 并入 `latest.json`（`scripts/merge_update_manifest.py`），签名后用 `scripts/pe_tool.py` 校验 ARM64X 转发器未被破坏。
