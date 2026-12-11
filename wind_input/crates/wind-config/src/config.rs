@@ -5155,6 +5155,10 @@ fn page_key_group_binds(group: &str) -> &'static [(&'static str, SessionAction)]
             ("shift+tab", SessionAction::PagePrev(PageOverflow::Global)),
             ("tab", SessionAction::PageNext(PageOverflow::Global)),
         ],
+        "arrows" => &[
+            ("up", SessionAction::PagePrev(PageOverflow::Global)),
+            ("down", SessionAction::PageNext(PageOverflow::Global)),
+        ],
         _ => &[],
     }
 }
@@ -5165,6 +5169,10 @@ fn highlight_key_group_binds(group: &str) -> &'static [(&'static str, SessionAct
         "arrows" => &[
             ("up", SessionAction::HighlightUp),
             ("down", SessionAction::HighlightDown),
+        ],
+        "left_right" => &[
+            ("left", SessionAction::HighlightUp),
+            ("right", SessionAction::HighlightDown),
         ],
         "tab" => &[
             ("shift+tab", SessionAction::HighlightUp),

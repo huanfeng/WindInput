@@ -1267,9 +1267,10 @@ session_actions = {}
 # 否则 Ctrl+A 的那一下 Ctrl 就会选走候选。与 toggle_mode_keys 撞键时：有候选选词，
 # 无候选切中英文（候选不足以命中该位次则吞键，不切换）。
 select_key_groups = ["semicolon_quote"]
-# 翻页键组。取值：pageupdown | minus_equal | comma_period | brackets | shift_tab，可多选，空数组为禁用。
+# 翻页键组。取值：pageupdown | minus_equal | comma_period | brackets | shift_tab | arrows（↑↓）。
+# 可多选，空数组为禁用。与高亮移动同时使用 arrows 时，翻页优先。
 page_keys = ["pageupdown", "minus_equal"]
-# 移动高亮候选的键组。取值：arrows | tab，可多选，空数组为禁用。
+# 移动高亮候选的键组。取值：arrows（↑↓） | left_right（←→） | tab，可多选，空数组为禁用。
 highlight_keys = ["arrows", "tab"]
 # 以词定字：用成对标点键从当前高亮候选词中逐字上屏（第 1 键取第 1 字、第 2 键取第 2 字）。
 # 取值：comma_period（, .） | minus_equal（- =） | brackets（[ ]），空数组为禁用。
