@@ -44,6 +44,8 @@ setup_xwin_env() {
     ln -sf "$(command -v llvm-rc-$v)"        "$XWIN_BIN/llvm-rc"      2>/dev/null || true
     ln -sf "$(command -v llvm-lib-$v)"       "$XWIN_BIN/llvm-lib"     2>/dev/null || true
     ln -sf "$(command -v llvm-dlltool-$v)"   "$XWIN_BIN/llvm-dlltool" 2>/dev/null || true
+    # ring（同步的 rustls）的 build.rs 经 cc-rs 找不带版本号的 llvm-ar；Ubuntu 只装 llvm-ar-$v
+    ln -sf "$(command -v llvm-ar-$v)"        "$XWIN_BIN/llvm-ar"      2>/dev/null || true
     case ":$PATH:" in *":$XWIN_BIN:"*) ;; *) export PATH="$XWIN_BIN:$PATH";; esac
     export XWIN_ACCEPT_LICENSE="${XWIN_ACCEPT_LICENSE:-1}"  # 接受微软 SDK/CRT 许可
     export XWIN_ARCH="${XWIN_ARCH:-x86,x86_64}"             # 同时 splat 32/64 位(x86 TSF 需要)
