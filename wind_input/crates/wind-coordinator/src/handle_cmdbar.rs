@@ -1190,6 +1190,27 @@ mod set_state_tests {
             assert!(c.cmd_set_state(t, true).is_err(), "{t}");
         }
     }
+    /// CapsLock 大写态下 `ime.set("cn-en","on")` 不得按「已是中文」早退：必须进入取消大写的
+    /// 直达路径。取消本身走真实 SendInput——Windows 上跑这个测试会真的敲一次 CapsLock，
+    /// 改的是用户的键盘状态，故只在注入必然失败的平台上跑（判定本身由纯函数测试钉住）。
+    #[cfg(not(windows))]
+    #[test]
+    fn cn_en_set_on_attempts_when_caps_locks_chinese() {
+        let mut cfg = Config::default();
+        cfg.input.default.remember_last_state = false;
+        cfg.input.capslock.cancel_on_mode_switch = true;
+        let c = Coordinator::new_headless(cfg, None);
+        {
+            let mut s = c.state.lock().unwrap();
+            s.chinese_mode = true;
+            s.caps_lock = true;
+        }
+        assert!(
+            c.ime_state_set("cn-en", true, false).unwrap(),
+            "大写压制下必须放行到取消大写路径，而不是报「已是目标态」"
+        );
+        assert!(c.is_chinese_mode(), "定向目标仍应落在中文");
+    }
 }
 
 /// `text` 的字符数是否超过 `max`。只数到 `max + 1` 就停，剪贴板再大也不全量遍历。
