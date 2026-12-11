@@ -255,11 +255,11 @@ impl Coordinator {
             None => buffer.to_string(),
         };
         let done = buffer[..start].bytes().filter(|&b| b != b'\'').count();
-        if let Some(current) = self.keypad_current_reading(&query, buffer.len() - start, done) {
-            if let Some(i) = readings.iter().position(|r| r.label == current) {
-                let r = readings.remove(i);
-                readings.insert(0, r);
-            }
+        if let Some(current) = self.keypad_current_reading(&query, buffer.len() - start, done)
+            && let Some(i) = readings.iter().position(|r| r.label == current)
+        {
+            let r = readings.remove(i);
+            readings.insert(0, r);
         }
         readings
             .into_iter()
