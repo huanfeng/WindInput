@@ -851,6 +851,28 @@ fn mode_after_caps_cancel_matrix() {
     }
 }
 
+/// `ime.set("cn-en", …)` 在 CapsLock 大写态下不算「已是目标态」：必须放行到取消大写那条路，
+/// 否则镜像与用户可见状态不一致时切换键毫无反应——右 Shift 切不回中文、左 Shift 在镜像已是英文时
+/// 也失灵（2026-12-11 报障）。配置关着时仍按镜像值早退。
+#[test]
+fn ime_set_already_target_handles_caps_suppressed_chinese() {
+    let f = Coordinator::ime_set_already_target;
+    // 普通开关不受 CapsLock 影响。
+    assert!(f("fullshape", true, true, true, true));
+    assert!(!f("fullshape", true, false, true, true));
+    // 中英双向：大写锁定 + 允许取消 → 镜像相等也放行。
+    assert!(!f("cn-en", true, true, true, true));
+    assert!(!f("cn-en", false, false, true, true));
+    // 配置关 / CapsLock 未开 → 照常按镜像早退。
+    assert!(f("cn-en", true, true, true, false));
+    assert!(f("cn-en", false, false, true, false));
+    assert!(f("cn-en", true, true, false, true));
+    assert!(f("cn-en", false, false, false, true));
+    // 镜像本就不等 → 放行。
+    assert!(!f("cn-en", true, false, true, true));
+    assert!(!f("cn-en", false, true, true, true));
+}
+
 /// `CMD_SYSTEM_MODE_SWITCH` 的来源分派：只有用户按出来的切换才吃
 /// `mode_after_cancel` 的改写，宿主写 compartment / 菜单 / 旧版 DLL 无 Ctrl 的一律
 /// 按请求落地——否则 CapsLock 恰好开着时，宿主请求的「中文」会被 `english` 落成英文。

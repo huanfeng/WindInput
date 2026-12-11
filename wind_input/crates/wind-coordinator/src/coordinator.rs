@@ -6852,6 +6852,25 @@ impl Coordinator {
         }
     }
 
+    /// `ime.set` 的「已是目标态」判定（`ime_state_set` 的早退闸）。
+    ///
+    /// `cn-en` 单列：CapsLock 开着时 `chinese_mode` 的镜像与用户看到的状态不一致——有效中文是
+    /// `chinese_mode && !caps_lock`（见 [`Self::mode_icon_label`]），大写态下无论镜像为何都表现为
+    /// 大写英文。此时用户按左/右 Shift 都期望「切换并取消大写」：若按镜像值早退，
+    /// `ime.set("cn-en","on")` 切不回中文，`ime.set("cn-en","off")` 在镜像已是英文时也毫无反应
+    /// （左 Shift 表现为失灵）。故镜像相等时两个方向都放行，由 `cancel_caps_on_switch` 取消大写。
+    /// 只有 `input.capslock.cancel_on_mode_switch` 开着才放行：关着时继续执行也取消不了大写，
+    /// 早退可避免把待编码无谓收走。
+    pub(crate) fn ime_set_already_target(
+        target: &str,
+        on: bool,
+        current: bool,
+        caps_lock: bool,
+        cancel_on_mode_switch: bool,
+    ) -> bool {
+        current == on && !(target == "cn-en" && caps_lock && cancel_on_mode_switch)
+    }
+
     /// 把输入状态开关设为 `on`；返回是否真的改动。
     ///
     /// 已是目标状态时不动作，`notify_unchanged` 决定要不要弹「已是…」——命令栏要（短语没有
@@ -6863,7 +6882,18 @@ impl Coordinator {
         on: bool,
         notify_unchanged: bool,
     ) -> anyhow::Result<bool> {
-        if self.ime_state_get(target)? == on {
+        let current = self.ime_state_get(target)?;
+        let caps_lock = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.caps_lock
+        };
+        if Self::ime_set_already_target(
+            target,
+            on,
+            current,
+            caps_lock,
+            self.rt().config.input.capslock.cancel_on_mode_switch,
+        ) {
             if notify_unchanged {
                 let text = crate::handle_cmdbar::state_unchanged_text(target, on);
                 self.notify_set_unchanged(target, &text);
