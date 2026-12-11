@@ -163,6 +163,14 @@ addon 不排字——服务端光栅化（与候选窗同构），像素走各�
   当成组合结束；② 占位的来源不止 `with_composition_placeholder` 一处（联想态 `ASSOC_COMPOSITION`、
   加词、临时模式各自直接发），服务端要逐处加 cfg，addon 一处全收；③ Windows / macOS 零改动。
   常量与服务端同值由 `host_ui_test` 读 `handler.rs` 对账。
+- **D-Bus 前端的 Wayland 应用只能走 X11 候选窗**：设了 `QT_IM_MODULE` / `GTK_IM_MODULE` 的 Wayland
+  原生应用走 fcitx5 的 D-Bus 前端（`frontend:dbus`），不提供 input-method popup。`WaylandPanel::handles`
+  只接 `wayland` / `wayland_v2`，这些 IC 一律落到 `X11CandidatePanel`（override-redirect，本身不抢焦点）。
+  后果由合成器的 XWayland 桥决定：niri（xwayland-satellite）把候选窗映射成普通顶层，弹出瞬间获得焦点，
+  宿主应用失焦、关闭后焦点回到上一个窗口而不是宿主（2026-12-05 实测：`niri msg event-stream` 里候选窗
+  成为 active window，fcitx5 `DebugInfo` 里该应用为 `frontend:dbus`）；KDE 上的表现是候选窗落屏幕
+  左上角（见 §5g、linux-kde-input-method-v1.md 的非目标）。规避只有不设这两个变量、让应用走原生
+  text-input，排查步骤写在 wind_linux/README.md「已知限制」。
 
 ### Windows 语言栏图标：状态 → 主字 / 角标（对照基准）
 
