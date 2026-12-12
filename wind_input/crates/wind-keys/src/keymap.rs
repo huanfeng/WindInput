@@ -38,8 +38,27 @@ pub const VK_DELETE: u32 = 0x2E; // 前删（光标后一字符）
 pub const VK_INSERT: u32 = 0x2D;
 // 功能键 F1..=F24 与小键盘，连号。目前只有按键事件的键名表（`names`）用到。
 pub const VK_F1: u32 = 0x70;
+pub const VK_F2: u32 = 0x71;
+pub const VK_F3: u32 = 0x72;
+pub const VK_F4: u32 = 0x73;
+pub const VK_F5: u32 = 0x74;
+pub const VK_F6: u32 = 0x75;
+pub const VK_F7: u32 = 0x76;
+pub const VK_F8: u32 = 0x77;
+pub const VK_F9: u32 = 0x78;
+pub const VK_F10: u32 = 0x79;
+pub const VK_F11: u32 = 0x7A;
+pub const VK_F12: u32 = 0x7B;
 pub const VK_F24: u32 = 0x87;
 pub const VK_NUMPAD0: u32 = 0x60;
+pub const VK_NUMPAD1: u32 = 0x61;
+pub const VK_NUMPAD2: u32 = 0x62;
+pub const VK_NUMPAD3: u32 = 0x63;
+pub const VK_NUMPAD4: u32 = 0x64;
+pub const VK_NUMPAD5: u32 = 0x65;
+pub const VK_NUMPAD6: u32 = 0x66;
+pub const VK_NUMPAD7: u32 = 0x67;
+pub const VK_NUMPAD8: u32 = 0x68;
 pub const VK_NUMPAD9: u32 = 0x69;
 pub const VK_MULTIPLY: u32 = 0x6A;
 pub const VK_ADD: u32 = 0x6B;
@@ -50,8 +69,22 @@ pub const VK_DIVIDE: u32 = 0x6F;
 pub const VK_A: u32 = 0x41;
 pub const VK_Z: u32 = 0x5A;
 pub const VK_0: u32 = 0x30;
-pub const VK_9: u32 = 0x39;
 pub const VK_1: u32 = 0x31;
+pub const VK_2: u32 = 0x32;
+pub const VK_3: u32 = 0x33;
+pub const VK_4: u32 = 0x34;
+pub const VK_5: u32 = 0x35;
+pub const VK_6: u32 = 0x36;
+pub const VK_7: u32 = 0x37;
+pub const VK_8: u32 = 0x38;
+pub const VK_9: u32 = 0x39;
+pub const VK_LWIN: u32 = 0x5B;
+pub const VK_RWIN: u32 = 0x5C;
+pub const VK_NUMLOCK: u32 = 0x90;
+pub const VK_SCROLL: u32 = 0x91;
+pub const VK_MENU: u32 = 0x12;
+pub const VK_LMENU: u32 = 0xA4;
+pub const VK_RMENU: u32 = 0xA5;
 // 纯修饰键的左右具体键码。只在「修饰键被配成功能键」的路径出现：中英文切换键、
 // 二三候选键的 lrshift/lrctrl 组——这两条都由 TSF 在 keyup 转发**具体**键码（笼统的
 // VK_SHIFT/VK_CONTROL 已在那边解析成左右），故服务端只需认这四个。
@@ -405,7 +438,7 @@ pub fn is_pure_modifier_vk(vk: u32) -> bool {
 
 /// 该 VK 是否为 Alt（左 / 右 / 不分左右）。不并进 [`is_pure_modifier_vk`]：Alt 不走修饰键轻敲那条路。
 pub fn is_alt_vk(vk: u32) -> bool {
-    matches!(vk, 0xA4 | 0xA5 | 0x12)
+    matches!(vk, VK_LMENU | VK_RMENU | VK_MENU)
 }
 
 /// VK → 符号键的规范名（`semicolon`、`comma`…，即 [`key_name_to_vk`] 认的第一个名字）。

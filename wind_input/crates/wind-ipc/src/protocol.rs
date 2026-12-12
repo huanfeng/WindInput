@@ -128,6 +128,13 @@ pub const CMD_UIELEMENT_PAGE: u16 = 0x0219;
 /// 上行（异步）：宿主经 `ITfCandidateListUIElementBehavior` 对候选的操作
 /// （选高亮 / 定稿 / 放弃 / 翻页）。payload = [`UiElementActionPayload`]。
 pub const CMD_UIELEMENT_ACTION: u16 = 0x021A;
+/// 上行（仅 Linux IBus addon）：带注释的候选快照请求。与 [`CMD_UIELEMENT_QUERY`] 同义，
+/// 但响应额外带每条候选的注释。老核心不认识它，前端据此回退到无注释版本。
+/// 无 payload；响应为 [`CMD_UIELEMENT_PAGE_COMMENTS`]。
+pub const CMD_UIELEMENT_QUERY_COMMENTS: u16 = 0x021E;
+/// 下行（`CMD_UIELEMENT_QUERY_COMMENTS` 的响应）：候选快照 + 与候选一一对应的注释。
+/// 编码见 [`crate::codec::encode_uielement_page_with_comments`]。
+pub const CMD_UIELEMENT_PAGE_COMMENTS: u16 = 0x021F;
 
 /// 上行（仅 Linux Fcitx5 addon）：自绘菜单打开期间的原始指针事件。
 ///
@@ -202,6 +209,12 @@ pub const UIELEMENT_ACTION_FINALIZE: u32 = 2;
 pub const UIELEMENT_ACTION_ABORT: u32 = 3;
 /// 翻到第 `arg` 页（`SetPageIndex` 之后宿主改 current page 的常见用法）。
 pub const UIELEMENT_ACTION_SET_PAGE: u32 = 4;
+/// 声明本前端候选表的每页上限：`arg` = 条数，0 = 撤销声明。
+///
+/// 只由自绘前端在连接建立后发送（IBus 面板只接受 1..=16）。核心按
+/// `min(配置, 声明)` 分页，前端按自身面板截断后不会跳过中间候选；
+/// 不声明的前端（Windows TSF / macOS）行为不变。
+pub const UIELEMENT_ACTION_SET_PAGE_SIZE: u32 = 5;
 
 /// 拉取快照里最多携带的候选条数（护栏，正常远小于此：快照只带当页，理由见
 /// `docs/design/game-compat-tsf-uielement.md` §4.3）。
@@ -923,6 +936,9 @@ impl CaretPayload {
 // ──────────────────────────────────────────────
 // Focus Gained Payload (39 bytes: 旧 36 + disabled(1) + reason(1) + caret_source(1))
 // ──────────────────────────────────────────────
+
+/// 宿主声明密码或敏感输入；核心据此应用密码框英文直通策略。
+pub const INPUT_SCOPE_PASSWORD_BIT: u64 = 1 << 31;
 
 /// 焦点获取载荷 (39 bytes: 旧 36 + disabled(1) + reason(1) + caret_source(1))
 #[derive(Clone, Copy, Debug)]

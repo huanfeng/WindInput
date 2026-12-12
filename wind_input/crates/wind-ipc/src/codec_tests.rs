@@ -174,6 +174,39 @@ fn uielement_page_roundtrip() {
 }
 
 #[test]
+fn uielement_page_with_comments_roundtrip() {
+    let page = UiElementPage {
+        items: vec!["你".into(), "尼".into(), "".into(), "abc".into()],
+        selected: 1,
+        page_size: 9,
+        current_page: 0,
+    };
+    let comments = vec!["wqiy".into(), "".into(), "wqvb".into(), "nx".into()];
+    let frame = encode_uielement_page_with_comments(&page, &comments);
+    assert_eq!(
+        u16::from_le_bytes([frame[2], frame[3]]),
+        CMD_UIELEMENT_PAGE_COMMENTS
+    );
+    let body_len = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+    assert_eq!(body_len, frame.len() - 8);
+    assert_eq!(
+        decode_uielement_page_with_comments(&frame[8..]).unwrap(),
+        (page.clone(), comments)
+    );
+    // 注释不足按候选条数补空，超出截断——前端按下标拼接不会错位。
+    let (_, padded) = decode_uielement_page_with_comments(
+        &encode_uielement_page_with_comments(&page, &["a".into()])[8..],
+    )
+    .unwrap();
+    assert_eq!(padded, vec!["a", "", "", ""]);
+    let (_, clipped) = decode_uielement_page_with_comments(
+        &encode_uielement_page_with_comments(&page, &vec!["a".to_string(); 9])[8..],
+    )
+    .unwrap();
+    assert_eq!(clipped.len(), page.items.len());
+}
+
+#[test]
 fn ext_envelope_roundtrip() {
     let f = encode_ext("settings.open", br#"{"args":["--page=dict"]}"#);
     assert_eq!(u16::from_le_bytes([f[2], f[3]]), CMD_EXT);

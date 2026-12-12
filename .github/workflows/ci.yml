@@ -161,10 +161,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: wind_input
+          workspaces: |
+            wind_input
+            wind_ibus
 
       - name: wind_linux 单测
         run: make -C wind_linux test
+
+      - name: wind_ibus 格式 / 静态检查 / 单测
+        working-directory: wind_ibus
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
 
       - name: wind_service linux-host 编译检查
         working-directory: wind_input

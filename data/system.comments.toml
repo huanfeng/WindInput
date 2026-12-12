@@ -27,6 +27,12 @@ text = "${code_hint|code_rev}"
 desc = "码表候选显示剩余编码，拼音候选显示它在码表里的编码"
 
 [[templates]]
+id = "code_full"
+name = "完整编码"
+text = "${code_full}"
+desc = "任意候选都显示码表完整编码，简码命中的候选也显示全码（如「我」显示 trnt）"
+
+[[templates]]
 id = "shuangpin"
 name = "双拼编码"
 text = "${code_hint|shuangpin}"

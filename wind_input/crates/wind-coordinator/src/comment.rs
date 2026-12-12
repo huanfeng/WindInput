@@ -432,6 +432,8 @@ pub(crate) fn role_of(name: &str) -> &str {
     match name {
         "code" => "code_rev",
         "code_all" => "code_rev_all",
+        // 同一份编码数据，主题按 `code_rev` 配的色对它同样生效。
+        "code_full" => "code_rev",
         // 同一份注释库数据，只是聚合了全部库：主题按 `dict` 配的色对它同样生效。
         "dict_all" => "dict",
         other => other,
@@ -917,6 +919,7 @@ pub(crate) const EVAL_VAR_NAMES: &[&str] = &[
     "code",
     "code_rev_all",
     "code_all",
+    "code_full",
     "shuangpin",
     "pinyin",
     "correct_pinyin",
@@ -1757,6 +1760,8 @@ impl crate::coordinator::Coordinator {
     ///   `Candidate::comment`，这是该字段的唯一消费点。
     /// - `code_rev` / `code_rev_all` —— 码源方案整词反查编码（单个最长全码 / 全部码位；码表方案=自身，拼音=全局主码表）。仅对拼音来源
     ///   候选生效：码表方案下候选的码就是用户自己打的。
+    /// - `code_full` —— 码源方案的完整（最长）编码，码表 / 拼音来源候选都适用；五笔简码命中的
+    ///   候选也显示全码。无码源或查不到为空。
     /// - `shuangpin` —— 候选的双拼编码，由 code+boundary 算出；全拼方案下装了双拼方案照样有值。
     /// - `code` / `code_all` —— `code_rev` / `code_rev_all` 的永久兼容别名，不进文档站：模板是自由
     ///   文本，没有静默迁移路径，删掉别名老用户会看到字面 `${code}`。
@@ -1793,6 +1798,12 @@ impl crate::coordinator::Coordinator {
                     String::new()
                 }
             }
+            // 完整编码不看输入形态：统一按码源方案反查最长码——五笔简码命中的候选（如「我」
+            // 敲 q）也给全码 trnt；拼音候选与 `code_rev` 同一条链。无码源或查不到为空。
+            "code_full" => self
+                .engine_mgr
+                .codetable_reverse_hint(&c.text)
+                .unwrap_or_default(),
             // 门控与 `code_rev` 一致。与 [`Self::eval_text_var`] 的同名变量同义，两处须一起改。
             "code_rev_all" | "code_all" => {
                 if c.source == CandidateSource::Pinyin {

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE component SYSTEM "ibus-1.0.dtd">
+<component>
+  <name>com.github.windinput.IBus</name>
+  <description>清风输入法（WindInput）— IBus 前端</description>
+  <exec>@EXEC@</exec>
+  <icon>@ICON@</icon>
+  <setup>@SETUP@</setup>
+  <version>@VERSION@</version>
+  <author>WindInput &lt;noreply@windinput.com&gt;</author>
+  <license>GPL-3.0-or-later</license>
+  <homepage>https://windinput.com</homepage>
+
+  <engines>
+    <engine>
+      <name>windinput</name>
+      <longname>清风输入法</longname>
+      <description>清风输入法的 IBus 前端（核心服务由 wind_input 提供）</description>
+      <language>zh</language>
+      <icon>windinput</icon>
+      <!-- 顶栏初始显示「中」；引擎随按键推送 InputMode 属性后切换为「中 / A」。 -->
+      <symbol>中</symbol>
+      <icon_prop_key>InputMode</icon_prop_key>
+      <rank>1</rank>
+    </engine>
+  </engines>
+</component>

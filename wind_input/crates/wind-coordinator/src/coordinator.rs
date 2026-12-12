@@ -1840,6 +1840,10 @@ pub struct Coordinator {
     /// 与只由焦点事件维护的 `active_compat.pid` 不同：游戏类宿主常常一次 `focus_gained` 都不来，
     /// 按键才是「谁在输入」的最强证据。
     pub(crate) focus_pid: std::sync::atomic::AtomicU32,
+    /// 前端声明的候选页长上限（`UIELEMENT_ACTION_SET_PAGE_SIZE`；`usize::MAX` = 未声明）。
+    /// 按页快照与翻页共用它：前端按自己的面板能力截断后不会跳过中间候选。
+    /// 服务实例一次只服务一种桌面前端，故不按连接记账。
+    pub(crate) host_page_limit: std::sync::atomic::AtomicUsize,
     /// host-render 管理器（Windows）：与 `BridgeServer` 共享同一 `Arc` 实例。
     /// 服务入口经 `set_host_render` 注入一次，据此写候选/工具提示/状态帧并隐藏。
     /// 采用 `OnceLock`（与 `self_weak`/`cmdbar_services` 同一构造后注入惯例），
@@ -2946,6 +2950,7 @@ impl Coordinator {
             uielement_host_pids: Mutex::new(std::collections::HashSet::new()),
             uielement_reader_pids: Mutex::new(std::collections::HashSet::new()),
             focus_pid: std::sync::atomic::AtomicU32::new(0),
+            host_page_limit: std::sync::atomic::AtomicUsize::new(usize::MAX),
             #[cfg(windows)]
             host_render: std::sync::OnceLock::new(),
             last_input_diag: Mutex::new(Default::default()),

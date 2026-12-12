@@ -424,6 +424,7 @@ detail_horizontal = "inherit"
 | `code` | 编码（自动） | `${code_hint\|code_rev\|shuangpin}` | 通用：码表补全剩余码，拼音候选给码表编码，没有码表给双拼 |
 | `code_hint` | 剩余编码 | `${code_hint}` | 码表前缀候选还要打的剩余编码 |
 | `code_rev` | 码表编码 | `${code_hint\|code_rev}` | 拼音候选反查码表编码（混输、借拼音学码） |
+| `code_full` | 完整编码 | `${code_full}` | 任意候选显示码表完整编码：简码命中的候选也给全码 |
 | `shuangpin` | 双拼编码 | `${code_hint\|shuangpin}` | 拼音候选的双拼键位（全拼学双拼） |
 | `pinyin` | 拼音 | `${pinyin}` | 带调拼音 |
 | `chaizi` | 拆字 | `${chaizi}` | 单字字根 |

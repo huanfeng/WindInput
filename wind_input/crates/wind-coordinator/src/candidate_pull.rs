@@ -199,7 +199,7 @@ impl Coordinator {
     }
 
     /// `state.candidates[start..end]` 的注释（纯文本）。上下文与桌面候选页组装同源。
-    fn comments_for(
+    pub(crate) fn comments_for(
         &self,
         state: &crate::coordinator::State,
         start: usize,

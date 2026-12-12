@@ -195,7 +195,10 @@ pub fn decode_uielement_action(payload: &[u8]) -> Result<UiElementActionPayload,
 /// `selected u32 + pageSize u32 + currentPage u32 + count u32 + count × { len u16 + UTF-8 }`。
 /// 单条超过 u16 的候选文本按字节截断到字符边界——那已经不是候选而是事故，宁可截也不要
 /// 让 DLL 解析错位。
-pub fn encode_uielement_page(page: &UiElementPage) -> Vec<u8> {
+/// 候选页正文（不含 IPC 头）：`selected/page_size/current_page/count` + 逐条文本。
+///
+/// 返回正文与实际写入的条数，追加注释段的调用方按同一个条数对齐。
+fn encode_uielement_body(page: &UiElementPage) -> (Vec<u8>, usize) {
     let items: Vec<&str> = page
         .items
         .iter()
@@ -209,22 +212,52 @@ pub fn encode_uielement_page(page: &UiElementPage) -> Vec<u8> {
         })
         .collect();
     let body_len = 16 + items.iter().map(|s| 2 + s.len()).sum::<usize>();
-    let mut buf = Vec::with_capacity(IpcHeader::SIZE + body_len);
-    buf.extend_from_slice(&IpcHeader::new(CMD_UIELEMENT_PAGE, body_len as u32).to_bytes());
-    buf.extend_from_slice(&page.selected.to_le_bytes());
-    buf.extend_from_slice(&page.page_size.max(1).to_le_bytes());
-    buf.extend_from_slice(&page.current_page.to_le_bytes());
-    buf.extend_from_slice(&(items.len() as u32).to_le_bytes());
-    for s in items {
-        buf.extend_from_slice(&(s.len() as u16).to_le_bytes());
-        buf.extend_from_slice(s.as_bytes());
+    let mut body = Vec::with_capacity(body_len);
+    body.extend_from_slice(&page.selected.to_le_bytes());
+    body.extend_from_slice(&page.page_size.max(1).to_le_bytes());
+    body.extend_from_slice(&page.current_page.to_le_bytes());
+    body.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    for s in &items {
+        body.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        body.extend_from_slice(s.as_bytes());
     }
+    (body, items.len())
+}
+
+/// 编码 `CMD_UIELEMENT_PAGE` 的完整帧。
+pub fn encode_uielement_page(page: &UiElementPage) -> Vec<u8> {
+    let (body, _) = encode_uielement_body(page);
+    let mut buf = Vec::with_capacity(IpcHeader::SIZE + body.len());
+    buf.extend_from_slice(&IpcHeader::new(CMD_UIELEMENT_PAGE, body.len() as u32).to_bytes());
+    buf.extend_from_slice(&body);
     buf
 }
 
-/// 解码 `CMD_UIELEMENT_PAGE` 载荷（不含 8 字节 IPC 头）。与 [`encode_uielement_page`] 互逆；
-/// 服务端不消费它，放在这里是为了让往返测试与 DLL 侧解析器对着同一份定义。
-pub fn decode_uielement_page(payload: &[u8]) -> Result<UiElementPage, CodecError> {
+/// 编码带注释的候选快照：候选正文之后追加 `count u32 + count×(len u16 + UTF-8)`。
+///
+/// 注释与候选一一对应（不足补空、超出截断），保证前端按下标拼接不会错位。
+pub fn encode_uielement_page_with_comments(page: &UiElementPage, comments: &[String]) -> Vec<u8> {
+    let (mut body, count) = encode_uielement_body(page);
+    body.extend_from_slice(&(count as u32).to_le_bytes());
+    for i in 0..count {
+        let s = comments.get(i).map(String::as_str).unwrap_or("");
+        let mut end = s.len().min(u16::MAX as usize);
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        body.extend_from_slice(&(end as u16).to_le_bytes());
+        body.extend_from_slice(&s.as_bytes()[..end]);
+    }
+    let mut buf = Vec::with_capacity(IpcHeader::SIZE + body.len());
+    buf.extend_from_slice(
+        &IpcHeader::new(CMD_UIELEMENT_PAGE_COMMENTS, body.len() as u32).to_bytes(),
+    );
+    buf.extend_from_slice(&body);
+    buf
+}
+
+/// 解码候选页正文，返回页面与消耗到的偏移（带注释版本从该偏移续读）。
+fn decode_uielement_body(payload: &[u8]) -> Result<(UiElementPage, usize), CodecError> {
     let short = |need: usize| CodecError::BufferTooShort {
         need,
         got: payload.len(),
@@ -248,12 +281,49 @@ pub fn decode_uielement_page(payload: &[u8]) -> Result<UiElementPage, CodecError
         items.push(String::from_utf8_lossy(&payload[off..off + len]).into_owned());
         off += len;
     }
-    Ok(UiElementPage {
+    let page = UiElementPage {
         items,
         selected,
         page_size,
         current_page,
-    })
+    };
+    Ok((page, off))
+}
+
+/// 解码 `CMD_UIELEMENT_PAGE` 载荷（不含 8 字节 IPC 头）。与 [`encode_uielement_page`] 互逆；
+/// 服务端不消费它，放在这里是为了让往返测试与 DLL 侧解析器对着同一份定义。
+pub fn decode_uielement_page(payload: &[u8]) -> Result<UiElementPage, CodecError> {
+    decode_uielement_body(payload).map(|(page, _)| page)
+}
+
+/// 解码 `CMD_UIELEMENT_PAGE_COMMENTS` 载荷（不含 8 字节 IPC 头）。
+pub fn decode_uielement_page_with_comments(
+    payload: &[u8],
+) -> Result<(UiElementPage, Vec<String>), CodecError> {
+    let (page, mut off) = decode_uielement_body(payload)?;
+    let short = |need: usize| CodecError::BufferTooShort {
+        need,
+        got: payload.len(),
+    };
+    if payload.len() < off + 4 {
+        return Err(short(off + 4));
+    }
+    let count = u32::from_le_bytes(payload[off..off + 4].try_into().unwrap()) as usize;
+    off += 4;
+    let mut comments = Vec::with_capacity(count.min(UIELEMENT_MAX_ITEMS));
+    for _ in 0..count {
+        if payload.len() < off + 2 {
+            return Err(short(off + 2));
+        }
+        let len = u16::from_le_bytes([payload[off], payload[off + 1]]) as usize;
+        off += 2;
+        if payload.len() < off + len {
+            return Err(short(off + len));
+        }
+        comments.push(String::from_utf8_lossy(&payload[off..off + len]).into_owned());
+        off += len;
+    }
+    Ok((page, comments))
 }
 
 /// 从载荷字节解码 DiagSnapshotPayload（CMD_DIAG_SNAPSHOT 0x0214）。

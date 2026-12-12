@@ -950,6 +950,11 @@ pub(crate) fn dispatch_command(
         }
         // 快照拉取：同步，恒回 CMD_UIELEMENT_PAGE（空列表也回，DLL 据 count 判断）。
         CMD_UIELEMENT_QUERY => Some(encode_uielement_page(&handler.uielement_page())),
+        // 带注释的快照（IBus 前端）：多算一份逐条注释；TSF 仍走无注释版本。
+        CMD_UIELEMENT_QUERY_COMMENTS => {
+            let (page, comments) = handler.uielement_page_with_comments();
+            Some(encode_uielement_page_with_comments(&page, &comments))
+        }
         // 宿主操作回流：异步、无响应。结果（上屏/清组合）经 push 管道回到 DLL。
         CMD_UIELEMENT_ACTION => {
             if let Ok(act) = decode_uielement_action(payload) {

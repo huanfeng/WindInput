@@ -607,6 +607,13 @@ pub trait MessageHandler: Send + Sync {
         UiElementPage::default()
     }
 
+    /// 同 [`Self::uielement_page`]，另带与 `items` 一一对应的注释（IBus 前端用）。
+    ///
+    /// 默认空注释：不走这条命令的宿主（TSF）不该为逐条注释求值付钱。
+    fn uielement_page_with_comments(&self) -> (UiElementPage, Vec<String>) {
+        (self.uielement_page(), Vec::new())
+    }
+
     /// 宿主经 `ITfCandidateListUIElementBehavior` 发来的候选操作（`UIELEMENT_ACTION_*`）。默认空实现。
     fn handle_uielement_action(&self, _action: u32, _arg: u32) {}
 }
