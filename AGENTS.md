@@ -4,13 +4,14 @@
 
 ## 仓库地图
 
-本仓含三大组件，另有若干独立仓库与本仓协同（相对路径以本仓根为基准）：
+本仓含四大组件，另有若干独立仓库与本仓协同（相对路径以本仓根为基准）：
 
 | 位置 | 内容 | 文档 |
 |---|---|---|
 | `wind_input/` | Rust 核心服务（cargo workspace：19 个 crate + `apps/service`） | 本文档 + crate 级 AGENTS.md |
 | `wind_tsf/` | C++17 TSF DLL：Windows 输入法接口层，经 Named Pipe 与 Rust 服务通信 | [AGENTS.md](wind_tsf/AGENTS.md) |
 | `wind_macos/` | macOS IMKit `.app`（与 `wind_tsf/` 对位，开发中） | [AGENTS.md](wind_macos/AGENTS.md) |
+| `wind_ibus/` | Linux IBus 前端（Rust 独立工程，有自己的 `Cargo.toml` / `Cargo.lock`，经 Unix socket 与核心服务通信） | [README](wind_ibus/README.md) |
 | `flake.nix` + `wind_linux/nix/` | Linux 端 Nix 打包（服务 + Fcitx5 addon + 设置程序 + 词库数据；addon 由 `wind_linux/` 构建） | [AGENTS.md](wind_linux/nix/AGENTS.md) |
 | `../wind-setting` | 设置 UI（**独立仓库**，经 JSON-RPC 与核心通信）；改设置界面去那边 | — |
 | `../WindInputExtensions` | 官方扩展程序（按键音等，**独立仓库**）与扩展协议说明；依赖本仓的 `wind-hook` | — |

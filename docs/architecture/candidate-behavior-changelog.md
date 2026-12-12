@@ -27,6 +27,22 @@
 
 ---
 
+## 2026-12-12 · IBus 按面板上限声明候选页长（0.137）
+- 合入：待合并；范围：IBus 前端
+- 变化：`ui.candidate.per_page = 20` 前：核心按 20 分页，IBus 面板每页只装 16 条，每页第 17 条起在该前端不可达 → 后：IBus 连上核心后声明页长 16，核心按 16 分页，所有候选都能翻到；`per_page ≤ 16` 时行为不变
+- 触发条件：IBus 前端连接核心即生效；其它前端不声明，行为不变
+- 回退旧行为：无（前端自动声明；旧版核心不认识声明时退回前端截断）
+- 钉住的测试：`wind-coordinator/src/candidate_nav_tests.rs::{declared_limit_keeps_tail_candidates_reachable,declared_limit_clamps_all_page_tiers}`、`wind_ibus/src/candidates_tests.rs::oversized_page_is_clamped_to_one_consistent_page`
+- 来源：内部（wind_ibus 候选页长）
+
+## 2026-12-11 · IBus 接入宿主周边文本与密码输入目的（0.137）
+- 合入：待合并；范围：IBus 前端的所有方案
+- 变化：前：`prev_char` 恒未知，密码/PIN 输入目的不上报，依赖前一字符的智能标点与密码框英文直通可能失效 → 后：宿主提供 surrounding text / content type 时恢复上述行为；GTK 的 `FocusInId` 客户端名同时用于按应用兼容策略
+- 触发条件：宿主支持并上报对应 IBus 能力；密码框英文直通仍受 `input.password_force_english` 控制
+- 回退旧行为：密码框策略可设 `input.password_force_english = false`；宿主信息修复本身无回退开关
+- 钉住的测试：`wind_ibus/src/engine_tests.rs::{surrounding_text_supplies_only_a_stable_bmp_prev_char,password_and_pin_map_to_the_core_password_scope}`、`wind_ibus/src/engine_iface_tests.rs`、`wind_ibus/src/protocol_tests.rs::{key_payload_round_trips_through_wind_ipc,focus_gained_matches_wind_ipc_layout}`
+- 来源：内部（wind_ibus M7 审查项）
+
 ## 2026-12-10 · 特殊方案可展开；展开相关键可被方案覆盖（0.137）
 
 - 合入：待合并；范围：`special:<id>` / z 键引导的特殊模式；展开态 `grid_*` 配置
