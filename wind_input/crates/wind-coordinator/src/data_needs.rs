@@ -27,6 +27,10 @@ use wind_engine::EngineManager;
 ///
 /// `code_rev` 也算用户层：它取的 `hint_code` 在系统层该长度没有码时会回落用户码。
 const CODE_REV_VARS: &[&str] = &["code_rev", "code", "code_rev_all", "code_all"];
+/// 完整编码：码表主路也消费（简码命中的候选也要反查最长码），门控与 `code_rev` 不同。
+const CODE_FULL_VARS: &[&str] = &["code_full"];
+/// 编码族全部变量 = [`CODE_REV_VARS`] + [`CODE_FULL_VARS`]。
+const ALL_CODE_VARS: &[&str] = &["code_rev", "code", "code_rev_all", "code_all", "code_full"];
 /// 正确拼音提示的变量名。
 const CORRECT_PINYIN_VAR: &str = "correct_pinyin";
 /// 拆字表的变量名。
@@ -87,7 +91,7 @@ fn rev_reachable(cfg: &Config, lib: &CommentLibrary, facts: &SchemaFacts) -> boo
         return lib
             .referenced_texts()
             .iter()
-            .any(|t| refs_any(t, CODE_REV_VARS));
+            .any(|t| refs_any(t, ALL_CODE_VARS));
     }
     let mut modes: Vec<String> = cfg
         .schema
@@ -99,21 +103,26 @@ fn rev_reachable(cfg: &Config, lib: &CommentLibrary, facts: &SchemaFacts) -> boo
         modes.push("temp_pinyin".into());
     }
     facts.schemas.iter().any(|(id, ty)| {
-        // 码表、英文方案的主路不出拼音来源候选，`${code_rev}` 在那里恒空，不算消费者。
-        let main = (!matches!(ty, SchemaType::CodeTable | SchemaType::English)).then_some(None);
-        main.into_iter()
-            .chain(modes.iter().map(|m| Some(m.as_str())))
-            .any(|mode| {
-                let scope = CommentScope {
-                    mode,
-                    schema: id,
-                    schema_type: *ty,
-                };
-                [CommentState::Default, CommentState::Detail]
-                    .into_iter()
-                    .flat_map(|st| [(st, false), (st, true)])
-                    .any(|(st, v)| refs_any(lib.template_text(&scope, st, v), CODE_REV_VARS))
-            })
+        let scope_any = |mode: Option<&str>, vars: &[&str]| {
+            let scope = CommentScope {
+                mode,
+                schema: id,
+                schema_type: *ty,
+            };
+            [CommentState::Default, CommentState::Detail]
+                .into_iter()
+                .flat_map(|st| [(st, false), (st, true)])
+                .any(|(st, v)| refs_any(lib.template_text(&scope, st, v), vars))
+        };
+        // 主路：码表方案不出拼音来源候选，`${code_rev}` 在那里恒空；但 `${code_full}` 对码表
+        // 候选本身有值（简码也要看全码），仍是消费者。英文方案两种都没有码，不算；其余方案
+        // 两者都可能。
+        let main = match ty {
+            SchemaType::English => false,
+            SchemaType::CodeTable => scope_any(None, CODE_FULL_VARS),
+            _ => scope_any(None, ALL_CODE_VARS),
+        };
+        main || modes.iter().any(|m| scope_any(Some(m), ALL_CODE_VARS))
     })
 }
 

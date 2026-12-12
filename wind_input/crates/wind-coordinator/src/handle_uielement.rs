@@ -18,10 +18,12 @@
 use crate::coordinator::{Coordinator, State};
 use std::sync::Mutex;
 
+use std::sync::atomic::Ordering;
 use tracing::{debug, info};
 use wind_ipc::protocol::{
     UIELEMENT_ACTION_ABORT, UIELEMENT_ACTION_FINALIZE, UIELEMENT_ACTION_SET_PAGE,
-    UIELEMENT_ACTION_SET_SELECTION, UiElementPage,
+    UIELEMENT_ACTION_SET_PAGE_SIZE, UIELEMENT_ACTION_SET_SELECTION, UIELEMENT_MAX_ITEMS,
+    UiElementPage,
 };
 
 impl Coordinator {
@@ -240,13 +242,35 @@ impl Coordinator {
     /// 见设计文档 §4.3。翻页/移高亮后 DLL 重拉。
     pub(crate) fn uielement_page_snapshot(&self) -> UiElementPage {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let pp = self.page_size(&state).max(1);
+        self.uielement_page_locked(&state)
+    }
+
+    /// 同 [`Self::uielement_page_snapshot`]，另带与 `items` 一一对应的注释。
+    ///
+    /// 注释走桌面/移动端同一套模板求值，五笔剩余码、拼音注释、拆字等都由模板决定；
+    /// IBus 前端只负责把字符串拼到候选显示文本上。
+    pub(crate) fn uielement_page_snapshot_with_comments(&self) -> (UiElementPage, Vec<String>) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let page = self.uielement_page_locked(&state);
+        let pp = page.page_size.max(1) as usize;
+        let start = state.current_page.saturating_mul(pp);
+        let end = start.saturating_add(pp).min(state.candidates.len());
+        let comments = if start < end {
+            self.comments_for(&state, start, end)
+        } else {
+            Vec::new()
+        };
+        (page, comments)
+    }
+
+    fn uielement_page_locked(&self, state: &State) -> UiElementPage {
+        let pp = self.page_size(state).max(1);
         let start = state.current_page * pp;
         let end = (start + pp).min(state.candidates.len());
         let items: Vec<String> = if start < end {
             state.candidates[start..end]
                 .iter()
-                .map(|c| self.cand_display_text(&state, c))
+                .map(|c| self.cand_display_text(state, c))
                 .collect()
         } else {
             Vec::new()
@@ -292,6 +316,22 @@ impl Coordinator {
                     changed = true;
                 }
                 if changed {
+                    self.notify_ui_update(&state);
+                }
+            }
+            UIELEMENT_ACTION_SET_PAGE_SIZE => {
+                // 前端在连接建立后声明面板能显示的每页条数；0 = 撤销声明（回到配置值）。
+                // 声明只改分页切法，不动候选本身：按页快照与翻页都读同一个上限。
+                let limit = if arg == 0 {
+                    usize::MAX
+                } else {
+                    (arg as usize).min(UIELEMENT_MAX_ITEMS)
+                };
+                self.host_page_limit.store(limit, Ordering::Relaxed);
+                // 页长刚变，页码/高亮按新切法收回合法范围（正常在首个候选之前声明，此处无操作）。
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                self.clamp_candidate_view(&mut state);
+                if !state.candidates.is_empty() {
                     self.notify_ui_update(&state);
                 }
             }

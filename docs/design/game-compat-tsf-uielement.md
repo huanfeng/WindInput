@@ -577,6 +577,11 @@ SDL2 `SDL_windowskeyboard.c`（`UILess_GetCandidateList`）。
 | `CMD_UIELEMENT_QUERY 0x0218` → `CMD_UIELEMENT_PAGE 0x0219` | DLL→核心 | 同步 | 候选快照：`selected/pageSize/currentPage/count + count×(len u16 + UTF-8)` |
 | `CMD_UIELEMENT_ACTION 0x021A` | DLL→核心 | 异步 | `action u32 + arg u32`：SetSelection(绝对下标) / Finalize / Abort / SetPage |
 
+Linux IBus 前端另用一对命令拉**带注释**的候选页（TSF 不参与，旧命令与帧格式完全不变）：
+`CMD_UIELEMENT_QUERY_COMMENTS 0x021E` → `CMD_UIELEMENT_PAGE_COMMENTS 0x021F`，载荷在
+`0x0219` 正文之后追加 `count u32 + count×(len u16 + UTF-8)`。注释由核心按 `ui.comment`
+模板统一求值（五笔剩余码、拼音、拆字等），前端只负责拼进候选显示文本。
+
 **为什么是拉而不是把候选塞进按键应答**：应答帧各有变长尾（组合串等按「剩余字节」取），没有
 位置放可选尾段；改帧格式要动所有解析点。拉取只在**宿主接管时**才发生——不接管的宿主（绝大多数）
 键路径零变化、零成本。代价是接管宿主每次候选变化多一次同步往返（命名管道，亚毫秒）。

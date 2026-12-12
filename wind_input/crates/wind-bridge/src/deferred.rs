@@ -264,6 +264,12 @@ impl MessageHandler for DeferredHandler {
         self.with_handler(UiElementPage::default(), |h| h.uielement_page())
     }
 
+    fn uielement_page_with_comments(&self) -> (UiElementPage, Vec<String>) {
+        self.with_handler((UiElementPage::default(), Vec::new()), |h| {
+            h.uielement_page_with_comments()
+        })
+    }
+
     fn handle_uielement_action(&self, action: u32, arg: u32) {
         self.with_handler((), |h| h.handle_uielement_action(action, arg))
     }

@@ -198,6 +198,24 @@ fn code_section_off_leaves_temp_pinyin_code_rev_as_consumer() {
     assert!(!derive(&unreachable).reverse_index);
 }
 
+/// `${code_full}` 在码表主路也有消费者：简码命中的候选要反查最长码，不能沿用
+/// `${code_rev}`「码表主路不算」的判法。只装五笔时也要预载反查索引。
+#[test]
+fn code_full_counts_on_codetable_main_path() {
+    let mut c = without_code_section(factory());
+    without_overlay_codes(&mut c);
+    add_template(&mut c, "full_code", "${code_full}");
+    c.ui.comment.assign.by_type.insert(
+        "codetable".into(),
+        one_cell("default_horizontal", "full_code"),
+    );
+    let n = derive(&c);
+    assert!(
+        n.reverse_index && n.user_text,
+        "码表主路引用 code_full ⇒ 要反查"
+    );
+}
+
 /// 混输类型默认给码表编码：只在装了混输方案时算消费者，纯拼音用户不为它常驻反查索引；
 /// 混输改成只要剩余编码后也不要。
 #[test]

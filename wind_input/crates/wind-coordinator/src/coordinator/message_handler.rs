@@ -4282,6 +4282,10 @@ impl MessageHandler for Coordinator {
         self.uielement_page_snapshot()
     }
 
+    fn uielement_page_with_comments(&self) -> (wind_ipc::protocol::UiElementPage, Vec<String>) {
+        self.uielement_page_snapshot_with_comments()
+    }
+
     fn handle_uielement_action(&self, action: u32, arg: u32) {
         self.apply_uielement_action(action, arg);
     }

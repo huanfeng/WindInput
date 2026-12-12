@@ -349,6 +349,83 @@ fn gate_yields_empty_not_unknown() {
     }
 }
 
+/// `${code_full}` 与 `code_rev` 的门控相反：码表候选也有值（简码命中的候选要能看全码）。
+///
+/// 本夹具没有词库，只钉「已知变量、不是 None」；真实取值由 `code_full_returns_full_code`
+/// 在 `build_dev` 数据上覆盖。
+#[test]
+fn code_full_is_known_for_codetable_candidate() {
+    let co = coord("wubi86");
+    let c = Candidate {
+        text: "你".into(),
+        code: "q".into(),
+        source: CandidateSource::CodeTable,
+        ..Default::default()
+    };
+    assert_eq!(eval(&co, "code_full", &c).as_deref(), Some(""));
+}
+
+/// 真实词库：候选命中的是简码（`code` 故意填 q），`${code_full}` 仍给最长全码。
+#[test]
+fn code_full_returns_full_code() {
+    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data");
+    if !data.join("schemas/wubi86.schema.toml").exists() {
+        eprintln!("skip: 无 build_dev/data");
+        return;
+    }
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["wubi86".into()];
+    cfg.schema.active = "wubi86".into();
+    let co = Coordinator::new_headless(cfg, Some(&data));
+    assert!(
+        co.engine_mgr.prewarm_reverse_index("wubi86"),
+        "前置条件：wubi86 词库可建反查索引"
+    );
+    let c = Candidate {
+        text: "你".into(),
+        code: "q".into(),
+        source: CandidateSource::CodeTable,
+        ..Default::default()
+    };
+    assert_eq!(eval(&co, "code_full", &c).as_deref(), Some("wqiy"));
+}
+
+/// 混输方案同样有值：主码表是 wubi86，码表候选与拼音候选都能反查到完整码。
+#[test]
+fn code_full_works_in_mixed_schema() {
+    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data");
+    if !data.join("schemas/wubi86.schema.toml").exists() {
+        eprintln!("skip: 无 build_dev/data");
+        return;
+    }
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["wubi86_pinyin".into()];
+    cfg.schema.active = "wubi86_pinyin".into();
+    let co = Coordinator::new_headless(cfg, Some(&data));
+    assert!(
+        co.engine_mgr.prewarm_reverse_index("wubi86"),
+        "前置条件：wubi86 词库可建反查索引"
+    );
+    let code_cand = Candidate {
+        text: "你".into(),
+        code: "q".into(),
+        source: CandidateSource::CodeTable,
+        ..Default::default()
+    };
+    assert_eq!(eval(&co, "code_full", &code_cand).as_deref(), Some("wqiy"));
+    let pinyin_cand = Candidate {
+        text: "你好".into(),
+        code: "nihao".into(),
+        boundary: 0b101,
+        source: CandidateSource::Pinyin,
+        ..Default::default()
+    };
+    assert_eq!(
+        eval(&co, "code_full", &pinyin_cand).as_deref(),
+        Some("wqvb")
+    );
+}
+
 /// 编码来源开关已退役（设计 §13.6）：拼音来源候选的双拼编码不再受档位门控。
 #[test]
 fn shuangpin_var_has_no_gate() {

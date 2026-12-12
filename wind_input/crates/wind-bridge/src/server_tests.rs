@@ -38,12 +38,13 @@ fn assoc_session_flag_only_on_plain_commit() {
 }
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use wind_ipc::codec::decode_uielement_page;
+use wind_ipc::codec::{decode_uielement_page, decode_uielement_page_with_comments};
 use wind_ipc::protocol::{
     CMD_ACK, CMD_CANDIDATE_SELECT, CMD_HOST_RENDER_FAILED, CMD_KEY_OBSERVED, CMD_UIELEMENT_ACTION,
-    CMD_UIELEMENT_PAGE, CMD_UIELEMENT_QUERY, CMD_UIELEMENT_STATE, IpcHeader, KeyObservedPayload,
-    MOD_SHIFT, UIELEMENT_ACTION_SET_SELECTION, UIELEMENT_FLAG_UI_LESS_THREAD,
-    UiElementActionPayload, UiElementStatePayload,
+    CMD_UIELEMENT_PAGE, CMD_UIELEMENT_PAGE_COMMENTS, CMD_UIELEMENT_QUERY,
+    CMD_UIELEMENT_QUERY_COMMENTS, CMD_UIELEMENT_STATE, IpcHeader, KeyObservedPayload, MOD_SHIFT,
+    UIELEMENT_ACTION_SET_SELECTION, UIELEMENT_FLAG_UI_LESS_THREAD, UiElementActionPayload,
+    UiElementStatePayload,
 };
 // host-render 与按键投递是 Windows 专属通路，相应用例也只在 Windows 编译。
 #[cfg(windows)]
@@ -146,6 +147,9 @@ impl MessageHandler for RecordingHandler {
             current_page: 0,
         }
     }
+    fn uielement_page_with_comments(&self) -> (UiElementPage, Vec<String>) {
+        (self.uielement_page(), vec!["wqvb".into(), String::new()])
+    }
     fn handle_uielement_action(&self, action: u32, arg: u32) {
         self.last_uielement
             .lock()
@@ -242,6 +246,17 @@ fn uielement_commands_dispatch() {
         (page.selected, page.page_size, page.current_page),
         (1, 9, 0)
     );
+
+    // 带注释版本：同一条候选页，另带逐条注释；老宿主仍走无注释命令。
+    let frame = dispatch_for_test(&dyn_handler, CMD_UIELEMENT_QUERY_COMMENTS, false, &[], ctx)
+        .expect("带注释查询必须回响应");
+    assert_eq!(
+        u16::from_le_bytes([frame[2], frame[3]]),
+        CMD_UIELEMENT_PAGE_COMMENTS
+    );
+    let (page, comments) = decode_uielement_page_with_comments(&frame[8..]).unwrap();
+    assert_eq!(page.items, vec!["你好".to_string(), "拟好".to_string()]);
+    assert_eq!(comments, vec!["wqvb".to_string(), String::new()]);
 }
 
 /// dispatch_command 的跨平台调用包装（Windows 多一个 host_render 参数）。

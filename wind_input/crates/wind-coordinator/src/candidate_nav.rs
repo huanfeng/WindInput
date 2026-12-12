@@ -5,21 +5,23 @@
 
 use crate::coordinator::{Coordinator, State};
 use crate::pipeline::ModeKind;
+use std::sync::atomic::Ordering;
 
 impl Coordinator {
-    /// 每页候选数（来自配置，至少 1）
+    /// 每页候选数（来自配置，至少 1；再受前端声明的上限约束）
     pub(crate) fn per_page(&self, active: Option<ModeKind>) -> usize {
         // 走 `eff_candidate`（全局 ⊕ 方案 `[candidate]` 补丁）而不是直接读全局配置：
         // `per_page` 是通用折叠键，绕过它方案里配了就不生效。扩展档不在方案级形态内。
         let cand = self.eff_candidate();
+        let limit = self.host_page_limit.load(Ordering::Relaxed).max(1);
         // overlay 模式(临拼/快捷/短语/临英等,state.active 非空)用扩展档(配置>0 时)。
         //
         // 辅助码除外：它只是筛过一轮的主路径候选，呈现应与主路径一致（同
         // `layout::intent_for` 的 AuxCode 臂），否则按下触发键时每页条数会跳变。
         if active.is_some_and(|m| m != ModeKind::AuxCode) && cand.per_page_extended > 0 {
-            cand.per_page_extended.max(1)
+            cand.per_page_extended.clamp(1, limit)
         } else {
-            cand.per_page.max(1)
+            cand.per_page.clamp(1, limit)
         }
     }
 
@@ -35,7 +37,7 @@ impl Coordinator {
                 .iter()
                 .all(|c| !c.is_group && !c.group_template.is_empty())
         {
-            return gp;
+            return gp.min(self.host_page_limit.load(Ordering::Relaxed));
         }
         self.per_page(state.active)
     }
@@ -322,3 +324,7 @@ impl Coordinator {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "candidate_nav_tests.rs"]
+mod tests;
