@@ -55,6 +55,30 @@
 - 钉住的测试：`top_on_empty::{pushes_first_candidate_and_keeps_last_code,pushes_highlighted_candidate_not_first,does_not_push_when_longer_code_exists,overflow_top_code_also_marks_first_show_after_commit}`
 - 来源：GH#289
 
+## 2026-12-04 · 系统短语分组：整组开关、按方案关闭（0.137）
+- 合入：待填；范围：全部方案
+- 变化：系统短语拆成 `data/phrases/` 下的多个组（日期时间、日期时间 zz、特殊符号、命令、手机常用），条目不变，默认全部启用、不按方案关闭，候选与之前一致。组关闭或当前方案在组的 `off_schemas` 里时，该组短语不出候选、也不再占码位（不否决顶码 / 自动上屏）。市场安装的短语组（原短语集）条目分类不再默认取组名
+- 触发条件：设置里关组或勾掉方案（`data/phrases/index.toml`），或组文件头写 `enabled = false` / `off_schemas`
+- 回退旧行为：打开该组、清空其不生效方案（恢复默认）
+- 钉住的测试：`wind-coordinator/tests/phrase_groups_hooks.rs`、`wind-coordinator/tests/it/phrase_scope.rs::group_off_for_active_schema_hides_and_releases_code`、`::group_off_uses_mixed_schema_own_id`
+- 来源：内部（`docs/design/phrase-groups.md`）
+
+## 2026-12-04 · 通用词库：启用后按方案派生编码并挂载（0.137）
+- 合入：待填；范围：码表（有造词规则）与拼音族方案
+- 变化：`data/universal/` 下启用的通用词库为每个生效方案派生编码，作为扩展库 `universal:<id>` 挂载（码表 `base_order = 5`，排在主库与随包扩展库之后）。未启用时零影响；派生在后台完成后才出现候选
+- 触发条件：词库窗或协议导入通用词库并启用，且方案不在其关闭列表
+- 回退旧行为：停用或删除该通用词库
+- 钉住的测试：`wind-engine/tests/it/universal.rs::enabled_universal_derives_then_mounts`、`::off_schemas_excludes_only_listed_schema`
+- 来源：GH#362
+
+## 2026-12-04 · 拼音用户分库无权重的词不再近乎禁用（0.137）
+- 合入：待填；范围：拼音族方案挂的用户分库（`data/pinyin/dicts/*.dict.yaml`）
+- 变化：权重列为空或 0 的行按主库多字词分布的缺省档（2000 档，随包拼音约为 4）补权重。前：这些词按 0 计、几乎排不到前面（评测中新词首选 0%）；后：首选 76.7%，主库高频双字词首选不受影响
+- 触发条件：拼音用户分库存在无权重行
+- 回退旧行为：给该行写负权重（沉底）
+- 钉住的测试：`wind-engine/tests/it/user_dict_libs.rs::pinyin_lib_rows_without_weight_get_default_tier`
+- 来源：内部（通用词库设计 §7）
+
 ## 2026-12-03 · 拼音纯词表导入补多音备选读音、可按人名注音（0.137）
 - 合入：3c2aa030b；范围：拼音方案的纯词表导入（`dict.encodeWords`）
 - 变化：没被整词 / 子词定下读音的多音字，额外写入常用次读音（每词 ≤4，备选行权重减半），如词库里没有的「乐行善」前：只有 le xing shan → 后：le xing shan + yue xing shan（词库已有的整词不补）；勾「按人名处理」时姓氏按姓氏读音，如「曾国藩」zeng guo fan 在首位。手工加词仍只用主读音

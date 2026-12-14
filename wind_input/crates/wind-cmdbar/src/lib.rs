@@ -36,6 +36,41 @@ pub use services::{
     UrlOpener,
 };
 
+/// 文本里调用了哪些有副作用的函数（`名字(` 形式，名字可含 `.`，如 `proc.run`）：
+/// 查 [`default_registry`] 且 `pure == false` 的，去重保序。只用于安装提示，宁多勿漏，
+/// 不区分引号内外。
+pub fn effect_functions_in(text: &str) -> Vec<String> {
+    let reg = default_registry();
+    let b = text.as_bytes();
+    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !is_ident(b[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len()
+            && (is_ident(b[i]) || (b[i] == b'.' && i + 1 < b.len() && is_ident(b[i + 1])))
+        {
+            i += 1;
+        }
+        // 名字与括号之间容许空白（提示用途，宁多勿漏）
+        let mut j = i;
+        while b.get(j).is_some_and(|c| *c == b' ' || *c == b'\t') {
+            j += 1;
+        }
+        if b.get(j) == Some(&b'(') {
+            let name = &text[start..i];
+            if reg.lookup(name).is_some_and(|f| !f.pure) && !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[path = "lib_integration_tests.rs"]
 mod integration_tests;

@@ -68,6 +68,7 @@ fn seed(code: &str, text: &str, category: &str) -> PhraseSeed {
         position: 0,
         is_system: true,
         category: category.into(),
+        group: String::new(),
     }
 }
 
@@ -255,4 +256,72 @@ fn empty_lists_mean_no_restriction() {
             "空列表不该滤掉任何东西，{code} 被滤了"
         );
     }
+}
+
+// ───────────────────── 短语组按方案关闭 ─────────────────────
+
+fn grouped(coord: &Coordinator, off: &[&str]) {
+    let mut seeds = vec![seed("aa", "组内短语", ""), seed("aab", "组内更长", "")];
+    for s in &mut seeds {
+        s.group = "g".into();
+    }
+    coord.debug_install_grouped_phrases(
+        seeds,
+        vec![wind_phrase::PhraseGroupRule {
+            id: "g".into(),
+            enabled: true,
+            off_schemas: off.iter().map(|s| s.to_string()).collect(),
+        }],
+    );
+}
+
+/// 组在当前方案关闭：候选里没有它（`lookup`），它也不再占码位（`phrase_owns_code`）——后者漏接时
+/// 打字卡住不上屏。别的方案关闭不影响当前方案。
+#[test]
+fn group_off_for_active_schema_hides_and_releases_code() {
+    if !has_wubi() {
+        eprintln!("跳过：缺少 wubi86 方案");
+        return;
+    }
+    let coord = coord_with("group_off", "# 默认");
+    grouped(&coord, &["wubi86"]);
+    type_code(&coord, "aa");
+    assert!(
+        !page_contains(&coord, "组内短语"),
+        "{:?}",
+        coord.debug_page_texts()
+    );
+    assert!(!coord.debug_phrase_owns_code("aa"));
+    assert!(!coord.debug_phrase_owns_code("aab"));
+
+    let coord = coord_with("group_other", "# 默认");
+    grouped(&coord, &["pinyin"]);
+    type_code(&coord, "aa");
+    assert!(
+        page_contains(&coord, "组内短语"),
+        "{:?}",
+        coord.debug_page_texts()
+    );
+    assert!(coord.debug_phrase_owns_code("aa"));
+}
+
+/// 混输按混输自己的 id 判，不看成员：写成员 id 不关，写混输 id 才关。
+#[test]
+fn group_off_uses_mixed_schema_own_id() {
+    if !data_dir()
+        .join("schemas/wubi86_pinyin.schema.toml")
+        .exists()
+    {
+        eprintln!("跳过：缺少 wubi86_pinyin 方案");
+        return;
+    }
+    let mut c = cfg();
+    c.schema.available = vec!["wubi86_pinyin".into()];
+    c.schema.active = "wubi86_pinyin".into();
+    let coord = Coordinator::new_headless(c.clone(), Some(&data_dir()));
+    grouped(&coord, &["wubi86", "pinyin"]);
+    assert!(coord.debug_phrase_owns_code("aa"), "成员 id 不算");
+    let coord = Coordinator::new_headless(c, Some(&data_dir()));
+    grouped(&coord, &["wubi86_pinyin"]);
+    assert!(!coord.debug_phrase_owns_code("aa"));
 }

@@ -35,7 +35,7 @@ Rust 核心跨平台，引擎/词库/候选/词频类改动 macOS 自动受益�
 
 ### 出厂短语的 `darwin` 条目
 
-`data/system.phrases.toml` 里 `cono` / `coca` / `cohm` / `codl` 按平台各写一份。`wind-phrase`
+`data/phrases/commands.phrases.toml` 里 `cono` / `coca` / `cohm` / `codl` 按平台各写一份。`wind-phrase`
 的过滤曾经写死只收 `windows`，所以 macOS 上出的一直是 `notepad.exe` / `calc.exe` 那一份，
 `darwin` 条目从未生效过。现已改为按编译目标选平台（`wind-phrase` 的 `CURRENT_PLATFORM`，
 `platform = 'macos'` 与 `'darwin'` 等价）。**macOS 行为因此变了**，以下四条从此生效、取代原来的

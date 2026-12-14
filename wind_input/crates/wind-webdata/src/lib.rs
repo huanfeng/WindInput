@@ -8,6 +8,8 @@
 
 mod theme_render;
 pub use theme_render::set_preview_build_id;
+mod phrase_groups;
+mod universal;
 mod user_dicts;
 
 use serde_json::{Value, json};
@@ -641,6 +643,23 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "userDicts.delete" => user_dicts::delete(h, params),
         "userDicts.importAs" => user_dicts::import_as(h, params),
         "userDicts.setEnabled" => user_dicts::set_enabled(h, params),
+        "universal.list" => universal::list(h, params),
+        "universal.import" => universal::import(h, params),
+        "universal.update" => universal::update(h, params),
+        "universal.entries" => universal::entries(h, params),
+        "universal.saveEntries" => universal::save_entries(h, params),
+        "universal.setEnabled" => universal::set_enabled(h, params),
+        "universal.setScope" => universal::set_scope(h, params),
+        "universal.delete" => universal::delete(h, params),
+        "universal.status" => universal::status(h, params),
+        "phraseGroups.list" => phrase_groups::list(h, params),
+        "phraseGroups.setEnabled" => phrase_groups::set_enabled(h, params),
+        "phraseGroups.setScope" => phrase_groups::set_scope(h, params),
+        "phraseGroups.reset" => phrase_groups::reset(h, params),
+        "phraseGroups.preview" => phrase_groups::preview(h, params),
+        "phraseGroups.import" => phrase_groups::import(h, params),
+        "phraseGroups.update" => phrase_groups::update(h, params),
+        "phraseGroups.delete" => phrase_groups::delete(h, params),
         // 删除一个方案的全部用户数据（数据方案目录、它的备份、方案覆盖）；共用数据的拒绝。
         "userdata.purgeSchema" => h.web_userdata_purge_schema(params),
 
@@ -3034,6 +3053,8 @@ pub trait WebDataRpc: WebDataHost {
                     "weight": p.weight,
                     "enabled": p.enabled,
                     "isSystem": p.is_system,
+                    // 系统条目所属的短语组 id（用户短语为空串）
+                    "group": p.group,
                 })
             })
             .collect();
@@ -3156,6 +3177,7 @@ pub trait WebDataRpc: WebDataHost {
                 json!({
                     "code": p.code, "text": ui_text(&p.text), "weight": p.weight,
                     "position": p.position, "enabled": p.enabled, "isSystem": true,
+                    "group": p.group,
                 })
             })
             .collect();

@@ -38,10 +38,17 @@ impl Drop for Fixture {
 }
 
 fn factory_cojt() -> Vec<wind_phrase::PhraseSeed> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/system.phrases.toml");
-    assert!(p.is_file(), "找不到出厂短语文件：{}", p.display());
-    let seeds: Vec<_> = wind_phrase::PhraseLayer::parse_system_entries_for(&p, "windows")
-        .into_iter()
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/phrases");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("找不到出厂短语目录 {}：{e}", dir.display()))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".phrases.toml"))
+        .collect();
+    files.sort();
+    let seeds: Vec<_> = files
+        .iter()
+        .flat_map(|p| wind_phrase::PhraseLayer::parse_system_entries_for(p, "windows"))
         .filter(|e| e.code == "cojt")
         .map(|e| wind_phrase::PhraseSeed {
             code: e.code,
@@ -50,6 +57,7 @@ fn factory_cojt() -> Vec<wind_phrase::PhraseSeed> {
             position: e.position,
             is_system: true,
             category: e.category,
+            group: String::new(),
         })
         .collect();
     assert!(seeds.len() >= 2, "出厂 cojt 至少要能列出两条");

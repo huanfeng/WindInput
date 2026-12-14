@@ -69,12 +69,8 @@ impl Coordinator {
         // 短语作用域取活跃方案：本判据在普通输入态与 `z` 首键进 special 的退回判断里调用（后者问的就是
         // 「退回正常输入后这个码是不是活的」，恰好该按活跃方案判）。若日后在别的 overlay 语境里调用，
         // 要改成传 state 走 `phrase_spec_of`。
-        let spec = self
-            .engine_mgr
-            .behavior_for(&self.engine_mgr.active_schema_id())
-            .phrases
-            .clone();
-        let scope = crate::schema_scope::phrase_scope(&spec);
+        let src = self.phrase_scope_src(self.engine_mgr.active_schema_id());
+        let scope = crate::schema_scope::phrase_scope(&src);
         // 存在性判据用 `1`：只问「有没有以 code 开头的短语」，与显示门槛无关（见函数文档）。
         !phrases.lookup(code, &recent, &host, &scope).is_empty()
             || !phrases.lookup_prefix(code, &recent, 1, &scope).is_empty()
@@ -103,12 +99,8 @@ impl Coordinator {
         }
         let recent = self.recent_commits_snapshot();
         let host = wind_phrase::PhraseHost::empty();
-        let spec = self
-            .engine_mgr
-            .behavior_for(&self.engine_mgr.active_schema_id())
-            .phrases
-            .clone();
-        let scope = crate::schema_scope::phrase_scope(&spec);
+        let src = self.phrase_scope_src(self.engine_mgr.active_schema_id());
+        let scope = crate::schema_scope::phrase_scope(&src);
         !phrases.lookup(code, &recent, &host, &scope).is_empty()
     }
 

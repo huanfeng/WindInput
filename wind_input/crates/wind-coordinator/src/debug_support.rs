@@ -180,6 +180,16 @@ impl Coordinator {
             wind_phrase::PhraseLayer::from_records(records);
     }
 
+    /// 同 [`Self::debug_install_phrases`]，带短语组规则（仅测试用）。
+    pub fn debug_install_grouped_phrases(
+        &self,
+        records: Vec<wind_phrase::PhraseSeed>,
+        rules: Vec<wind_phrase::PhraseGroupRule>,
+    ) {
+        *self.phrases.write().unwrap_or_else(|e| e.into_inner()) =
+            wind_phrase::PhraseLayer::from_records_grouped(records, rules);
+    }
+
     /// 直接进入指定特殊方案（仅测试用；模拟热键直达：`key_code = 0`，不经 `try_activate_mode`）。
     pub fn debug_enter_special(&self, id: &str, key_code: u32) -> bool {
         let Some(idx) = self.special_mode_idx(id) else {
@@ -339,6 +349,32 @@ impl Coordinator {
             // 诊断口径：看全部短语，不套方案级作用域——这个 API 回答的是「库里有什么」，
             // 不是「当前方案能用什么」。后者由候选路径自己过滤。
             .lookup(code, &[], &host, &wind_phrase::PhraseScope::ALL)
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    }
+
+    /// 同 [`Self::debug_phrase_texts`]，但只看某一分类（`""` = 未分类）的短语（仅测试）。
+    pub fn debug_phrase_texts_in(&self, code: &str, category: &str) -> Vec<String> {
+        let clip = |_n: i64| String::new();
+        let reverse = |_: &str, _: &str, _: usize| String::new();
+        let host = wind_phrase::PhraseHost {
+            clip: &clip,
+            reverse: &reverse,
+            sync_clip: &|_| None,
+            sync_clip_on: &|| false,
+        };
+        let cats = [category.to_string()];
+        let scope = wind_phrase::PhraseScope {
+            enabled: true,
+            categories: &cats,
+            exclude: &[],
+            schema: "",
+        };
+        self.phrases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .lookup(code, &[], &host, &scope)
             .into_iter()
             .map(|c| c.text)
             .collect()

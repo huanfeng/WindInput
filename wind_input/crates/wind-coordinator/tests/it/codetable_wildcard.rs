@@ -89,6 +89,7 @@ fn zz_phrases() -> Vec<wind_phrase::PhraseSeed> {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     };
     vec![seed("zzbd", "、"), seed("zzsz", "…")]
 }
@@ -864,6 +865,7 @@ fn phrases_do_not_join_wildcard_results() {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     };
     for on in [false, true] {
         let coord = Coordinator::new_headless(wubi(on, "z"), Some(&data_dir()));

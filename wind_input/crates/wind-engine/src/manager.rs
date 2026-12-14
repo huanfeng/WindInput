@@ -523,6 +523,12 @@ pub struct EngineManager {
     /// 已建引擎所用用户分库的指纹（方案 id → [(数据方案, 指纹)]），建引擎前记下。不带路径的
     /// `dict.reload` 据此判断分库变没变（[`Self::user_dicts_changed`]）。
     user_dicts_seen: Mutex<HashMap<String, Vec<(String, String)>>>,
+    /// 通用词库各数据方案的派生状态（`refresh_universal` 写）。
+    universal_status: Mutex<universal::StatusMap>,
+    /// 上次复核时通用词库目录的指纹（`universal_changed` 比对）。
+    universal_seen: Mutex<Option<String>>,
+    /// 后台派生复核的请求标记与唤醒。
+    universal_work: (Mutex<bool>, std::sync::Condvar),
     /// 方案级 `[key_actions]` 表缓存（schema_id → 表）。
     ///
     /// 必须缓存：消费点 `Coordinator::bound_action_for` 在按键热路径上。值用 `Arc`，
@@ -940,6 +946,9 @@ impl EngineManager {
             dict_stats_cache: Mutex::new(HashMap::new()),
             dict_stats_gates: Mutex::new(HashMap::new()),
             user_dicts_seen: Mutex::new(HashMap::new()),
+            universal_status: Mutex::new(HashMap::new()),
+            universal_seen: Mutex::new(None),
+            universal_work: (Mutex::new(false), std::sync::Condvar::new()),
             key_actions_cache: Mutex::new(HashMap::new()),
             session_actions_cache: Mutex::new(HashMap::new()),
             behavior_cache: Mutex::new(HashMap::new()),
@@ -2205,6 +2214,11 @@ impl EngineManager {
         ) else {
             return Default::default();
         };
+        let mut schema = schema;
+        // 通用词库层由单字码表派生而来，不能反过来进单字码表
+        schema
+            .dictionaries
+            .retain(|d| !d.id.starts_with(universal::ID_PREFIX));
         let cap = schema.engine.codetable.max_code_length;
         let dicts = Self::load_dicts_individually(&schema, &data_dir.join("schemas"));
         if dicts.is_empty() {
@@ -3081,6 +3095,7 @@ impl EngineManager {
                         );
                     }
                     info!("Loaded engine: {} (type={:?})", schema_id, engine_type);
+                    self.on_engine_loaded_universal();
                     // 活跃方案的引擎（重）建好了：影子层后台预热。非活跃方案等切过去时再热
                     // （`on_active_changed`），不为用户未必会用的方案读盘。
                     if schema_id == self.active_schema_id() {
@@ -6973,6 +6988,7 @@ impl EngineManager {
         // 用户分库在 override 之后登记：开关只认 dicts.toml，override 里同 id 的项不起作用。
         if let Some(dir) = user_text_dir {
             Self::inject_user_dicts(&mut base, schema_id, dir);
+            Self::inject_universal_dicts(&mut base, schema_id, dir);
         }
         // 字段级容错（`tolerant_de`）的回落是静默的，不触发段级降级。清空→反序列化→取走，
         // 把这些回落也收进 `degraded_items` 告知用户。
@@ -8417,9 +8433,19 @@ impl EngineManager {
                 enabled.len() - 1
             );
             let mut layers = vec![Self::load_rime_pinyin_dict(&main)?];
+            // 用户分库没写权重的行（权重 0，显式写 0 的同样）补缺省档，否则在拼音里近乎禁用（§7）。
+            // 只有这条全拼音分层路径补；混挂了别的类型而落到 combined 的方案不补。
+            // 主库整库定权时没有分布可依，不补。
+            let fill = (enabled[0].default_weight.is_none()
+                && enabled[1..]
+                    .iter()
+                    .any(|e| e.id.starts_with(wind_store::user_dicts::ID_PREFIX)))
+            .then(|| Self::pinyin_default_fill(&layers[0]))
+            .flatten();
             for e in &enabled[1..] {
                 let full = resolve(&e.path);
-                match Self::load_rime_pinyin_dict(&full) {
+                let lib_fill = fill.filter(|_| e.id.starts_with(wind_store::user_dicts::ID_PREFIX));
+                match Self::load_rime_pinyin_dict_with(&full, lib_fill) {
                     Some(d) => layers.push(d),
                     None => warn!("扩展词库 {} 加载失败，本次不挂这一层", full.display()),
                 }
@@ -8768,6 +8794,18 @@ impl EngineManager {
 
     /// 加载 rime_pinyin 词典（主表 + import_tables 子表归并到内容寻址的 `merged.wdat`）。
     fn load_rime_pinyin_dict(dict_path: &Path) -> Option<CachedDict> {
+        Self::load_rime_pinyin_dict_with(dict_path, None)
+    }
+
+    /// 拼音主库多字词分布上的缺省档权重（`TIER_DEFAULT`），主库无从分档时 `None`。
+    fn pinyin_default_fill(main: &CachedDict) -> Option<i32> {
+        weight_tier::tier_of_dict(main, weight_tier::PINYIN_TAG, |w| w)
+            .map(|t| t.to_scheme(weight_tier::default_tier()))
+            .filter(|w| *w > 0)
+    }
+
+    /// `fill`：归并时把权重 0 的条目改成这个值（用户分库无权重行），进缓存指纹。
+    fn load_rime_pinyin_dict_with(dict_path: &Path, fill: Option<i32>) -> Option<CachedDict> {
         // wdat-only：拼音是独立于 CachedDict::load_at_with 的第二条链路（要读 yaml 头展开
         // import_tables 再并行解析正文），源缺失时那两步全废，故须在此单独拦截。
         if !dict_path.is_file()
@@ -8795,7 +8833,15 @@ impl EngineManager {
             };
         }
         // merged.wdat 写到可写缓存目录：安装目录通常只读，写在源旁会失败、拼音无候选。
-        let merged_slot = cache_path(dict_path, "merged.wdat");
+        // 补缺省权重的版本另占一个槽：与不补的（统计、反查走的逐库加载）互不挤占。
+        let merged_slot = cache_path(
+            dict_path,
+            if fill.is_some() {
+                "merged-fill.wdat"
+            } else {
+                "merged.wdat"
+            },
+        );
         // 按缓存文件 single-flight（不是按方案）：pinyin / shuangpin / 混输的拼音子引擎都指向
         // 同一个 merged.wdat。全部源（主表 + 子表）经 rime_source_paths 收集，与 combined 层共用。
         let build_lock = wind_dict::reader_pool::file_lock(&merged_slot);
@@ -8809,15 +8855,17 @@ impl EngineManager {
 
         // 内容寻址：槽位 + 全部源的指纹 → 实际文件名。任一源内容或源清单变化都换出另一个
         // 文件名，旧 merged 自然不会被复用。文件在，就是它。
+        let tag = match fill {
+            Some(f) => format!("{MERGED_CACHE_TAG}|fill={f}"),
+            None => MERGED_CACHE_TAG.to_string(),
+        };
         let content =
-            wind_dict::cache_fp::resolve_slot_fp(&merged_slot, &src_refs, MERGED_CACHE_TAG).map(
-                |fp| {
-                    (
-                        wind_dict::cache_fp::slot_content_path(&merged_slot, &fp),
-                        fp,
-                    )
-                },
-            );
+            wind_dict::cache_fp::resolve_slot_fp(&merged_slot, &src_refs, &tag).map(|fp| {
+                (
+                    wind_dict::cache_fp::slot_content_path(&merged_slot, &fp),
+                    fp,
+                )
+            });
         if let Some((path, _)) = &content
             && path.is_file()
         {
@@ -8903,6 +8951,10 @@ impl EngineManager {
                 if c.peek().is_some_and(|(k, _)| *k == min_code) {
                     let (_, leaf) = c.next().expect("peeked");
                     for (t, w, _o, b) in readers[ti].leaf_entries(leaf) {
+                        let w = match fill {
+                            Some(f) if w == 0 => f,
+                            _ => w,
+                        };
                         merged.push((t, w, b));
                     }
                 }
@@ -9109,6 +9161,8 @@ fn misplaced_dict_font_keys(schema: &toml::Value) -> Vec<String> {
 
 mod dict_stats;
 mod dict_view;
+pub mod universal;
+mod weight_tier;
 
 /// 全局模糊音配置 → 引擎 `FuzzyConfig`：`enabled` 作总开关，未启用时所有模糊标志归零。
 /// 双拼同键音节不来自用户配置，由 `with_shuangpin` 从布局推出。`hint` 是管理器的共享开关

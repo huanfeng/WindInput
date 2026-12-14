@@ -2267,6 +2267,7 @@ fn phrase_reset_default_keeps_system() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         }])
         .unwrap();
 

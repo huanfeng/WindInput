@@ -41,6 +41,7 @@ pub trait ReadingTable {
 }
 
 /// 次读音权重 ≥ 该字最高读音权重 × 本比例才算常用（备选读音只取常用者）。
+/// 通用词库派生结果依赖此值，改动须同步升 `universal::derive::DERIVE_VERSION`。
 pub(crate) const COMMON_READING_RATIO: f64 = 0.02;
 
 /// 实际生效的比例。只有评测构建（`eval` 特性）才认环境变量 `WIND_PINYIN_COMMON_RATIO`，
@@ -360,6 +361,7 @@ impl Default for ReadingOptions {
 }
 
 /// 每词最多几个读音（含主读音）。
+/// 通用词库派生结果依赖此值，改动须同步升 `universal::derive::DERIVE_VERSION`。
 pub const MAX_WORD_READINGS: usize = 4;
 
 /// 姓氏读音表：`姓<TAB>读音`，复姓读音以空格分隔音节。

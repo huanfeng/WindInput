@@ -91,5 +91,6 @@ mod shuangpin_raw_parity;
 mod shuangpin_reverse_keys;
 mod shuangpin_separator;
 mod text_codes;
+mod universal;
 mod user_dict_libs;
 mod wubi_pinyin_slow_probe;

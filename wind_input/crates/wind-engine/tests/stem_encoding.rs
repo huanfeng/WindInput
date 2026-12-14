@@ -5,12 +5,13 @@ use std::path::PathBuf;
 use wind_config::Config;
 use wind_engine::EngineManager;
 
-const STEM_HEAD: &str = "---\nname: x\ncolumns:\n  - text\n  - code\n  - weight\n  - stem\n...\n";
-const PLAIN_HEAD: &str = "---\nname: x\n...\n";
+const STEM_HEAD: &str =
+    "---\nname: stemt\ncolumns:\n  - text\n  - code\n  - weight\n  - stem\n...\n";
+const PLAIN_HEAD: &str = "---\nname: stemt\n...\n";
 
 const SCHEMA_TOML: &str = r#"
 [schema]
-id = "@ID@"
+id = "__ID__"
 name = "stem 测试"
 
 [engine]
@@ -20,8 +21,8 @@ type = "codetable"
 max_code_length = 4
 
 [[dictionaries]]
-id = "@ID@_main"
-path = "@ID@/@ID@.dict.yaml"
+id = "stemt_main"
+path = "__ID__/main.dict.yaml"
 type = "rime_codetable"
 default = true
 
@@ -38,10 +39,10 @@ formula = "AaBaCaCb"
 "#;
 
 /// 每个用例一份独立数据目录，用完即删。
+/// 每个夹具独立的方案 id：缓存目录按方案 id 分槽，共用 id 的用例并行时会互相踩。
 struct Fixture {
-    /// 每个用例独立的方案 id：词库缓存按方案 id 分槽，并行用例共用会互相读到对方的缓存。
-    id: String,
     dir: PathBuf,
+    id: String,
     mgr: EngineManager,
 }
 
@@ -52,18 +53,18 @@ impl Drop for Fixture {
 }
 
 fn fixture(tag: &str, head: &str, body: &str) -> Fixture {
-    let id = format!("stem{tag}");
-    let dir = std::env::temp_dir().join(format!("wi-stem-{}-{tag}", std::process::id()));
+    let id = format!("stemt_{tag}_{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("wi-{id}"));
     let _ = std::fs::remove_dir_all(&dir);
     let schemas = dir.join("schemas");
     std::fs::create_dir_all(schemas.join(&id)).unwrap();
     std::fs::write(
         schemas.join(format!("{id}.schema.toml")),
-        SCHEMA_TOML.replace("@ID@", &id),
+        SCHEMA_TOML.replace("__ID__", &id),
     )
     .unwrap();
     std::fs::write(
-        schemas.join(&id).join(format!("{id}.dict.yaml")),
+        schemas.join(&id).join("main.dict.yaml"),
         format!("{head}{body}"),
     )
     .unwrap();
@@ -71,7 +72,7 @@ fn fixture(tag: &str, head: &str, body: &str) -> Fixture {
     cfg.schema.available = vec![id.clone()];
     cfg.schema.active = id.clone();
     let mgr = EngineManager::new(&cfg, Some(&dir));
-    Fixture { id, dir, mgr }
+    Fixture { dir, id, mgr }
 }
 
 #[test]
