@@ -18,6 +18,15 @@ int main()
                       ResponseType::ReplaceBackward, ResponseType::StatusUpdate,
                       ResponseType::HoldComposition, ResponseType::CommitAndHold, ResponseType::Error})
         if (ShouldReturnToHost(type)) ++failures;
+    // 联想态 Ctrl/Alt 组合：修饰键仍按着才重放（微信等宿主不认原生交还）；
+    // 任一所需修饰键已松开就退回原生交还，免得宿主收到不带修饰的普通键。
+    using wind::ctrlalt::ShouldReplayAssocCombo;
+    if (!ShouldReplayAssocCombo(true, false, false, true, false, false)) ++failures;  // Ctrl+Enter，Ctrl 仍按着
+    if (!ShouldReplayAssocCombo(true, false, true, true, false, true)) ++failures;    // Ctrl+Shift+X 都按着
+    if (!ShouldReplayAssocCombo(false, true, false, false, true, false)) ++failures;  // Alt+S，Alt 仍按着
+    if (ShouldReplayAssocCombo(true, false, false, false, false, false)) ++failures;  // Ctrl 已松开
+    if (ShouldReplayAssocCombo(true, false, true, true, false, false)) ++failures;    // Shift 已松开
+    if (ShouldReplayAssocCombo(false, true, false, true, false, false)) ++failures;   // 按着的是别的修饰键
     std::printf("ctrl_alt_cleanup_policy_test: %d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

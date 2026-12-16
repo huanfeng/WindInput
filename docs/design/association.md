@@ -334,8 +334,11 @@ N-1 条」上。而 `PassThrough` / `NotHandled` 这一格，问一次就够。
 其余几条事实（自 `assoc_release_on_passthrough` 的注释迁来）：
 
 - **Ctrl/Alt 组合刻意不排除**：联想态下 Ctrl+S 等同样落 `PassThrough`（TSF 的 `ctrl_alt_cleanup`
-  分支已吃下转发），改判后 C++ 经 `_ReplayKeyToHost` 重放，物理修饰键仍按着，宿主
-  `GetKeyState` 能还原组合语义。macOS 侧对照基线是 `passThrough` 臂：`clearThenPassThrough`
+  分支已吃下转发）。改判后 C++ 在按键所带修饰键仍全部按着时经 `_ReplayKeyToHost` 重放主键，
+  宿主 `GetKeyState` 能还原组合语义；任一修饰键已松开则原生交还（`*pfEaten = FALSE`），因为重放
+  只补主键，宿主会收到不带修饰的普通键。判据是 `CtrlAltCleanupPolicy.h` 的 `ShouldReplayAssocCombo`。
+  曾一律原生交还，在不补发 WM_KEYDOWN 的宿主（微信）里丢键：联想时 Ctrl+Enter 只收起联想、消息
+  发不出去。macOS 侧对照基线是 `passThrough` 臂：`clearThenPassThrough`
   只在前缀为空时多清一次 marked text（正是占位符），无文本丢失、无消费差异。
 - **「唯一出口」只对桌面与 macOS 成立**：移动端 `wind-mobile` 的 `key_down` 直调内层
   `handle_key_event`，本收口与 `adopt_orphaned_placeholder` 都不生效，且 `edit_ops.rs` 会把
