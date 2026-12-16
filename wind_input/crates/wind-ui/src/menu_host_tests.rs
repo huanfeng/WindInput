@@ -320,7 +320,11 @@ fn host_wheel_scrolls_a_tall_menu() {
     h.pointer(&cap, MenuPointerEvent::Wheel(-120), px, py);
     let f = cap.take();
     assert_eq!(f.len(), 1, "滚动只重推顶层：{f:?}");
-    assert_eq!((f[0].2, f[0].3, f[0].4, f[0].5), (x, y, w, hh), "滚动时面板不动");
+    assert_eq!(
+        (f[0].2, f[0].3, f[0].4, f[0].5),
+        (x, y, w, hh),
+        "滚动时面板不动"
+    );
     h.pointer(&cap, MenuPointerEvent::Wheel(-120), 1000, 280);
     assert!(cap.take().is_empty(), "菜单外滚轮不动");
 }

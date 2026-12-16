@@ -261,7 +261,10 @@ fn host_wheel_event_drives_the_same_scroll() {
     *m.state.borrow_mut() = st;
     m.apply_pointer(E::Wheel(-120), 50, 100);
     assert_eq!(m.state.borrow().levels[0].scroll, 3);
-    assert!(m.state.borrow().scroll.rehover, "滚完要按指针原位置重算悬停");
+    assert!(
+        m.state.borrow().scroll.rehover,
+        "滚完要按指针原位置重算悬停"
+    );
     m.apply_pointer(E::Wheel(-20), 50, 100);
     m.apply_pointer(E::Wheel(-20), 50, 100);
     assert_eq!(m.state.borrow().levels[0].scroll, 4, "触摸板小 delta 累积");
