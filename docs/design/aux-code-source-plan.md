@@ -10,7 +10,7 @@
 
 **Spec:** `docs/design/text-code-lookup.md`（第一期）、`docs/design/aux-code-schema-source.md`（第 0、1 期）。
 
-**工作位置：** worktree `/home/dufeng/develop/windinput/wt-auxsrc/WindInput`，分支 `feat/aux-code-source`。
+**工作位置：** worktree `../wt-auxsrc/WindInput`，分支 `feat/aux-code-source`。
 harness 每条命令后会把 cwd 重置回主仓——**每条 Bash 都要显式 `cd` 到 worktree**。
 
 ## Global Constraints
@@ -24,7 +24,7 @@ harness 每条命令后会把 cwd 重置回主仓——**每条 Bash 都要显�
 - 提交：`git commit -F - --only -- <自己的路径…>`；新文件先 `git add -- <该文件>`。禁用 `git add -A` / `git add .` / `git commit -a` / `git stash` / `reset --hard`。
 - 格式化：只对改动文件 `rustfmt --edition 2024 <file>`，**不跑 `cargo fmt --all`**。
 - 测试命令（在 `wind_input/` 下）：
-  `mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p <crate> <filter>`。
+  `mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p <crate> <filter>`。
   TMPDIR 不要用 scratchpad（路径过长会让 socket 测试假红）。
 - 注释与测试说明用中文，风格对齐所在文件（「为什么」写在注释里，不写流水账）。
 
@@ -100,7 +100,7 @@ fn global_generation_still_moves_on_any_write() {
 
 - [ ] **Step 2: 跑测试确认失败**
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-store --test words_generation_of`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-store --test words_generation_of`
 Expected: 编译失败，`no method named words_generation_of`。
 
 - [ ] **Step 3: 实现**
@@ -161,13 +161,13 @@ Expected: 编译失败，`no method named words_generation_of`。
 
 - [ ] **Step 4: 跑测试确认通过，并跑整个 crate**
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-store`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-store`
 Expected: 全部 PASS。
 
 - [ ] **Step 5: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-store/src/store.rs crates/wind-store/src/user_words.rs crates/wind-store/src/temp_words.rs crates/wind-store/src/draft_words.rs crates/wind-store/tests/words_generation_of.rs
 git add -- crates/wind-store/tests/words_generation_of.rs
 git commit -F - --only -- crates/wind-store/src/store.rs crates/wind-store/src/user_words.rs crates/wind-store/src/temp_words.rs crates/wind-store/src/draft_words.rs crates/wind-store/tests/words_generation_of.rs <<'EOF'
@@ -281,7 +281,7 @@ mod tests {
 }
 ```
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --lib text_codes`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --lib text_codes`
 Expected: FAIL（`todo!()` panic）。
 
 - [ ] **Step 2: 实现**
@@ -492,13 +492,13 @@ pub(crate) fn prewarm(slots: &SharedSlots, store: &wind_store::Store, data_schem
 
 - [ ] **Step 3: 跑测试确认通过**
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --lib text_codes`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --lib text_codes`
 Expected: 5 passed。
 
 - [ ] **Step 4: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-engine/src/text_codes.rs crates/wind-engine/src/lib.rs
 git add -- crates/wind-engine/src/text_codes.rs
 git commit -F - --only -- crates/wind-engine/src/text_codes.rs crates/wind-engine/src/lib.rs <<'EOF'
@@ -607,7 +607,7 @@ fn view_any_code_walks_both_layers() {
 }
 ```
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test text_codes`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test text_codes`
 Expected: 编译失败（`word_codes_display` / `prewarm_text_codes` / `text_codes` 不存在）。
 
 - [ ] **Step 2: 实现 `TextCodeView`（text_codes.rs 追加）**
@@ -777,17 +777,17 @@ fn reverse_index_keeps(k: &str, requested: &str, primary: &str, pins: &[String])
 
 Run:
 ```
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test text_codes
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --lib reverse_index_keeps
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine -p wind-coordinator
+cd ../wt-auxsrc/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test text_codes
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --lib reverse_index_keeps
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine -p wind-coordinator
 ```
 Expected: 全部 PASS。
 
 - [ ] **Step 6: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-engine/src/text_codes.rs crates/wind-engine/src/manager.rs crates/wind-engine/src/lib.rs crates/wind-engine/tests/text_codes.rs crates/wind-coordinator/src/comment.rs crates/wind-coordinator/src/coordinator.rs
 git add -- crates/wind-engine/tests/text_codes.rs
 git commit -F - --only -- crates/wind-engine/src/text_codes.rs crates/wind-engine/src/manager.rs crates/wind-engine/src/lib.rs crates/wind-engine/tests/text_codes.rs crates/wind-coordinator/src/comment.rs crates/wind-coordinator/src/coordinator.rs <<'EOF'
@@ -891,7 +891,7 @@ mod tests {
 
 （`AuxCodeTable::from_rows` 的实际签名以 `table.rs:97` 为准：`Vec<(char, &str)>`。`Candidate` 若没有 `Default`，照 `session.rs` 测试里的构造方式写。）
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-aux-code`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-aux-code`
 Expected: 编译失败（`AuxCodeLookup` / `read_name` 未定义）。
 
 - [ ] **Step 2: 实现**
@@ -951,16 +951,16 @@ pub fn read_name(path: &std::path::Path) -> Option<String> {
 
 Run:
 ```
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-aux-code
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc cargo check -p wind-coordinator --tests
+cd ../wt-auxsrc/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-aux-code
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc cargo check -p wind-coordinator --tests
 ```
 Expected: 全部 PASS；协调器照常编译（`&AuxCodeTable` 自动转 `&dyn`）。
 
 - [ ] **Step 4: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-aux-code/src/lookup.rs crates/wind-aux-code/src/lib.rs crates/wind-aux-code/src/filter.rs crates/wind-aux-code/src/session.rs crates/wind-aux-code/src/loader.rs
 git add -- crates/wind-aux-code/src/lookup.rs
 git commit -F - --only -- crates/wind-aux-code/src/lookup.rs crates/wind-aux-code/src/lib.rs crates/wind-aux-code/src/filter.rs crates/wind-aux-code/src/session.rs crates/wind-aux-code/src/loader.rs crates/wind-aux-code/src/table.rs <<'EOF'
@@ -1060,7 +1060,7 @@ fn plain_file_entries_behave_as_before() {
 
 （`File` 里的路径以 `resolve_schema_resource` 实际返回为准；若它返回的是规范化后的路径，断言改为比较 `ends_with("aux_code/t.txt")`。）
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test aux_code_sources`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test aux_code_sources`
 Expected: 编译失败（`AuxSource` 未导出 / 无 `sources` 字段）。
 
 - [ ] **Step 2: 实现**
@@ -1168,16 +1168,16 @@ impl AuxCodeSettings {
 
 Run:
 ```
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test aux_code_sources
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-config -p wind-engine -p wind-coordinator aux
+cd ../wt-auxsrc/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-engine --test aux_code_sources
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-config -p wind-engine -p wind-coordinator aux
 ```
 Expected: 全部 PASS。
 
 - [ ] **Step 4: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-config/src/schema.rs crates/wind-engine/src/manager.rs crates/wind-engine/src/lib.rs crates/wind-engine/tests/aux_code_sources.rs crates/wind-coordinator/src/handle_aux_code.rs
 git add -- crates/wind-engine/tests/aux_code_sources.rs
 git commit -F - --only -- crates/wind-config/src/schema.rs crates/wind-engine/src/manager.rs crates/wind-engine/src/lib.rs crates/wind-engine/tests/aux_code_sources.rs crates/wind-coordinator/src/handle_aux_code.rs <<'EOF'
@@ -1331,7 +1331,7 @@ EOF
 
 （`c.store` 的实际字段名以 `Coordinator` 为准；`Esc` 退出后候选是否复原为进入前那组，照已有用例 `schema_switch_invalidates_aux_code_table` 的写法——它在 Esc 后直接再次进入。）
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-coordinator --lib handle_aux_code`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-coordinator --lib handle_aux_code`
 Expected: `schema_source_filters_by_codetable_codes` / `schema_source_includes_user_words` FAIL（方案来源尚被忽略，`enter` 因无来源返回 None 或不筛）；`source_change_takes_effect_without_schema_switch` FAIL（缓存沿用旧表，`q` 全滤空）。**记下这三条红的输出**。
 
 - [ ] **Step 2: 实现 `aux_code_source.rs`**
@@ -1552,16 +1552,16 @@ impl AuxCodeLookup for AuxLookupNow<'_> {
 
 Run:
 ```
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-coordinator --lib handle_aux_code
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-coordinator
+cd ../wt-auxsrc/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-coordinator --lib handle_aux_code
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-coordinator
 ```
 Expected: 新增 4 条与既有辅助码用例全部 PASS；协调器全量无回归。
 
 - [ ] **Step 5: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-coordinator/src/aux_code_source.rs crates/wind-coordinator/src/lib.rs crates/wind-coordinator/src/coordinator.rs crates/wind-coordinator/src/handle_aux_code.rs crates/wind-coordinator/src/handle_mode.rs
 git add -- crates/wind-coordinator/src/aux_code_source.rs
 git commit -F - --only -- crates/wind-coordinator/src/aux_code_source.rs crates/wind-coordinator/src/lib.rs crates/wind-coordinator/src/coordinator.rs crates/wind-coordinator/src/handle_aux_code.rs crates/wind-coordinator/src/handle_mode.rs <<'EOF'
@@ -1630,7 +1630,7 @@ EOF
 
 （`schema_name` 若对 hidden 方案返回别的值，以其实际行为为准调整断言；`c.web_data_rpc` 的调用方式照同文件既有用例。）
 
-Run: `cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata schema_aux_code_sources`
+Run: `cd ../wt-auxsrc/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata schema_aux_code_sources`
 Expected: FAIL（未知方法）。
 
 - [ ] **Step 2: 实现**
@@ -1700,15 +1700,15 @@ pub struct AuxCodeSourceOptions {
 
 Run:
 ```
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata
+cd ../wt-auxsrc/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata
 ```
 Expected: 全部 PASS。
 
 - [ ] **Step 4: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-engine/src/manager.rs crates/wind-engine/src/lib.rs crates/wind-webdata/src/lib.rs
 git commit -F - --only -- crates/wind-engine/src/manager.rs crates/wind-engine/src/lib.rs crates/wind-webdata/Cargo.toml crates/wind-webdata/src/lib.rs Cargo.lock <<'EOF'
 feat(webdata): schema.auxCodeSources —— 列出可作辅助码来源的码表方案与码表文件
@@ -1732,9 +1732,9 @@ EOF
 
 Run:
 ```
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test --workspace 2>&1 | grep -E "^test result|FAILED|panicked" | awk '/test result/{p+=$4; f+=$6} /FAILED|panicked/{print} END{print "passed="p" failed="f}'
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc cargo clippy -p wind-store -p wind-engine -p wind-aux-code -p wind-coordinator -p wind-webdata --tests -- -D warnings
+cd ../wt-auxsrc/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test --workspace 2>&1 | grep -E "^test result|FAILED|panicked" | awk '/test result/{p+=$4; f+=$6} /FAILED|panicked/{print} END{print "passed="p" failed="f}'
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc cargo clippy -p wind-store -p wind-engine -p wind-aux-code -p wind-coordinator -p wind-webdata --tests -- -D warnings
 ```
 Expected: `failed=0`，passed 为四位数（~4600 量级，见 worktree-test-count-baseline；明显偏少说明数据目录没生效）；clippy 无警告。
 
@@ -1746,7 +1746,7 @@ Expected: `failed=0`，passed 为四位数（~4600 量级，见 worktree-test-co
 - [ ] **Step 3: 提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput
+cd ../wt-auxsrc/WindInput
 git commit -F - --only -- docs/design/text-code-lookup.md docs/design/aux-code-schema-source.md data/schemas/pinyin.schema.toml data/schemas/shuangpin.schema.toml <<'EOF'
 docs(aux-code): 第一期落地回填 —— 设计文档状态与提交号，方案文件注释补 schema: 写法
 EOF

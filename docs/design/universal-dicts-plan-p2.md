@@ -64,7 +64,7 @@ fn common_count_zero_top_weight_keeps_only_first() {
 }
 ```
 
-- [ ] **Step 2: 确认失败** — `cd /home/dufeng/develop/windinput/wt-udict/WindInput/wind_input && cargo test -p wind-engine --lib common_count`，编译失败。
+- [ ] **Step 2: 确认失败** — `cd ../wt-udict/WindInput/wind_input && cargo test -p wind-engine --lib common_count`，编译失败。
 - [ ] **Step 3: 实现** — `build_inner` 排序后按字分组时，用该组首个（最高）权重算阈值，数前缀里 `w as f64 >= top as f64 * COMMON_READING_RATIO` 的个数；`top <= 0` 时为 1。
 - [ ] **Step 4: 确认通过** — `cargo test -p wind-engine --lib generate`，全部 PASS（含 `legacy_equiv` 对拍）。
 - [ ] **Step 5: 提交**（`generate.rs`、`generate_tests.rs`，信息：`feat(pinyin): 单字读音表记常用读音数`）
@@ -210,10 +210,10 @@ fn unknown_char_yields_nothing() {
 ### Task 5: 设置端开关与备选读音权重（wind-setting）
 
 **Files:**
-- Modify: `/home/dufeng/develop/windinput/wt-udict/wind-setting/src/pages/dict/state.rs`（`io_weight` 附近新增两个信号；`encode_word_batches` 传参；`zip_codes` 返回主码标记；`import_word_list` 的 TSV 权重）
-- Modify: `/home/dufeng/develop/windinput/wt-udict/wind-setting/src/pages/dict/user_libs.rs`（分库导入同样传参，复用同一组信号或其镜像）
-- Modify: `/home/dufeng/develop/windinput/wt-udict/wind-setting/src/pages/dict/dialogs.rs`（权重行 `io_weight_row` 旁加两个勾选框，只在纯词列表时可见）
-- Modify: `/home/dufeng/develop/windinput/wt-udict/wind-setting/src/pages/dict/wordlist.rs`（`to_tsv` / `import_batches` 支持逐行权重）
+- Modify: `../wt-udict/wind-setting/src/pages/dict/state.rs`（`io_weight` 附近新增两个信号；`encode_word_batches` 传参；`zip_codes` 返回主码标记；`import_word_list` 的 TSV 权重）
+- Modify: `../wt-udict/wind-setting/src/pages/dict/user_libs.rs`（分库导入同样传参，复用同一组信号或其镜像）
+- Modify: `../wt-udict/wind-setting/src/pages/dict/dialogs.rs`（权重行 `io_weight_row` 旁加两个勾选框，只在纯词列表时可见）
+- Modify: `../wt-udict/wind-setting/src/pages/dict/wordlist.rs`（`to_tsv` / `import_batches` 支持逐行权重）
 - Test: 上述文件既有测试模块
 
 **Interfaces:**
@@ -227,7 +227,7 @@ fn unknown_char_yields_nothing() {
 - [ ] **Step 1: 写失败测试** — `zip_codes` 标记首码；`to_tsv` 首码行 1200、备选行 600；导入时 `dict.encodeWords` 调用参数带 `polyphone: true, asName: false`，勾选「按人名处理」后为 `asName: true`。
 - [ ] **Step 2: 确认失败**。
 - [ ] **Step 3: 实现**。
-- [ ] **Step 4: 确认通过** — `CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-udict-setting cargo test`，与基线对比无新增红。
+- [ ] **Step 4: 确认通过** — `CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-udict-setting cargo test`，与基线对比无新增红。
 - [ ] **Step 5: 提交**（信息：`feat(dict): 纯词表导入可选多音备选读音与人名处理，备选读音权重减半`）
 
 ---

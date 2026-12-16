@@ -24,9 +24,9 @@
 - 记账：码表候选记全码（`main_freq_code`），拼音候选照旧。组合区显示原始缓冲，通配键按原样显示。
 - 关闭通配 ⇒ 一切与现状逐键相同；开通配但串里没有通配键 ⇒ 与关闭时逐键相同。
 - 提交纪律：禁止 `git add -A` / `git add .` / `git commit -a` / `git stash`；新文件先 `git add -- <path>`；提交一律 `git commit -F - --only -- <自己的路径…>`；提交前 `git diff --cached --name-status` 核对暂存区、提交后 `git show --stat HEAD` 核对文件数。**任何提交都不带 `wind_input/Cargo.lock`**。每次提交前 `git -C <仓> branch --show-current` 须为 `feat/wildcard-mixed`。
-- 路径：一切改动都在 `/home/dufeng/develop/windinput/wt-wcmix/{WindInput,wind-setting,WindInputDocs}` 下；**绝不**碰 `/home/dufeng/develop/windinput/{WindInput,wind-setting,WindInputDocs}`。
+- 路径：一切改动都在 `../wt-wcmix/{WindInput,wind-setting,WindInputDocs}` 下；**绝不**碰 `../{WindInput,wind-setting,WindInputDocs}`。
 - 格式化：禁止 `cargo fmt` / `cargo fmt --all`；只对自己改过的文件跑 `rustfmt --edition 2024 --check <file>`，其 diff 只落在自己 hunk 内才去掉 `--check` 执行，否则按 diff 手工采纳自己那几处。
-- 测试环境：cargo 一律在 `wind_input/` 下、带 `CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix`（先 `mkdir -p /tmp/wct-wcmix`；路径要短，别用 scratchpad）；全量跑加 `--no-fail-fast`。wind-setting 的 `dev.sh sg / st` 带 `CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix-ws`。
+- 测试环境：cargo 一律在 `wind_input/` 下、带 `CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix`（先 `mkdir -p /tmp/wct-wcmix`；路径要短，别用 scratchpad）；全量跑加 `--no-fail-fast`。wind-setting 的 `dev.sh sg / st` 带 `CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix-ws`。
 - 集成测试依赖 `build_dev/data`，缺失时静默跳过而计数照绿——以 `--test codetable_wildcard` 耗时 ≥ 1s 且输出无「跳过」为数据在位判据。
 - 日志：`info!` 不得含用户输入 / 候选。
 
@@ -66,8 +66,8 @@
 - [ ] **Step 0: 记全量基线**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput && git status --short --branch && git log --oneline -1
-cd wind_input && mkdir -p /tmp/wct-wcmix && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcmix/baseline.log | grep -E "^test result" | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
+cd ../wt-wcmix/WindInput && git status --short --branch && git log --oneline -1
+cd wind_input && mkdir -p /tmp/wct-wcmix && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcmix/baseline.log | grep -E "^test result" | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
 ```
 
 Expected: 分支 `feat/wildcard-mixed`、工作区干净；记下 `passed=` / `failed=` 两个数（Task 6 对照用）。`failed` 非 0 时先把失败名单记进账本，它们不属于本计划。
@@ -175,8 +175,8 @@ mod wildcard_tier_tests {
 - [ ] **Step 2: 跑，确认红**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input && mkdir -p /tmp/wct-wcmix
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-candidate wildcard_tier_tests
+cd ../wt-wcmix/WindInput/wind_input && mkdir -p /tmp/wct-wcmix
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-candidate wildcard_tier_tests
 ```
 
 Expected: 编译失败，`error[E0560]: struct \`Candidate\` has no field named \`is_wildcard\``。
@@ -211,10 +211,10 @@ Expected: 编译失败，`error[E0560]: struct \`Candidate\` has no field named 
 - [ ] **Step 4: 跑，确认绿 + 全 workspace 编译**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-candidate wildcard_tier_tests
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib wildcard_results_carry_is_wildcard
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo check --workspace --tests
+cd ../wt-wcmix/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-candidate wildcard_tier_tests
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib wildcard_results_carry_is_wildcard
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo check --workspace --tests
 ```
 
 Expected: 3 个用例通过；`cargo check` 无错误。核对点：若 `check` 报某处 `Candidate { … }` 字面量缺字段（没用 `..Default::default()` 的穷举构造），在那处补 `is_wildcard: false,`，并把该文件加进本任务的提交路径。
@@ -222,7 +222,7 @@ Expected: 3 个用例通过；`cargo check` 无错误。核对点：若 `check` 
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput
+cd ../wt-wcmix/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-candidate/src/candidate.rs wind_input/crates/wind-engine/src/codetable/engine.rs
 git -C . branch --show-current
 git diff --cached --name-status
@@ -430,8 +430,8 @@ git show --stat HEAD
 - [ ] **Step 2: 跑，确认红**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib mixed::engine::tests::wildcard
+cd ../wt-wcmix/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib mixed::engine::tests::wildcard
 ```
 
 Expected: 编译失败，`error[E0599]: no method named \`wildcard_code_length\``（及 `wildcard_mixes_pinyin`）。
@@ -568,9 +568,9 @@ Expected: 编译失败，`error[E0599]: no method named \`wildcard_code_length\`
 - [ ] **Step 4: 跑，确认绿 + 混输模块回归**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib mixed::
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --test codetable_wildcard
+cd ../wt-wcmix/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib mixed::
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --test codetable_wildcard
 ```
 
 Expected: `mixed::` 全绿（含 4 条新用例）；`codetable_wildcard` 全绿（`wildcard_key` 未放开，协调器行为不变）、耗时 ≥ 1s。
@@ -578,7 +578,7 @@ Expected: `mixed::` 全绿（含 4 条新用例）；`codetable_wildcard` 全绿
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput
+cd ../wt-wcmix/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-engine/src/engine.rs wind_input/crates/wind-engine/src/mixed/engine.rs wind_input/crates/wind-engine/src/manager.rs
 git -C . branch --show-current
 git diff --cached --name-status
@@ -705,9 +705,9 @@ git show --stat HEAD
 - [ ] **Step 2: 跑，确认红**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --lib wildcard::tests
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib wildcard_code_length_is_primary_max
+cd ../wt-wcmix/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --lib wildcard::tests
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib wildcard_code_length_is_primary_max
 ```
 
 Expected: coordinator 编译失败 `error[E0599]: no method named \`wildcard_pattern_of\``；engine 那条断言失败（`left: None, right: Some('z')`）。
@@ -848,10 +848,10 @@ pub(crate) fn last_seg_is_pinyin(state: &State) -> bool {
 - [ ] **Step 4: 跑，确认绿 + 协调器回归**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --lib wildcard::tests
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib mixed::
-time CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --no-fail-fast --test codetable_wildcard --test input_flow --test mix_repeat_no_freq --test commit_highlighted_key --test top_commit_learn 2>&1 | grep -E "^test result|FAILED|panicked|跳过"
+cd ../wt-wcmix/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --lib wildcard::tests
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-engine --lib mixed::
+time CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --no-fail-fast --test codetable_wildcard --test input_flow --test mix_repeat_no_freq --test commit_highlighted_key --test top_commit_learn 2>&1 | grep -E "^test result|FAILED|panicked|跳过"
 ```
 
 Expected: 全绿；输出无「跳过」。`mixed_pinyin_scheme_ignores_wildcard` 此时仍绿（`hanzi` 超码长整串字面，与关闭时相同），由 Task 4 替换。若 `input_flow` 的混输用例转红，说明某处混输行为在「串里没有 z」时也变了——回查 `wildcard_lead_yields` 的提前返回是否误伤了非通配键路径（它只在 `wildcard_decision` 里被调用）。
@@ -859,7 +859,7 @@ Expected: 全绿；输出无「跳过」。`mixed_pinyin_scheme_ignores_wildcard
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput
+cd ../wt-wcmix/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-coordinator/src/wildcard.rs wind_input/crates/wind-coordinator/src/handle_candidate.rs wind_input/crates/wind-coordinator/src/coordinator.rs wind_input/crates/wind-engine/src/mixed/engine.rs
 git -C . branch --show-current
 git diff --cached --name-status
@@ -1099,8 +1099,8 @@ fn mixed_without_wildcard_key_is_identical_to_off() {
 - [ ] **Step 2: 跑**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input
-time CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --test codetable_wildcard -- --nocapture 2>&1 | grep -E "^test |test result|跳过|panicked"
+cd ../wt-wcmix/WindInput/wind_input
+time CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-coordinator --test codetable_wildcard -- --nocapture 2>&1 | grep -E "^test |test result|跳过|panicked"
 ```
 
 Expected: 全绿、无「跳过」、耗时 ≥ 1s。核对点（真实数据相关，红了先查数据再查实现）：
@@ -1110,7 +1110,7 @@ Expected: 全绿、无「跳过」、耗时 ≥ 1s。核对点（真实数据相
 - [ ] **Step 3: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput
+cd ../wt-wcmix/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-coordinator/tests/codetable_wildcard.rs
 git -C . branch --show-current
 git diff --cached --name-status
@@ -1151,8 +1151,8 @@ git show --stat HEAD
 - [ ] **Step 2: 重生成产物、还原 appVersion、跑邻仓测试**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix-ws ./scripts/dev.sh sg
+cd ../wt-wcmix/WindInput
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix-ws ./scripts/dev.sh sg
 cd ../wind-setting
 for f in src/assets/capabilities.snapshot.json src/mockdata/config.json; do
   old=$(git show HEAD:"$f" | grep -m1 '"appVersion"' || true)
@@ -1160,8 +1160,8 @@ for f in src/assets/capabilities.snapshot.json src/mockdata/config.json; do
   if [ -n "$old" ] && [ "$old" != "$new" ]; then sed -i "s|$new|$old|" "$f"; fi
 done
 git diff --stat
-cd ../WindInput && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix-ws ./scripts/dev.sh st
-cd wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-rpc --test wind_setting_assets
+cd ../WindInput && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix-ws ./scripts/dev.sh st
+cd wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test -p wind-rpc --test wind_setting_assets
 ```
 
 Expected: `git diff --stat` 只列 manifest，外加 snapshot / mockdata 中**因 hint 文本**产生的差异（若二者不含 hint，则只有 manifest 一个文件）；`st` 全绿；`wind_setting_assets` 全绿。label 未改，`pinyin_initials.txt` 不应变化——变了说明生成器取词范围与预期不符，停下回报。
@@ -1184,7 +1184,7 @@ Expected: `git diff --stat` 只列 manifest，外加 snapshot / mockdata 中**�
 Run:
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInputDocs && pnpm install --frozen-lockfile && pnpm lint
+cd ../wt-wcmix/WindInputDocs && pnpm install --frozen-lockfile && pnpm lint
 ```
 
 Expected: 通过。
@@ -1227,7 +1227,7 @@ Expected: 通过。
 - [ ] **Step 5: 三个仓各自提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/wind-setting
+cd ../wt-wcmix/wind-setting
 git branch --show-current
 git diff --cached --name-status
 # 路径以 Step 2 `git diff --stat` 实际列出的为准；未变化的生成文件不要列
@@ -1264,8 +1264,8 @@ git show --stat HEAD
 - [ ] **Step 1: 全量测试**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input
-time CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcmix/full.log | grep -E "^test result|FAILED|panicked" | tail -60
+cd ../wt-wcmix/WindInput/wind_input
+time CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix TMPDIR=/tmp/wct-wcmix cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcmix/full.log | grep -E "^test result|FAILED|panicked" | tail -60
 grep -E "^test result" /tmp/wct-wcmix/full.log | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
 ```
 
@@ -1274,8 +1274,8 @@ Expected: `failed` 与开工前基线相同（基线为 0 则为 0）；`passed`
 - [ ] **Step 2: 编译门**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix cargo check-headless
-cd .. && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcmix ./scripts/dev.sh k
+cd ../wt-wcmix/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix cargo check-headless
+cd .. && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcmix ./scripts/dev.sh k
 ```
 
 Expected: 均通过。
@@ -1283,7 +1283,7 @@ Expected: 均通过。
 - [ ] **Step 3: 占位与提交范围自查**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcmix/WindInput
+cd ../wt-wcmix/WindInput
 base=$(git merge-base HEAD main)
 git log --oneline "$base"..HEAD
 git diff "$base"..HEAD --stat

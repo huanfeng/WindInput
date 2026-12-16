@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- WindInput 工作区 `/home/dufeng/develop/windinput/wt-udict/WindInput`，wind-setting 工作区 `/home/dufeng/develop/windinput/wt-udict/wind-setting`（Task 6 时建），分支都叫 `feat/universal-dicts`。每条 Bash 显式 `cd`。
-- 环境：`export CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-udict TMPDIR=/home/dufeng/.cache/wi-tmp-udict`（先 `mkdir -p "$TMPDIR"`）；设置端用 `CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-udict-setting`。
+- WindInput 工作区 `../wt-udict/WindInput`，wind-setting 工作区 `../wt-udict/wind-setting`（Task 6 时建），分支都叫 `feat/universal-dicts`。每条 Bash 显式 `cd`。
+- 环境：`export CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-udict TMPDIR=$HOME/.cache/wi-tmp-udict`（先 `mkdir -p "$TMPDIR"`）；设置端用 `CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-udict-setting`。
 - 提交：`git commit -F - --only -- <自己的路径…>`；禁止 `git add -A` / `git add .` / `git commit -a`；新文件先 `git add <file>`。
 - 格式化只对改过的文件 `rustfmt --edition 2024 <files>`，不跑 `cargo fmt --all`。
 - 注释、提交信息简短，一句结论，不写 GH#、日期、实测过程。
@@ -75,13 +75,13 @@ fn scan_stems_without_columns_decl_is_empty() {
 
 另补一条列解析用例：`columns: [text, code, weight, stem]` → `stem_col == Some(3)`、`weight_col == Some(2)`（现有直接比较 `ColumnSpec` 字面量的用例补 `stem_col: None`）。
 
-- [ ] **Step 2: 确认失败** — `cd /home/dufeng/develop/windinput/wt-udict/WindInput/wind_input && cargo test -p wind-dict scan_stems`，Expected：编译失败（`scan_stems` 未定义）。
+- [ ] **Step 2: 确认失败** — `cd ../wt-udict/WindInput/wind_input && cargo test -p wind-dict scan_stems`，Expected：编译失败（`scan_stems` 未定义）。
 - [ ] **Step 3: 实现** — 复用 `rime_body_offset` / `find_no_comment_directive` / `resolve_columns`；逐行按 `\t` 切列，注释行、空行跳过（同加载器）。
 - [ ] **Step 4: 确认通过** — `cargo test -p wind-dict`，全部 PASS。
 - [ ] **Step 5: 提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-udict/WindInput
+cd ../wt-udict/WindInput
 rustfmt --edition 2024 wind_input/crates/wind-dict/src/codetable.rs wind_input/crates/wind-dict/src/codetable_tests.rs
 git commit -F - --only -- wind_input/crates/wind-dict/src/codetable.rs wind_input/crates/wind-dict/src/codetable_tests.rs <<'EOF'
 feat(dict): 码表列解析认出 stem，scan_stems 取单字构词码
@@ -146,7 +146,7 @@ fn wscc_roundtrips_multi_codes_and_rejects_v1() {
 - [ ] **Step 5: 提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-udict/WindInput
+cd ../wt-udict/WindInput
 rustfmt --edition 2024 <本任务改动的 .rs 文件>
 git commit -F - --only -- <本任务改动的文件> <<'EOF'
 feat(dict): 单字表保留同长有效全码列表，.wscc 升 v2
@@ -259,7 +259,7 @@ fn without_stem_all_significant_full_codes_participate() {
 - [ ] **Step 2: 确认失败** — `cargo test -p wind-engine --test stem_encoding`，编译失败（API 未定义）。
 - [ ] **Step 3: 实现** — 重建分支里 `apply_stems(&mut idx, Self::collect_stems(&schema, &data_dir.join("schemas")))`；复用分支不读源文件。stem 内容已随词库摘要进指纹，`SINGLE_CHAR_CODES_TAG` v2 已让旧表失效，不另加摘要项。
 - [ ] **Step 4: 确认通过** — `cargo test -p wind-engine --test stem_encoding --test single_char_codes_cache --test engine_manager && cargo test -p wind-engine --lib`，PASS。
-- [ ] **Step 5: 回归探针（不提交）** — 把 `/home/dufeng/develop/windinput/WindInputCodeTable/schemas/{wubi98,jjm}` 的方案与词库放进临时数据目录，`#[ignore]` 探针对全部多字词跑 `encode_words_all`，统计「词库编码 ∈ 结果」比例与每词平均码数：五笔98 必须 100% / 1.00，jjm 应约 92.1% / 1.09（spec §5 表）。偏差超过 0.5 个百分点要查清原因再继续。跑完删除探针文件。
+- [ ] **Step 5: 回归探针（不提交）** — 把 `../WindInputCodeTable/schemas/{wubi98,jjm}` 的方案与词库放进临时数据目录，`#[ignore]` 探针对全部多字词跑 `encode_words_all`，统计「词库编码 ∈ 结果」比例与每词平均码数：五笔98 必须 100% / 1.00，jjm 应约 92.1% / 1.09（spec §5 表）。偏差超过 0.5 个百分点要查清原因再继续。跑完删除探针文件。
 - [ ] **Step 6: 提交**（`manager.rs`、`manager_tests.rs`、`tests/stem_encoding.rs`（先 `git add`），信息：`feat(engine): 单字表叠加 stem，提供多码出码接口`）
 
 ---
@@ -296,14 +296,14 @@ fn without_stem_all_significant_full_codes_participate() {
 ### Task 6: 设置端导入优先用 `allCodes`（wind-setting）
 
 **Files:**
-- Modify: `/home/dufeng/develop/windinput/wt-udict/wind-setting/src/pages/dict/state.rs`（`zip_codes` 约 :4270）
+- Modify: `../wt-udict/wind-setting/src/pages/dict/state.rs`（`zip_codes` 约 :4270）
 - Test: 同文件既有 `zip_codes` 测试所在模块（找 `zip_codes` 的用例）
 
 **Interfaces:**
 - Consumes: Task 5 `dict.encodeWords` 的 `allCodes`。
 - Produces: `zip_codes(words, v)` 返回的行：有 `allCodes` 时每个非空码一行 `(code, word)`，某词 `allCodes[i]` 为空计入出不了码数；没有 `allCodes` 时按原 `codes` 逻辑。长度不符同样整体报错。
 
-- [ ] **Step 1: 建工作区** — `cd /home/dufeng/develop/windinput/wind-setting && git worktree add /home/dufeng/develop/windinput/wt-udict/wind-setting -b feat/universal-dicts HEAD && ln -s /home/dufeng/develop/windinput/wind-ui-rust /home/dufeng/develop/windinput/wt-udict/wind-ui-rust`（收尾删软链：`rm /home/dufeng/develop/windinput/wt-udict/wind-ui-rust`，不带尾斜杠）。
+- [ ] **Step 1: 建工作区** — `cd ../wind-setting && git worktree add ../wt-udict/wind-setting -b feat/universal-dicts HEAD && ln -s ../wind-ui-rust ../wt-udict/wind-ui-rust`（收尾删软链：`rm ../wt-udict/wind-ui-rust`，不带尾斜杠）。
 - [ ] **Step 2: 写失败测试**
 
 ```rust
@@ -325,7 +325,7 @@ fn zip_codes_falls_back_without_all_codes() {
 
 （类型名按 `zip_codes` 实际所属 impl 填。）
 
-- [ ] **Step 3: 确认失败** — `cd /home/dufeng/develop/windinput/wt-udict/wind-setting && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-udict-setting cargo test zip_codes`。
+- [ ] **Step 3: 确认失败** — `cd ../wt-udict/wind-setting && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-udict-setting cargo test zip_codes`。
 - [ ] **Step 4: 实现并确认通过**（同命令 PASS；mock 路由里 `dict.encodeWords` 的返回若需要，补 `allCodes`）。
 - [ ] **Step 5: 提交**（`src/pages/dict/state.rs`，信息：`feat(dict): 纯词表导入按 allCodes 写入全部构词码`）
 
@@ -333,6 +333,6 @@ fn zip_codes_falls_back_without_all_codes() {
 
 ## 收尾
 
-- [ ] WindInput：`cd /home/dufeng/develop/windinput/wt-udict/WindInput/wind_input && cargo clippy -p wind-dict -p wind-engine -p wind-coordinator -p wind-webdata --all-targets -- -D warnings` 无告警；`cargo test -p wind-dict -p wind-engine -p wind-coordinator -p wind-webdata --no-fail-fast` 全绿（有红先在主仓同命令对照是否基线）。
+- [ ] WindInput：`cd ../wt-udict/WindInput/wind_input && cargo clippy -p wind-dict -p wind-engine -p wind-coordinator -p wind-webdata --all-targets -- -D warnings` 无告警；`cargo test -p wind-dict -p wind-engine -p wind-coordinator -p wind-webdata --no-fail-fast` 全绿（有红先在主仓同命令对照是否基线）。
 - [ ] wind-setting：`cargo clippy --all-targets` 无新增告警，`cargo test` 与主仓基线对比无新增红。
 - [ ] 与 spec 的差异：无。WindInputCodeTable 的 stem 检查脚本不在本计划。
