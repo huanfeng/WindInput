@@ -647,12 +647,10 @@ public class InputController: IMKInputController {
     /// 上屏侧 (经引擎写进文档的文本) 由 `BridgeResponseRouter.insertCommitted` 记, 两侧成对。
     @discardableResult
     private func passThroughToHost(_ event: NSEvent) -> Bool {
-        router.digitTracker.noteKeyPassthrough(
-            vk: KeyHandler.toWindowsVK(event.keyCode),
-            modifiers: KeyHandler.toModifiers(event.modifierFlags))
-        router.seqTracker.noteKeyPassthrough(
-            vk: KeyHandler.toWindowsVK(event.keyCode),
-            modifiers: KeyHandler.toModifiers(event.modifierFlags))
+        // 与上报同一口径 (按布局字符折算), 否则非美式布局下记下的是美式键面的字符。
+        let ks = KeyHandler.stroke(for: event)
+        router.digitTracker.noteKeyPassthrough(vk: ks.vk, modifiers: ks.modifiers)
+        router.seqTracker.noteKeyPassthrough(vk: ks.vk, modifiers: ks.modifiers)
         return false
     }
 
