@@ -23,7 +23,7 @@ if "%~1"=="" (
 rem Known subcommands and help/version flags are passed through as-is.
 rem Must match the CLI dispatch in apps\service\src\main.rs (guarded by wind_cli_bat_tests.rs):
 rem a missing name falls into the `config` fallback below and fails with an unrelated config error.
-for %%s in (config schema dict phrase backup restart theme ui ime sync system help --help -h --version -V) do (
+for %%s in (config schema dict phrase backup restart theme ui ime sync path system help --help -h --version -V) do (
     if "%~1"=="%%s" goto passthrough
 )
 
