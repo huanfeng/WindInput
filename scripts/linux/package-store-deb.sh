@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # 把已构建的通用 .deb 重打成 deepin / UOS 应用商店布局（只重排文件，不重新编译）。
 #
-#   scripts/linux/package-store-deb.sh [通用 deb]        # 缺省取 dist/linux 里最新的 amd64 包
+#   scripts/linux/package-store-deb.sh [通用 deb]        # 缺省取 dist/linux 里最新的 $DEB_ARCH 包
 #
 # 环境变量：
+#   DEB_ARCH 缺省取哪个架构的通用包：amd64（默认）| arm64。只在不给 [通用 deb] 时用到；
+#            商店包的架构一律以源 deb 的 Architecture 为准
 #   APPID    商店包名 / 应用 ID（默认 com.windinput.ime；上架后不可再改，否则用户无法覆盖升级）
 #   OUT_DIR  产物目录（默认 <仓库>/dist/linux-store）
 #
@@ -27,8 +29,9 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APPID="${APPID:-com.windinput.ime}"
 OUT_DIR="${OUT_DIR:-$REPO/dist/linux-store}"
-SRC="${1:-$(ls -t "$REPO"/dist/linux/windinput_*_amd64.deb 2>/dev/null | head -1)}"
-[[ -f "$SRC" ]] || { echo "用法: package-store-deb.sh <通用 deb>（缺省取 dist/linux 最新 amd64 包）" >&2; exit 1; }
+DEB_ARCH="${DEB_ARCH:-amd64}"
+SRC="${1:-$(ls -t "$REPO"/dist/linux/windinput_*_"$DEB_ARCH".deb 2>/dev/null | head -1)}"
+[[ -f "$SRC" ]] || { echo "用法: package-store-deb.sh <通用 deb>（缺省取 dist/linux 最新 $DEB_ARCH 包，DEB_ARCH=arm64 取 arm64）" >&2; exit 1; }
 [[ "$APPID" =~ ^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$ ]] || { echo "APPID 须为小写倒置域名: $APPID" >&2; exit 1; }
 
 ARCH="$(dpkg-deb -f "$SRC" Architecture)"
