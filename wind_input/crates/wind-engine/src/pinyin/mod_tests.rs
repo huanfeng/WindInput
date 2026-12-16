@@ -268,6 +268,52 @@ fn correction_spelling_is_cuttable() {
     assert!(r.candidates.iter().any(|c| c.text == "工"), "{r:?}");
 }
 
+/// 纠错音节嵌在句中（`bu` + `chogn` + `tu`）：整串不是词条，「冲突」要从句中起查、再与「不」组句。
+/// 词图不收纠错边时只出得了「补充」「不」，「不冲突」出不来。
+#[test]
+fn correction_syllable_joins_sentence() {
+    let words = [
+        ("bu", "不"),
+        ("buchong", "补充"),
+        ("chongtu", "冲突"),
+        ("tu", "图"),
+    ];
+    let eng = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    let r = eng.convert("buchogntu", 20).unwrap();
+    let c = r.candidates.iter().find(|c| c.text == "不冲突");
+    let c = c.unwrap_or_else(|| panic!("{:?}", r.candidates));
+    assert!(c.is_corrected, "纠错整句须标纠错：{c:?}");
+    assert_eq!(c.consumed_length, "buchogntu".len());
+    // 造词码是正确拼写，选中后按 `buchongtu` 学。
+    assert_eq!(
+        c.meta.learn_code.as_ref().map(|(code, _)| code.as_str()),
+        Some("buchongtu")
+    );
+}
+
+/// 打对了的输入不经纠错整句：`buchongtu` 的整句仍出自主路径、不带纠错标记，候选与关纠错时相同。
+#[test]
+fn correct_input_has_no_correction_sentence() {
+    let words = [
+        ("bu", "不"),
+        ("buchong", "补充"),
+        ("chongtu", "冲突"),
+        ("tu", "图"),
+    ];
+    let on = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    let off = engine_with_words(&words);
+    let a = on.convert("buchongtu", 20).unwrap();
+    let b = off.convert("buchongtu", 20).unwrap();
+    assert!(a.candidates.iter().all(|c| !c.is_corrected), "{a:?}");
+    let texts = |r: &ConvertResult| {
+        r.candidates
+            .iter()
+            .map(|c| c.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&a), texts(&b));
+}
+
 /// 双拼不启用换位纠错：两个 builder 谁先调都把纠错置空。
 #[test]
 fn shuangpin_drops_correction() {

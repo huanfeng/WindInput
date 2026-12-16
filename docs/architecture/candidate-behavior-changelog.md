@@ -27,6 +27,20 @@
 
 ---
 
+## 2026-12-16 · 句中纠错音节参与整句（0.137）
+
+- 合入：待合并；范围：全拼（含混输的拼音侧），双拼与手动分隔符不涉及
+- 变化：纠错音节前后都有完整音节、整串又不是词条时，多出一条纠错整句。`buchogntu`
+  前：「补充」「不」等，没有「不冲突」 → 后：首选「\*不冲突」（编码栏仍为 `bu'chogn'tu`）；
+  `womenbuyognqu` 前：首选「我们不哟功能去」 → 后：首选「\*我们不用去」。
+  打对的输入不变：纠错整句让位于吃满整串的非纠错词条（`nagni` 仍是「拿给你」），D6 照常。
+- 触发条件：开着拼写纠错且命中的规则开着（`gn_ng` 默认关）
+- 回退旧行为：`input.correction.enabled = false`（或关掉对应规则），无单独开关
+- 钉住的测试：`pinyin::tests::correction_syllable_joins_sentence`、
+  `pinyin_correction_sentence::{mid_sentence_correction_tops, typed_input_top_unchanged}`、
+  `wind-coordinator` 的 `pinyin_correction::mid_sentence_correction_tops_with_typed_preedit`
+- 来源：GH#444
+
 ## 2026-12-10 · 特殊方案可展开；展开相关键可被方案覆盖（0.137）
 
 - 合入：待合并；范围：`special:<id>` / z 键引导的特殊模式；展开态 `grid_*` 配置

@@ -135,6 +135,22 @@ fn preedit_keeps_typed_spelling_on_correction() {
     assert_eq!(show("gognping").preedit, "gogn'ping");
 }
 
+/// 纠错音节嵌在句中：界面首选是带标记的纠错整句，编码栏仍是用户原文的切分。
+#[test]
+fn mid_sentence_correction_tops_with_typed_preedit() {
+    if !has_data() {
+        return;
+    }
+    let s = show("buchogntu");
+    assert_eq!(
+        texts(&s.items).first(),
+        Some(&"*不冲突"),
+        "{:?}",
+        texts(&s.items)
+    );
+    assert_eq!(s.preedit, "bu'chogn'tu");
+}
+
 #[test]
 fn correct_input_has_no_marker() {
     if !has_data() {

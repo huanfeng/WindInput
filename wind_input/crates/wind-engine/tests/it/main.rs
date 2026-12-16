@@ -50,6 +50,7 @@ mod pinyin_completion;
 mod pinyin_completion_extra_syllables;
 mod pinyin_completion_promote_cap;
 mod pinyin_correction_floor;
+mod pinyin_correction_sentence;
 mod pinyin_demote_risk;
 mod pinyin_eval;
 mod pinyin_fullpinyin_fallback_completion;

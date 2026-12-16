@@ -823,6 +823,25 @@ fn sentence_blocked(blocked: &HashSet<String>, words: &[String]) -> bool {
     !blocked.is_empty() && !words.is_empty() && blocked.contains(&words.concat())
 }
 
+/// 词图节点（按终点分桶）转成解码器的输入格式，终点超出 `input_len` 的丢掉。
+fn word_lattice(nodes: &[Vec<lattice::LatticeNode>], input_len: usize) -> Vec<Vec<WordNode>> {
+    let mut lattice: Vec<Vec<WordNode>> = vec![Vec::new(); input_len + 1];
+    for (end_pos, nodes_at_end) in nodes.iter().enumerate().take(input_len + 1) {
+        for node in nodes_at_end {
+            lattice[end_pos].push(WordNode {
+                start: node.start,
+                end: node.end,
+                word: node.word.clone(),
+                syl_mask: node.syl_mask,
+                log_prob: node.log_prob,
+                canon: node.canon.clone(),
+                aux: 0,
+            });
+        }
+    }
+    lattice
+}
+
 impl PinyinEngine {
     /// 词图打分用词条自身的词典权重（见 `lattice::score_node_inner`）；词间搭配另由
     /// [`Self::with_grammar`] 挂的上下文模型提供。
@@ -882,6 +901,29 @@ impl PinyinEngine {
                 boundary: 0,
                 pieces: None,
             })
+    }
+
+    /// 走换位纠错边的整句（纠错召回步用）：`code` 上按含纠错边的切分图建词图解码，纠错音节经
+    /// 模糊展开换成正确音节查词、节点带纠错罚分。路径没踩纠错音节、或不足两个词时返回 `None`
+    /// ——单词由召回步逐前缀查到，不踩纠错音节的整句归主路径 step 2。
+    ///
+    /// 主路径词图不收纠错边（见 [`SegGraph::from_dag`]），这条整句只作为纠错候选另加，不改主整句。
+    fn correction_sentence(&self, code: &str) -> Option<viterbi::ViterbiResult> {
+        let graph = SegGraph::from_dag_with_correction(&Dag::build(code, &self.trie));
+        let mut nodes =
+            self.lattice_builder
+                .build(code, &graph, &self.dict, Some(&self.fuzzy_config), true);
+        self.maybe_add_store_nodes(code, &graph, true, &mut nodes);
+        self.drop_blocked_nodes(&mut nodes);
+        let result = self.decode_unblocked(&word_lattice(&nodes, code.len()), code.len());
+        if result.words.len() < 2 || !result.log_prob.is_finite() {
+            return None;
+        }
+        let typed = mixed_abbrev::syllables_from_boundary(code, result.boundary)?;
+        typed
+            .iter()
+            .any(|s| self.trie.is_correction_spelling(s))
+            .then_some(result)
     }
 
     /// 注入用户/临时造词层（L 造词显现）。链式 builder：构造后由 EngineManager 按 schema 挂上。
@@ -1764,23 +1806,7 @@ impl PinyinEngine {
                     .build(&completed, &seg_graph, dict, Some(&fz), true);
             self.drop_blocked_nodes(&mut lattice_nodes);
             let input_len = completed.len();
-            let mut lattice: Vec<Vec<WordNode>> = vec![Vec::new(); input_len + 1];
-            for (end_pos, nodes_at_end) in lattice_nodes.iter().enumerate() {
-                if end_pos > input_len {
-                    continue;
-                }
-                for node in nodes_at_end {
-                    lattice[end_pos].push(WordNode {
-                        start: node.start,
-                        end: node.end,
-                        word: node.word.clone(),
-                        syl_mask: node.syl_mask,
-                        log_prob: node.log_prob,
-                        canon: node.canon.clone(),
-                        aux: 0,
-                    });
-                }
-            }
+            let lattice = word_lattice(&lattice_nodes, input_len);
             let result = self.decode_unblocked(&lattice, input_len);
             let sentence: String = result.words.join("");
             // 按词频标定的阈值只看节点分，见 `ViterbiResult::lexical_log_prob`
@@ -2919,23 +2945,7 @@ impl PinyinEngine {
                 self.maybe_add_store_nodes(completed, &seg_graph, true, &mut lattice_nodes);
                 self.drop_blocked_nodes(&mut lattice_nodes);
                 let input_len = completed.len();
-                let mut lattice: Vec<Vec<WordNode>> = vec![Vec::new(); input_len + 1];
-                for (end_pos, nodes_at_end) in lattice_nodes.iter().enumerate() {
-                    if end_pos > input_len {
-                        continue;
-                    }
-                    for node in nodes_at_end {
-                        lattice[end_pos].push(WordNode {
-                            start: node.start,
-                            end: node.end,
-                            word: node.word.clone(),
-                            syl_mask: node.syl_mask,
-                            log_prob: node.log_prob,
-                            canon: node.canon.clone(),
-                            aux: 0,
-                        });
-                    }
-                }
+                let lattice = word_lattice(&lattice_nodes, input_len);
                 (Cow::Owned(lattice), input_len, 0)
             };
             // 整句 N-best（见 `Config::sentence_counts`）。默认 (1, 1) 时 `decode_nbest` 即单路径
@@ -4440,13 +4450,15 @@ impl PinyinEngine {
         }
 
         // 换位纠错召回：主切分不走纠错边（见 `Dag::maximum_match`），纠错词在这里按走纠错边的
-        // 切分另查——整串与含纠错音节的各级前缀，同 step 1 / step 3 的查法。放在全部召回之后：
+        // 切分另查——整串与含纠错音节的各级前缀（同 step 1 / step 3 的查法），外加一条走纠错边的
+        // 整句（[`Self::correction_sentence`]）。放在全部召回之后：
         // `push_unique` 同文先到者占位，同一文字有非纠错来源时留非纠错那条。
         // 经本步新增的文字：截断时只占非纠错候选用剩的名额（见下方截断处）。不能只看
         // `is_corrected`——末尾打字途中的半截（`zhon`）对齐判作前缀、不标纠错。
         let mut correction_added: std::collections::HashSet<String> = Default::default();
-        // 经「纠错音节 + 简拼尾」并入的文字：`fill_pinyin_hints` 按候选自身的码判纠错、会把它们判成
-        // 非纠错，收尾处要补标回来（界面的 `*` 前缀、低置信待遇都看 `is_corrected`）。
+        // 收尾处强制标 `is_corrected` 的文字（界面的 `*` 前缀、低置信待遇都看它）：经「纠错音节 +
+        // 简拼尾」并入的，`fill_pinyin_hints` 按候选自身的码会判成非纠错；纠错整句的读音对不齐
+        // （儿化、含英文）时那边整条不判，同样要兜住。
         let mut tail_corrected: std::collections::HashSet<String> = Default::default();
         if !self.fuzzy_config.correction.is_empty() && sp_result.is_none() && !has_sep {
             let corr_syls = Dag::build(query, trie).maximum_match_with_correction();
@@ -4484,6 +4496,61 @@ impl PinyinEngine {
                             candidates[before].meta.learn_code = learn;
                             candidates[before].meta.fuzzy_typed_boundary = typed;
                             correction_added.insert(candidates[before].text.clone());
+                        }
+                    }
+                }
+                // 纠错音节嵌在句中（`buchogntu` = 不 + 冲突）：上面只查从头起的整词，这里按含纠错边
+                // 的词图另组一条整句。同文的处理同上：非简拼的已有候选优先。
+                // 让位于吃满整串的非纠错词条（含混合简拼词）：打对了的 `nagni`（拿给你）不该被纠错
+                // 读法 `nagn|i` 组出的整句抢走首选。引擎合成的整句不算——混合简拼整句常是乱拼的
+                // （`womenbuyognqu` 的「我们不哟功能去」）。见 `typed_input_top_unchanged`。
+                if self.config.use_smart_compose && corr_syls.len() >= 2 {
+                    let code = corr_syls.concat();
+                    if let Some(r) = self.correction_sentence(&code) {
+                        let text = r.words.concat();
+                        candidates.retain(|c| {
+                            !(c.text == text
+                                && c.is_abbrev
+                                && c.consumed_length != 0
+                                && c.consumed_length < code.len())
+                        });
+                        if !candidates.iter().any(|c| c.text == text)
+                            && opts.admit.as_deref().is_none_or(|f| f(&text))
+                        {
+                            let rival = candidates
+                                .iter()
+                                .filter(|c| {
+                                    !c.is_synthesized
+                                        && !correction_added.contains(&c.text)
+                                        && (c.code == query
+                                            || (c.is_abbrev && c.consumed_length == 0))
+                                })
+                                .map(|c| c.weight)
+                                .max();
+                            let w = sentence_weight(r.log_prob, r.words.len());
+                            let weight = rival.map_or(w, |m| w.min(m.saturating_sub(1)).max(1));
+                            correction_added.insert(text.clone());
+                            tail_corrected.insert(text.clone());
+                            candidates.push(Candidate {
+                                text,
+                                weight,
+                                natural_order: candidates.len() as i32,
+                                source: CandidateSource::Pinyin,
+                                is_fuzzy: true,
+                                // 词库无此整条，上屏后按造词码（正确拼写）造词。
+                                is_synthesized: true,
+                                // 与混合简拼整句（step 2b）同层、按权重竞争：两者都是带节点罚分的
+                                // 词图整句，权重同轴。不标就落在全拼层、整层压过打对了的混合简拼
+                                // （`bagnei` 的「把国内」），也压过纠错整词（`degnluguo` 的「登录过」）。
+                                is_abbrev: true,
+                                boundary: r.boundary,
+                                meta: wind_candidate::CandidateMeta {
+                                    learn_code: r.learn_code(&code),
+                                    ..Default::default()
+                                },
+                                code,
+                                ..Default::default()
+                            });
                         }
                     }
                 }
