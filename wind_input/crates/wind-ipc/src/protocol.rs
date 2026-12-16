@@ -136,7 +136,8 @@ pub const CMD_UIELEMENT_ACTION: u16 = 0x021A;
 /// 的划分占专用码位、定长载荷。
 ///
 /// payload（16 字节，小端）：`event u32`（[`menu_pointer`]）+ `button u32`（X11 按键号：
-/// 1 左 / 2 中 / 3 右；移动时 0）+ `x i32` + `y i32`（屏幕坐标 = X11 根窗口坐标）。
+/// 1 左 / 2 中 / 3 右；移动时 0；滚轮时改存 delta，见 [`menu_pointer::MENU_POINTER_WHEEL`]）+
+/// `x i32` + `y i32`（屏幕坐标 = X11 根窗口坐标）。
 /// 同步请求回 ack；菜单已关时服务端让 UI 把菜单也收掉（两端对齐的自愈）。
 pub const CMD_MENU_POINTER: u16 = 0x021B;
 
@@ -144,6 +145,10 @@ pub const CMD_MENU_POINTER: u16 = 0x021B;
 pub mod menu_pointer {
     pub const MENU_POINTER_MOTION: u32 = 1;
     pub const MENU_POINTER_PRESS: u32 = 2;
+    /// 滚轮：`button` 位存 `i32` delta（按位转 u32），量纲同 `WM_MOUSEWHEEL`——一格 120、
+    /// 正 = 向上滚，高精度滚轮 / 触摸板可报小值；`x y` 是滚动时的指针位置。载荷仍是 16 字节，
+    /// 不认识这个 event 的旧服务端照常回 ack、丢弃，新旧两端可任意组合。
+    pub const MENU_POINTER_WHEEL: u32 = 3;
 }
 
 /// 上行（仅 Linux Fcitx5 addon）：交互浮层（悬浮工具栏 / 软键盘）上的指针事件。

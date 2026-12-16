@@ -129,7 +129,8 @@ public:
         std::function<void(int32_t delta)> scroll; // WHEEL_DELTA(120) 倍数，正 = 上滚
         /// 右键：target 同 `menu.open`；x y 是 popup 位图里的像素坐标。
         std::function<void(int32_t target, int32_t x, int32_t y)> contextMenu;
-        /// 菜单开着期间的指针事件（event 取 MENU_POINTER_*，button 左 1 中 2 右 3）。
+        /// 菜单开着期间的指针事件（event 取 MENU_POINTER_*，button 左 1 中 2 右 3；滚轮时是
+        /// 按位存的 delta）。
         std::function<void(uint32_t event, uint32_t button, int32_t x, int32_t y)> menuPointer;
         /// 状态气泡拖完：内容盒左上（输出坐标，位图像素）。同 X11 的 statusMoved。
         std::function<void(int32_t x, int32_t y)> statusMoved;
@@ -508,6 +509,11 @@ private:
     uint32_t menuMaxMs_ = kDefaultMenuMaxGrabMs;
     double layerPtrX_ = 0, layerPtrY_ = 0;
     void reportMenuPointer(uint32_t event, uint32_t button);
+    /// 指针此刻在菜单上（屏幕菜单的底板 / 各级，或合成进 popup 的菜单）：滚轮归菜单。
+    bool menuWheelTarget() const;
+    /// 报出攒好的一帧菜单滚轮（没有就什么都不做），走与移动 / 按下同一条上报路。
+    void flushMenuWheel();
+    MenuWheelFrame menuWheel_;
     Callbacks cb_;
     std::vector<CandidateHitRect> rects_;
     bool pointerInside_ = false;

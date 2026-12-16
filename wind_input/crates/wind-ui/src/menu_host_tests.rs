@@ -302,3 +302,25 @@ fn more_item_anchor_sentinel_uses_last_pointer() {
     let (_, _, x, y, _, _) = cap.take()[0];
     assert_eq!((x, y), (300, 400));
 }
+
+/// 宿主报来的滚轮滚超高菜单：向上滚到头不重推；向下一格重推顶层、面板几何不变；菜单外滚轮不动。
+#[test]
+fn host_wheel_scrolls_a_tall_menu() {
+    let (mut h, _rx, cap) = host();
+    h.set_work_area_scaled((0, 0, 1280, 300), 1.0, 1.0);
+    let tall: Vec<_> = (0..40)
+        .map(|i| leaf(&format!("t{i}"), MenuCmd::ToggleWidth))
+        .collect();
+    h.show(&cap, tall, MenuAnchor::at_point(100, 10));
+    let (_, _, x, y, w, hh) = cap.take()[0];
+    assert!(y + hh as i32 <= 300, "超高菜单要限高：{y}+{hh}");
+    let (px, py) = (x + w as i32 / 2, y + hh as i32 / 2);
+    h.pointer(&cap, MenuPointerEvent::Wheel(120), px, py);
+    assert!(cap.take().is_empty(), "已在顶端，向上滚不动");
+    h.pointer(&cap, MenuPointerEvent::Wheel(-120), px, py);
+    let f = cap.take();
+    assert_eq!(f.len(), 1, "滚动只重推顶层：{f:?}");
+    assert_eq!((f[0].2, f[0].3, f[0].4, f[0].5), (x, y, w, hh), "滚动时面板不动");
+    h.pointer(&cap, MenuPointerEvent::Wheel(-120), 1000, 280);
+    assert!(cap.take().is_empty(), "菜单外滚轮不动");
+}

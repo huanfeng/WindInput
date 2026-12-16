@@ -22,7 +22,7 @@ Fcitx5 的 `InputContext`。引擎/词库/候选逻辑全在服务里，这里**
 | `include/Utf.h` + `src/core/Utf.cpp` | UTF-16 码元 ↔ UTF-8 字节换算（服务端光标以 UTF-16 计，Fcitx5 要字节偏移） |
 | `include/ServiceLauncher.h` + `src/core/ServiceLauncher.cpp` | 连不上服务时拉起它（节流 20 秒）。`spawnDetached`（设置程序共用）：双 fork（fcitx5 不替我们回收子进程，实测 posix_spawn 出来的服务退出后留 defunct）、新会话、清信号掩码并复位处置、stdio 接 /dev/null、关掉 3 起的 fd |
 | `include/SettingsLauncher.h` + `src/core/SettingsLauncher.cpp` | 下行扩展信封 `settings.open` 的 body 解析（JSON argv）与设置程序路径（`WIND_INPUT_SETTING` / `/usr/lib/windinput/wind_setting`）。只启动自己的设置程序，信封内容只进参数位 |
-| `include/Menu.h` + `src/core/Menu.cpp` | 自绘菜单的纯逻辑：kind ↔ 级、候选窗右键的目标、空闲超时（`WIND_MENU_IDLE_TIMEOUT_MS`） |
+| `include/Menu.h` + `src/core/Menu.cpp` | 自绘菜单的纯逻辑：kind ↔ 级、候选窗右键的目标、空闲超时（`WIND_MENU_IDLE_TIMEOUT_MS`）、滚轮 delta 换算（X11 按钮号；Wayland `wl_pointer` 按 frame 成帧的 `MenuWheelFrame`） |
 | `include/HostUi.h` + `src/core/HostUi.cpp` | 交给 Fcitx5 呈现的部分：模式镜像（托盘图标：服务端按主字运行时渲染的 `windinput-lbl-[dev-]<状态>-<主字十六进制，超长为 h+散列>`，没写出时退回种子 `windinput-zh/en/caps`；中英、大写锁定位与标签从服务端四种状态帧学）、addon 加载时预建用户图标目录、大写锁定的本端判定（`CapsLockTracker`）、应用内预编辑过滤掉单空格占位组合 |
 | `include/OverlayInput.h` + `src/core/OverlayInput.cpp` | 光栅浮层与候选悬停的鼠标交互纯逻辑：按键 → 动作（拖动 / 菜单 / 关闭）、菜单 target、悬停门控、提示的悬停延后与离开重定、拖动落位 |
 | `include/ShmFrame.h` + `src/core/ShmFrame.cpp` | 候选帧 SHM 读端（对位 `SharedMemoryReader.swift`）、落位几何 `placePanel`（对位 `CandidatePanel.show` 的翻转/钳制）与浮层落位 `placeOverlay`、命中测试 |
@@ -285,8 +285,8 @@ addon 在主线程（经 EventDispatcher）按名只读打开 SHM、拷出一帧
   原样摆放、不夹回。只有**新映射**的一级才提到最上；已显示的级只换像素 / 位置、不重排 z 序——
   否则父菜单一次高亮重绘就会盖住翻到左侧的子菜单（Windows `plan_render` 的同一教训）。
 - **抓指针**：第 0 级出现时 `xcb_grab_pointer(owner_events=1)`，全部收起时放开。抓取期间本连接
-  上的全部指针事件（含候选窗上的）只进菜单：移动按批合并、按下立即报（先把积着的移动报掉保序），
-  松开 / 滚轮 / 离开不报。别的客户端还抓着（刚点完托盘菜单）时每 50ms 重试、最多 1 秒；抓不住菜单
+  上的全部指针事件（含候选窗上的）只进菜单：移动按批合并、按下与竖向滚轮（按钮 4/5，`MENU_POINTER_WHEEL`
+  各 ±120）立即报（先把积着的移动报掉保序），松开 / 横向滚轮 / 离开不报。别的客户端还抓着（刚点完托盘菜单）时每 50ms 重试、最多 1 秒；抓不住菜单
   照用，只是点菜单外看不见。**不抓键盘**：键要照常经宿主到服务端的 `forward_menu_key`。
 - **本端收菜单并报 `menu.dismiss`**：`deactivate`（失焦 / 换 IC / 切走输入法）、空闲超时、抓取上限、
   `SERVICE_READY`（补报）。push 断线（服务没了）、菜单指针事件报不上去 / 服务卡死（熔断）只收不报。

@@ -250,3 +250,33 @@ fn keyboard_move_requests_reveal() {
     assert_eq!(st.levels[0].selected, 29, "从首项向上回绕到末项");
     assert!(st.levels[0].reveal);
 }
+
+/// 外部宿主报来的滚轮与 `WM_MOUSEWHEEL` 同一条路：一格 3 行、小 delta 攒够一行才滚、菜单外不动。
+#[test]
+fn host_wheel_event_drives_the_same_scroll() {
+    use crate::manager::MenuPointerEvent as E;
+    let (tx, _rx) = channel();
+    let mut m = PopupMenu::new_host(tx).expect("无头菜单");
+    let (st, _rx2) = scrollable_state();
+    *m.state.borrow_mut() = st;
+    m.apply_pointer(E::Wheel(-120), 50, 100);
+    assert_eq!(m.state.borrow().levels[0].scroll, 3);
+    assert!(m.state.borrow().scroll.rehover, "滚完要按指针原位置重算悬停");
+    m.apply_pointer(E::Wheel(-20), 50, 100);
+    m.apply_pointer(E::Wheel(-20), 50, 100);
+    assert_eq!(m.state.borrow().levels[0].scroll, 4, "触摸板小 delta 累积");
+    m.apply_pointer(E::Wheel(120), 1000, 1000);
+    assert_eq!(m.state.borrow().levels[0].scroll, 4);
+}
+
+/// 宿主报来的 delta 是 i32 原值：极端值只把视窗夹到头，不溢出。
+#[test]
+fn wheel_saturates_on_extreme_delta() {
+    let (mut st, _rx) = scrollable_state();
+    st.wheel(50, 100, i32::MIN);
+    assert_eq!(st.levels[0].scroll, 20);
+    st.wheel(50, 100, i32::MIN);
+    assert_eq!(st.levels[0].scroll, 20);
+    st.wheel(50, 100, i32::MAX);
+    assert_eq!(st.levels[0].scroll, 0);
+}

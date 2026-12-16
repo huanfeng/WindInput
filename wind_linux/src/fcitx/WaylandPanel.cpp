@@ -84,6 +84,7 @@ struct WaylandListeners {
         if ((caps & WL_SEAT_CAPABILITY_POINTER) && !self->pointer_) {
             self->pointer_ = wl_seat_get_pointer(seat);
             wl_pointer_add_listener(self->pointer_, &kPtr, self);
+            self->menuWheel_.reset();
             self->ensureRelativePointer();
         } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && self->pointer_) {
             if (self->relPtr_) {
@@ -154,6 +155,7 @@ struct WaylandListeners {
     {
         auto* self = static_cast<WaylandCandidatePanel*>(data);
         self->retired_.pointerLeave(self->retiredKey(surface));
+        self->menuWheel_.reset();
         self->reapRetired(false); // 指针停在退役 surface 上时拖着没销毁的，此刻可以了
         if (surface && surface == self->menuPtrSurface_) {
             self->menuPtrSurface_ = nullptr;
@@ -340,9 +342,19 @@ struct WaylandListeners {
             self->openContextMenu(contextMenuTarget(hit));
         }
     }
-    static void ptrAxis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value)
+    static void ptrAxis(void* data, wl_pointer* ptr, uint32_t, uint32_t axis, wl_fixed_t value)
     {
         auto* self = static_cast<WaylandCandidatePanel*>(data);
+        if (self->menuWheelTarget()) {
+            // 菜单：成帧后在 ptrFrame 报（同帧可能还有离散值）；没有 frame 事件的旧版本当场报。
+            if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+                self->menuWheel_.axis(wl_fixed_to_double(value));
+                if (!pointerHasFrames(ptr)) {
+                    self->flushMenuWheel();
+                }
+            }
+            return;
+        }
         if (LayerSurf* ls = self->pointerLayer_; ls && WaylandCandidatePanel::isPanel(*ls)) {
             // 工具栏 / 软键盘：同 X11 的滚轮按钮编号，4 = 上、5 = 下（正值 = 向下）
             if (!ls->dragging && !self->screenMenu_ && axis == WL_POINTER_AXIS_VERTICAL_SCROLL
@@ -357,6 +369,38 @@ struct WaylandListeners {
             return;
         }
         self->cb_.scroll(value > 0 ? -120 : 120);
+    }
+
+    // wl_pointer v5+：一次滚动的各部分（axis / axis_discrete / axis_value120）以 frame 收尾。
+    // 候选窗与面板仍按逐条 axis 处理（与 v1 时一致），只有菜单按帧取 delta。
+    static bool pointerHasFrames(wl_pointer* ptr)
+    {
+#ifdef WL_POINTER_FRAME_SINCE_VERSION
+        return ptr && wl_pointer_get_version(ptr) >= WL_POINTER_FRAME_SINCE_VERSION;
+#else
+        (void)ptr;
+        return false;
+#endif
+    }
+    static void ptrFrame(void* data, wl_pointer*)
+    {
+        static_cast<WaylandCandidatePanel*>(data)->flushMenuWheel();
+    }
+    static void ptrAxisSource(void*, wl_pointer*, uint32_t) {}
+    static void ptrAxisStop(void*, wl_pointer*, uint32_t, uint32_t) {}
+    static void ptrAxisDiscrete(void* data, wl_pointer*, uint32_t axis, int32_t discrete)
+    {
+        auto* self = static_cast<WaylandCandidatePanel*>(data);
+        if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && self->menuWheelTarget()) {
+            self->menuWheel_.discrete(discrete);
+        }
+    }
+    static void ptrAxisValue120(void* data, wl_pointer*, uint32_t axis, int32_t value120)
+    {
+        auto* self = static_cast<WaylandCandidatePanel*>(data);
+        if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && self->menuWheelTarget()) {
+            self->menuWheel_.value120(value120);
+        }
     }
 
     static void relMotion(void* data, zwp_relative_pointer_v1*, uint32_t, uint32_t, wl_fixed_t dx,
@@ -569,7 +613,8 @@ const zwlr_layer_surface_v1_listener kProbeListener = [] {
 }();
 } // namespace
 
-// 绑的是 wl_pointer v1，较新的 frame / axis_* 事件不会来；逐成员赋值免得各版本头文件的成员数不同而告警。
+// wl_seat 按 kSeatVersion 绑，wl_pointer 随之同版本：该版本会发的事件在这里必须都有回调
+// （libwayland 收到空回调的事件直接崩）。逐成员赋值免得各版本头文件的成员数不同而告警。
 const wl_pointer_listener WaylandListeners::kPtr = [] {
     wl_pointer_listener l{};
     l.enter = ptrEnter;
@@ -577,6 +622,15 @@ const wl_pointer_listener WaylandListeners::kPtr = [] {
     l.motion = ptrMotion;
     l.button = ptrButton;
     l.axis = ptrAxis;
+#ifdef WL_POINTER_FRAME_SINCE_VERSION
+    l.frame = ptrFrame;
+    l.axis_source = ptrAxisSource;
+    l.axis_stop = ptrAxisStop;
+    l.axis_discrete = ptrAxisDiscrete;
+#endif
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+    l.axis_value120 = ptrAxisValue120;
+#endif
     return l;
 }();
 
@@ -702,7 +756,17 @@ void WaylandCandidatePanel::onGlobal(uint32_t name, const char* iface, uint32_t 
             onScaleChanged_();
         }
     } else if (std::strcmp(iface, "wl_seat") == 0 && !seat_) {
-        seat_ = static_cast<wl_seat*>(wl_registry_bind(registry_, name, &wl_seat_interface, 1));
+        // 菜单滚轮要 wl_pointer v8 的 axis_value120（退一步 v5 的 axis_discrete）；头文件太旧、
+        // 回调接不全的版本不绑（见 kPtr）。v9 的 axis_relative_direction 没接，不能越过 8。
+#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
+        constexpr uint32_t kSeatVersion = 8;
+#elif defined(WL_POINTER_FRAME_SINCE_VERSION)
+        constexpr uint32_t kSeatVersion = 5;
+#else
+        constexpr uint32_t kSeatVersion = 1;
+#endif
+        seat_ = static_cast<wl_seat*>(
+            wl_registry_bind(registry_, name, &wl_seat_interface, std::min(version, kSeatVersion)));
         wl_seat_add_listener(seat_, &kSeatListener, this);
     }
     // 输出、compositor、layer-shell 到达的先后不定：哪个最后到，哪次补建。
@@ -1548,6 +1612,26 @@ void WaylandCandidatePanel::reportMenuPointer(uint32_t event, uint32_t button)
     }
     if (cb_.menuPointer) {
         cb_.menuPointer(event, button, x, y);
+    }
+}
+
+bool WaylandCandidatePanel::menuWheelTarget() const
+{
+    // 同 ptrMotion / ptrButton 的分流：屏幕菜单看指针是否在它的 surface 上，popup 里的菜单看
+    // 指针是否在 popup 里（底板还没映射上时两者都不算）。
+    return menuPtrSurface_ || (pointerInside_ && !screenMenu_ && !pointerLayer_ && menuOpen());
+}
+
+void WaylandCandidatePanel::flushMenuWheel()
+{
+    const int32_t delta = menuWheel_.take();
+    if (delta == 0) {
+        return;
+    }
+    if (menuPtrSurface_) {
+        reportScreenMenuPointer(MENU_POINTER_WHEEL, uint32_t(delta));
+    } else if (menuWheelTarget()) {
+        reportMenuPointer(MENU_POINTER_WHEEL, uint32_t(delta));
     }
 }
 
@@ -3027,8 +3111,8 @@ void WaylandCandidatePanel::reportScreenMenuPointer(uint32_t event, uint32_t but
             return;
         }
         lastMenuMotion_ = std::make_pair(x, y);
-    } else {
-        // 按下才续空闲计时：移动不续，服务卡死时指针还在动，续下去底板就永远收不掉
+    } else if (event == MENU_POINTER_PRESS) {
+        // 按下才续空闲计时：移动与滚轮不续，服务卡死时指针还在动，续下去底板就永远收不掉
         armTimer(menuIdle_, menuIdleMs_, &WaylandCandidatePanel::onMenuIdleExpired);
     }
     if (cb_.menuPointer) {

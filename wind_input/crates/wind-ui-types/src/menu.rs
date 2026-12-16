@@ -476,16 +476,18 @@ impl MenuAnchor {
 
 /// 外部宿主报上来的菜单指针事件（Linux addon 的 X11 指针抓取，见 `UiCommand::MenuPointer`）。
 ///
-/// 只分出菜单关心的四种：Windows 进程内菜单对这四种的处置（`popup_menu` 的 wnd_proc 与菜单外
-/// 按下轮询）就是全部语义——移动跟手高亮；左键点条目；右键任何位置都只关菜单；中键只在菜单外
-/// 才关（菜单内忽略）。宿主不报滚轮：菜单超高时靠滚动箭头与键盘滚动（Windows 菜单另收
-/// `WM_MOUSEWHEEL`，那是本地窗口自己的消息）。
+/// 只分出菜单关心的五种，语义同 Windows 进程内菜单（`popup_menu` 的 wnd_proc 与菜单外按下
+/// 轮询）：移动跟手高亮；左键点条目；右键任何位置都只关菜单；中键只在菜单外才关（菜单内忽略）；
+/// 滚轮滚指针下那一层（同 `WM_MOUSEWHEEL`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuPointerEvent {
     Move,
     LeftPress,
     RightPress,
     OtherPress,
+    /// 滚轮 / 触摸板滚动，量纲同 `WM_MOUSEWHEEL` 的 delta：一格 120，正 = 向上滚；高精度滚轮与
+    /// 触摸板报不足 120 的小值，由菜单累积。
+    Wheel(i32),
 }
 
 /// 菜单项规格（由协调器构建）。支持勾选态与子菜单。

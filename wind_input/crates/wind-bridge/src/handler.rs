@@ -405,7 +405,8 @@ pub trait MessageHandler: Send + Sync {
     fn handle_client_disconnected(&self) {}
 
     /// Linux addon：自绘菜单打开期间的指针事件（[`wind_ipc::protocol::CMD_MENU_POINTER`]）。
-    /// `event` 见 `protocol::menu_pointer`；`button` 为 X11 按键号；`(x, y)` 为屏幕坐标。默认空。
+    /// `event` 见 `protocol::menu_pointer`；`button` 为 X11 按键号（滚轮时是按位存的 delta）；
+    /// `(x, y)` 为屏幕坐标。默认空。
     fn handle_menu_pointer(&self, _event: u32, _button: u32, _x: i32, _y: i32) {}
 
     /// Linux addon：工具栏 / 软键盘上的指针事件（[`wind_ipc::protocol::CMD_PANEL_POINTER`]）。

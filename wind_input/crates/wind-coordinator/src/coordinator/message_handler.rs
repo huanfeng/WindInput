@@ -729,8 +729,8 @@ impl MessageHandler for Coordinator {
         }
     }
 
-    /// Linux addon 报来的菜单指针事件（按键号：1 左 / 2 中 / 3 右）。菜单已关还收到事件 =
-    /// 两端认识错开（addon 还挂着上一帧），让 UI 收菜单、补推隐藏帧。
+    /// Linux addon 报来的菜单指针事件（按键号：1 左 / 2 中 / 3 右；滚轮时 `button` 是 delta）。
+    /// 菜单已关还收到事件 = 两端认识错开（addon 还挂着上一帧），让 UI 收菜单、补推隐藏帧。
     fn handle_menu_pointer(&self, event: u32, button: u32, x: i32, y: i32) {
         #[cfg(ext_presenter)]
         {
@@ -745,6 +745,7 @@ impl MessageHandler for Coordinator {
                 (MENU_POINTER_PRESS, 1) => E::LeftPress,
                 (MENU_POINTER_PRESS, 3) => E::RightPress,
                 (MENU_POINTER_PRESS, _) => E::OtherPress,
+                (MENU_POINTER_WHEEL, d) if d != 0 => E::Wheel(d as i32),
                 _ => return,
             };
             self.touch_menu();

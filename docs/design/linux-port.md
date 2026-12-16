@@ -109,7 +109,12 @@ addon 不排字——服务端光栅化（与候选窗同构），像素走各�
   `wind-ui/src/menu_host.rs` 只换两头：出——各级像素写各自的 SHM 段（`_MN0`…），推
   `CMD_OVERLAY_FRAME`（kind = `OVERLAY_KIND_MENU + 级`，落位 `EXACT`）；进——addon 在菜单打开期间
   **抓住指针**（X11 pointer grab，`owner_events=1`），把移动 / 按下原样报上来（`CMD_MENU_POINTER`
-  0x021B，16 字节），命中测试在服务端做。键盘仍走 `forward_menu_key`（不抓键盘）。
+  0x021B，16 字节），命中测试在服务端做。键盘仍走 `forward_menu_key`（不抓键盘）。滚轮折成
+  `WM_MOUSEWHEEL` 量纲的 delta（一格 120、正 = 向上）同一条消息报（`MENU_POINTER_WHEEL`，delta 按位
+  存进 `button` 位、载荷不变长，旧服务端认不出就丢）：X11 按钮 4/5 各一格；Wayland 按 `wl_pointer.frame`
+  成帧，优先 `axis_value120`（v8）、其次 `axis_discrete`（v5–7），都没有（触摸板）才把连续值按 10
+  单位一格折算、余量攒到下一帧。服务端进 `popup_menu` 的同一个 `wheel`（一格 3 行，小 delta 累积，
+  滚完按指针原位置重算悬停）。
 - **定位在服务端**：翻转、子菜单左右展开、钳制全是 `popup_menu` 的原逻辑（有单测），工作区由
   addon 随「打开菜单」请求（扩展信封 `menu.open`）报上来；addon 按 `EXACT` 原样摆放、不夹回——
   两边各算各的，命中就会错位。工作区取整块根窗口（不分显示器，同候选窗）。
@@ -342,6 +347,11 @@ DBus 客户端能直接断言 `ForwardKey` 序列；代价是只作用于当前�
   无角色 surface 当普通内容画（Toast 收起时闪一块纯黑）。
 - **layer surface 每次显示换新角色对象**：只摘 buffer 不换角色对象时，treeland 对状态没变的重新提交
   不再发 configure（菜单底板第二次打开等不到 configure）。
+- **wl_seat 的绑定版本决定 wl_pointer 会发哪些事件**：本类自绑的 seat 按头文件能接住的最高版本绑
+  （至多 v8，菜单滚轮要 `axis_value120`），该版本会发的事件（v5 的 `frame` / `axis_source` /
+  `axis_stop` / `axis_discrete`、v8 的 `axis_value120`）listener 里必须都有回调——libwayland 遇到空回调
+  直接崩。v9 的 `axis_relative_direction` 没接，故不能越过 8。候选窗与面板的滚轮仍按逐条 `axis` 处理，
+  与 v1 时行为一致。
 
 ## 6. 阶段
 

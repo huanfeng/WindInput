@@ -3923,6 +3923,22 @@ mod linux_menu_tests {
             )),
             "{cmds:?}"
         );
+        // 滚轮：`button` 位按位存 i32 delta；delta 为 0 的不转发。
+        c.handle_menu_pointer(MENU_POINTER_WHEEL, (-40i32) as u32, 9, 10);
+        c.handle_menu_pointer(MENU_POINTER_WHEEL, 0, 9, 10);
+        let cmds = drain(&rx);
+        let wheels: Vec<_> = cmds
+            .iter()
+            .filter_map(|m| match m {
+                UiCommand::MenuPointer {
+                    event: wind_ui_types::MenuPointerEvent::Wheel(d),
+                    x: 9,
+                    y: 10,
+                } => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wheels, vec![-40], "{cmds:?}");
     }
 
     /// 宿主报来的皮肤装饰点击原样交给渲染端；载荷坏了就丢。

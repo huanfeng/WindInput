@@ -576,13 +576,15 @@ impl MenuState {
         true
     }
 
-    /// 滚轮（屏幕坐标、`WM_MOUSEWHEEL` 的 delta，正 = 向上滚）：滚指针所在的那一层。
+    /// 滚轮（屏幕坐标、`WM_MOUSEWHEEL` 量纲的 delta，正 = 向上滚）：滚指针所在的那一层。
+    /// Windows 菜单窗口的 `WM_MOUSEWHEEL` 与外部宿主报来的 `MenuPointerEvent::Wheel` 共用。
     fn wheel(&mut self, sx: i32, sy: i32, delta: i32) {
         let Some((k, _)) = self.find_hit(sx, sy) else {
             return;
         };
         self.scroll.last_pointer = Some((sx, sy));
-        self.scroll.wheel_acc += delta;
+        // 宿主报来的 delta 是 i32 原值，饱和加免得异常值溢出。
+        self.scroll.wheel_acc = self.scroll.wheel_acc.saturating_add(delta);
         let rows = self.scroll.wheel_acc / WHEEL_DELTA_PER_ROW;
         self.scroll.wheel_acc -= rows * WHEEL_DELTA_PER_ROW;
         if rows != 0 {
@@ -1509,8 +1511,8 @@ pub(crate) struct LevelKey(LevelRender);
 /// `host_menu_windows` 取走推给宿主。菜单的状态机、渲染、定位、命中测试与 Windows 本地形态是
 /// 同一份，只是鼠标事件改由宿主报来（[`Self::on_pointer`]）或本进程轮询（[`Self::poll_host_pointer`]）。
 impl PopupMenu {
-    /// 宿主报来的指针事件（屏幕坐标）。语义对齐 Windows：移动与左键同 wnd_proc；右键在哪都只关菜单；
-    /// 中键只有落在菜单外才关。
+    /// 宿主报来的指针事件（屏幕坐标）。语义对齐 Windows：移动、左键与滚轮同 wnd_proc；右键在哪都
+    /// 只关菜单；中键只有落在菜单外才关。
     #[cfg_attr(not(any(ext_presenter, test)), allow(dead_code))]
     pub(crate) fn on_pointer(&mut self, event: crate::manager::MenuPointerEvent, x: i32, y: i32) {
         if !self.visible {
@@ -1533,6 +1535,7 @@ impl PopupMenu {
                     st.close();
                 }
             }
+            E::Wheel(delta) => st.wheel(x, y, delta),
         }
     }
 
