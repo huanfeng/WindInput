@@ -101,12 +101,11 @@ stdenv.mkDerivation {
     runHook preCheck
     ctest --test-dir build --output-on-failure
     # 单测只验「路径形状」（绝对路径 + 末段名），宏未定义时源码内置的 /usr/lib/windinput/…
-    # 同样满足 —— 注入没生效时它们照样全绿，运行时却拉不起程序。这里直接验产物：
-    # 两条注入路径的 store 前缀必须原样出现在 addon 里（strip 发生在 installPhase 之后）。
-    # 只比到 `lib/windinput/`：GCC 会把 `wind_input` 尾部与前面的 `windinput` 做共享后缀
-    # 合并，.rodata 里整串不连续，再往后比会假失败。
-    grep -aFq -- '${service}/lib/windinput/' build/libwindinput.so
-    grep -aFq -- '${setting}/lib/windinput/' build/libwindinput.so
+    # 同样满足 —— 注入没生效时它们照样全绿，运行时却拉不起程序。这里直接验 CMake 注入的
+    # 编译定义确实落到了构建图里。别去 grep .so 里的字符串：GCC 做字符串合并（windinput /
+    # wind_input / wind_setting 共享片段），.rodata 里整串不再连续，对二进制 grep 会假失败。
+    grep -Fq -- '-DWIND_SERVICE_PATH=\"'"${service}/lib/windinput/wind_input"'\"' build/build.ninja
+    grep -Fq -- '-DWIND_SETTING_PATH=\"'"${setting}/lib/windinput/wind_setting"'\"' build/build.ninja
     runHook postCheck
   '';
 
