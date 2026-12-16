@@ -911,10 +911,12 @@ impl Forwarder {
         }
     }
 
-    /// 推进计时（主循环每轮一次）：候选窗的皮肤换帧，Linux 另有工具栏 / 软键盘的计时与鼠标动作。
+    /// 推进计时（主循环每轮一次）：候选窗的皮肤换帧、菜单滚动箭头的连续滚动，Linux 另有工具栏 /
+    /// 软键盘的计时与鼠标动作。
     fn tick(&mut self) {
         #[cfg(all(target_os = "linux", ext_presenter))]
         self.panels.tick();
+        self.menu.tick(&*self.sink);
         self.tick_candidate(std::time::Instant::now());
     }
 
@@ -946,7 +948,9 @@ impl Forwarder {
         let panels = self.panels.next_deadline(std::time::Instant::now());
         #[cfg(not(all(target_os = "linux", ext_presenter)))]
         let panels = None;
-        [cand, panels].into_iter().flatten().min()
+        // 菜单：指针停在滚动箭头上时的连续滚动
+        let menu = self.menu.next_deadline();
+        [cand, panels, menu].into_iter().flatten().min()
     }
 
     /// 把一条软键盘命令转运给主线程宿主。

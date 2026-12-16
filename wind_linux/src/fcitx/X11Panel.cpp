@@ -1504,7 +1504,7 @@ void X11CandidatePanel::handleMenuEvent(xcb_generic_event_t* ev)
     case XCB_BUTTON_PRESS: {
         auto* e = reinterpret_cast<xcb_button_press_event_t*>(ev);
         if (e->detail < 1 || e->detail > 3) {
-            break; // 滚轮（4/5）与侧键：Windows 菜单不处理，这里也不报
+            break; // 滚轮（4/5）与侧键不报：服务端菜单超高时靠滚动箭头与键盘滚动
         }
         flushMenuMotion();
         if (!menuOpen()) {

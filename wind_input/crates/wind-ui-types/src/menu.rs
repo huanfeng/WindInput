@@ -478,7 +478,8 @@ impl MenuAnchor {
 ///
 /// 只分出菜单关心的四种：Windows 进程内菜单对这四种的处置（`popup_menu` 的 wnd_proc 与菜单外
 /// 按下轮询）就是全部语义——移动跟手高亮；左键点条目；右键任何位置都只关菜单；中键只在菜单外
-/// 才关（菜单内忽略）。滚轮 Windows 菜单不处理，宿主不报。
+/// 才关（菜单内忽略）。宿主不报滚轮：菜单超高时靠滚动箭头与键盘滚动（Windows 菜单另收
+/// `WM_MOUSEWHEEL`，那是本地窗口自己的消息）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuPointerEvent {
     Move,

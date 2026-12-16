@@ -19,7 +19,7 @@
 | `wind_scene::skin` / `skin_anim` + `src/candidate_window/skin_frame.rs` | 异形皮肤：多段切片轴映射、面积平均缩放、窗体合成（纯函数，在 wind-scene）+ 候选窗的窗口侧接线（动画时钟、装饰事件、动画开关）；本机出图用 `examples/skin_preview.rs` |
 | `src/candidate_window.rs` | 候选窗：收集输入、DPI / 显示器查询、定位、鼠标命中/悬停防抖、上屏；搭树 / 排版 / 绘制交给 `wind_scene::candidate::CandidateScene`（本模块里以 `scene` 为名引用）。含 `CandidateWindowConfig`（`CandidateItem` 已下沉 wind-ui-types，原路径再导出） |
 | `src/toolbar.rs` | 常驻工具栏窗口（中英/方案/标点/全半角），可拖动，命中回送 `ToolbarAction`；横/纵朝向见 `bar_layout` |
-| `src/popup_menu.rs` | 级联弹出菜单（右键候选菜单 + 功能主菜单）；多级子菜单、勾选态、键盘导航经协调器 `MenuKey` 转发 |
+| `src/popup_menu.rs` | 级联弹出菜单（右键候选菜单 + 功能主菜单）；多级子菜单、勾选态、键盘导航经协调器 `MenuKey` 转发；面板高过工作区时限高按整行滚动（`plan_scroll`；滚轮 / 滚动箭头 / 键盘高亮自动滚入），命中与子菜单定位只认视窗内的行 |
 | `src/status_tip.rs` | 状态提示气泡（切换中英/标点/全半角/方案时短暂或常驻显示） |
 | `src/toast.rs` | 一次性通知 Toast（按位置/类型配色，定时自动隐藏） |
 | `src/tooltip.rs` | 候选悬停反查气泡（显示编码/拼音） |
