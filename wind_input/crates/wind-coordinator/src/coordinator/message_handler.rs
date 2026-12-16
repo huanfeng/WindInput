@@ -1139,17 +1139,20 @@ impl MessageHandler for Coordinator {
         // 输入法期间切换大写时不会到达，镜像会陈旧——表现为 cancel_on_mode_switch 在
         // "英文+大写"场景读到 caps_lock=false 而跳过取消。服务进程自身 GetKeyState 的
         // toggle 位跨线程不可靠，故以事件快照为权威。
-        {
+        // 返回校准前的镜像，供下方 CapsLock keyup 判断这次是否真的切换了大写。
+        let caps_before = {
             let caps_now = (data.toggles & 0x01) != 0;
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.caps_lock != caps_now {
+            let before = s.caps_lock;
+            if before != caps_now {
                 debug!(
                     "CapsLock mirror recalibrated from key toggles: {}",
                     caps_now
                 );
                 s.caps_lock = caps_now;
             }
-        }
+            before
+        };
 
         // 〔K5 key_up：切换键与修饰键选词〕
         // ── key_up：toggle 模式键（Shift/Ctrl/CapsLock）直接切换 ──
@@ -1200,6 +1203,15 @@ impl MessageHandler for Coordinator {
                         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         s.caps_lock = caps_lock_on;
                     }
+                    self.push_state_update();
+                    self.show_status();
+                    self.notify_toolbar();
+                    return KeyAction::StatusUpdate(self.build_status());
+                }
+                // 按住 CapsLock 期间打过字时，那些键已把镜像校准成新状态，此刻的编码是切换之后
+                // 才打的，keyup 只是迟到的通知：只刷新指示，不按切换处置编码。
+                // 见 `caps_off_keyup_keeps_input_typed_while_held`。
+                if caps_before == caps_lock_on {
                     self.push_state_update();
                     self.show_status();
                     self.notify_toolbar();
