@@ -1474,14 +1474,14 @@ fn try_host_render_candidates(
                 };
                 hr.write_frame_for_kind(HOST_WINDOW_CANDIDATE, &target, &params)
             };
-            let pass_layer = frame.pass_layer.take();
+            let mut pass_layer = frame.pass_layer.take();
             let mut written = write(
                 &frame.buf,
                 pass_layer.as_ref().map(|(p, below)| (p.as_slice(), *below)),
             );
             // 带穿透层放不下（SHM 4 MiB，两层各一份像素）：合回主层按单层再写（穿透装饰按 block）。
             if written.is_err()
-                && let Some((pass, below)) = pass_layer
+                && let Some((pass, below)) = pass_layer.take()
             {
                 tracing::debug!("host render: 带穿透层的候选帧放不下，合成单层再写");
                 if below {
@@ -1494,6 +1494,13 @@ fn try_host_render_candidates(
             match written {
                 Ok(()) => {
                     candidate_window.hide_local_window_only();
+                    // 截图取宿主显示的这一帧：本地窗口已隐藏，缓冲是旧的。
+                    candidate_window.record_host_frame(
+                        std::mem::take(&mut frame.buf),
+                        width,
+                        height,
+                        pass_layer,
+                    );
                     // 换帧重绘时悬停与落位都没变，气泡帧不必重写。
                     if candidate_window.is_anim_repaint() {
                         return true;

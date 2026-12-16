@@ -1,4 +1,6 @@
-use super::{CandidateScene, CandidateWindow, compose_pass_layer, plan_present};
+use super::{
+    CandidateScene, CandidateWindow, HostShownFrame, compose_pass_layer, plan_present, shown_pixels,
+};
 
 #[test]
 fn present_full_when_not_on_screen() {
@@ -183,4 +185,52 @@ fn capture_composes_pass_layer_under_main() {
         compose_pass_layer(&main, Some((&pass, true))),
         vec![0, 0, 255, 255, 255, 0, 0, 255]
     );
+}
+
+/// 宿主正显示着候选帧时截图取宿主那一帧（连同它的穿透层），不读本地缓冲：host-render 下本地窗口
+/// 隐藏着，缓冲停在上一次本地显示（别的应用里那一帧、或已释放为空），截出来与屏上对不上。
+#[test]
+fn capture_prefers_frame_shown_by_host() {
+    let host = HostShownFrame {
+        buf: vec![0, 0, 255, 255, 0, 0, 0, 0],
+        width: 2,
+        height: 1,
+        pass: Some((vec![255, 0, 0, 255, 255, 0, 0, 255], true)),
+    };
+    let stale = [9u8; 16];
+    let stale_pass = [7u8; 16];
+    assert_eq!(
+        shown_pixels(Some(&host), &stale, (4, 1), Some((&stale_pass, false))),
+        (vec![0, 0, 255, 255, 255, 0, 0, 255], 2, 1)
+    );
+}
+
+/// 宿主没在显示（本地窗口路径）时取本地缓冲，并合成正显示的穿透窗口。
+#[test]
+fn capture_without_host_frame_uses_local_window() {
+    let main = [0, 0, 255, 255, 0, 0, 0, 0];
+    let pass = [255, 0, 0, 255, 255, 0, 0, 255];
+    assert_eq!(
+        shown_pixels(None, &main, (2, 1), Some((&pass, true))),
+        (vec![0, 0, 255, 255, 255, 0, 0, 255], 2, 1)
+    );
+    assert_eq!(
+        shown_pixels(None, &main, (2, 1), None),
+        (main.to_vec(), 2, 1)
+    );
+}
+
+/// 候选窗收起即丢掉宿主帧：留着的话下次组合在别处走本地窗口路径前截图，会截到上一次宿主里的画面。
+#[test]
+fn hide_drops_host_shown_frame() {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut w = CandidateWindow::new(super::CandidateWindowConfig::default(), tx).unwrap();
+    w.host_shown = Some(HostShownFrame {
+        buf: vec![1, 2, 3, 4],
+        width: 1,
+        height: 1,
+        pass: None,
+    });
+    w.hide();
+    assert!(w.host_shown.is_none());
 }
