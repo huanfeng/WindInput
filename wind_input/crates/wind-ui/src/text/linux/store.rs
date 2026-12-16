@@ -30,7 +30,8 @@ pub(crate) struct FaceData {
     /// 基线以下高度（正）。
     pub descent: f32,
     pub line_gap: f32,
-    /// 字体自身的字重（CSS 刻度）——判断要不要合成粗体。
+    /// 字体自身的字重（CSS 刻度）——判断要不要合成粗体。可变字体的命名实例取其 `wght` 轴值
+    /// （OS/2 里记的是默认实例的字重）。
     pub weight: u16,
     /// 有没有矢量轮廓（`glyf` / `CFF` / `CFF2`）。
     pub has_outlines: bool,
@@ -40,7 +41,7 @@ pub(crate) struct FaceData {
 }
 
 impl FaceData {
-    fn new(face: ttf_parser::Face<'static>) -> Self {
+    fn new(face: ttf_parser::Face<'static>, wght: Option<f32>) -> Self {
         let upem = face.units_per_em().max(1) as f32;
         // hhea 的 ascender/descender 是桌面上最通行的行距来源；ttf-parser 已按
         // USE_TYPO_METRICS 标志在 hhea 与 OS/2 typo 之间择一。
@@ -58,7 +59,7 @@ impl FaceData {
             ascent,
             descent,
             line_gap: face.line_gap().max(0) as f32,
-            weight: face.weight().to_number(),
+            weight: wght.map_or(face.weight().to_number(), |w| w.round().clamp(1.0, 1000.0) as u16),
             has_outlines,
             color,
             face,
@@ -78,10 +79,11 @@ struct Cand {
 }
 
 impl Cand {
-    fn path(&self) -> (&Path, u32) {
+    /// (文件, 集合内序号, 命名实例号)。
+    fn path(&self) -> (&Path, u32, u16) {
         match &self.src {
-            Source::Fc(c) => (&c.path, c.index),
-            Source::File(p, i) => (p, *i),
+            Source::Fc(c) => (&c.path, c.index, c.instance),
+            Source::File(p, i) => (p, *i, 0),
         }
     }
     fn may_have(&self, c: char) -> bool {
@@ -111,7 +113,8 @@ const EMOJI_CANDS_MAX: usize = 4;
 #[derive(Default)]
 pub(crate) struct Store {
     faces: Vec<FaceData>,
-    by_path: HashMap<(PathBuf, u32), Option<FaceId>>,
+    /// (文件, 集合内序号, 命名实例号) → 字体。同一可变字体的不同实例是不同的字体。
+    by_path: HashMap<(PathBuf, u32, u16), Option<FaceId>>,
     chains: Vec<Chain>,
     chain_keys: HashMap<(Vec<String>, u16), ChainId>,
     scanned: Option<Vec<PathBuf>>,
@@ -184,7 +187,7 @@ impl Store {
                 // 同一个 face 只留第一次出现（base 的回退序列里多半还有它们）。
                 let mut seen = std::collections::HashSet::new();
                 v.into_iter()
-                    .filter(|c| seen.insert((c.path.clone(), c.index)))
+                    .filter(|c| seen.insert((c.path.clone(), c.index, c.instance)))
                     .map(|c| Cand {
                         src: Source::Fc(c),
                         loaded: None,
@@ -217,14 +220,14 @@ impl Store {
         self.chain_keys.insert(key, id);
         match self.primary(id) {
             Some(f) => {
-                let (path, index) = self
+                let (path, index, instance) = self
                     .by_path
                     .iter()
                     .find(|(_, v)| **v == Some(f))
-                    .map(|(k, _)| (k.0.display().to_string(), k.1))
+                    .map(|(k, _)| (k.0.display().to_string(), k.1, k.2))
                     .unwrap_or_default();
                 tracing::debug!(
-                    "字体链 {families:?} weight={weight} lang={lang} → 主字体 {path}#{index}，候选 {} 个",
+                    "字体链 {families:?} weight={weight} lang={lang} → 主字体 {path}#{index} 实例 {instance}，候选 {} 个",
                     self.chains[id].cands.len()
                 );
             }
@@ -320,11 +323,11 @@ impl Store {
     /// 解析系统彩色 emoji 字体：fontconfig `emoji:color=true`；没有 fontconfig 时扫字体目录里
     /// 文件名带 `emoji` 的。只留真有彩色字形表的（老 fontconfig 不认 `emoji` 会替换出普通字体）。
     fn resolve_emoji(&mut self) -> Vec<FaceId> {
-        let paths: Vec<(PathBuf, u32)> = match fontconfig::sort_emoji() {
+        let paths: Vec<(PathBuf, u32, u16)> = match fontconfig::sort_emoji() {
             Some(list) if !list.is_empty() => list
                 .into_iter()
                 .take(EMOJI_CANDS_MAX)
-                .map(|c| (c.path.clone(), c.index))
+                .map(|c| (c.path.clone(), c.index, c.instance))
                 .collect(),
             _ => self
                 .scanned
@@ -334,12 +337,12 @@ impl Store {
                     normalize(&p.file_name().unwrap_or_default().to_string_lossy())
                         .contains("emoji")
                 })
-                .map(|p| (p.clone(), 0))
+                .map(|p| (p.clone(), 0, 0))
                 .collect(),
         };
         let mut out: Vec<FaceId> = Vec::new();
-        for (p, i) in paths {
-            if let Some(id) = self.load_file(&p, i)
+        for (p, i, inst) in paths {
+            if let Some(id) = self.load_face(&p, i, inst)
                 && self.faces[id as usize].color
                 && !out.contains(&id)
             {
@@ -366,6 +369,7 @@ impl Store {
             self.shaped_len = 0;
         }
         let faces = &self.faces;
+        // 从已应用命名实例的 face 克隆：rustybuzz 沿用其变体坐标，整形与光栅同一组坐标。
         let rb = self
             .shapers
             .entry(face)
@@ -397,21 +401,31 @@ impl Store {
         v
     }
 
-    /// 按路径加载一个字体文件（拆字字根字体用）。失败返回 `None`。
+    /// 按路径加载一个字体文件（拆字字根字体用），取默认坐标。失败返回 `None`。
     pub fn load_file(&mut self, path: &Path, index: u32) -> Option<FaceId> {
-        let key = (path.to_path_buf(), index);
+        self.load_face(path, index, 0)
+    }
+
+    /// 加载集合内第 `index` 个字体，`instance` 非 0 时应用该命名实例的坐标（见
+    /// [`super::variation`]）。失败返回 `None` 并打一条带原因的告警，调用方沿链换下一款。
+    pub fn load_face(&mut self, path: &Path, index: u32, instance: u16) -> Option<FaceId> {
+        let key = (path.to_path_buf(), index, instance);
         if let Some(&r) = self.by_path.get(&key) {
             return r;
         }
-        let r = map_file(path)
-            .and_then(|data| ttf_parser::Face::parse(data, index).ok())
-            .map(|face| {
-                self.faces.push(FaceData::new(face));
-                (self.faces.len() - 1) as FaceId
-            });
-        if r.is_none() {
-            tracing::warn!("字体加载失败：{}#{index}", path.display());
-        }
+        let r = match load_instance(path, index, instance) {
+            Ok((face, wght)) => {
+                self.faces.push(FaceData::new(face, wght));
+                Some((self.faces.len() - 1) as FaceId)
+            }
+            Err(why) => {
+                tracing::warn!(
+                    "字体加载失败：{}#{index} 实例 {instance}（{why}），改用回退链里的下一款",
+                    path.display()
+                );
+                None
+            }
+        };
         self.by_path.insert(key, r);
         r
     }
@@ -420,9 +434,9 @@ impl Store {
         if let Some(l) = self.chains[chain].cands[i].loaded {
             return l;
         }
-        let (path, index) = self.chains[chain].cands[i].path();
-        let (path, index) = (path.to_path_buf(), index);
-        let id = self.load_file(&path, index);
+        let (path, index, instance) = self.chains[chain].cands[i].path();
+        let path = path.to_path_buf();
+        let id = self.load_face(&path, index, instance);
         self.chains[chain].cands[i].loaded = Some(id);
         id
     }
@@ -445,6 +459,30 @@ impl Store {
         let mut v: Vec<PathBuf> = all.into_iter().filter(|p| rank(p) != usize::MAX).collect();
         v.sort_by_key(|p| rank(p));
         v
+    }
+}
+
+/// 解析字体并应用命名实例，返回 (face, 实例的 `wght` 轴值)。实例在 `fvar` 里找不到时
+/// 退回默认坐标并告警（字形仍对，只是字重可能不符）。
+fn load_instance(
+    path: &Path,
+    index: u32,
+    instance: u16,
+) -> Result<(ttf_parser::Face<'static>, Option<f32>), String> {
+    let data = map_file(path).ok_or("无法读取文件")?;
+    let mut face = ttf_parser::Face::parse(data, index).map_err(|e| e.to_string())?;
+    if instance == 0 {
+        return Ok((face, None));
+    }
+    match super::variation::apply_named_instance(&mut face, instance) {
+        Some(a) => Ok((face, a.wght)),
+        None => {
+            tracing::warn!(
+                "字体 {}#{index} 没有第 {instance} 个命名实例，按默认坐标使用",
+                path.display()
+            );
+            Ok((face, None))
+        }
     }
 }
 

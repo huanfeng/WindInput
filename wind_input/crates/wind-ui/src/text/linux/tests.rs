@@ -427,6 +427,115 @@ fn embolden_spreads_coverage_rightwards() {
     assert_eq!(d, vec![0, 255, 255, 0]);
 }
 
+/// 把一组轮廓（字体坐标，y 向上）光栅进 `n×n`，返回 A8 覆盖度。`close` 为假的轮廓不调 `close`。
+fn raster_contours(n: usize, contours: &[(&[(f32, f32)], bool)]) -> Vec<u8> {
+    use ttf_parser::OutlineBuilder;
+    let mut b = OutlineToRaster {
+        r: Rasterizer::new(n, n),
+        k: 1.0,
+        dx: 0.0,
+        ox: 0.0,
+        oy: -(n as f32),
+        start: point(0.0, 0.0),
+        cur: point(0.0, 0.0),
+        open: false,
+    };
+    for (pts, close) in contours {
+        b.move_to(pts[0].0, pts[0].1);
+        for &(x, y) in &pts[1..] {
+            b.line_to(x, y);
+        }
+        if *close {
+            b.close();
+        }
+    }
+    b.finish();
+    let mut data = vec![0u8; n * n];
+    b.r.for_each_pixel_2d(|x, y, a| {
+        data[y as usize * n + x as usize] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    });
+    data
+}
+
+/// 最后一个轮廓没收到 `close`（ttf-parser 的 CFF2 路径就是这样）也要补边闭合：
+/// 否则覆盖度从缺边处一路漏到位图边缘，可变 CJK 字体的字糊成一片。
+#[test]
+fn unclosed_last_contour_is_closed() {
+    // 缺的那条闭合边是竖边（水平边对覆盖度没有贡献，缺了也看不出来）。
+    let a: &[(f32, f32)] = &[(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)];
+    let b: &[(f32, f32)] = &[(10.0, 10.0), (14.0, 10.0), (14.0, 14.0), (10.0, 14.0)];
+    let closed = raster_contours(16, &[(a, true), (b, true)]);
+    let open = raster_contours(16, &[(a, false), (b, false)]);
+    assert_eq!(open, closed);
+    // 两个方块之外不应有墨迹（漏出的覆盖度会落在方块右侧 / 下方）。
+    let at = |x: usize, y: usize| closed[y * 16 + x];
+    assert_eq!(at(4, 12), 255, "方块 a 内部");
+    assert_eq!(at(12, 4), 255, "方块 b 内部");
+    assert_eq!(at(12, 12), 0, "两块之间");
+    assert_eq!(at(15, 4), 0, "b 右侧");
+}
+
+/// 重叠的同向轮廓（可变字体保留笔画重叠）合起来仍是实心，不会相互抵消。
+#[test]
+fn overlapping_contours_stay_filled() {
+    let a: &[(f32, f32)] = &[(2.0, 2.0), (2.0, 10.0), (10.0, 10.0), (10.0, 2.0)];
+    let b: &[(f32, f32)] = &[(6.0, 6.0), (6.0, 14.0), (14.0, 14.0), (14.0, 6.0)];
+    let data = raster_contours(16, &[(a, true), (b, true)]);
+    assert_eq!(data[8 * 16 + 8], 255, "重叠区");
+    assert_eq!(data[4 * 16 + 12], 255, "仅 b");
+    assert_eq!(data[12 * 16 + 4], 255, "仅 a");
+}
+
+/// 可变字体用例的字体：`WIND_TEST_VF_FONT=<NotoSansCJK-VF.otf.ttc 的路径>`（Noto CJK 官方仓
+/// `Sans/Variable/OTC/`）。发行版一般不默认装可变 CJK 字体，没有时跳过并打印原因。
+fn vf_font() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("WIND_TEST_VF_FONT").map(std::path::PathBuf::from);
+    match path {
+        Some(p) if p.is_file() => Some(p),
+        _ => {
+            eprintln!(
+                "跳过：可变字体用例需要 WIND_TEST_VF_FONT=<NotoSansCJK-VF.otf.ttc>（当前 {path:?}）"
+            );
+            None
+        }
+    }
+}
+
+/// fontconfig 报的 `(实例 << 16) | face` 能加载出对应命名实例：字重取实例的 `wght`，字形按
+/// 实例坐标画且不糊（墨迹占比与常规体相当，位图最右的留白列干净）。
+#[test]
+fn variable_cjk_named_instance_renders_clean() {
+    let Some(path) = vf_font() else { return };
+    // SC 是集合里第 2 个 face；Regular 是第 4 个命名实例，fontconfig 报 index = 0x40002。
+    let (index, instance) = variation::split_fc_index(0x40002);
+    let regular = store::with(|st| st.load_face(&path, index, instance)).expect("加载 Regular 实例");
+    let default = store::with(|st| st.load_face(&path, index, 0)).expect("加载默认坐标");
+    assert_ne!(regular, default, "不同实例是不同的字体");
+    assert_eq!(store::with(|st| st.face(regular).weight), 400);
+    let ink = |id: FaceId| {
+        store::with(|st| {
+            let f = st.face(id);
+            let gid = f.face.glyph_index('你').expect("字体里有「你」").0;
+            let key = GlyphKey {
+                face: id,
+                gid,
+                ppem64: 64 * 64,
+                phase: 0,
+                bold: false,
+            };
+            let b = rasterize(f, key).expect("光栅「你」");
+            let total: u64 = b.data.iter().map(|&v| v as u64).sum();
+            let last_col = (0..b.h).map(|y| b.data[y * b.w + b.w - 1]).max().unwrap();
+            (total as f32 / (255.0 * (b.w * b.h) as f32), last_col)
+        })
+    };
+    let (reg, reg_edge) = ink(regular);
+    let (thin, thin_edge) = ink(default);
+    assert!((0.15..0.45).contains(&reg), "Regular 墨迹占比 {reg}");
+    assert!(thin < reg, "默认坐标（Thin）应比 Regular 细：{thin} vs {reg}");
+    assert_eq!((reg_edge, thin_edge), (0, 0), "覆盖度漏到了位图边缘");
+}
+
 // ── 肉眼检查用的 PNG 产物 ──────────────────────────────────────────────────────────
 //
 // `WIND_UI_PNG_DIR=<目录> cargo test -p wind-ui --features linux-host --lib png_ -- --ignored`

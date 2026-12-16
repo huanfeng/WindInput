@@ -21,6 +21,8 @@
 //! - 字距只读旧式 `kern` 表；只放在 GPOS 里的字距不生效（CJK 字体几乎都只有 GPOS，
 //!   对汉字无影响）。
 //! - 字体缺粗体字面时合成（水平加粗）。
+//! - 可变字体只认 fontconfig 报出的命名实例（Regular、Bold……），按其坐标取字形与度量；
+//!   不按请求字重插出任意中间坐标。
 //! - 彩色 emoji：CBDT/CBLC 位图（Noto Color Emoji、EmojiOne）、COLR v0（Twemoji Mozilla）、
 //!   COLR v1（Noto-COLRv1）、OpenType-SVG（Twitter Color Emoji SVGinOT）四种格式都有真字体
 //!   实测；sbix（Apple）与 CBDT 同一条代码路径，但手头没有字体、未实测。COLR v1 的扫掠渐变
@@ -41,6 +43,7 @@ mod color;
 mod emoji;
 mod fontconfig;
 mod store;
+mod variation;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -66,13 +69,19 @@ const MAX_GLYPH_DIM: i32 = 2048;
 /// 覆盖 `text` 全部字符的一款字体文件（fontconfig 按 `sans-serif` + 字重 + 简中排序后的第一个）。
 ///
 /// 给不走排版、直接读轮廓的调用方（托盘图标 `tray_icon`）用：它要的是一个文件，而不是回退链。
-/// 返回（路径, 集合内序号）；fontconfig 不可用或没有字体覆盖全部字符时为 `None`。
-pub(crate) fn font_file_covering(text: &str, weight: u16) -> Option<(std::path::PathBuf, u32)> {
+/// 返回（路径, 集合内序号, 命名实例号）；fontconfig 不可用或没有字体覆盖全部字符时为 `None`。
+/// 实例号非 0 时调用方须用 [`apply_named_instance`] 应用坐标。
+pub(crate) fn font_file_covering(
+    text: &str,
+    weight: u16,
+) -> Option<(std::path::PathBuf, u32, u16)> {
     fontconfig::sort("sans-serif", weight, "zh-cn")?
         .into_iter()
         .find(|c| text.chars().all(|ch| c.has_char(ch)))
-        .map(|c| (c.path.clone(), c.index))
+        .map(|c| (c.path.clone(), c.index, c.instance))
 }
+
+pub(crate) use variation::apply_named_instance;
 
 /// 文本渲染器（Linux：fontconfig + ttf-parser + ab_glyph_rasterizer）。
 pub struct TextRenderer {
@@ -817,8 +826,10 @@ fn rasterize(f: &store::FaceData, key: GlyphKey) -> Option<GlyphBmp> {
         oy: top as f32,
         start: point(0.0, 0.0),
         cur: point(0.0, 0.0),
+        open: false,
     };
     f.face.outline_glyph(gid, &mut b)?;
+    b.finish();
     let mut data = vec![0u8; w * h];
     b.r.for_each_pixel_2d(|x, y, a| {
         data[y as usize * w + x as usize] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -867,19 +878,33 @@ struct OutlineToRaster {
     oy: f32,
     start: RPoint,
     cur: RPoint,
+    /// 当前轮廓已开始、还没收到 `close`。
+    open: bool,
 }
 
 impl OutlineToRaster {
     fn p(&self, x: f32, y: f32) -> RPoint {
         point(x * self.k + self.dx - self.ox, -y * self.k - self.oy)
     }
+
+    /// 轮廓送完后补上未闭合的最后一段。ttf-parser 的 CFF2 路径（可变 OpenType/CFF 字体）不对
+    /// 最后一个轮廓调 `close`；光栅器按有向边累积覆盖度，缺一条边会让覆盖度一路漏到位图边缘，
+    /// 字形糊成一片。见 `unclosed_last_contour_is_closed`。
+    fn finish(&mut self) {
+        use ttf_parser::OutlineBuilder;
+        if self.open {
+            self.close();
+        }
+    }
 }
 
 impl ttf_parser::OutlineBuilder for OutlineToRaster {
     fn move_to(&mut self, x: f32, y: f32) {
+        self.finish();
         let p = self.p(x, y);
         self.start = p;
         self.cur = p;
+        self.open = true;
     }
     fn line_to(&mut self, x: f32, y: f32) {
         let p = self.p(x, y);
@@ -904,6 +929,7 @@ impl ttf_parser::OutlineBuilder for OutlineToRaster {
             self.r.draw_line(self.cur, self.start);
         }
         self.cur = self.start;
+        self.open = false;
     }
 }
 
