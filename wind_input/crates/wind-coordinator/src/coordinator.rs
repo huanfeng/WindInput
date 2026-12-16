@@ -5596,6 +5596,16 @@ impl Coordinator {
                 // 不像 Esc 先收起：两段式只属于 Esc（见 `grid_key`），清码键各司其职。
                 return Some(self.cancel_session(state));
             }
+            // 展开候选切分类：与展开态 Tab 臂同一个出口（`grid_key_action`），收起态放行。
+            wind_config::SessionAction::GridCategoryPrev
+            | wind_config::SessionAction::GridCategoryNext => {
+                let forward = action == wind_config::SessionAction::GridCategoryNext;
+                let changed = self.grid_category_key(state, forward)?;
+                if changed && let Some(act) = self.after_nav_changed(state) {
+                    return Some(act);
+                }
+                return Some(KeyAction::Consumed);
+            }
             // 选词 / 以词定字刻意不在这里执行，返回 None 让键落到各自的既有消费点
             // （`select_char_index` 在本函数之前、`select_key_offset` 在数字选词臂之后）：它们带
             // overflow 语义（候选不足时按 `keys.overflow.{select_key,select_char_key}` 分档处置），

@@ -1852,3 +1852,91 @@ fn mix_free_and_english_lenses_do_not_expand() {
     assert_eq!(c.state.lock().unwrap().mix_buffer, "He");
     assert_eq!(mix_lens_expands(&c), (MixLens::English, false));
 }
+
+/// F3 / F4 绑成切分类、Tab 绑成翻页（Tab 不再让给分类）的配置。
+fn coord_category_verbs() -> (Arc<Coordinator>, Receiver<UiCommand>) {
+    let mut cfg = wind_config::Config::default();
+    cfg.input.default.chinese_mode = true;
+    cfg.ui.candidate.grid_expand = true;
+    cfg.ui.candidate.grid_expand_advance = false;
+    let binds = [
+        ("f3", "grid_category_prev"),
+        ("f4", "grid_category_next"),
+        ("tab", "page_next"),
+        ("rctrl", "grid_category_next"),
+    ];
+    for (k, v) in binds {
+        cfg.keys.session_actions.insert(k.into(), v.into());
+    }
+    let (c, rx) = Coordinator::new_headless_with_ui(cfg, None);
+    c.debug_mark_coords_ready();
+    (c, rx)
+}
+
+/// 合成汉字候选：单字与二字词交替，共 `n` 条，单字 / 词组两个分类都有内容。
+fn seed_han(c: &Coordinator, n: usize) {
+    let han = |i: usize| char::from_u32(0x4E00 + i as u32).unwrap();
+    let mut st = c.state.lock().unwrap();
+    st.input_buffer = "yi".into();
+    st.candidates = (0..n)
+        .map(|i| match i % 2 {
+            0 => cand(&han(i).to_string()),
+            _ => cand(&format!("{}{}", han(i), han(i + 1000))),
+        })
+        .collect();
+    c.reset_candidate_view(&mut st);
+}
+
+const VK_F3: u32 = keymap::VK_F1 + 2;
+const VK_F4: u32 = keymap::VK_F1 + 3;
+
+/// 绑定的切分类键与展开态 Tab 走同一个循环：下一个 / 上一个，到头回绕；Tab 另有绑定时照旧翻页。
+#[test]
+fn category_verbs_cycle_tabs_when_expanded() {
+    let (c, _rx) = coord_category_verbs();
+    seed_han(&c, PP * 4);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    assert!(view(&c).2.is_some(), "前提：已展开");
+    assert!(matches!(
+        c.handle_key_event(&key(VK_F4)),
+        KeyAction::Consumed
+    ));
+    assert_eq!(tab_of(&c), GridTab::Single);
+    assert!(texts(&c).iter().all(|t| t.chars().count() == 1));
+    c.handle_key_event(&key(VK_F4));
+    assert_eq!(tab_of(&c), GridTab::Phrase);
+    c.handle_key_event(&key(VK_F4));
+    assert_eq!(tab_of(&c), GridTab::All, "最后一个之后回到全部");
+    c.handle_key_event(&key(VK_F3));
+    assert_eq!(tab_of(&c), GridTab::Phrase, "反向从全部回绕到最后一个");
+    c.handle_key_event(&key(keymap::VK_TAB));
+    assert_eq!(tab_of(&c), GridTab::Phrase, "Tab 绑了翻页 ⇒ 不切分类");
+}
+
+/// 修饰键轻敲（右 Ctrl 单按松开）同样能绑：走 keyup 那条会话动作通路。
+#[test]
+fn category_verb_on_modifier_tap() {
+    let (c, _rx) = coord_category_verbs();
+    seed_han(&c, PP * 4);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    let up = KeyEventData {
+        event_type: wind_ipc::protocol::EVENT_KEY_UP,
+        ..key(keymap::VK_RCONTROL)
+    };
+    assert!(matches!(c.handle_key_event(&up), KeyAction::Consumed));
+    assert_eq!(tab_of(&c), GridTab::Single);
+}
+
+/// 没展开时切分类键落回它原本的语义（与没绑时同一个结果），不改分类、不展开。
+#[test]
+fn category_verbs_fall_back_when_collapsed() {
+    let (c, _rx) = coord_category_verbs();
+    seed_han(&c, PP * 4);
+    let bound = c.handle_key_event(&key(VK_F4));
+    assert_eq!(tab_of(&c), GridTab::All);
+    assert_eq!(view(&c), (0, 0, None), "也不会因此展开或翻页");
+    let (plain, _rx) = coord(true);
+    seed_han(&plain, PP * 4);
+    let unbound = plain.handle_key_event(&key(VK_F4));
+    assert_eq!(format!("{bound:?}"), format!("{unbound:?}"));
+}

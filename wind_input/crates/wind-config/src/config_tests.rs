@@ -667,6 +667,29 @@ fn commit_highlighted_round_trips_and_requires_candidates() {
     assert!(a.requires_candidates(), "无候选时无高亮可上屏，须放行按键");
 }
 
+/// 展开候选切分类的两个动词：解析与回写互逆，且要候选——没有候选就没有可展开的标签栏。
+#[test]
+fn grid_category_verbs_round_trip_and_require_candidates() {
+    for (raw, want) in [
+        (" Grid_Category_Next ", SessionAction::GridCategoryNext),
+        ("grid_category_prev", SessionAction::GridCategoryPrev),
+    ] {
+        let a = SessionAction::parse(raw);
+        assert_eq!(a, want);
+        assert_eq!(
+            SessionAction::parse(&a.to_string()),
+            a,
+            "Display 与 parse 须互逆"
+        );
+        assert!(a.requires_candidates());
+    }
+    assert_eq!(
+        SessionAction::parse_checked("grid_category"),
+        None,
+        "没有裸形式"
+    );
+}
+
 /// `commit_code`：解析与回写互逆，且不要候选——空码上屏原码正是它的用处。
 #[test]
 fn commit_code_round_trips_and_works_without_candidates() {

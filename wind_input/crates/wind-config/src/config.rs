@@ -1725,6 +1725,8 @@ impl CaretEnd {
 /// - `"page_screen_prev"` / `"page_screen_next"`：候选展开后翻一整屏（`rows` 行），未展开时
 ///   与 `page_prev` / `page_next` 相同
 /// - `"highlight_up"` / `"highlight_down"`：高亮上移 / 下移
+/// - `"grid_category_prev"` / `"grid_category_next"`：展开候选的分类标签切到上一个 / 下一个，
+///   未展开时不起作用（按键照旧）
 /// - `"cancel"`（别名 `"clear"`）：放弃当前输入，等同 Esc
 /// - `"select_candidate:N"`：选中当前页第 N 个候选（N 从 1 起、至多 10，`2` 即次选键）
 /// - `"select_char:N"`：以词定字，取当前高亮候选词的第 N 个字（N 从 1 起）
@@ -1744,6 +1746,12 @@ pub enum SessionAction {
     PageScreenNext,
     HighlightUp,
     HighlightDown,
+    /// 展开候选的分类标签（全部 / 单字 / 词组…）循环切到上一个 / 下一个，同展开态的
+    /// Shift+Tab / Tab；给 Tab 另有绑定、或想换个键的用户用。
+    ///
+    /// 只在展开且有标签栏时吞键，否则返回 `None` 让键落回原语义（见 `candidate_grid::grid_category_key`）。
+    GridCategoryPrev,
+    GridCategoryNext,
     /// 放弃当前输入：清空编码与候选，并退出 overlay 模式，语义等同 Esc。
     ///
     /// 诉求是 Esc 的替代键，不另立「只清空不退模式」的语义（普通输入下两者无区别）。`"clear"` 收作
@@ -1910,6 +1918,8 @@ impl SessionAction {
             "page_screen_next" => Self::PageScreenNext,
             "highlight_up" => Self::HighlightUp,
             "highlight_down" => Self::HighlightDown,
+            "grid_category_prev" => Self::GridCategoryPrev,
+            "grid_category_next" => Self::GridCategoryNext,
             // 与 `BoundAction::parse` 的同名动词逐字一致：同一个功能在两张表里写法不同的话，
             // 用户把配置从一张表挪到另一张就会静默失效。
             // （`key_actions` 那张表没有共键形态：它只认符号键与字母 z，翻页键压根解析不出来。）
@@ -2009,6 +2019,8 @@ impl std::fmt::Display for SessionAction {
             Self::PageScreenNext => f.write_str("page_screen_next"),
             Self::HighlightUp => f.write_str("highlight_up"),
             Self::HighlightDown => f.write_str("highlight_down"),
+            Self::GridCategoryPrev => f.write_str("grid_category_prev"),
+            Self::GridCategoryNext => f.write_str("grid_category_next"),
             // 别名 `clear` 刻意不回写——规范名只有一个，避免同一份配置在两次保存后
             // 出现两种写法。
             Self::Cancel => f.write_str("cancel"),

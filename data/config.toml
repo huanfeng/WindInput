@@ -1227,6 +1227,9 @@ key_actions = {}
 #                           上一屏 / 下一屏：候选展开后翻整屏，未展开时与翻页相同
 #   highlight_up / highlight_down
 #                           移动高亮候选
+#   grid_category_prev / grid_category_next
+#                           候选展开后切到上一个 / 下一个分类标签（全部、单字、词组…），同展开时的
+#                           Shift+Tab / Tab；未展开时这个键照常。Tab 另有绑定时可换个键用这两个
 #   cancel                  放弃当前输入，等同 Esc（别名 clear）
 #   none                    在会话态禁用该键
 #   select_candidate:N      选中当前页第 N 个候选，N 从 1 起，2 即次选键
