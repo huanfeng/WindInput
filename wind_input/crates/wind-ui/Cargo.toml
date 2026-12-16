@@ -98,6 +98,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     # 读系统键盘重复设置（NSGlobalDomain 的 InitialKeyRepeat / KeyRepeat），
     # 对位 Windows 的 SPI_GETKEYBOARDDELAY / SPI_GETKEYBOARDSPEED。
     "NSUserDefaults",
+    # 软键盘面板监听活跃 Space 切换（NSWorkspace 的通知中心）。
+    "NSNotification",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",

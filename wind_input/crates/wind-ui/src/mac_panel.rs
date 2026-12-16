@@ -2,7 +2,7 @@
 //!
 //! macOS 侧候选窗归 `.app`（要跟随 IMKit 给的 caret），软键盘不跟随任何东西，故破例在服务进程
 //! 开窗，好让 `soft_keyboard.rs` 的跨平台布局/绘制/交互原样复用。服务进程已由
-//! `global_hotkey_macos::run_main_loop` 提升为 UIElement 应用并跑着 Carbon 事件循环，开得了窗。
+//! `global_hotkey_macos::run_main_loop` 提升为 UIElement 应用并跑着 `[NSApp run]`，开得了窗。
 //!
 //! 约定：
 //! - 一切调用都在主线程（AppKit 要求），`softkeyboard_host_macos` 负责转运命令；
@@ -14,14 +14,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::runtime::{AnyObject, NSObject};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSPanel,
     NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
     NSWindowStyleMask,
 };
-use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    MainThreadMarker, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
 
 use core_graphics::base::{
     kCGBitmapByteOrder32Little, kCGImageAlphaPremultipliedFirst, kCGRenderingIntentDefault,
@@ -258,6 +260,55 @@ impl PanelView {
     }
 }
 
+define_class!(
+    /// 活跃 Space 切换的观察者，只为把可见的面板带到当前 Space（见 [`follow_active_space`]）。
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WindInputSoftKeyboardSpaceObserver"]
+    #[ivars = Retained<NSPanel>]
+    struct SpaceObserver;
+
+    unsafe impl NSObjectProtocol for SpaceObserver {}
+
+    impl SpaceObserver {
+        #[unsafe(method(activeSpaceDidChange:))]
+        fn active_space_did_change(&self, _note: &AnyObject) {
+            follow_active_space(self.ivars());
+        }
+    }
+);
+
+impl SpaceObserver {
+    fn new(mtm: MainThreadMarker, panel: Retained<NSPanel>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(panel);
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    static NSWorkspaceActiveSpaceDidChangeNotification: &'static NSString;
+}
+
+/// `NSWorkspace.sharedWorkspace.notificationCenter`。Space 切换只在这个中心发，不在默认中心。
+///
+/// 裸 `msg_send` 取，免得为一个通知打开 objc2-app-kit 的 `NSWorkspace` feature（连带一串 Foundation 类）。
+fn workspace_center() -> Retained<NSNotificationCenter> {
+    let ws: Retained<AnyObject> = unsafe { msg_send![class!(NSWorkspace), sharedWorkspace] };
+    unsafe { msg_send![&*ws, notificationCenter] }
+}
+
+/// 面板可见却不在当前 Space 时，收起再摆回。
+///
+/// `MoveToActiveSpace` 只在窗口上屏的那一刻决定落到哪个 Space，已在屏的窗口不会自己跟过去；
+/// 不补这一步，钉住的面板切 Space 后会留在原 Space。
+fn follow_active_space(panel: &NSPanel) {
+    if panel.isVisible() && !panel.isOnActiveSpace() {
+        panel.orderOut(None);
+        panel.orderFront(None);
+    }
+}
+
 /// 滚轮增量换算成「格」。
 ///
 /// 触控板（`hasPreciseScrollingDeltas`）一次轻扫来几十个以点计的小 delta，要按行折算。
@@ -381,6 +432,8 @@ pub struct MacPanel {
     buffer: Vec<u8>,
     /// 面板当前所在屏的 backing 倍率。`show(&self)` 每次都要重采（跨屏后会变），故用 `Cell`。
     scale: Cell<f64>,
+    /// 注册在 workspace 通知中心的 Space 观察者，`Drop` 时注销。
+    space_observer: Retained<SpaceObserver>,
 }
 
 impl MacPanel {
@@ -417,11 +470,14 @@ impl MacPanel {
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         // 位图自带圆角，系统阴影沿矩形投影会露出直角。
         panel.setHasShadow(false);
-        // 跟随 Space 切换，也能出现在全屏应用之上。
+        // 上屏时落到当前 Space、可叠在全屏窗口上；切 Space 时由 `SpaceObserver` 带过去。
+        // 不用 `CanJoinAllSpaces`：这类窗口在全屏 Space 间切换并 orderOut 过之后，再 orderFront
+        // 只改排序、不回到当前 Space，面板停在别处不可见。与 .app 侧 `CandidatePanel` 同一组合。
         panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::Stationary,
+            NSWindowCollectionBehavior::MoveToActiveSpace
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         // 对位 HWND_TOPMOST。别再调 `setFloatingPanel(true)`，它会把 level 冲回 3，
         // 见 docs/architecture/ui-platform-notes.md 的「macOS 面板」。
@@ -429,6 +485,18 @@ impl MacPanel {
 
         let view = PanelView::new(mtm, rect, scale);
         panel.setContentView(Some(&view));
+
+        let space_observer = SpaceObserver::new(mtm, panel.clone());
+        // SAFETY: 选择子由 `SpaceObserver` 实现、签名为 `(id)`；观察者由本结构体持有，
+        // `Drop` 里先注销再释放，通知中心不会拿到悬空指针。
+        unsafe {
+            workspace_center().addObserver_selector_name_object(
+                &space_observer,
+                sel!(activeSpaceDidChange:),
+                Some(NSWorkspaceActiveSpaceDidChangeNotification),
+                None,
+            );
+        }
 
         Ok(Self {
             panel,
@@ -438,6 +506,7 @@ impl MacPanel {
             height,
             buffer: vec![0u8; (width as usize) * (height as usize) * 4],
             scale: Cell::new(scale),
+            space_observer,
         })
     }
 
@@ -576,6 +645,13 @@ impl MacPanel {
     pub fn hwnd(&self) -> crate::sys::HWND {
         let _ = self.mtm;
         crate::sys::HWND::default()
+    }
+}
+
+impl Drop for MacPanel {
+    fn drop(&mut self) {
+        // SAFETY: 注销的正是 `create` 里注册的那个观察者。
+        unsafe { workspace_center().removeObserver(&self.space_observer) };
     }
 }
 

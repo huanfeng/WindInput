@@ -20,6 +20,11 @@
 - 非激活面板：视图须 `acceptsFirstMouse` 返回 true，否则第一次点击被系统吃掉用于激活；跟踪区须 `ActiveAlways`，
   非 key window 收不到移动事件；鼠标移出视图没有移动事件，靠 `mouseExited` 清悬停。
 - `setContentSize` 保持左下角不动，要左上角不动得自己算 frame。
+- 不用 `CanJoinAllSpaces`：带它的面板在全屏 Space 间切换并 orderOut 过之后，再 orderFront 不会回到当前
+  Space（窗口服务器报 `kCGWindowIsOnscreen=false`，`isOnActiveSpace` 却恒为 true）。改用
+  `MoveToActiveSpace | Stationary | IgnoresCycle | FullScreenAuxiliary`（与 `.app` 侧候选窗同组）。
+  `MoveToActiveSpace` 只在上屏那刻定 Space，常驻面板要跟随切换得监听
+  `NSWorkspaceActiveSpaceDidChangeNotification`，对可见且 `!isOnActiveSpace` 的面板 orderOut + orderFront。
 - `NSGlobalDomain` 的 `InitialKeyRepeat` / `KeyRepeat` 单位是 1/60 秒，未设置时读回 0。
 
 ## 弹出菜单（popup_menu.rs）
