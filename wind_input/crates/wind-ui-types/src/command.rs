@@ -208,6 +208,9 @@ pub enum UiCommand {
     SkinSignal(SkinSignal),
     /// 翻页栏并入编码所在行右对齐显示（独立编码栏 / 内联编码两种落点）。来自 ui.candidate.pager_in_preedit。
     SetPagerInPreedit(bool),
+    /// 候选文字按宽度截断时保留末尾几个字、省略号移到中间（0=省略号在末尾）。
+    /// 来自 ui.candidate.truncate_keep_tail。
+    SetCandidateTruncateKeepTail(u32),
     /// 翻页栏显示覆盖（""跟随主题/"hide"/"auto"/"always"）。来自 ui.candidate.pager_bar_display。
     ///
     /// 横竖各下发一份，由渲染端按自己的排布取：排布是渲染端的状态，协调器下发时不知道

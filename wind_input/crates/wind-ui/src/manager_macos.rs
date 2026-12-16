@@ -381,6 +381,7 @@ impl Forwarder {
                 | UiCommand::SetCandidateFlipWhenAbove(_)
                 | UiCommand::SetCandidateSwapWhenAbove(_)
                 | UiCommand::SetPagerInPreedit(_)
+                | UiCommand::SetCandidateTruncateKeepTail(_)
                 | UiCommand::SetCandidateOffset { .. }
                 | UiCommand::SetCandidateShadow(_)
                 | UiCommand::SetPagerDisplay { .. }
@@ -632,6 +633,7 @@ impl Forwarder {
             UiCommand::SetThemeAnimation(on) => self.win.set_theme_animation(on),
             UiCommand::SkinSignal(sig) => self.win.skin_signal(sig),
             UiCommand::SetPagerInPreedit(v) => self.win.set_pager_in_preedit(v),
+            UiCommand::SetCandidateTruncateKeepTail(n) => self.win.set_truncate_keep_tail(n),
             UiCommand::SetPagerDisplay { h, v } => self.win.set_pager_display(h, v),
             UiCommand::SetPageNumberDisplay { h, v } => self.win.set_page_number_display(h, v),
             UiCommand::SetTooltipChaiziFont { path, family } => {

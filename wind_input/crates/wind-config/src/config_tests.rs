@@ -2312,6 +2312,49 @@ fn test_truncate_display_counts_graphemes() {
     assert_eq!(c.truncate_display("中a文"), "中a文", "恰好等长不截");
 }
 
+/// 中间省略：头尾合计 max_chars 簇，尾段整簇保留；头部至少一簇，尾巴配多了夹到 max_chars - 1。
+#[test]
+fn test_truncate_display_keep_tail() {
+    let mut c = merged_with("[ui.candidate]\nmax_chars = 4\ntruncate_keep_tail = 1\n")
+        .ui
+        .candidate;
+    assert_eq!(c.truncate_display("一二三四五六"), "一二三…六");
+    assert_eq!(c.truncate_display("一二三四"), "一二三四", "恰好等长不截");
+    let family = "👨\u{200D}👩\u{200D}👧";
+    assert_eq!(
+        c.truncate_display(&format!("一二三四五{family}")),
+        format!("一二三…{family}"),
+        "尾段是整个 ZWJ 序列"
+    );
+    c.truncate_keep_tail = 2;
+    assert_eq!(c.truncate_display("一二三四五六"), "一二…五六");
+    c.truncate_keep_tail = 9;
+    assert_eq!(c.truncate_display("一二三四五六"), "一…四五六");
+    c.max_chars = 1;
+    assert_eq!(c.truncate_display("一二三"), "一…", "只能放一簇时没有尾段");
+    c.max_chars = 0;
+    assert_eq!(c.truncate_display("一二三"), "一二三", "0 = 不限");
+    // 展开态格宽同样走中间省略。
+    c.max_chars = 16;
+    c.grid_cell_max_chars = 3;
+    c.truncate_keep_tail = 1;
+    assert_eq!(c.truncate_grid_cell("一二三四五"), "一二…五");
+}
+
+/// 显示文本拆回头尾：末尾 / 中间省略都认得，未截断或对不上原文返回 None；原文自带 `…` 不误拆。
+#[test]
+fn test_split_truncated() {
+    use crate::config::split_truncated;
+    assert_eq!(split_truncated("一二三四", "一二…"), Some(("一二", "")));
+    assert_eq!(split_truncated("一二三四", "一…四"), Some(("一", "四")));
+    assert_eq!(split_truncated("一二三四", "一二三四"), None);
+    assert_eq!(split_truncated("一二三四", "甲…"), None);
+    // 原文含 `…`：保留在头部的那个不是截断标记。
+    assert_eq!(split_truncated("a…bcdef", "a…b…f"), Some(("a…b", "f")));
+    // 末尾省略恰好落在原文自带的 `…` 前：尾为空的拆法优先。
+    assert_eq!(split_truncated("ab…cd", "ab…"), Some(("ab", "")));
+}
+
 #[test]
 fn test_user_index_label_optional() {
     // 用户显式设置：已配槽位返回 Some，越界返回 None（主题层可接手）。

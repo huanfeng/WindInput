@@ -3498,6 +3498,7 @@ dependencies = [
  "resvg",
  "tiny-skia",
  "tracing",
+ "unicode-segmentation",
  "web-time",
  "wind-theme",
  "wind-ui-types",

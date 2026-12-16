@@ -16,6 +16,8 @@ tiny-skia = { workspace = true }
 # 与 wind-ui 同版本、同特性，理由见 wind-ui/Cargo.toml。
 resvg = { version = "0.44", default-features = false, features = ["raster-images"] }
 base64 = "0.22"
+# 候选文字中间省略按字素簇切，不把 emoji 序列、组合符拦腰切开。
+unicode-segmentation = { workspace = true }
 tracing = { workspace = true }
 # 不走 workspace 那份：它开了 rayon，wasm 上不可用。rayon 在 image 0.25 里只作用于 avif / exr，
 # 这里两者都不开，去掉不改解码行为；wind-ui 自己仍依赖 workspace 那份，同一构建里特性照常合并。

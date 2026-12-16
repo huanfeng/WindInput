@@ -5347,6 +5347,10 @@ impl Coordinator {
         let _ = self
             .ui_tx
             .send(UiCommand::SetPagerInPreedit(cand.pager_in_preedit));
+        // 候选文字按宽度截断的省略位置（字数截断在下发前已按同一项做过）
+        let _ = self.ui_tx.send(UiCommand::SetCandidateTruncateKeepTail(
+            u32::try_from(cand.truncate_keep_tail).unwrap_or(u32::MAX),
+        ));
         // 用户偏移 / 主题阴影覆盖（ui.candidate.offset_x/y、shadow）
         let _ = self.ui_tx.send(UiCommand::SetCandidateOffset {
             x: cand.offset_x,

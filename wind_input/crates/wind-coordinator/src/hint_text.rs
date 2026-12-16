@@ -6,7 +6,7 @@
 
 use wind_candidate::{Candidate, HintKind, PinyinHint};
 use wind_config::PinyinHintConfig;
-use wind_config::config::TRUNCATION_MARK;
+use wind_config::config::split_truncated;
 use wind_ui_types::{SpanStyle, StyledText};
 
 /// 来源 `k` 是否勾选（`[input.correction.hint] fuzzy / misread / correction`）；正文与模板变量共用。
@@ -86,29 +86,42 @@ pub(crate) fn remap_hints(
 }
 
 /// 候选窗那一格最终文字（= 前缀标注 `prefix` + 截断后的 `disp`）的带提示正文。`hints` 已换算到
-/// `full`（截断前的显示文字）。截断掉的字上的提示丢弃；前缀标注让下标整体后移。
+/// `full`（截断前的显示文字）。截断掉的字上的提示丢弃；保留在末尾那段（中间省略）的下标移到
+/// 省略号之后；前缀标注让下标整体后移。
 pub(crate) fn styled_for_shown(
     full: &str,
     disp: &str,
     prefix: &str,
     hints: &[PinyinHint],
 ) -> StyledText {
-    let disp_len = disp.chars().count();
-    let kept = if disp == full {
-        disp_len
-    } else if disp.ends_with(TRUNCATION_MARK) {
-        disp_len - 1
+    // (头部字数, 尾段在 full 里的起始字下标, 尾段在 disp 里的起始字下标)
+    let (head, tail_from, tail_to) = if disp == full {
+        let n = disp.chars().count();
+        (n, n, n)
+    } else if let Some((h, t)) = split_truncated(full, disp) {
+        let head = h.chars().count();
+        let tail_from = full.chars().count() - t.chars().count();
+        (head, tail_from, head + 1)
     } else {
         return StyledText::new();
     };
     let shift = prefix.chars().count();
     let shifted: Vec<PinyinHint> = hints
         .iter()
-        .filter(|h| (h.char_index as usize) < kept)
-        .map(|h| PinyinHint {
-            char_index: h.char_index + shift as u16,
-            correct: h.correct.clone(),
-            kind: h.kind,
+        .filter_map(|h| {
+            let i = h.char_index as usize;
+            let at = if i < head {
+                i
+            } else if i >= tail_from {
+                i - tail_from + tail_to
+            } else {
+                return None;
+            };
+            Some(PinyinHint {
+                char_index: (at + shift) as u16,
+                correct: h.correct.clone(),
+                kind: h.kind,
+            })
         })
         .collect();
     if shifted.is_empty() {

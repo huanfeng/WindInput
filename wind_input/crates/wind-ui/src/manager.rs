@@ -1126,6 +1126,9 @@ impl UiManager {
                     UiCommand::SetPagerInPreedit(on) => {
                         candidate_window.set_pager_in_preedit(on);
                     }
+                    UiCommand::SetCandidateTruncateKeepTail(n) => {
+                        candidate_window.set_truncate_keep_tail(n);
+                    }
                     UiCommand::SetPagerDisplay { h, v } => {
                         candidate_window.set_pager_display(h, v);
                     }

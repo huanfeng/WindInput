@@ -6084,6 +6084,12 @@ pub struct UiCandidateConfig {
     /// 候选文本最大显示字数，超出截断（0=不限）。
     #[serde(default)]
     pub max_chars: usize,
+    /// 候选文字被截断时保留末尾几个字，省略号移到中间（0=省略号在末尾）。
+    ///
+    /// 同前缀的长短语只差在末尾，末尾省略时显示成同一串，无法区分。字数截断（[`Self::max_chars`]）
+    /// 与候选窗按像素宽度的截断都按此执行；放不下时先减末尾字数，头部至少留一个字。
+    #[serde(default)]
+    pub truncate_keep_tail: usize,
     /// 横排候选窗的最小宽度，单位 dp（0=关闭，跟随内容）。
     ///
     /// 下限量的是整个窗口（含翻页栏、内边距、序号列），候选照常紧凑左对齐，凑不满的宽度留在右侧，
@@ -6331,6 +6337,7 @@ impl Default for UiCandidateConfig {
             pager_bar_display: ByLayout::default(),
             page_number_display: ByLayout::default(),
             max_chars: 16,
+            truncate_keep_tail: 0,
             // 五项下限均默认关闭：任何非零默认都会让存量用户升级后候选窗突然变宽/变高。
             min_window_width_horizontal: 0,
             min_window_width_vertical: 0,
@@ -6428,8 +6435,10 @@ impl UiCandidateConfig {
     ///
     /// 「字」按字素簇计（口径同悬停提示的截断与折行）：按码位切会把 emoji ZWJ 序列、
     /// 组合符、变体选择符拦腰切开，屏上冒出半个字形。
+    ///
+    /// [`Self::truncate_keep_tail`] 非 0 时省略号在中间（见 [`truncate_graphemes`]）。
     pub fn truncate_display(&self, text: &str) -> String {
-        truncate_graphemes(text, self.max_chars)
+        truncate_graphemes(text, self.max_chars, self.truncate_keep_tail)
     }
 
     /// 展开态网格单格的显示截断：取 `max_chars` 与 `grid_cell_max_chars` 中更紧的那个
@@ -6440,7 +6449,7 @@ impl UiCandidateConfig {
             (m, 0) => m,
             (m, g) => m.min(g),
         };
-        truncate_graphemes(text, limit)
+        truncate_graphemes(text, limit, self.truncate_keep_tail)
     }
 
     /// 展开态的生效可见行数（夹进 [`GRID_ROWS_RANGE`]）。
@@ -6450,13 +6459,45 @@ impl UiCandidateConfig {
     }
 }
 
-/// 按字素簇截断到 `limit` 个（0 = 不截），超出时追加 [`TRUNCATION_MARK`]。
-fn truncate_graphemes(text: &str, limit: usize) -> String {
+/// 按字素簇截断到 `limit` 个（0 = 不截），超出时加 [`TRUNCATION_MARK`]。
+///
+/// `keep_tail` = 0 时截成「前 `limit` 簇 + …」；否则截成「头 + … + 末尾 `keep_tail` 簇」，头尾合计
+/// `limit` 簇，头部至少留一簇（`keep_tail` 因此最多取 `limit - 1`）。
+fn truncate_graphemes(text: &str, limit: usize, keep_tail: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    match text.grapheme_indices(true).nth(limit) {
-        Some((cut, _)) if limit > 0 => format!("{}{TRUNCATION_MARK}", &text[..cut]),
-        _ => text.to_string(),
+    if limit == 0 {
+        return text.to_string();
     }
+    let starts: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+    if starts.len() <= limit {
+        return text.to_string();
+    }
+    let tail = keep_tail.min(limit - 1);
+    let head = limit - tail;
+    let tail_start = if tail == 0 {
+        text.len()
+    } else {
+        starts[starts.len() - tail]
+    };
+    format!(
+        "{}{TRUNCATION_MARK}{}",
+        &text[..starts[head]],
+        &text[tail_start..]
+    )
+}
+
+/// 把显示文本 `disp` 拆回截断前后的两段：`disp` 是 `full` 截掉一段、换成 [`TRUNCATION_MARK`] 的
+/// 产物时返回 `(头, 尾)`（尾为空即末尾截断），未截断或不是这种形态返回 `None`。
+///
+/// 原文本身含 `…` 时可能有多种拆法，取尾最短的那种；各种拆法拼出的显示文本相同。
+pub fn split_truncated<'a>(full: &str, disp: &'a str) -> Option<(&'a str, &'a str)> {
+    if disp == full {
+        return None;
+    }
+    let mark_len = TRUNCATION_MARK.len_utf8();
+    disp.rmatch_indices(TRUNCATION_MARK)
+        .map(|(i, _)| (&disp[..i], &disp[i + mark_len..]))
+        .find(|(h, t)| full.len() > h.len() + t.len() && full.starts_with(h) && full.ends_with(t))
 }
 
 /// 显示截断追加的标记。候选窗（[`UiCandidateConfig::truncate_display`]）与悬停提示共用：

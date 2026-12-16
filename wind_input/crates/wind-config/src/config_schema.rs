@@ -650,6 +650,7 @@ static REGISTRY: &[ConfigField] = &[
         LayoutEnum(&["", "show", "hide"]),
     ),
     f("ui.candidate.max_chars", Int),
+    f("ui.candidate.truncate_keep_tail", Int),
     f("ui.candidate.min_window_width_horizontal", Int),
     f("ui.candidate.min_window_width_vertical", Int),
     f("ui.candidate.min_window_height_horizontal", Int),

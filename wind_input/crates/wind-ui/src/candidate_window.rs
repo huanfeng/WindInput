@@ -1083,6 +1083,11 @@ impl CandidateWindow {
         self.scene_opts.pager_in_preedit = on;
     }
 
+    /// 设置候选文字截断时保留的末尾字数（0=省略号在末尾）。来自 ui.candidate.truncate_keep_tail。
+    pub fn set_truncate_keep_tail(&mut self, n: u32) {
+        self.scene_opts.truncate_keep_tail = n;
+    }
+
     /// 设置翻页栏显示覆盖（横排档、竖排档）。来自 ui.candidate.pager_bar_display。
     pub fn set_pager_display(&mut self, h: String, v: String) {
         self.scene_opts.pager_display = (h, v);

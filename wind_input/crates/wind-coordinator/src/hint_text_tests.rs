@@ -214,3 +214,11 @@ fn styled_for_shown_drops_truncated_hint() {
     let t = styled_for_shown("苹果平过", "苹果…", "", &[fh(2, "ping")]);
     assert!(t.is_empty());
 }
+
+/// 中间省略：头部的提示原位，尾段的提示移到省略号之后，被省掉的那段丢弃。
+#[test]
+fn styled_for_shown_maps_tail_hint_after_middle_ellipsis() {
+    let hints = [fh(0, "ping"), fh(2, "ping"), fh(3, "guo")];
+    let t = styled_for_shown("苹果平过", "苹…过", "*", &hints);
+    assert_eq!(t.as_str(), "*苹(ping)…过(guo)");
+}
