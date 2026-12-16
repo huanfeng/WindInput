@@ -157,7 +157,9 @@ impl RenderedFrame {
     pub fn composed(&self) -> Vec<u8> {
         compose_pass_layer(
             &self.buf,
-            self.pass_layer.as_ref().map(|(p, below)| (p.as_slice(), *below)),
+            self.pass_layer
+                .as_ref()
+                .map(|(p, below)| (p.as_slice(), *below)),
         )
     }
 }
