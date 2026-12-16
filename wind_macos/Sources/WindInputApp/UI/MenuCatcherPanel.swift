@@ -34,7 +34,7 @@ final class MenuCatcherPanel: NSPanel {
         // 菜单开着时被重绘的窗口会盖到捕获窗上面，点那一块就去选词 / 拖动而不是关菜单。
         // 菜单各级窗口（`OverlayPanel`）再高一级。
         level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        collectionBehavior = [.moveToActiveSpace, .stationary, .ignoresCycle, .fullScreenAuxiliary] // 见 CandidatePanel.init
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         acceptsMouseMovedEvents = true
