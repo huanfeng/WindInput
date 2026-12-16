@@ -1,0 +1,163 @@
+name: Nix Sync
+
+# 发版后把 Nix 打包的进口同步到这次实际发出的那份：flake.lock 的邻仓、data.nix 的 8 个词库
+# rev 与固定输出哈希。数据来源是 Release 上的 linux-build-inputs.json —— Linux 构建时
+# 记下的「这次到底用了哪几个 commit」，不是「今天的 master HEAD」。所以同步出来的包与同版本
+# deb 带的是同一批邻仓与词库，而不是「大致同期」。
+#
+# 为什么不在发版流水线里直接改 main：
+#   · 改的是 main 上的 flake.lock / data.nix，而发版流水线跑在 tag 上，改不进去；
+#   · 就算能改，也应该先让 `nix build` 与 `nix flake check` 过一遍再进主干；
+#   · 所以这里只开 PR，人（或后续自动合并策略）看一眼再合。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "补跑：从该 tag 的 Release 取 linux-build-inputs.json（留空 = 用最新正式版）"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: nix-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: 同步 Nix 打包进口
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # release 事件里 release.tag_name 直接用；手动触发时取输入，留空则查最新正式版。
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: 确定要同步的 tag
+        id: pick
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts \
+                   --limit 1 --json tagName --jq '.[0].tagName')"
+          fi
+          [ -n "$TAG" ] || { echo "::error::找不到可用的 Release"; exit 1; }
+          V="${TAG#v}"
+          # 预发布（x.y.z-beta.N）不参与：beta 的 Nix 包没有发出去的必要，也避免 PR 噪音。
+          case "$V" in *-*) echo "skip=true" >> "$GITHUB_OUTPUT"; echo "跳过预发布 $TAG"; exit 0 ;; esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "同步 $TAG（$V）"
+
+      - name: 取这次发布用的构建输入清单
+        if: steps.pick.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          gh release download "${{ steps.pick.outputs.tag }}" --repo "$GITHUB_REPOSITORY" \
+            --pattern linux-build-inputs.json --dir "$RUNNER_TEMP/inputs" \
+            || { echo "::error::该 Release 没有 linux-build-inputs.json —— 它是随 Linux 包一起发的；早于本工作流的 tag 只能手动同步。"; exit 1; }
+          cat "$RUNNER_TEMP/inputs/linux-build-inputs.json"
+
+      # 清单里的 commit 与核心版本必须对得上：混进别的 tag 的清单会把 flake.lock 指到错的地方。
+      - name: 校验清单与 tag 一致
+        if: steps.pick.outputs.skip == 'false'
+        run: |
+          python3 - <<'PY'
+          import json, os
+          m = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "inputs", "linux-build-inputs.json")))
+          want = os.environ["WANT_VERSION"]
+          got = m["core"]["version"]
+          if want != got:
+              raise SystemExit(f"清单里的版本是 {got}，但 tag 是 {want} —— 取到的不是这次发布的清单")
+          print("清单版本一致：", got)
+          PY
+        env:
+          WANT_VERSION: ${{ steps.pick.outputs.version }}
+
+      - uses: actions/checkout@v7
+        if: steps.pick.outputs.skip == 'false'
+        with:
+          ref: main
+
+      # nix 的 store 加上 Rust LTO 链接会吃掉十几 GB，先腾掉 runner 预装但我们用不到的工具链。
+      - name: 腾出磁盘
+        if: steps.pick.outputs.skip == 'false'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - uses: cachix/install-nix-action@v31
+        if: steps.pick.outputs.skip == 'false'
+
+      # 按清单改写 data.nix 的 8 个 rev 与 flake.lock 的邻仓节点（narHash 让 nix 自己锁一遍
+      # 取权威值，不自己算）。
+      - name: 按清单更新 data.nix 与 flake.lock
+        if: steps.pick.outputs.skip == 'false'
+        run: |
+          M="$RUNNER_TEMP/inputs/linux-build-inputs.json"
+          python3 scripts/linux/build-inputs.py apply --manifest "$M" --root .
+          git --no-pager diff --stat
+
+      # 词库 rev 变了，固定输出哈希必然失效。按 data.nix 自己的下载规则重建一份上游目录再算，
+      # 保证算出来的就是 nix 会去校验的那份内容。
+      - name: 重算并写回词库固定输出哈希
+        if: steps.pick.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          H="$(python3 scripts/linux/build-inputs.py hash-upstream --out-dir "$RUNNER_TEMP/upstream")"
+          echo "outputHash = $H"
+          python3 scripts/linux/build-inputs.py set-hash --hash "$H"
+          git --no-pager diff --stat
+
+      - name: nix flake check（两套系统求值）
+        if: steps.pick.outputs.skip == 'false'
+        run: nix flake check --no-build --all-systems
+
+      # 真构建一次才不会把「求值过、编不过」的改动开成 PR。windinput 是汇总包，含服务 +
+      # addon + 设置程序 + 词库数据，一条命令覆盖全部四个派生。
+      - name: nix build .#windinput
+        if: steps.pick.outputs.skip == 'false'
+        run: |
+          nix build --print-build-logs .#windinput
+          OUT="$(nix path-info .#windinput)"
+          echo "产物：$OUT"
+          test -d "$OUT/lib/windinput/data" || { echo "::error::产物里没有 data/ 目录"; exit 1; }
+          test -f "$OUT/lib/windinput/wind_input" || { echo "::error::产物里没有 wind_input"; exit 1; }
+
+      - name: 没有变化就不开 PR
+        if: steps.pick.outputs.skip == 'false'
+        id: changes
+        run: |
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 开 PR
+        if: steps.pick.outputs.skip == 'false' && steps.changes.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: nix/sync-${{ steps.pick.outputs.version }}
+          base: main
+          title: "chore(nix): 同步打包至 v${{ steps.pick.outputs.version }}"
+          commit-message: "chore(nix): 同步打包至 v${{ steps.pick.outputs.version }}"
+          delete-branch: true
+          body: |
+            跟随 v${{ steps.pick.outputs.version }} 发版，按**这次发布实际用到的**构建输入清单同步 Nix 打包：
+
+            - `flake.lock`：`wind-setting` 锁定到该版本 Linux 包实际检出的提交
+            - `wind_linux/nix/data.nix`：8 个上游词库仓的 `*Rev` 跟进到该版本实际下载的提交
+            - 词库固定输出哈希按新 rev 重算
+
+            清单来源：Release `${{ steps.pick.outputs.tag }}` 的 `linux-build-inputs.json`（Linux 构建时记录）。
+
+            验证：`nix flake check --all-systems`、`nix build .#windinput` 均已通过。
+
+            > 由 `.github/workflows/nix-sync.yml` 自动生成。

@@ -86,13 +86,15 @@
 - 升级产品版本：只改 `docs/VERSION`。**发版时必须同时做下面两条**——Nix 包要可复现，词库源与
   邻仓都得钉 commit，天然会跟官方包漂开，不跟就是发一个「词库/设置端与同版本 deb、Windows 包
   不一致」的包。
-- 升级上游词库源：`data.nix` 的 8 个 `*Rev`（frost / pinyin / opencc / wubi / aux / stroke /
-  emoji / hanzi）钉死上游 commit。**每次发版（`docs/VERSION` 变动）时**把它们跟进到当时的上游
-  HEAD，再按构建报的 hash mismatch 把 `got:` 填回对应 `outputHash`；平时不追 master
-  （`dev.sh` 取 master 是开发链，两者口径不同是刻意的）。
-- 升级邻仓：`flake.lock` 里的 `wind-setting` / `wind-ui-rust` 也钉死 commit。**每次发版都要
-  `nix flake update wind-setting wind-ui-rust`**——服务与设置端常配套改协议 / 配置，lock 不跟就会
-  发出设置端与服务对不上的包。
+- 升级上游词库源与邻仓：`data.nix` 的 8 个 `*Rev`（frost / pinyin / opencc / wubi / aux /
+  stroke / emoji / hanzi）与 `flake.lock` 的 `wind-setting` 都钉死 commit。
+  **正式版发版后由 `.github/workflows/nix-sync.yml` 读该 Release 的 `linux-build-inputs.json`
+  自动开 PR**（`nix flake check --all-systems` 与 `nix build .#windinput` 都过了才开），正常不用
+  手改；手动补跑 `gh workflow run nix-sync.yml -f tag=v<版本>`。理由与清单产生方式见
+  `docs/design/nix-packaging.md` 的「维护」：`dev.sh` 取上游 master 是开发链，Nix 要钉 commit，
+  两者口径不同是刻意的，所以清单记的是「那次发布实际下载了哪个 commit」而不是「今天的 HEAD」。
+- `flake.lock` 里的 `wind-ui-rust` 已不是构建输入（设置端的 `windui` 走 crates.io，`setting.nix`
+  里那份 `cp -r ${windUiRustSrc}` 是遗留拷贝），因此同步流程不碰它。
 - 验收基线（改动后至少跑一遍）：`nix build .#windinput`；addon 构建日志应有
   `Wayland 候选窗：启用` 与 14/14 测试通过；裸跑服务应加载 4 个引擎且无 dlopen 警告；
   `wind_setting` 与 `wind_input` 都应是 16 KB 的 wrapper（真实文件是同目录的
@@ -101,12 +103,14 @@
 - `nix flake check` 默认只查当前 system；要连 aarch64 一起求值用 `--all-systems`
   （会额外构建/求值 devShell，慢）。
 
-本套打包**不在 CI 里**（`release.yml` / `linux-build.yml` 只出 Windows 安装包与 deb），
-改动后必须本地跑上面那条验收基线。改下表左侧的文件时，连带确认右侧的 Nix 侧没有回归：
+本套打包**不出产物**（`release.yml` / `linux-build.yml` 只出 Windows 安装包与 deb），CI 里只有
+两道门：`nix-check.yml` 在打包文件变动时求值（`--no-build --all-systems`），`nix-sync.yml` 在
+发版后按清单改写并真构建一次。**改打包文件后仍必须本地跑上面那条验收基线。**
+改下表左侧的文件时，连带确认右侧的 Nix 侧没有回归：
 
 | 改动位置 | 受影响的 Nix 侧 |
 |---|---|
-| `docs/VERSION` | 全部包的版本：`flake.nix` 读它，再注入 `WIND_ADDON_VERSION` / `WIND_APP_VERSION` / `gen_dict --version-date`；**每次发版还要跟 `data.nix` 的 `*Rev` 与 `flake.lock` 邻仓（见「维护」）** |
+| `docs/VERSION` | 全部包的版本：`flake.nix` 读它，再注入 `WIND_ADDON_VERSION` / `WIND_APP_VERSION` / `gen_dict --version-date`；发版后 `data.nix` 的 `*Rev` 与 `flake.lock` 邻仓由 `nix-sync.yml` 跟进（见「维护」） |
 | `wind_linux/CMakeLists.txt` 的 `WIND_SERVICE_PATH` / `WIND_SETTING_PATH` / `WIND_ADDON_VERSION` | `addon.nix` 的 `-D` 注入与 `checkPhase` 断言（deb 链共用这三个选项） |
 | `wind_input/apps/service/build.rs` 的 `SOURCE_DATE_EPOCH` / `WIND_GIT_HASH_OVERRIDE` | `service.nix` 的 `env.*`；动了先跑 `nix build --rebuild path:.#windinput-service`。`SOURCE_DATE_EPOCH` 是 dpkg 等打包环境也会设的标准变量，取不到或值畸形时 build.rs 直接报错 |
 | `scripts/lib/strip-*.awk` | `data.nix` 直接引用同一份（`dev.sh` 也用），改规则两边一起生效 |
@@ -114,7 +118,7 @@
 | `data.nix` 的 `*Rev` / `outputHash` | 上游词库的固定 commit 与 FOD 哈希：`dev.sh` 取 master、Nix 钉 commit，发版时按「维护」跟进 |
 | `scripts/comment_dicts/build.py` / `data/comments-src/` | `data.nix` 第 9 步；词表参数随 dev.sh 的同一步，改 CLI 要三边同步 |
 | `data.nix` 的 `src` 白名单 | 新增「构建期 / 单测从仓库读的文件」要补进去，漏了只在这条链上失败 |
-| 邻仓 `wind-setting` / `wind-ui-rust` | `setting.nix` 的三仓布局与 `Cargo.lock` 放置；**每次发版走 `nix flake update wind-setting wind-ui-rust`** |
+| 邻仓 `wind-setting` | `setting.nix` 的三仓布局与 `Cargo.lock` 放置；发版后由 `nix-sync.yml` 自动同步（手动 `nix flake update wind-setting`） |
 
 ## 已知不在本包范围
 
