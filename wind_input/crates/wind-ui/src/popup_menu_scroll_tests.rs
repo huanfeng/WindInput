@@ -142,7 +142,10 @@ fn scrollable_state() -> (MenuState, std::sync::mpsc::Receiver<UiEvent>) {
     lv0.origin = (0, 0);
     lv0.size = (100, 200);
     lv0.scroll_max = 20;
-    lv0.item_rects = vec![(SCROLL_UP, rect(0.0, 10.0)), (SCROLL_DOWN, rect(190.0, 10.0))];
+    lv0.item_rects = vec![
+        (SCROLL_UP, rect(0.0, 10.0)),
+        (SCROLL_DOWN, rect(190.0, 10.0)),
+    ];
     lv0.item_rects
         .extend((0..9).map(|i| (i, rect(10.0 + 20.0 * i as f32, 20.0))));
     let mut lv1 = Level::new(vec![leaf("c")], NONE_SEL);
@@ -211,7 +214,10 @@ fn hovering_arrow_scrolls_continuously_until_left() {
     st.pointer_move(50, 195);
     assert_eq!(st.levels[0].scroll, 1);
     assert_eq!(st.levels.len(), 1);
-    assert_eq!(st.levels[0].selected, NONE_SEL, "箭头不是条目，不该留着高亮");
+    assert_eq!(
+        st.levels[0].selected, NONE_SEL,
+        "箭头不是条目，不该留着高亮"
+    );
     // 同一箭头上挪动不重复起步。
     st.pointer_move(51, 196);
     assert_eq!(st.levels[0].scroll, 1);
