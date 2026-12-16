@@ -59,7 +59,9 @@ impl FaceData {
             ascent,
             descent,
             line_gap: face.line_gap().max(0) as f32,
-            weight: wght.map_or(face.weight().to_number(), |w| w.round().clamp(1.0, 1000.0) as u16),
+            weight: wght.map_or(face.weight().to_number(), |w| {
+                w.round().clamp(1.0, 1000.0) as u16
+            }),
             has_outlines,
             color,
             face,

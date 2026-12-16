@@ -43,7 +43,10 @@ fn named_instance_coords_pick_the_right_record() {
     let wght = Tag::from_bytes(b"wght");
     let wdth = Tag::from_bytes(b"wdth");
     let t = fvar(
-        &[(b"wght", 100.0, 100.0, 900.0), (b"wdth", 75.0, 100.0, 100.0)],
+        &[
+            (b"wght", 100.0, 100.0, 900.0),
+            (b"wdth", 75.0, 100.0, 100.0),
+        ],
         &[&[100.0, 100.0], &[400.0, 100.0], &[700.0, 75.0]],
     );
     assert_eq!(
@@ -62,7 +65,10 @@ fn named_instance_coords_reject_out_of_range() {
     let t = fvar(&[(b"wght", 100.0, 100.0, 900.0)], &[&[400.0]]);
     assert!(named_instance_coords(&t, 0).is_none());
     assert!(named_instance_coords(&t, 2).is_none());
-    assert!(named_instance_coords(&t[..t.len() - 4], 1).is_none(), "截断");
+    assert!(
+        named_instance_coords(&t[..t.len() - 4], 1).is_none(),
+        "截断"
+    );
     let mut bad = t.clone();
     bad[1] = 2; // 版本号不是 1.x
     assert!(named_instance_coords(&bad, 1).is_none());

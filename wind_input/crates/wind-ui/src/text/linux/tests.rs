@@ -508,7 +508,8 @@ fn variable_cjk_named_instance_renders_clean() {
     let Some(path) = vf_font() else { return };
     // SC 是集合里第 2 个 face；Regular 是第 4 个命名实例，fontconfig 报 index = 0x40002。
     let (index, instance) = variation::split_fc_index(0x40002);
-    let regular = store::with(|st| st.load_face(&path, index, instance)).expect("加载 Regular 实例");
+    let regular =
+        store::with(|st| st.load_face(&path, index, instance)).expect("加载 Regular 实例");
     let default = store::with(|st| st.load_face(&path, index, 0)).expect("加载默认坐标");
     assert_ne!(regular, default, "不同实例是不同的字体");
     assert_eq!(store::with(|st| st.face(regular).weight), 400);
@@ -532,7 +533,10 @@ fn variable_cjk_named_instance_renders_clean() {
     let (reg, reg_edge) = ink(regular);
     let (thin, thin_edge) = ink(default);
     assert!((0.15..0.45).contains(&reg), "Regular 墨迹占比 {reg}");
-    assert!(thin < reg, "默认坐标（Thin）应比 Regular 细：{thin} vs {reg}");
+    assert!(
+        thin < reg,
+        "默认坐标（Thin）应比 Regular 细：{thin} vs {reg}"
+    );
     assert_eq!((reg_edge, thin_edge), (0, 0), "覆盖度漏到了位图边缘");
 }
 

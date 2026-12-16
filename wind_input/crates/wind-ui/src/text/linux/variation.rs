@@ -16,9 +16,8 @@ pub(crate) fn split_fc_index(raw: i32) -> (u32, u16) {
 pub(crate) fn named_instance_coords(fvar: &[u8], instance: u16) -> Option<Vec<(Tag, f32)>> {
     let n = usize::from(instance.checked_sub(1)?);
     let u16_at = |o: usize| Some(u16::from_be_bytes(fvar.get(o..o + 2)?.try_into().ok()?));
-    let fixed_at = |o: usize| {
-        Some(i32::from_be_bytes(fvar.get(o..o + 4)?.try_into().ok()?) as f32 / 65536.0)
-    };
+    let fixed_at =
+        |o: usize| Some(i32::from_be_bytes(fvar.get(o..o + 4)?.try_into().ok()?) as f32 / 65536.0);
     if u16_at(0)? != 1 {
         return None;
     }
