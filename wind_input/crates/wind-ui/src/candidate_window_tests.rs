@@ -1,4 +1,4 @@
-use super::{CandidateScene, CandidateWindow, plan_present};
+use super::{CandidateScene, CandidateWindow, compose_pass_layer, plan_present};
 
 #[test]
 fn present_full_when_not_on_screen() {
@@ -157,5 +157,30 @@ fn content_to_window_subtracts_the_shadow_margin() {
     assert_eq!(
         CandidateWindow::content_to_window((100, 200), 12, 10),
         (88, 190)
+    );
+}
+
+/// 截图合成：穿透装饰在主层之上时盖住主层像素，主层透明处直接露出装饰；没有装饰层时原样返回。
+/// 不合成的话截图里穿透装饰整块消失，被它遮住的主层内容反而露出来。
+#[test]
+fn capture_composes_pass_layer_over_main() {
+    // 两个像素：主层不透明红 / 全透明；装饰层不透明蓝 / 半透明白（预乘）。
+    let main = [0, 0, 255, 255, 0, 0, 0, 0];
+    let pass = [255, 0, 0, 255, 128, 128, 128, 128];
+    assert_eq!(
+        compose_pass_layer(&main, Some((&pass, false))),
+        vec![255, 0, 0, 255, 128, 128, 128, 128]
+    );
+    assert_eq!(compose_pass_layer(&main, None), main.to_vec());
+}
+
+/// 装饰垫在主层下面时：主层不透明处挡住装饰，主层透明处露出装饰。
+#[test]
+fn capture_composes_pass_layer_under_main() {
+    let main = [0, 0, 255, 255, 0, 0, 0, 0];
+    let pass = [255, 0, 0, 255, 255, 0, 0, 255];
+    assert_eq!(
+        compose_pass_layer(&main, Some((&pass, true))),
+        vec![0, 0, 255, 255, 255, 0, 0, 255]
     );
 }
