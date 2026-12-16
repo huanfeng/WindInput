@@ -1258,3 +1258,7 @@ mod ext_ids_tests {
         assert!(parse_ext_ids(&json!({ "ids": ["a", 1] })).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "wind_cli_bat_tests.rs"]
+mod wind_cli_bat_tests;
