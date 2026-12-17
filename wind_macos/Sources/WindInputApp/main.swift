@@ -1,6 +1,7 @@
 import Cocoa
 import Carbon
 import InputMethodKit
+import WindInputKit
 
 // WindInput macOS IMKit 入口.
 //
@@ -61,6 +62,17 @@ if args.count > 1 {
         let already = enabledModeIDs()
         let st = TISRegisterInputSource(bundleURL)
         print("TISRegisterInputSource bundleURL=\(bundleURL) OSStatus=\(st) wasEnabled=\(!already.isEmpty)")
+        // 清掉沙盒应用陈旧的 IntlDataCache: 沙盒应用各自缓存一份输入源表, 不随全局缓存刷新,
+        // 导致微信等应用切不到新装/更新的输入法(见 IntlDataCacheCleaner)。
+        if let cacheDir = IntlDataCacheCleaner.darwinUserCacheDir() {
+            let plistURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+            let plistMtime = (try? plistURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let purged = IntlDataCacheCleaner.purgeStaleSandboxCaches(
+                in: cacheDir, requiredToken: selfModeID, bundleModifiedAt: plistMtime)
+            if !purged.isEmpty {
+                print("IntlDataCache purged=\(purged.count) sandbox caches")
+            }
+        }
         // 全新注册 (此前未启用) 失败才视为致命; 重注册已存在的源时 OSStatus 可能为
         // paramErr 等非 0, 属正常。
         exit(already.isEmpty && st != noErr ? 2 : 0)

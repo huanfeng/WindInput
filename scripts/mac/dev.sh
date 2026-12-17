@@ -1381,6 +1381,7 @@ PY
          c) codesign -dv "$INSTALL_APP" 应输出 adhoc 签名信息 (flags 不含 runtime)
          d) 注销重登一次系统 (最暴力但有效, 让 TextInputSources 全量重扫)
     2. 切到 $APP_NAME (Ctrl+Space 或菜单栏 IME 切换)
+       注: 已在运行的沙盒应用 (微信 / Safari 等) 如仍无法切换, 完全退出重开即可重建输入源缓存
     3. 在任意文本框敲一个字母键, 然后:
          log stream --predicate 'process == "WindInput"' --info --debug
 
