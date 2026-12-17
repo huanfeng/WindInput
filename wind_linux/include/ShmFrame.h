@@ -147,6 +147,14 @@ WaylandSkinPlan planWaylandSkin(const Rect& anchor, uint32_t canvasW, uint32_t c
 /// `WINDINPUT_WAYLAND_SKIN_CLIP` 的值是否要求强制裁切（排障用；只认 "1"）。
 bool waylandSkinClipForced(const char* env);
 
+/// Wayland popup 是否被合成器翻到了光标上方：`text_input_rectangle`（popup 主 surface 的逻辑坐标）
+/// 的竖直中点落在主 surface 竖直中点以下即是。`mainH` 非正时按没翻转算。
+bool waylandPopupFlippedAbove(int32_t rectY, int32_t rectH, int32_t mainH);
+
+/// Wayland popup 里摆悬停提示用的工作区（候选窗坐标系，位图像素）。没翻转时原样返回 `wa`；
+/// 翻到光标上方时下沿收到锚块底边，下方放不下的提示改放候选上方，不压住光标所在的行。
+Rect waylandTooltipWorkArea(const Rect& wa, int32_t anchorBottom, bool flipped);
+
 /// 位图像素矩形折成逻辑坐标（÷ scale）：向外取整，宽高至少 1。Wayland 输入区用。
 Rect toLogicalCover(const Rect& r, double scale);
 
