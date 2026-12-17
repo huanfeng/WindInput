@@ -314,6 +314,62 @@ fn correct_input_has_no_correction_sentence() {
     assert_eq!(texts(&a), texts(&b));
 }
 
+/// 手动分隔符下纠错照常召回：`bu'chogn'tu` 等几种分法都组出「不冲突」，消费到原始输入末尾。
+/// 纠错召回曾整步跳过带 `'` 的输入，手动分隔就丢了全部纠错候选。
+#[test]
+fn separator_input_keeps_correction() {
+    let words = [
+        ("bu", "不"),
+        ("buchong", "补充"),
+        ("chongtu", "冲突"),
+        ("tu", "图"),
+    ];
+    let eng = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    for input in ["bu'chogn'tu", "bu'chogntu", "buchogn'tu"] {
+        let r = eng.convert(input, 20).unwrap();
+        let c = r.candidates.iter().find(|c| c.text == "不冲突");
+        let c = c.unwrap_or_else(|| panic!("{input}: {:?}", r.candidates));
+        assert!(c.is_corrected, "{input}: {c:?}");
+        assert_eq!(c.consumed_length, input.len(), "{input}");
+        assert_eq!(
+            c.meta.learn_code.as_ref().map(|(code, _)| code.as_str()),
+            Some("buchongtu"),
+            "{input}"
+        );
+        // 编码栏保持用户原文与原分隔符。
+        assert!(
+            r.preedit_display.starts_with("bu'chogn"),
+            "{input}: {}",
+            r.preedit_display
+        );
+    }
+}
+
+/// 分隔符是纠错的硬边界：纠错拼写只在 `'` 划定的段内认，`go'gn` / `gog'n` 不拼回 `gogn` 出「公」；
+/// 段内纠错的前缀词只消费到它那一段（连同紧跟的 `'`），选「公」后留下 `ping` 续打。
+#[test]
+fn separator_bounds_correction() {
+    let words = [("gong", "公"), ("gongping", "公平"), ("ping", "平")];
+    let eng = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    for input in ["go'gnping", "gog'nping"] {
+        let r = eng.convert(input, 20).unwrap();
+        assert!(
+            r.candidates
+                .iter()
+                .all(|c| !c.is_corrected && c.text != "公平"),
+            "{input}: {:?}",
+            r.candidates
+        );
+    }
+    let r = eng.convert("gogn'ping", 20).unwrap();
+    let find = |t: &str| r.candidates.iter().find(|c| c.text == t);
+    let whole = find("公平").unwrap_or_else(|| panic!("{:?}", r.candidates));
+    assert!(whole.is_corrected);
+    assert_eq!(whole.consumed_length, "gogn'ping".len());
+    let head = find("公").unwrap_or_else(|| panic!("{:?}", r.candidates));
+    assert_eq!(head.consumed_length, "gogn'".len());
+}
+
 /// 双拼不启用换位纠错：两个 builder 谁先调都把纠错置空。
 #[test]
 fn shuangpin_drops_correction() {

@@ -47,6 +47,16 @@ pub struct SylSpan {
 /// 段内切分未覆盖的尾部（残码，如 `anx` 只切出 `an`）在两域同步跳过，
 /// 保证后续段的偏移仍对齐；否则 `xi'anx'y` 这类输入里第三段的位置会整体错位。
 pub fn spans_for_full_pinyin(input: &str, trie: &SyllableTrie) -> Vec<SylSpan> {
+    spans_inner(input, trie, false)
+}
+
+/// 同 [`spans_for_full_pinyin`]，段内走换位纠错边（[`Dag::maximum_match_with_correction`]）。
+/// 只给纠错召回用：纠错音节只在 `'` 划定的段内切出，不跨分隔符重新切分。
+pub fn spans_for_full_pinyin_with_correction(input: &str, trie: &SyllableTrie) -> Vec<SylSpan> {
+    spans_inner(input, trie, true)
+}
+
+fn spans_inner(input: &str, trie: &SyllableTrie, with_correction: bool) -> Vec<SylSpan> {
     let mut out = Vec::new();
     let mut raw_pos = 0usize;
     let mut fp_pos = 0usize;
@@ -55,7 +65,13 @@ pub fn spans_for_full_pinyin(input: &str, trie: &SyllableTrie) -> Vec<SylSpan> {
             raw_pos += 1; // 跨过分隔符本身：占 raw 不占 flat
         }
         let seg_raw_start = raw_pos;
-        for syl in Dag::build(seg, trie).maximum_match() {
+        let dag = Dag::build(seg, trie);
+        let syls = if with_correction {
+            dag.maximum_match_with_correction()
+        } else {
+            dag.maximum_match()
+        };
+        for syl in syls {
             let n = syl.len();
             out.push(SylSpan {
                 pinyin: syl,
@@ -74,6 +90,21 @@ pub fn spans_for_full_pinyin(input: &str, trie: &SyllableTrie) -> Vec<SylSpan> {
         fp_pos += seg.len() - covered;
     }
     out
+}
+
+/// 从输入起点连续覆盖的那几个 span：段间只允许隔着分隔符，遇到不成音节的段（`n'hao` 的 `n`、
+/// 残码）即止。
+pub fn contiguous_prefix<'a>(spans: &'a [SylSpan], raw: &str) -> &'a [SylSpan] {
+    let mut cursor = 0usize;
+    let mut n = 0usize;
+    for s in spans {
+        if raw[cursor..s.raw_start].bytes().any(|c| c != b'\'') {
+            break;
+        }
+        cursor = s.raw_end;
+        n += 1;
+    }
+    &spans[..n]
 }
 
 /// flat 域的已消费字节数 → raw 域的对应字节数。

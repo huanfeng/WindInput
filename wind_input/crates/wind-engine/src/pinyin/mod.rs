@@ -907,9 +907,19 @@ impl PinyinEngine {
     /// 模糊展开换成正确音节查词、节点带纠错罚分。路径没踩纠错音节、或不足两个词时返回 `None`
     /// ——单词由召回步逐前缀查到，不踩纠错音节的整句归主路径 step 2。
     ///
+    /// `fixed`：手动分隔符下的真值切分（已含纠错音节、不跨 `'`），词图退化为这条链，与主路径
+    /// 带分隔符时同一约定；`None` 时按 `code` 的全部切分（含纠错边）建图。
+    ///
     /// 主路径词图不收纠错边（见 [`SegGraph::from_dag`]），这条整句只作为纠错候选另加，不改主整句。
-    fn correction_sentence(&self, code: &str) -> Option<viterbi::ViterbiResult> {
-        let graph = SegGraph::from_dag_with_correction(&Dag::build(code, &self.trie));
+    fn correction_sentence(
+        &self,
+        code: &str,
+        fixed: Option<&[String]>,
+    ) -> Option<viterbi::ViterbiResult> {
+        let graph = match fixed {
+            Some(syls) => SegGraph::from_syllables(syls),
+            None => SegGraph::from_dag_with_correction(&Dag::build(code, &self.trie)),
+        };
         let mut nodes =
             self.lattice_builder
                 .build(code, &graph, &self.dict, Some(&self.fuzzy_config), true);
@@ -2000,8 +2010,8 @@ impl PinyinEngine {
     }
 
     /// 换位纠错召回：同 [`Self::lookup_with_fuzzy`]，但变体展开走纠错边。
-    fn lookup_corrected(&self, code: &str, syllables: &[String]) -> Vec<LookupHit> {
-        self.lookup_with_fuzzy_in(code, syllables, false, &self.fuzzy_config, true)
+    fn lookup_corrected(&self, code: &str, syllables: &[String], fixed: bool) -> Vec<LookupHit> {
+        self.lookup_with_fuzzy_in(code, syllables, fixed, &self.fuzzy_config, true)
     }
 
     /// [`Self::lookup_with_fuzzy`] 的本体，模糊配置由调用方给：全拼降级支路传去掉双拼同键
@@ -2809,17 +2819,11 @@ impl PinyinEngine {
         } else if has_sep {
             // 只收从起点连续的音节段：`completed` 的契约是「从 0 开始的连续覆盖」，而手动分隔符
             // 让开头的段可以不是音节（`n'hao` 的 `n`）。照单全收会让 `hao` 的单字以精确匹配身份
-            // 占满前排。段间只允许隔着分隔符。
-            let mut out: Vec<String> = Vec::new();
-            let mut cursor = 0usize;
-            for s in &sep_spans {
-                if input[cursor..s.raw_start].bytes().any(|c| c != b'\'') {
-                    break;
-                }
-                out.push(s.pinyin.clone());
-                cursor = s.raw_end;
-            }
-            out
+            // 占满前排。
+            interp::contiguous_prefix(&sep_spans, input)
+                .iter()
+                .map(|s| s.pinyin.clone())
+                .collect()
         } else {
             Dag::build(input, trie).maximum_match()
         };
@@ -4451,7 +4455,9 @@ impl PinyinEngine {
 
         // 换位纠错召回：主切分不走纠错边（见 `Dag::maximum_match`），纠错词在这里按走纠错边的
         // 切分另查——整串与含纠错音节的各级前缀（同 step 1 / step 3 的查法），外加一条走纠错边的
-        // 整句（[`Self::correction_sentence`]）。放在全部召回之后：
+        // 整句（[`Self::correction_sentence`]）。手动分隔符是硬边界：纠错切分按 `'` 分段各自切、
+        // 只收从起点连续覆盖的段，查词与整句都按这条真值切分（同主路径 `fixed_segmentation`），
+        // 纠错不跨分隔符重新切分。放在全部召回之后：
         // `push_unique` 同文先到者占位，同一文字有非纠错来源时留非纠错那条。
         // 经本步新增的文字：截断时只占非纠错候选用剩的名额（见下方截断处）。不能只看
         // `is_corrected`——末尾打字途中的半截（`zhon`）对齐判作前缀、不标纠错。
@@ -4460,15 +4466,27 @@ impl PinyinEngine {
         // 简拼尾」并入的，`fill_pinyin_hints` 按候选自身的码会判成非纠错；纠错整句的读音对不齐
         // （儿化、含英文）时那边整条不判，同样要兜住。
         let mut tail_corrected: std::collections::HashSet<String> = Default::default();
-        if !self.fuzzy_config.correction.is_empty() && sp_result.is_none() && !has_sep {
-            let corr_syls = Dag::build(query, trie).maximum_match_with_correction();
+        if !self.fuzzy_config.correction.is_empty() && sp_result.is_none() {
+            // 带分隔符时各纠错音节在原始输入里的区间，供下方尾巴替换时保留 `'`。
+            let corr_spans: Vec<interp::SylSpan> = if has_sep {
+                let spans = interp::spans_for_full_pinyin_with_correction(input, trie);
+                let n = interp::contiguous_prefix(&spans, input).len();
+                spans.into_iter().take(n).collect()
+            } else {
+                Vec::new()
+            };
+            let corr_syls: Vec<String> = if has_sep {
+                corr_spans.iter().map(|s| s.pinyin.clone()).collect()
+            } else {
+                Dag::build(query, trie).maximum_match_with_correction()
+            };
             let first_corr = corr_syls
                 .iter()
                 .position(|s| trie.is_correction_spelling(s));
             if let Some(first) = first_corr {
                 for end in (first + 1)..=corr_syls.len().min(6) {
                     let code: String = corr_syls[..end].concat();
-                    for h in self.lookup_corrected(&code, &corr_syls[..end]) {
+                    for h in self.lookup_corrected(&code, &corr_syls[..end], has_sep) {
                         let learn = h.dict.clone();
                         let typed = h.typed_boundary;
                         // 同文的简拼读法只吃了前几个键（`buyogn` 的「不用」= `bu`+`y`），纠错读法吃满
@@ -4506,7 +4524,8 @@ impl PinyinEngine {
                 // （`womenbuyognqu` 的「我们不哟功能去」）。见 `typed_input_top_unchanged`。
                 if self.config.use_smart_compose && corr_syls.len() >= 2 {
                     let code = corr_syls.concat();
-                    if let Some(r) = self.correction_sentence(&code) {
+                    let fixed = has_sep.then_some(corr_syls.as_slice());
+                    if let Some(r) = self.correction_sentence(&code, fixed) {
                         let text = r.words.concat();
                         candidates.retain(|c| {
                             !(c.text == text
@@ -4579,7 +4598,21 @@ impl PinyinEngine {
                         }
                     })
                     .collect::<Option<Vec<_>>>()
-                    .map(|v| v.concat() + &query[prefix_len..]);
+                    .map(|v| {
+                        if !has_sep {
+                            return v.concat() + &query[prefix_len..];
+                        }
+                        // 带分隔符：逐段换回原始输入，`'` 原样保留，二次转换照旧按它分段。
+                        let mut out = String::with_capacity(input.len());
+                        let mut cursor = 0usize;
+                        for (span, fixed) in corr_spans.iter().zip(&v) {
+                            out.push_str(&input[cursor..span.raw_start]);
+                            out.push_str(fixed);
+                            cursor = span.raw_end;
+                        }
+                        out.push_str(&input[cursor..]);
+                        out
+                    });
                 // 各段起点（含尾巴起点）的击键域 bitmask，供编码栏切分。
                 let tail_boundary: u64 = corr_syls
                     .iter()
@@ -4696,6 +4729,13 @@ impl PinyinEngine {
                 // 全拼含手动分隔符：query 是剥除 `'` 的串，需回映射到含 `'` 的原始输入空间，
                 // 否则协调器按含 `'` 缓冲切片时会残留尾字符（xi'an 选「西安」残 "n"）。
                 // 与双拼分支同一套 SylSpan 表示，只是 span 来源不同（切分 vs 双拼转换）。
+                // 纠错召回的候选按纠错切分查得，`sep_spans`（主切分）里纠错音节不成段
+                // （`gogn'ping` 的 `gogn`），按它回映射会把「*公」算成吃满整串。纠错切分不跨 `'`，
+                // 码末必落在段内音节边界上，按字节直接回映射、再带走紧跟的分隔符。
+                None if has_sep && correction_added.contains(&c.text) => {
+                    let end = raw_len_for_stripped(input, fp_consumed);
+                    end + input[end..].bytes().take_while(|&b| b == b'\'').count()
+                }
                 None if has_sep => interp::map_fp_to_raw(&sep_spans, fp_consumed, input),
                 None => fp_consumed,
             };

@@ -27,6 +27,22 @@
 
 ---
 
+## 2026-12-17 · 手动分隔符下拼写纠错照常生效（0.137）
+
+- 合入：待合并；范围：全拼带手动分隔符 `'` 的输入（含混输的拼音侧），双拼不涉及
+- 变化：纠错召回原先整步跳过带 `'` 的输入，手动分隔就没有任何纠错候选。`bu'chogn'tu` /
+  `bu'chogntu` / `buchogn'tu` 前：「补充」「不出」…，没有「不冲突」 → 后：首选「\*不冲突」；
+  `gogn'ping` 前：「干呕」「管够」… → 后：首选「\*公平」，选「\*公」后留 `ping` 续打。
+  分隔符是纠错的硬边界：纠错只在 `'` 划定的段内认，`go'gnping`、`x'ai` 不纠；带分隔符、
+  打对了的输入首选不变（评测 A–F 类逐条位次不变）。
+- 触发条件：开着拼写纠错且命中的规则开着（`gn_ng` 默认关）；分隔符用哪个键按
+  `schema.pinyin.separator`（默认 `auto`：`'` 被选词键占着时用反引号），进编码都是 `'`
+- 回退旧行为：`input.correction.enabled = false`（或关掉对应规则），无单独开关
+- 钉住的测试：`pinyin::tests::{separator_input_keeps_correction, separator_bounds_correction}`、
+  `pinyin_correction_sentence::{separator_correction_tops, separator_typed_input_top_unchanged}`、
+  `wind-coordinator` 的 `pinyin_correction::separator_correction_tops_with_typed_preedit`
+- 来源：GH#444
+
 ## 2026-12-16 · 句中纠错音节参与整句（0.137）
 
 - 合入：待合并；范围：全拼（含混输的拼音侧），双拼与手动分隔符不涉及

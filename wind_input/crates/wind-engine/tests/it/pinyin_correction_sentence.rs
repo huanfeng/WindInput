@@ -99,3 +99,62 @@ fn typed_input_top_unchanged() {
     }
     assert!(changed.is_empty(), "{changed:#?}");
 }
+
+/// 手动分隔符下纠错整句照样居首；分隔符只约束纠错在哪一段里发生，不关掉纠错。
+#[test]
+fn separator_correction_tops() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：无 build_dev/data 词库");
+        return;
+    };
+    let mgr = manager(&dir, true, false);
+    for (input, want) in [
+        ("bu'chogn'tu", "不冲突"),
+        ("bu'chogntu", "不冲突"),
+        ("buchogn'tu", "不冲突"),
+        ("wo'men'bu'yogn'qu", "我们不用去"),
+    ] {
+        let c = ui(&mgr, input);
+        let top = &c[0];
+        assert_eq!(top.text, want, "{input}: {:?}", texts(&c));
+        assert!(top.is_corrected, "{input}: 纠错整句须标纠错");
+        assert_eq!(top.consumed_length, input.len(), "{input}");
+    }
+}
+
+/// 带分隔符、打对了的输入首选与关纠错时相同（规则全开）；跨分隔符才凑得成纠错拼写的
+/// （`go'gnping`、`x'ai`）不纠。
+#[test]
+fn separator_typed_input_top_unchanged() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：无 build_dev/data 词库");
+        return;
+    };
+    let on = manager(&dir, true, true);
+    let off = manager(&dir, false, true);
+    let mut changed = Vec::new();
+    for input in [
+        "bu'chong'tu",
+        "bu'chongtu",
+        "xi'an",
+        "ji'nan",
+        "fang'an",
+        "xi'ai",
+        "na'gni",
+        "n'hao",
+        "gong'ping",
+        "jin'tian'qu'tu'shu'guan",
+        "na'ge'nian'dai",
+        "go'gnping",
+        "x'ai",
+    ] {
+        let a = ui(&on, input);
+        let b = ui(&off, input);
+        if a.first().map(|c| &c.text) != b.first().map(|c| &c.text)
+            || a.iter().take(7).any(|c| c.is_corrected)
+        {
+            changed.push(format!("{input}: {:?} -> {:?}", texts(&b), texts(&a)));
+        }
+    }
+    assert!(changed.is_empty(), "{changed:#?}");
+}
