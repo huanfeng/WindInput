@@ -626,6 +626,16 @@ static REGISTRY: &[ConfigField] = &[
     ),
     f("ui.candidate.syllable_separator", Str),
     f("ui.candidate.hide_window", Bool),
+    f("ui.candidate.inline_highlight.enabled", Bool),
+    f(
+        "ui.candidate.inline_highlight.content",
+        Enum(&["candidate", "code_candidate"]),
+    ),
+    f(
+        "ui.candidate.inline_highlight.timing",
+        Enum(&["always", "hidden", "code_in_window"]),
+    ),
+    f("ui.candidate.inline_highlight.association", Bool),
     // 候选窗首显策略的全局默认档。per-app 覆盖走 compat.toml（右键菜单管理），
     // 那里的「跟随全局」一档就是回到本键。
     f(

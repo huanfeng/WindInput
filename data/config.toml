@@ -1427,6 +1427,22 @@ shadow = "follow"
 custom_x = 0
 custom_y = 0
 
+# 嵌入高亮候选在光标处：把当前高亮候选放进应用光标处的组合串里预览，只是预览，空格照常上屏。
+# 不改编码显示方式（preedit_display）。见 docs/design/inline-first-candidate.md。
+[ui.candidate.inline_highlight]
+enabled = false
+# 显示内容。取值：candidate | code_candidate
+#   candidate      只显示高亮候选
+#   code_candidate 编码 + 高亮候选
+content = "candidate"
+# 显示时机。取值：always | hidden | code_in_window
+#   always         总是
+#   hidden         仅候选窗隐藏时
+#   code_in_window 非嵌入编码模式：编码显示在候选窗里（candidate_top / candidate_inline）且候选窗看得见时
+timing = "always"
+# 联想态也嵌入高亮的联想候选。
+association = true
+
 # 候选注释：总开关、切换方式与模板语法。模板与分配写在 [[ui.comment.templates]] / [ui.comment.assign.*]，内置的见 system.comments.toml。
 [ui.comment]
 # 候选注释总开关。关闭后候选不显示注释，也不再为它预载反查编码、拆字等数据。

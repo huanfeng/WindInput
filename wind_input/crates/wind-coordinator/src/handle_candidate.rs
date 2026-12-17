@@ -5435,6 +5435,8 @@ impl Coordinator {
         chinese_mode: bool,
         main_path: bool,
     ) {
+        // 这条通路改了宿主组合串却不经按键出口，嵌入高亮候选记下的那份随之作废。
+        self.forget_inline_preview();
         let act = match self.syllable_separator_for(main_path) {
             Some(sep) => act.clone().with_syllable_separator(&sep),
             None => act.clone(),

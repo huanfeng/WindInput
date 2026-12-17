@@ -1014,13 +1014,7 @@ impl MessageHandler for Coordinator {
         }
         // 扩展事件：取最终结果（上面两道改判之后），占位替换只是显示层加工，不影响它。
         self.hook_after_key(data, &action);
-        if self.preedit_uses_placeholder() {
-            action.with_composition_placeholder(self.composition_placeholder())
-        } else if let Some(sep) = self.syllable_separator() {
-            action.with_syllable_separator(&sep)
-        } else {
-            action
-        }
+        self.present_composition(data, action)
     }
 
     fn handle_key_event(&self, data: &KeyEventData) -> KeyAction {

@@ -70,6 +70,7 @@ pub(crate) mod hint_text;
 pub(crate) mod hook_events;
 pub mod host_services;
 pub mod hotkey_match;
+pub(crate) mod inline_preview;
 pub mod input_diag;
 pub mod input_profile;
 pub mod key_convert;

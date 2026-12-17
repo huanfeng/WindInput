@@ -1787,6 +1787,8 @@ pub struct Coordinator {
     pub(crate) eff_candidate_cache: Mutex<Option<crate::schema_ui::EffCandidateCache>>,
     /// 候选窗隐藏开关（命令栏 ime.toggle("candwin") 切换；隐藏时 notify_ui_update 不显示候选）。
     hide_candidate_window: Mutex<bool>,
+    /// 嵌入高亮候选的出口记账：最近一次发给宿主的组合串，见 `inline_preview.rs`。
+    pub(crate) inline_preview: crate::inline_preview::InlinePreviewCell,
     /// 候选布局方向运行时态（命令栏 ime.toggle("layout") 切换；true=竖排，初值随配置，持久化）。
     ///
     /// 这是布局方向的基线真相源，模式级覆盖（`layout.rs`）在它之上叠加，不改写它。
@@ -2881,6 +2883,7 @@ impl Coordinator {
             preedit_display: Mutex::new(preedit_display_init),
             eff_candidate_cache: Mutex::new(None),
             hide_candidate_window: Mutex::new(hide_candidate_window_init),
+            inline_preview: Default::default(),
             candidate_orientation: Mutex::new(candidate_orientation_init),
             candidate_layout_sent: Mutex::new(candidate_orientation_init),
             candidate_font_sent: Mutex::new(String::new()),

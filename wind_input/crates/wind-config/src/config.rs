@@ -6052,6 +6052,9 @@ pub struct UiCandidateConfig {
     pub syllable_separator: String,
     #[serde(default)]
     pub hide_window: bool,
+    /// 嵌入高亮候选在光标处（`[ui.candidate.inline_highlight]`），见 [`InlineHighlightConfig`]。
+    #[serde(default)]
+    pub inline_highlight: InlineHighlightConfig,
     /// 候选文本字号：0（默认）= 跟随主题 `behavior.font_size`，>0 = 用户指定。
     ///
     /// 0 号字本身不合法，故可作「跟随」哨兵（R3「外观覆盖主题」）。旧的 `font_size_follow_theme`
@@ -6273,6 +6276,88 @@ fn default_candidate_position_mode() -> String {
     "follow_caret".to_string()
 }
 
+/// 嵌入高亮候选在光标处：把当前高亮候选放进应用光标处的组合串里预览，按空格上屏的就是它。
+///
+/// 只改组合串的显示，不改上屏语义，也不改编码显示方式（`preedit_display`）：编码在不在光标处、
+/// 候选窗里显不显示编码，都照 `preedit_display` 原样。见 docs/design/inline-first-candidate.md。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InlineHighlightConfig {
+    /// 总开关，默认关。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 显示内容：`"candidate"`（默认，只显示高亮候选）/ `"code_candidate"`（编码 + 高亮候选）。
+    #[serde(default = "default_inline_highlight_content")]
+    pub content: String,
+    /// 显示时机：`"always"`（默认）/ `"hidden"`（仅候选窗隐藏时）/ `"code_in_window"`
+    /// （非嵌入编码模式：编码显示在候选窗里、且候选窗看得见时）。值域会随新的时机扩展。
+    #[serde(default = "default_inline_highlight_timing")]
+    pub timing: String,
+    /// 联想态是否也嵌入高亮的联想候选，默认开。预留项，不进设置页。
+    #[serde(default = "default_true")]
+    pub association: bool,
+}
+
+impl Default for InlineHighlightConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            content: default_inline_highlight_content(),
+            timing: default_inline_highlight_timing(),
+            association: true,
+        }
+    }
+}
+
+fn default_inline_highlight_content() -> String {
+    "candidate".to_string()
+}
+
+fn default_inline_highlight_timing() -> String {
+    "always".to_string()
+}
+
+/// 嵌入高亮候选的显示内容（解析自 `ui.candidate.inline_highlight.content`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineHighlightContent {
+    /// 只显示高亮候选。
+    Candidate,
+    /// 编码 + 高亮候选。
+    CodeCandidate,
+}
+
+impl InlineHighlightContent {
+    /// 解析配置字符串（未知 → 默认 `Candidate`）。
+    pub fn from_config(s: &str) -> Self {
+        match s.trim() {
+            "code_candidate" => Self::CodeCandidate,
+            _ => Self::Candidate,
+        }
+    }
+}
+
+/// 嵌入高亮候选的显示时机（解析自 `ui.candidate.inline_highlight.timing`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineHighlightTiming {
+    /// 总是。
+    Always,
+    /// 仅候选窗隐藏时（`hide_window` 或运行时切换）。
+    Hidden,
+    /// 非嵌入编码模式：编码显示在候选窗里（`candidate_top` / `candidate_inline`）且候选窗看得见，
+    /// 保证用户始终看得到编码。
+    CodeInWindow,
+}
+
+impl InlineHighlightTiming {
+    /// 解析配置字符串（未知 → 默认 `Always`）。
+    pub fn from_config(s: &str) -> Self {
+        match s.trim() {
+            "hidden" => Self::Hidden,
+            "code_in_window" => Self::CodeInWindow,
+            _ => Self::Always,
+        }
+    }
+}
+
 /// 编码显示方式（解析自 ui.candidate.preedit_display）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreeditDisplay {
@@ -6345,6 +6430,7 @@ impl Default for UiCandidateConfig {
             preedit_display: default_preedit_display(),
             syllable_separator: default_syllable_separator(),
             hide_window: false,
+            inline_highlight: InlineHighlightConfig::default(),
             font_size: 0.0,
             pager_bar_display: ByLayout::default(),
             page_number_display: ByLayout::default(),
