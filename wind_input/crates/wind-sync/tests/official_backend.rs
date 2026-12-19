@@ -162,6 +162,14 @@ fn error_codes_map() {
     let e = err_of(b.put(".wind-sync-probe", b"x"));
     assert!(matches!(e, BackendError::Fatal(_)), "{e:?}");
 
+    // 同步已关闭（与关闭并发的请求）：按登录失效处理
+    fake.fail_next(
+        403,
+        r#"{"error":{"code":"sync_disabled","message":"官方同步已关闭"}}"#,
+    );
+    let e = err_of(b.put(&key, b"x"));
+    assert_eq!(e, BackendError::Auth(RELOGIN.into()));
+
     // 兜底：未知码按状态码，非 JSON 体
     let cases: [(u16, &str, Check); 6] = [
         (401, "gateway", |e| *e == BackendError::Auth(RELOGIN.into())),

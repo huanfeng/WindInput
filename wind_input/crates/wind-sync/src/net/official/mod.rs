@@ -158,6 +158,9 @@ fn classify_api(status: u16, e: &ApiError, what: &str) -> ApiFail {
     let msg = || format!("{what}: {}", e.message);
     let err = match e.code.as_deref() {
         Some("unauthorized") => BackendError::Auth(RELOGIN.into()),
+        // 用户在账号中心关闭了官方同步：令牌已被注销（这里只会在与关闭并发的请求上见到），
+        // 按登录失效处理，界面给出「重新登录」；重新登录时授权页 / 令牌端点会说明是同步已关闭
+        Some("sync_disabled") => BackendError::Auth(RELOGIN.into()),
         Some("quota_exceeded") => BackendError::Quota(QuotaReason::Full),
         Some("read_only") => BackendError::Quota(QuotaReason::ReadOnly),
         Some("rate_limited") => return ApiFail::RateLimited(e.retry_after),
