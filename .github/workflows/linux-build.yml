@@ -34,7 +34,7 @@ on:
         type: string
         default: ""
       setting_ref:
-        description: "wind-setting 检出的分支/标签(留空 = 默认分支)"
+        description: "wind-setting 检出的分支/标签(留空 = 清单里的 commit；没有清单时用默认分支)"
         required: false
         type: string
         default: ""
@@ -60,11 +60,45 @@ jobs:
           echo "deb_version=$D" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION deb_version=$D"
 
+  # ───────────────────────── 构建输入清单 ─────────────────────────
+  # 记录这次打包实际用到的邻仓与词库 commit。Linux 包除了本仓源码还带 wind-setting 邻仓和
+  # 8 个词库仓,它们的 commit 由「检出那一刻」和「上游当时的 HEAD」决定 —— 同一份核心源码换个
+  # 日子重跑就是另一份包。清单把这件事落成文件:
+  #   · 两个架构按它检出邻仓、按它钉住词库地址（data job）,两架构必然同源;
+  #   · 挂进 Release 后,发版工作流按它更新 flake.lock 与 data.nix（见 nix-sync.yml）;
+  #   · 补跑（手动重发）拿到的仍是同一组 commit。
+  manifest:
+    name: 构建输入清单
+    needs: prep
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: 生成并解析清单
+        env:
+          BUILD_INPUTS_REF: ${{ inputs.ref || github.sha }}
+          # 经环境变量传入，不直接把输入拼进 shell：分支 / 标签名里的引号或 $() 会被当成命令执行。
+          SETTING_REF: ${{ inputs.setting_ref }}
+        run: |
+          set -euo pipefail
+          M="$RUNNER_TEMP/linux-build-inputs.json"
+          python3 scripts/linux/build-inputs.py emit --root . --out "$M"
+          python3 scripts/linux/build-inputs.py resolve-repos --manifest "$M" --setting-ref "$SETTING_REF"
+          python3 scripts/linux/build-inputs.py resolve-dicts --manifest "$M"
+          cat "$M"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-build-inputs
+          path: ${{ runner.temp }}/linux-build-inputs.json
+          if-no-files-found: error
+          retention-days: 30
+
   # ───────────────────────── 词库数据(架构无关,只做一次) ─────────────────────────
   # 两个架构的包必须带同一份词库:各自下载生成,上游词库在两次下载之间变了就会产出内容不同的两个包。
   data:
     name: 词库数据
-    needs: prep
+    needs: [prep, manifest]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -75,6 +109,14 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: wind_input
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-build-inputs
+          path: ${{ runner.temp }}/inputs
+      # 把清单里的词库 commit 钉进 dev.sh 的下载地址：两个架构共用这一份 data，
+      # 且补跑时要拿到与首次发布完全相同的那几份词库。
+      - name: 按清单钉住词库 commit
+        run: python3 scripts/linux/build-inputs.py stamp-downloads --manifest "$RUNNER_TEMP/inputs/linux-build-inputs.json"
       # dev.sh 的 gd 在 Linux 上默认转发到 Windows 编译机(build.local);CI 没有那台机器,
       # WIND_BUILD_LOCAL=1 就地跑——词库数据与架构/平台无关,不受「本机产物不可发版」的限制
       # (那条限制针对 cargo-xwin 交叉编的 exe/dll)。产物在 build_dev/data。
@@ -94,7 +136,7 @@ jobs:
   # ───────────────────────── 构建 .deb ─────────────────────────
   build:
     name: Linux .deb (${{ matrix.arch }})
-    needs: [prep, data]
+    needs: [prep, data, manifest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -109,6 +151,23 @@ jobs:
       VERSION: ${{ inputs.version }}
       DEB_VERSION: ${{ needs.prep.outputs.deb_version }}
     steps:
+      # 邻仓按「构建输入清单」里的 commit 检出,而不是当时的默认分支 HEAD:清单是这次打包
+      # 实际用到的那几个提交,补跑时靠它复现同一份包（见 manifest job 的说明）。
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-build-inputs
+          path: ${{ runner.temp }}/inputs
+      - name: 读取清单里的邻仓 commit
+        id: pins
+        run: |
+          python3 - <<'PY'
+          import json, os
+          m = json.load(open(os.environ["RUNNER_TEMP"] + "/inputs/linux-build-inputs.json"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"wind_setting={m['repos']['wind-setting']['commit']}\n")
+          PY
+          cat "$GITHUB_OUTPUT"
+
       # 目录布局同其他平台:wind-setting 以 path 依赖引用 ../WindInput(windui 走 crates.io,不再检出 wind-ui-rust)。
       - name: 检出 WindInput
         uses: actions/checkout@v7
@@ -120,7 +179,8 @@ jobs:
         with:
           repository: huanfeng/wind-setting
           path: wind-setting
-          ref: ${{ inputs.setting_ref }}
+          # setting_ref 显式指定时以它为准(验证尚未合入的改动);否则用清单里那个 commit。
+          ref: ${{ inputs.setting_ref || steps.pins.outputs.wind_setting }}
 
       - name: 安装构建依赖
         run: |
@@ -250,6 +310,19 @@ jobs:
             dist-store/*.deb
             dist-store/*.deb.sha256
           if-no-files-found: ignore
+          retention-days: 14
+
+      # 清单随 Release 一起发（只在 amd64 上挂一次）。发版后 nix-sync.yml 下载它来更新
+      # flake.lock / data.nix —— artifact 只留 30 天，而 Release 资产是长期的。
+      - name: 随发布资产带上构建输入清单
+        if: matrix.arch == 'amd64'
+        run: cp "$RUNNER_TEMP/inputs/linux-build-inputs.json" "dist/linux-build-inputs.json"
+      - uses: actions/upload-artifact@v7
+        if: matrix.arch == 'amd64'
+        with:
+          name: dist-linux-build-inputs
+          path: dist/linux-build-inputs.json
+          if-no-files-found: error
           retention-days: 14
 
   # ───────────────────────── 构建 .rpm ─────────────────────────
