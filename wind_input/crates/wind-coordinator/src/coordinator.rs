@@ -946,8 +946,8 @@ pub(crate) struct ActiveLookups {
     pub(crate) assoc_placeholder: wind_config::app_compat::AssocPlaceholder,
     /// 拼音音节分隔符的应用级覆盖（`syllable_separator`）；`None` = 跟随全局。
     pub(crate) syllable_separator: Option<wind_config::app_compat::SyllableSeparator>,
-    /// per-app 候选窗定位 `(fixed, x, y)`；`None` = 规则没配定位方式，跟随全局。
-    pub(crate) candidate_pos: Option<(bool, i32, i32)>,
+    /// per-app 候选窗定位 `(方式, x, y)`；`None` = 规则没配定位方式，跟随全局。
+    pub(crate) candidate_pos: Option<(wind_config::app_compat::CandidatePositionMode, i32, i32)>,
     /// `host_drawn_candidates`（UIElement 推断收窗的 opt-in）。进程名未知时取 `"*"` 那条，
     /// 与 `uielement_host_draws_by_inference` 的口径一致。
     pub(crate) host_drawn_candidates: Option<bool>,
@@ -3493,7 +3493,7 @@ impl Coordinator {
                     .unwrap_or_else(|| comp.into()),
                 rule.and_then(|r| {
                     let mode = r.candidate_position_mode?;
-                    Some((mode.is_fixed(), r.candidate_x, r.candidate_y))
+                    Some((mode, r.candidate_x, r.candidate_y))
                 }),
                 rule.and_then(|r| r.host_drawn_candidates),
                 rule.and_then(|r| r.syllable_separator),
@@ -4667,28 +4667,37 @@ impl Coordinator {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// 候选窗定位参数 `(fixed, fixed_x, fixed_y)`，随每次 `UpdateCandidates` 下发。
+    /// 生效中的候选窗定位 `(方式, x, y)`，随每次 `UpdateCandidates` 下发。
     ///
-    /// fixed 时 UI 侧忽略光标坐标，改用 `custom_x/custom_y`；`(0,0)` 表示「已开启固定但还没拖过」，
-    /// 由 UI 落到屏幕默认锚点。快捷加词面板复用同一个候选窗实例，也走这里，否则同一个窗口会在
-    /// 加词时跟随、打字时固定之间来回跳。
+    /// fixed 时 UI 侧忽略光标坐标，改用 `x/y`；`(0,0)` 表示「已开启固定但还没拖过」，由 UI 落到
+    /// 屏幕默认锚点。follow_toolbar 时坐标无意义，工具栏位置由 UI 侧现取。快捷加词面板复用同一个
+    /// 候选窗实例，也走这里，否则同一个窗口会在加词时跟随、打字时固定之间来回跳。
     ///
     /// per-app 规则整条压过全局：坐标必须与定位方式同层取，不能「模式取 per-app、坐标回落全局」，
     /// 否则还没为这个应用拖过的固定窗会用上别的应用摆的坐标。per-app 层读
     /// [`ActiveCompat::lookups`] 预提取的值，与 [`Self::rule_candidate_fixed_pos`] 现查同值。
-    pub(crate) fn candidate_fixed_pos(&self) -> (bool, i32, i32) {
+    pub(crate) fn candidate_position(
+        &self,
+    ) -> (wind_config::app_compat::CandidatePositionMode, i32, i32) {
         let rule = self
             .active_compat
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .lookups
             .candidate_pos;
-        if let Some((fixed, x, y)) = rule {
-            return (fixed, x, y);
+        if let Some(pos) = rule {
+            return pos;
         }
         let rt = self.rt();
         let c = &rt.config.ui.candidate;
-        (c.is_fixed_position(), c.custom_x, c.custom_y)
+        (c.position(), c.custom_x, c.custom_y)
+    }
+
+    /// [`Self::candidate_position`] 折成 `(是否固定, x, y)`，测试断言用。
+    #[cfg(test)]
+    pub(crate) fn candidate_fixed_pos(&self) -> (bool, i32, i32) {
+        let (mode, x, y) = self.candidate_position();
+        (mode.is_fixed(), x, y)
     }
 
     /// 查 `compat.toml` 中该进程（该窗口）的候选窗定位规则；`None` = 未配置（跟随全局）。
@@ -7528,7 +7537,8 @@ impl Coordinator {
         // 编码区恒下发，谁来画由 `preedit_host_owned` 表达：in_app 就发空串等于把渲染策略焊进数据
         // 通道，自绘编码栏的宿主拿不到数据。
         let (preedit, preedit_caret) = self.display_preedit(state);
-        let (cand_fixed, cand_fixed_x, cand_fixed_y) = self.candidate_fixed_pos();
+        let (cand_mode, cand_fixed_x, cand_fixed_y) = self.candidate_position();
+        let cand_fixed = cand_mode.is_fixed();
         // mode_label 已在顶部计算（纳入空则隐藏守卫）：作为候选窗内联标记随候选窗一并显示。
         let _ = self.ui_tx.send(UiCommand::UpdateCandidates {
             preedit,
@@ -7549,6 +7559,7 @@ impl Coordinator {
             fixed: cand_fixed,
             fixed_x: cand_fixed_x,
             fixed_y: cand_fixed_y,
+            follow_toolbar: cand_mode.follows_toolbar(),
         });
         self.push_overlay_frame((caret_x, caret_y), anchor_source);
         // 记下候选窗实际用的位置基准，供后续非坐标重绘复用（见上面 `hold_anchor`）。只在首显和坐标

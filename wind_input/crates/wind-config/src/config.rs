@@ -6233,8 +6233,9 @@ pub struct UiCandidateConfig {
     /// 只认空白处：候选项按下即上屏、窗口消失，翻页键会换页；空白处单击只起拖动，双击不误伤。
     #[serde(default)]
     pub double_click_screenshot: bool,
-    /// 候选窗定位方式："follow_caret"（默认，跟随光标）/ "fixed"（固定屏幕坐标）。
-    /// fixed 下窗口不再随光标移动，也不再上翻（flip/swap_when_above 随之失去意义）。
+    /// 候选窗定位方式："follow_caret"（默认，跟随光标）/ "fixed"（固定屏幕坐标）/
+    /// "follow_toolbar"（贴在工具栏旁边；工具栏没显示时回退跟随光标，自动隐藏仍按原位置）。
+    /// 后两种下窗口不再随光标移动，也不再上翻（flip/swap_when_above 随之失去意义）。
     #[serde(default = "default_candidate_position_mode")]
     pub position_mode: String,
     /// 候选窗相对光标的用户偏移（dp，X 正值向右，Y 正值恒为「远离光标」：下方定位向下推、
@@ -6474,6 +6475,12 @@ impl UiCandidateConfig {
     /// 是否为固定位置模式（position_mode="fixed"）。
     pub fn is_fixed_position(&self) -> bool {
         self.position_mode.eq_ignore_ascii_case("fixed")
+    }
+
+    /// 解析后的定位方式；认不出的取值按跟随光标（默认值）处理。
+    pub fn position(&self) -> crate::app_compat::CandidatePositionMode {
+        crate::app_compat::CandidatePositionMode::from_config(&self.position_mode)
+            .unwrap_or(crate::app_compat::CandidatePositionMode::FollowCaret)
     }
 
     /// 解析后的编码显示方式。

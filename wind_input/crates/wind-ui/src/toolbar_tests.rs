@@ -435,3 +435,32 @@ fn layout_scales_uniformly() {
     let two = bar_layout(true, THICK * 2.0, GRIP * 2.0, CELL * 2.0, N);
     assert_eq!((two.w, two.h), (one.w * 2.0, one.h * 2.0));
 }
+
+/// 跟随工具栏的锚点：显示中给出窗口矩形（工具栏无阴影，可见矩形即窗口矩形）。
+#[test]
+fn follow_anchor_is_window_rect_while_visible() {
+    assert_eq!(
+        follow_anchor(true, false, Some((100, 900)), (162, 30)),
+        Some((100, 900, 262, 930))
+    );
+}
+
+/// 自动隐藏淡出后仍给原位置：候选窗不该因闲置计时到点就跳去光标处。
+#[test]
+fn follow_anchor_survives_auto_hide() {
+    assert_eq!(
+        follow_anchor(false, true, Some((100, 900)), (162, 30)),
+        Some((100, 900, 262, 930))
+    );
+}
+
+/// 真隐藏（关掉 / 英文态 / 全屏 / 失焦）与还没排过版都回退跟随光标。
+#[test]
+fn follow_anchor_none_when_really_hidden_or_unlaid() {
+    assert_eq!(
+        follow_anchor(false, false, Some((100, 900)), (162, 30)),
+        None
+    );
+    assert_eq!(follow_anchor(true, false, None, (162, 30)), None);
+    assert_eq!(follow_anchor(true, false, Some((100, 900)), (0, 0)), None);
+}

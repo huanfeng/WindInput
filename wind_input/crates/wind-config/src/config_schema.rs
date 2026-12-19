@@ -699,7 +699,7 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.candidate.double_click_screenshot", Bool),
     f(
         "ui.candidate.position_mode",
-        Enum(&["follow_caret", "fixed"]),
+        Enum(&["follow_caret", "fixed", "follow_toolbar"]),
     ),
     f("ui.candidate.offset_x", Int),
     f("ui.candidate.offset_y", Int),

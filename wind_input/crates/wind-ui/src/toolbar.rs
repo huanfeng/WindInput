@@ -65,6 +65,9 @@ pub struct Toolbar {
     auto_hide: AutoHide,
     /// 纵向排列（ui.toolbar.vertical，非主题——见 `bar_layout`）。
     vertical: bool,
+    /// 当前的隐藏是自动隐藏淡出造成的（不是 `HideToolbar` 那类真隐藏）。下次 `render` 或真隐藏时清掉。
+    /// 跟随工具栏的候选窗据此区分「用户暂时看不见它，但它还在那儿」与「它不该出现」，见 [`Self::anchor_rect`]。
+    auto_hidden: bool,
 
     /// 显示哪些格、按什么顺序（`ui.toolbar.items`，经 `SetToolbarLayout` 下发）。
     /// 初值取全集：`UpdateToolbar` 可能先于 `SetToolbarLayout` 到达，初值为空会先闪一帧空条。
@@ -350,6 +353,7 @@ impl Toolbar {
             rendered_hover: -1,
             auto_hide: AutoHide::new(),
             vertical: false,
+            auto_hidden: false,
             layout: wind_ui_types::DEFAULT_TOOLBAR_ITEMS.to_vec(),
             pending_corner: None,
             drag_rect: Rect::default(),
@@ -760,6 +764,7 @@ impl Toolbar {
         };
         self.window.show(px, py);
         self.visible = true;
+        self.auto_hidden = false;
         self.rendered_hover = hover_idx;
         // render 是所有显示路径的单点，在此重置自动隐藏计时；window.update() 以 alpha=255 提交，天然恢复不透明。
         self.auto_hide.on_shown(std::time::Instant::now());
@@ -823,7 +828,10 @@ impl Toolbar {
                         tracing::warn!("Toolbar fade restore: {}", e);
                     }
                 }
-                AutoHideAction::Hide => self.hide(),
+                AutoHideAction::Hide => {
+                    self.hide();
+                    self.auto_hidden = true;
+                }
                 // 假隐藏：窗口留在原位、`visible` 仍为 true，只把整窗 alpha 压到几乎不可见；光标移入时由 Restore 亮回来。
                 AutoHideAction::Ghost => {
                     if let Err(e) = self.window.update_with_alpha(crate::auto_hide::GHOST_ALPHA) {
@@ -865,6 +873,14 @@ impl Toolbar {
         self.visible
     }
 
+    /// 跟随工具栏的候选窗该贴着的矩形（屏幕坐标 `(左, 上, 右, 下)`）；`None` = 让候选窗回退跟随光标。
+    ///
+    /// 工具栏不画阴影，可见矩形就是窗口矩形。判据见 [`follow_anchor`]。
+    pub fn anchor_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let m = self.mouse.borrow();
+        follow_anchor(self.visible, self.auto_hidden, m.pos, m.size)
+    }
+
     /// 将当前渲染帧保存为 PNG 文件（截图用）。
     pub fn capture_to_file(&self, path: &std::path::Path) -> Result<(), String> {
         self.window.capture_to_file(path)
@@ -879,6 +895,7 @@ impl Toolbar {
     pub fn hide(&mut self) {
         self.window.hide();
         self.visible = false;
+        self.auto_hidden = false;
         self.rendered_hover = -1; // 重新显示时按光标位置重算悬停
         self.auto_hide.on_hidden();
     }
@@ -948,6 +965,24 @@ impl Toolbar {
             1.0
         }
     }
+}
+
+/// 候选窗跟随工具栏时的锚点判据（纯函数）。
+///
+/// 显示中（含悬停唤回的假隐藏）与自动隐藏淡出后都给出位置：工具栏还在那儿、只是暂时看不见，
+/// 候选窗不该因为闲置计时到点就跳去光标处。真隐藏（关掉工具栏 / 英文态 / 全屏 / 失焦）给 `None`，
+/// 回退跟随光标。还没排过版（尺寸为 0）也给 `None`。
+pub(crate) fn follow_anchor(
+    visible: bool,
+    auto_hidden: bool,
+    pos: Option<(i32, i32)>,
+    size: (u32, u32),
+) -> Option<(i32, i32, i32, i32)> {
+    if !(visible || auto_hidden) || size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let (x, y) = pos?;
+    Some((x, y, x + size.0 as i32, y + size.1 as i32))
 }
 
 /// 工具栏鼠标处理器：点击单元格切换；非单元格区（拖动柄）按下拖动整条工具栏。

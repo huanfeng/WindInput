@@ -1624,6 +1624,12 @@ pub(crate) fn set_host_work_area(area: Option<(i32, i32, i32, i32)>) {
     HOST_WORK_AREA.with(|c| c.set(area));
 }
 
+/// 宿主最近一次报来的工作区；没报过为 `None`。候选窗跟随工具栏时借用（同在 forwarder 线程）。
+#[cfg(all(target_os = "linux", ext_presenter))]
+pub(crate) fn host_work_area() -> Option<(i32, i32, i32, i32)> {
+    HOST_WORK_AREA.with(|c| c.get())
+}
+
 /// 勾选标记（占独立固定宽列，保证标签对齐）。
 const CHECK_MARK: &str = "✓";
 
