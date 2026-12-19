@@ -745,20 +745,9 @@ impl Toolbar {
             m.vertical = self.vertical;
             // 优先级见 [`Placement`]。记忆锚点每帧按「右下角 - 当前尺寸」现算：横纵切换、增删格子只改尺寸，
             // 右下角不动；存左上角的话每次尺寸变化都会被顶出工作区再拉回。
-            let raw = match at {
-                Placement::PendingCorner {
-                    work_right,
-                    work_bottom,
-                } => Self::corner_in_work_area(work_right, work_bottom, w, h),
-                Placement::Anchor { right, bottom } => {
-                    Self::origin_from_anchor(right, bottom, w, h)
-                }
-                Placement::LastPos { x, y } => (x, y),
-                Placement::PrimaryCorner => Self::corner_position(w, h),
-            };
+            let clamped = Self::origin_for(at, w, h);
             // 换屏请求用掉之后才清。`at` 不是 `PendingCorner` 说明它本来就是 `None`，无条件清空等价于 `.take()`。
             self.pending_corner = None;
-            let clamped = clamp_to_work_area(raw.0, raw.1, w, h);
             m.pos = Some(clamped);
             clamped
         };
@@ -876,9 +865,22 @@ impl Toolbar {
     /// 跟随工具栏的候选窗该贴着的矩形（屏幕坐标 `(左, 上, 右, 下)`）；`None` = 让候选窗回退跟随光标。
     ///
     /// 工具栏不画阴影，可见矩形就是窗口矩形。判据见 [`follow_anchor`]。
+    ///
+    /// 显示中取实际落点。自动隐藏期间不重排（`set_anchor` / `set_corner` 受 `visible` 门控），
+    /// 上一帧的落点可能还在换屏前那块屏上，所以按待落的位置意图现算——显出来时会落在哪就贴哪。
     pub fn anchor_rect(&self) -> Option<(i32, i32, i32, i32)> {
-        let m = self.mouse.borrow();
-        follow_anchor(self.visible, self.auto_hidden, m.pos, m.size)
+        let (pos, size) = {
+            let m = self.mouse.borrow();
+            (m.pos, m.size)
+        };
+        let pos = if self.visible {
+            pos
+        } else if self.auto_hidden {
+            Some(Self::origin_for(self.placement(), size.0, size.1))
+        } else {
+            None
+        };
+        follow_anchor(self.visible, self.auto_hidden, pos, size)
     }
 
     /// 将当前渲染帧保存为 PNG 文件（截图用）。
@@ -904,6 +906,20 @@ impl Toolbar {
     fn placement(&self) -> Placement {
         let m = self.mouse.borrow();
         Placement::pick(self.pending_corner, m.anchor_br, m.pos)
+    }
+
+    /// 按 [`Placement`] 与尺寸算左上角落点并钳进工作区。`render` 与隐藏期间的 `anchor_rect` 共用。
+    fn origin_for(at: Placement, w: u32, h: u32) -> (i32, i32) {
+        let raw = match at {
+            Placement::PendingCorner {
+                work_right,
+                work_bottom,
+            } => Self::corner_in_work_area(work_right, work_bottom, w, h),
+            Placement::Anchor { right, bottom } => Self::origin_from_anchor(right, bottom, w, h),
+            Placement::LastPos { x, y } => (x, y),
+            Placement::PrimaryCorner => Self::corner_position(w, h),
+        };
+        clamp_to_work_area(raw.0, raw.1, w, h)
     }
 
     /// 记忆锚点（窗口右下角）→ 本帧落点（左上角）。必须每帧用当前 `w`/`h` 现算，不能存结果复用。

@@ -464,3 +464,25 @@ fn follow_anchor_none_when_really_hidden_or_unlaid() {
     assert_eq!(follow_anchor(true, false, None, (162, 30)), None);
     assert_eq!(follow_anchor(true, false, Some((100, 900)), (0, 0)), None);
 }
+
+/// 自动隐藏期间协调器把工具栏换到另一块屏（`set_anchor` 不重排，上一帧落点还在旧屏）：
+/// 跟随工具栏的锚点要按新的位置意图现算，候选窗才不会留在旧屏的工具栏旁。
+#[test]
+fn hidden_toolbar_anchor_follows_pending_monitor_switch() {
+    let (w, h) = (162u32, 30u32);
+    let old_pos = Some((1700, 1010));
+    // 新屏（右侧副屏）上记过的右下角锚点。
+    let at = Placement::pick(None, Some((3800, 1040)), old_pos);
+    let origin = Toolbar::origin_for(at, w, h);
+    assert_eq!(origin, (3800 - 162, 1040 - 30));
+    assert_eq!(
+        follow_anchor(false, true, Some(origin), (w, h)),
+        Some((3638, 1010, 3800, 1040))
+    );
+    // 该屏没记过：协调器下发工作区右下角，落到角上（右 / 下各留 12px）。
+    let at = Placement::pick(Some((3840, 1040)), None, old_pos);
+    assert_eq!(
+        Toolbar::origin_for(at, w, h),
+        (3840 - 162 - 12, 1040 - 30 - 12)
+    );
+}

@@ -2512,7 +2512,10 @@ impl Coordinator {
     /// 有意接受的后果：工具栏无法停在非焦点屏（拖到副屏而焦点仍在主屏，下一次 `notify_toolbar`
     /// 就拽回来）。工具栏放在用户没在看的屏上违背其用途，别「修」成 sticky 或加开关。拖动期间
     /// 前台窗口未变，本函数 early-return，不会拖到一半被拽走。
-    fn sync_toolbar_monitor(&self) {
+    ///
+    /// 调用点：`notify_toolbar`（焦点 / 模式变化）与每次下发候选（`notify_ui_update`、加词面板）。
+    /// 后者覆盖「应用窗口被拖到另一块屏、焦点没变」：不会有新的焦点事件，打字时才发现换了屏。
+    pub(crate) fn sync_toolbar_monitor(&self) {
         let Some(mon) = self.current_monitor() else {
             return;
         };
@@ -4637,3 +4640,9 @@ mod linux_panel_tests {
         }
     }
 }
+
+/// 跟随焦点换屏的补充时机（下发候选时校正工具栏显示器）。走 addon 上报的输出名才测得到换屏，
+/// 故只在 Linux 外部宿主形态编译。
+#[cfg(all(test, target_os = "linux", ext_presenter))]
+#[path = "handle_menu_toolbar_resync_tests.rs"]
+mod toolbar_resync_tests;

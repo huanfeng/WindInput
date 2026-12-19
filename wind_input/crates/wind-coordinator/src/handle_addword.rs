@@ -1234,6 +1234,8 @@ impl Coordinator {
         // 否则加词的 candidate_layout 失效（见 docs/design/mode-candidate-layout.md）。
         self.sync_candidate_layout(state);
         self.sync_candidate_font(state);
+        // 同 notify_ui_update：先让工具栏跟上焦点所在显示器，再下发候选。
+        self.sync_toolbar_monitor();
         let candidates = self.add_word_panel_rows(state);
         // 加词面板复用候选窗实例，定位方式须与候选窗一致（见 candidate_position）。
         let (mode, fixed_x, fixed_y) = self.candidate_position();

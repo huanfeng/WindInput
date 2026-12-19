@@ -7210,6 +7210,10 @@ impl Coordinator {
         self.sync_candidate_layout(state);
         // 方案级候选字体：归属是数据方案，随临英/快符叠加逐次按键变化，故与布局同处重算。
         self.sync_candidate_font(state);
+        // 应用窗口被拖到另一块屏而焦点没变时，没有焦点事件触发工具栏换屏，打字是第一个时机。
+        // 同屏时按显示器 key 去重、零下发；必须先于 UpdateCandidates，跟随工具栏的候选窗才在
+        // 同一轮里拿到换屏后的工具栏位置。
+        self.sync_toolbar_monitor();
         // 延迟首次显示：新组合首帧若非经授权（reflow 后权威坐标 / 兜底 timer）则不立即显示，改 arm
         // 兜底 timer，避免先在 reflow 前的陈旧坐标处显示再跳。
         // 例外①：仅显示模式标记（无候选/无编码）时跳过延迟，此时没有 reflow 跳动风险。
