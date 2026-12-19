@@ -37,10 +37,13 @@ public class InputController: IMKInputController {
     // 候选显示时 Ctrl 如实上报的这次按住记账, 见 CtrlRawReport。
     private var ctrlRaw = CtrlRawReport()
 
-    // 上次随 focusGained 上报给服务端的系统安全输入(密码框)状态。handle 每键与系统实时值
-    // 比对, 翻转即补发 focusGained —— 补偿同一 IMKit client 内字段切换不触发 activateServer
-    // 的盲区(见 syncSecureInputIfChanged)。
+    // 上次随 focusGained 上报给服务端的密码框判定。handle 每键与实时判定比对, 翻转即补发
+    // focusGained —— 补偿同一 IMKit client 内字段切换不触发 activateServer 的盲区
+    // (见 syncSecureInputIfChanged)。
     private var lastReportedSecureInput = false
+    // 宿主进程缓存, 供每键核对安全输入归属, 免得每键都枚举进程。bundleID 变了才重查。
+    private var clientPidsBundleID = ""
+    private var clientPids: [Int32] = []
 
     /// 最近一次被 activateServer 的控制器。跨宿主切换时系统先激活新 client、后失活旧 client,
     /// 而 FocusLost 帧不带宿主标识: 旧控制器晚到的失活若照发, 会清掉新宿主刚上报的状态
@@ -100,6 +103,9 @@ public class InputController: IMKInputController {
         super.activateServer(sender)
         currentClient = sender as? (IMKTextInput & NSObjectProtocol)
         CandidatePanelHost.shared.activeResponder = self
+        // 宿主可能已重启换了 pid, 每次激活重查一次。
+        clientPidsBundleID = ""
+        clientPids = []
         // 数字后智能标点的记账只对「这一个文本框里我们自己打出去的东西」有效，换了焦点
         // 就全部作废 —— 不清的话，在 A 框敲完 "3" 切到 B 框打标点会错出半角。
         router.digitTracker.reset()
@@ -152,13 +158,13 @@ public class InputController: IMKInputController {
 
     /// 发 FocusGained 帧, 携带 InputScope bitmask。读掉 ack, 失败仅 log。
     ///
-    /// 密码框: 焦点进入密码框 / NSSecureTextField (浏览器密码框同样) 时系统启用「安全输入」
-    /// (IsSecureEventInputEnabled 为真), 命中即置 IS_PASSWORD 位 (TSF 枚举 31), 服务端据此
-    /// 强制英文直通, 与 Windows 同一套判定。
+    /// 密码框: 焦点进入密码框 / NSSecureTextField (浏览器密码框同样) 时系统启用「安全输入」,
+    /// 且开着它的是当前宿主 (见 isPasswordContext), 命中即置 IS_PASSWORD 位 (TSF 枚举 31),
+    /// 服务端据此强制英文直通, 与 Windows 同一套判定。
     private func sendFocusGained() {
         guard let bridge = bridge, bridge.isConnected else { return }
-        // 读系统安全输入状态并记录, 供 handle 每键比对 (见 syncSecureInputIfChanged)。
-        let secure = IsSecureEventInputEnabled()
+        // 记录判定, 供 handle 每键比对 (见 syncSecureInputIfChanged)。
+        let secure = isPasswordContext()
         lastReportedSecureInput = secure
         let mask: UInt64 = secure ? Self.inputScopePasswordBit : 0
         let bundleID = currentClient?.bundleIdentifier() ?? ""
@@ -309,13 +315,41 @@ public class InputController: IMKInputController {
     /// IS_PASSWORD 位 (TSF InputScope 枚举 31) 的 bitmask, 与服务端协调器的判定对齐。
     private static let inputScopePasswordBit: UInt64 = UInt64(1) << 31
 
-    /// 每键检测系统安全输入(密码框)状态是否相对上次上报翻转, 变了就补发一帧 focusGained。
+    /// 每键检测密码框判定是否相对上次上报翻转, 变了就补发一帧 focusGained。
     /// activateServer 是 client 级的, 浏览器整个网页是一个 client, 网页内切到密码框不触发它;
-    /// IsSecureEventInputEnabled 是全局实时状态, 每键比对一次 (轻量系统调用)。
+    /// 安全输入是全局实时状态, 每键比对一次 (未开启时只有一次轻量系统调用)。
     private func syncSecureInputIfChanged() {
-        if IsSecureEventInputEnabled() != lastReportedSecureInput {
+        if isPasswordContext() != lastReportedSecureInput {
             sendFocusGained()
         }
+    }
+
+    /// 安全输入开着、且开着它的是当前宿主进程, 才算密码框。安全输入是会话全局的, 别的应用
+    /// 开了没关时只看开关会让所有应用都被强制英文。
+    private func isPasswordContext() -> Bool {
+        guard IsSecureEventInputEnabled() else { return false }
+        return SecureInputOwnership.isPasswordContext(
+            secureEnabled: true,
+            ownerPid: Self.secureInputOwnerPid(),
+            clientPids: currentClientPids())
+    }
+
+    private func currentClientPids() -> [Int32] {
+        let bundleID = currentClient?.bundleIdentifier() ?? ""
+        if bundleID != clientPidsBundleID || clientPids.isEmpty {
+            clientPidsBundleID = bundleID
+            clientPids = bundleID.isEmpty ? [] :
+                NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    .map { $0.processIdentifier }
+        }
+        return clientPids
+    }
+
+    /// 开着安全输入的进程; 取不到返回 nil。键名未公开文档, 但多年稳定, 系统 ioreg 也这样报。
+    private static func secureInputOwnerPid() -> Int32? {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let pid = dict["kCGSSessionSecureInputPID"] as? NSNumber else { return nil }
+        return pid.int32Value
     }
 
     /// 发一个无 payload 的上行帧 (focusLost/toggleMode 等), 读掉 ack。失败仅 log。
