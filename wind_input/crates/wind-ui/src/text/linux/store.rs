@@ -127,6 +127,8 @@ pub(crate) struct Store {
     /// emoji 簇整形结果：字体 → 簇文本 → [(字形, 前进宽度（字体单位）)]（`None` = 字体缺字）。
     shaped: HashMap<FaceId, HashMap<String, Option<ShapedCluster>>>,
     shaped_len: usize,
+    /// 已映射的字体文件：同一文件不论加载几款字体、被谁取用都只映射一次。
+    mapped: HashMap<PathBuf, Option<&'static [u8]>>,
 }
 
 pub(crate) fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
@@ -415,7 +417,11 @@ impl Store {
         if let Some(&r) = self.by_path.get(&key) {
             return r;
         }
-        let r = match load_instance(path, index, instance) {
+        let r = match self
+            .map(path)
+            .ok_or_else(|| "无法读取文件".to_string())
+            .and_then(|data| load_instance(path, data, index, instance))
+        {
             Ok((face, wght)) => {
                 self.faces.push(FaceData::new(face, wght));
                 Some((self.faces.len() - 1) as FaceId)
@@ -443,6 +449,16 @@ impl Store {
         id
     }
 
+    /// 字体文件的只读映射（见模块头：永不卸载），同一文件只映射一次。
+    pub fn map(&mut self, path: &Path) -> Option<&'static [u8]> {
+        if let Some(&m) = self.mapped.get(path) {
+            return m;
+        }
+        let m = map_file(path);
+        self.mapped.insert(path.to_path_buf(), m);
+        m
+    }
+
     /// 无 fontconfig 时的兜底：扫常见字体目录，按偏好排序。
     fn scan_fallback(&mut self, families: &[String]) -> Vec<PathBuf> {
         let all = self.scanned.get_or_insert_with(scan_font_dirs).clone();
@@ -468,10 +484,10 @@ impl Store {
 /// 退回默认坐标并告警（字形仍对，只是字重可能不符）。
 fn load_instance(
     path: &Path,
+    data: &'static [u8],
     index: u32,
     instance: u16,
 ) -> Result<(ttf_parser::Face<'static>, Option<f32>), String> {
-    let data = map_file(path).ok_or("无法读取文件")?;
     let mut face = ttf_parser::Face::parse(data, index).map_err(|e| e.to_string())?;
     if instance == 0 {
         return Ok((face, None));

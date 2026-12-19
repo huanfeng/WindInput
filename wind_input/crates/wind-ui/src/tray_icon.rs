@@ -609,7 +609,9 @@ pub struct TrayIcons {
     /// 已确认齐全的图标名。
     ready: HashSet<String>,
     /// 字体按「覆盖这些字」查过的结果缓存：（覆盖的字符串, 字体数据, 集合序号, 命名实例号）。
-    fonts: Vec<(String, std::sync::Arc<Vec<u8>>, u32, u16)>,
+    /// 字体数据是与候选窗共用的只读映射，不是读进内存的副本：一款 CJK 字体动辄 20MB，
+    /// 每个标签各存一份会白占几十 MB 私有内存。
+    fonts: Vec<(String, &'static [u8], u32, u16)>,
 }
 
 impl TrayIcons {
@@ -637,17 +639,15 @@ impl TrayIcons {
     }
 
     /// 字体：Bold，覆盖标签全部字符。按标签缓存（标签集合很小）。
-    fn font_for(&mut self, label: &str) -> Result<(std::sync::Arc<Vec<u8>>, u32, u16), String> {
-        if let Some((_, d, i, inst)) = self.fonts.iter().find(|f| f.0 == label) {
-            return Ok((d.clone(), *i, *inst));
+    fn font_for(&mut self, label: &str) -> Result<(&'static [u8], u32, u16), String> {
+        if let Some(&(_, d, i, inst)) = self.fonts.iter().find(|f| f.0 == label) {
+            return Ok((d, i, inst));
         }
         let (path, index, instance) = crate::text::linux::font_file_covering(label, 700)
             .ok_or_else(|| format!("没有字体覆盖「{label}」（fontconfig 不可用或缺 CJK 字体）"))?;
-        let data = std::sync::Arc::new(
-            std::fs::read(&path).map_err(|e| format!("读字体 {}: {e}", path.display()))?,
-        );
-        self.fonts
-            .push((label.to_string(), data.clone(), index, instance));
+        let data = crate::text::linux::mapped_font_file(&path)
+            .ok_or_else(|| format!("读字体 {} 失败", path.display()))?;
+        self.fonts.push((label.to_string(), data, index, instance));
         Ok((data, index, instance))
     }
 
@@ -694,7 +694,7 @@ impl TrayIcons {
         }
         if !SIZES.iter().all(|&n| self.png_path(&name, n).is_file()) {
             let (data, index, instance) = self.font_for(label)?;
-            let mut face = Face::parse(&data, index).map_err(|e| format!("解析字体: {e}"))?;
+            let mut face = Face::parse(data, index).map_err(|e| format!("解析字体: {e}"))?;
             if instance != 0 {
                 // 实例缺失时按默认坐标画，字重不符但字形正确。
                 let _ = crate::text::linux::apply_named_instance(&mut face, instance);
