@@ -460,7 +460,8 @@ fn select_ordinals_are_range_checked() {
     }
 }
 
-/// 同一物理键同时配置为翻页和移动高亮时，翻页优先。
+/// page 组优先于 highlight 组，复现 `NavKeys::classify` 的 `.find()` 语义：两组都声明
+/// `tab`（或都声明 `arrows` 的 ↑↓）时仍是翻页，否则用户什么都没改 Tab 就变成移高亮。
 #[test]
 fn nav_fold_gives_page_group_priority_over_highlight() {
     for (page_group, highlight_group, prev, next) in [
@@ -471,8 +472,12 @@ fn nav_fold_gives_page_group_priority_over_highlight() {
         c.keys.page_keys = vec![page_group.into()];
         c.keys.highlight_keys = vec![highlight_group.into()];
         let sa = c.keys.effective_session_actions();
+        assert_eq!(
+            sa.get(next).map(String::as_str),
+            Some("page_next"),
+            "{next} 两组都配时 page 组应赢"
+        );
         assert_eq!(sa.get(prev).map(String::as_str), Some("page_prev"));
-        assert_eq!(sa.get(next).map(String::as_str), Some("page_next"));
     }
 }
 

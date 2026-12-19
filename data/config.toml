@@ -1268,7 +1268,7 @@ session_actions = {}
 # 无候选切中英文（候选不足以命中该位次则吞键，不切换）。
 select_key_groups = ["semicolon_quote"]
 # 翻页键组。取值：pageupdown | minus_equal | comma_period | brackets | shift_tab | arrows（↑↓）。
-# 可多选，空数组为禁用。与高亮移动同时使用 arrows 时，翻页优先。
+# 可多选，空数组为禁用。highlight_keys 默认含 arrows，这里再加 arrows 时 ↑↓ 改为翻页（翻页优先）。
 page_keys = ["pageupdown", "minus_equal"]
 # 移动高亮候选的键组。取值：arrows（↑↓） | left_right（←→） | tab，可多选，空数组为禁用。
 highlight_keys = ["arrows", "tab"]

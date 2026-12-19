@@ -1,6 +1,8 @@
 //! 「用方向键选候选」现状钉子（GH#399 / GH#397）：默认方向键语义、`session_actions` 把 ←→ 绑成
 //! 高亮移动后的取舍、候选展开（grid_expand）态下四向键。
 //!
+//! 除 `candidate_arrow_groups_move_highlight_and_page`（`left_right` / `arrows` 键组本身的功能）外，
+//! 都是**现状断言**：不论好坏都按实测写下，可疑点在用例注释里标 `【现状】`。
 //! 词典缺失时整族静默跳过——核对 `--nocapture` 里有没有「跳过：」，判据是耗时 0.0x s。
 
 use std::path::PathBuf;
