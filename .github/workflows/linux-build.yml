@@ -78,11 +78,13 @@ jobs:
       - name: 生成并解析清单
         env:
           BUILD_INPUTS_REF: ${{ inputs.ref || github.sha }}
+          # 经环境变量传入，不直接把输入拼进 shell：分支 / 标签名里的引号或 $() 会被当成命令执行。
+          SETTING_REF: ${{ inputs.setting_ref }}
         run: |
           set -euo pipefail
           M="$RUNNER_TEMP/linux-build-inputs.json"
           python3 scripts/linux/build-inputs.py emit --root . --out "$M"
-          python3 scripts/linux/build-inputs.py resolve-repos --manifest "$M" --setting-ref '${{ inputs.setting_ref }}'
+          python3 scripts/linux/build-inputs.py resolve-repos --manifest "$M" --setting-ref "$SETTING_REF"
           python3 scripts/linux/build-inputs.py resolve-dicts --manifest "$M"
           cat "$M"
       - uses: actions/upload-artifact@v7

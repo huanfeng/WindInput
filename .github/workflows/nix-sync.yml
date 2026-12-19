@@ -9,6 +9,11 @@ name: Nix Sync
 #   · 改的是 main 上的 flake.lock / data.nix，而发版流水线跑在 tag 上，改不进去；
 #   · 就算能改，也应该先让 `nix build` 与 `nix flake check` 过一遍再进主干；
 #   · 所以这里只开 PR，人（或后续自动合并策略）看一眼再合。
+#
+# PR 由 GITHUB_TOKEN 开出（仓库需勾选「Allow GitHub Actions to create and approve pull
+# requests」）。GitHub 不让 GITHUB_TOKEN 触发的事件再触发其它工作流，所以这个 PR 上不会跑
+# CI 与 cla，main 规则集要求的 cla 检查永远等不到，只能用管理员权限合并。这里在开 PR 前已经
+# 跑过 `nix flake check` 与 `nix build`，PR 只改打包输入，不需要再跑一遍 CI。
 on:
   release:
     types: [published]
@@ -160,4 +165,4 @@ jobs:
 
             验证：`nix flake check --all-systems`、`nix build .#windinput` 均已通过。
 
-            > 由 `.github/workflows/nix-sync.yml` 自动生成。
+            > 由 `.github/workflows/nix-sync.yml` 自动生成。本 PR 不会触发 CI 与 cla 检查（GITHUB_TOKEN 开出的 PR 不触发其它工作流），核对 diff 后用管理员权限合并。
