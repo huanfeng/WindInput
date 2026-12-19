@@ -898,6 +898,7 @@ fn full_queue_refuses_and_sender_fails_fast() {
 
 /// 撞号：两台同号对端，只有预告来源地址上的那台有这份；按来源地址挑，不按设备号随便挑。
 #[test]
+#[cfg_attr(target_vendor = "apple", ignore = "macOS 回环默认只有 127.0.0.1")]
 fn twin_devices_fetch_from_offer_address() {
     let net = FakeNet::new();
     let dek = Dek::generate();
