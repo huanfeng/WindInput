@@ -56,7 +56,9 @@ jobs:
         run: |
           # Debian 版本里 `-` 是「上游版本 / 打包修订」的分隔符,`0.123.0-dev.x` 会被当成修订号而排在
           # 正式版 0.123.0 之后;预发布后缀改用 `~`(0.123.0~dev.x < 0.123.0),升级顺序才对。
-          D="${VERSION/-/"~"}"
+          # 全部替换：手动构建的占位版本 x.y.z-beta.N-dev.<sha> 有两个 -，只换第一个会把后半截
+          # 当成 Debian 修订号（rpm 更是直接拒收）。正式版至多一个 -，两种写法结果相同。
+          D="${VERSION//-/"~"}"
           echo "deb_version=$D" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION deb_version=$D"
 
