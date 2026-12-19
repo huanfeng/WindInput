@@ -122,7 +122,8 @@ impl Coordinator {
     ///   与常驻策略无关（[`wind_engine::EngineManager::evict_idle_caches`]）；
     /// - 常驻关着时再摘掉闲置 `idle` 以上的方案引擎。
     ///
-    /// 放掉了东西就整理一次堆（释放只是回到分配器手里）。返回被摘的方案 id。
+    /// 放掉了东西、或上一拍以来建过引擎（按需加载、缓存重建、词库变动后重建都在取引擎的线程里
+    /// 现建，构建期的临时分配留在分配器手里），就整理一次堆。返回被摘的方案 id。
     pub(crate) fn idle_sweep(&self, idle: Duration) -> Vec<String> {
         let released = self.engine_mgr.evict_idle_caches(idle);
         let evicted = if self.rt().config.schema.keep_all_loaded {
@@ -130,7 +131,8 @@ impl Coordinator {
         } else {
             self.engine_mgr.evict_idle(idle)
         };
-        if !evicted.is_empty() || !released.is_empty() {
+        let built = self.engine_mgr.take_heap_dirty();
+        if !evicted.is_empty() || !released.is_empty() || built {
             crate::heap_trim::release_free_heap();
         }
         evicted
