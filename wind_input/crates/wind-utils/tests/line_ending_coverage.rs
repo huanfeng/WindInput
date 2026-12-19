@@ -191,6 +191,16 @@ const DELEGATED: &[(&str, &str)] = &[
         "dir.rs::parse_user_dirs",
         "系统生成文件，只 find 一行键值，不存在整份吞成一行的注释头",
     ),
+    // 通用词库：导入时数的是本函数刚 render 出的正文（只含 \n），不是用户原文。
+    (
+        "universal.rs::import_universal",
+        "数的是 render 产出的正文，用户原文已在 parse / parse_wordlist 归一",
+    ),
+    // 派生文件由 render_derived 写出（\n 行尾），这里只读前 8 行取键与统计。
+    (
+        "derive.rs::read_derived_meta",
+        "读本程序 render_derived 写的派生文件头，不是用户文件",
+    ),
     // 只取剪贴板正文第一行做列表预览，不是文件解析。
     (
         "value.rs::fn_sync_clip_label",

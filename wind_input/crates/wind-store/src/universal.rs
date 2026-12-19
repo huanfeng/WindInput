@@ -226,10 +226,19 @@ fn yaml_scalar(v: &serde_yaml::Value, key: &str) -> String {
     }
 }
 
+/// 首个非空、非注释行是 `---` 即通用词库格式，否则按纯词表。
+pub fn is_universal_format(content: &str) -> bool {
+    wind_utils::text::normalize_input(content)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .is_some_and(|l| l == "---")
+}
+
 /// 解析 `dict.yaml` 形态的通用词库（文件头 `---`…`...` 可缺）。
 pub fn parse(content: &str) -> UDict {
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let lines: Vec<&str> = content.lines().collect();
+    let normalized = wind_utils::text::normalize_input(content);
+    let lines: Vec<&str> = normalized.lines().collect();
     let mut d = UDict::default();
     let first = lines
         .iter()
@@ -268,12 +277,12 @@ pub fn parse(content: &str) -> UDict {
 
 /// 纯词表（无文件头）：每行同正文规则。
 pub fn parse_wordlist(content: &str, name: &str) -> UDict {
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let normalized = wind_utils::text::normalize_input(content);
     let mut d = UDict {
         name: name.to_string(),
         ..UDict::default()
     };
-    parse_body(content.lines(), None, &mut d);
+    parse_body(normalized.lines(), None, &mut d);
     d
 }
 
