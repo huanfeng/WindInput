@@ -643,6 +643,10 @@ pub trait MessageHandler: Send + Sync {
     /// (进程, 类名, 标题) 解析，同步段与重型段必须拿同一个窗口算，否则带标题的规则会让两段的
     /// 初始模式各算各的（先回一个、再被推送改回来，即「闪」）。
     ///
+    /// `bundle_id`：宿主随焦点载荷告知的程序名（macOS bundle id / Linux Fcitx5 program），
+    /// 语义同 [`FocusData::bundle_id`]；Windows 恒为空串。进程名缓存要在本方法里先落，否则
+    /// 每个应用第一次切入时同步段查不到进程名，按应用记忆的状态要等重型段推送才生效。
+    ///
     /// 这是「按应用套用初始模式」的第二个落点，与重型段 `handle_focus_gained` 各算各的（本方法
     /// 先执行）。两处的门控条件必须同步改。
     fn get_current_mode(
@@ -650,6 +654,7 @@ pub trait MessageHandler: Send + Sync {
         _client_token: u64,
         _window_class: &str,
         _window_title: &str,
+        _bundle_id: &str,
     ) -> (bool, bool, bool) {
         (true, false, true)
     }

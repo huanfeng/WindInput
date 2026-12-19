@@ -3560,6 +3560,29 @@ impl Coordinator {
 
     /// 按 client_token 高 32 位的 PID 查已缓存的进程名（小写）。未缓存返回空串。
     /// 仅 HashMap 查询，可用于 DLL 同步阻塞路径。
+    /// 把宿主随焦点载荷告知的程序名（macOS bundle id / Linux Fcitx5 program）落进进程名缓存。
+    ///
+    /// 这类平台服务进程反查不到宿主名（`process_name` 恒空），名字只能靠载荷带来；不落缓存
+    /// compat 规则匹配不上、按应用记忆查不到，整条按应用链路静默退化成全局行为。
+    /// FocusGained 同步段与重型段都调本方法：同步段要靠它在首次切入时就查到名字。
+    /// 只做锁 + 表操作，满足同步段约束。名字为空（Windows）或 pid 为 0 时什么都不做。
+    pub(crate) fn note_host_proc_name(&self, pid: u32, name: &str) {
+        if name.is_empty() || pid == 0 {
+            return;
+        }
+        let name = name.to_lowercase();
+        let prev = self
+            .pid_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pid, name.clone());
+        // 名字变了（含首次落缓存）：按键路径预提取的值按新名字重算。重型段的
+        // update_active_compat 在同 pid 同窗口时会早退，不会替它刷。
+        if prev.as_deref() != Some(name.as_str()) {
+            self.refresh_active_compat_lookups();
+        }
+    }
+
     pub(crate) fn cached_proc_name(&self, client_token: u64) -> String {
         let pid = (client_token >> 32) as u32;
         if pid == 0 {
