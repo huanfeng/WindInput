@@ -4386,6 +4386,43 @@ fn fuzzy_lookup_multi_syllable() {
     );
 }
 
+/// 同字既精确命中又模糊命中时取较高的那条：大字表里「数」有一条权重 0 的异读 `su`，
+/// 打 `su`（s=sh）时它不得挡住常用读音 `shu` 的模糊命中，否则「数」沉到池底、首批取不到。
+#[test]
+fn fuzzy_hit_outweighs_zero_weight_exact_alias_of_same_char() {
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("su".to_string(), "数".to_string(), 0, 0);
+    raw.merge_single("su".to_string(), "苏".to_string(), 3000, 1);
+    raw.merge_single("shu".to_string(), "数".to_string(), 11916, 2);
+    let fz = FuzzyConfig {
+        sh_s: true,
+        ..Default::default()
+    };
+    let eng = PinyinEngine::new(Config::default(), CachedDict::Memory(raw)).with_fuzzy(fz);
+
+    let r = eng.convert("su", 10).unwrap();
+    let texts: Vec<&String> = r.candidates.iter().map(|c| &c.text).collect();
+    let shu: Vec<_> = r.candidates.iter().filter(|c| c.text == "数").collect();
+    assert_eq!(shu.len(), 1, "同字只留一条，实际: {texts:?}");
+    assert_eq!(shu[0].weight, 5958, "取模糊命中折扣后的较高权重");
+    assert!(shu[0].is_fuzzy, "留下的是模糊命中那条");
+    assert_eq!(r.candidates[0].text, "数", "实际: {texts:?}");
+
+    // 反过来：精确命中权重更高时仍留精确那条。
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("su".to_string(), "数".to_string(), 9000, 0);
+    raw.merge_single("shu".to_string(), "数".to_string(), 11916, 1);
+    let fz = FuzzyConfig {
+        sh_s: true,
+        ..Default::default()
+    };
+    let eng = PinyinEngine::new(Config::default(), CachedDict::Memory(raw)).with_fuzzy(fz);
+    let r = eng.convert("su", 10).unwrap();
+    let c = r.candidates.iter().find(|c| c.text == "数").unwrap();
+    assert_eq!(c.weight, 9000);
+    assert!(!c.is_fuzzy);
+}
+
 /// Fix B TDD：fuzzy 全 false 时 lookup_with_fuzzy 退化为纯精确查找（不引入多余候选）。
 #[test]
 fn fuzzy_disabled_no_extra_candidates() {

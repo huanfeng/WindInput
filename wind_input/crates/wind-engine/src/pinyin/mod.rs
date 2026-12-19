@@ -2042,8 +2042,13 @@ impl PinyinEngine {
                 dict: None,
             })
             .collect();
-        let mut seen: std::collections::HashSet<String> =
-            results.iter().map(|h| h.text.clone()).collect();
+        // 同文只留一条，取权重较高者：大字表的权重 0 异读（「数」的 `su`）精确命中时，
+        // 不得挡住常用读音经模糊变体的命中；同权重时先到者（精确、改动少的变体）占位。
+        let mut seen: std::collections::HashMap<String, usize> = results
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.text.clone(), i))
+            .collect();
 
         // 模糊变体命中对外一律 boundary=0：词典给的是变体码的切分，候选对外的 code 是用户输入的
         // 原码，两者不同域。词典边界只拿来和同域的变体边界核对（[`fuzzy_shape_edits`]）。
@@ -2057,19 +2062,31 @@ impl PinyinEngine {
                 let Some((edits, typed_boundary)) = fuzzy_shape_edits(&shapes, h.boundary) else {
                     continue;
                 };
-                if seen.insert(h.text.clone()) {
-                    results.push(LookupHit {
-                        text: h.text,
-                        // 按变体自带的改动处数罚：单音节也可能声母、韵母同时模糊
-                        // （`sen`→`sheng` 计 2 处），多音节按各音节处数累加。
-                        weight: fuzzy_penalized(h.weight, self.fuzzy_config.penalty_edits(edits)),
-                        order: h.order,
-                        // 双拼同键音节计 0 处：不罚、也不标模糊（各处「非模糊」准入照常放行）。
-                        is_fuzzy: edits > 0,
-                        boundary: 0,
-                        typed_boundary,
-                        dict: Some((variant.clone(), h.boundary)),
-                    });
+                // 按变体自带的改动处数罚：单音节也可能声母、韵母同时模糊
+                // （`sen`→`sheng` 计 2 处），多音节按各音节处数累加。
+                let weight = fuzzy_penalized(h.weight, self.fuzzy_config.penalty_edits(edits));
+                let slot = match seen.get(&h.text) {
+                    Some(&i) if results[i].weight >= weight => continue,
+                    Some(&i) => i,
+                    None => {
+                        seen.insert(h.text.clone(), results.len());
+                        results.len()
+                    }
+                };
+                let hit = LookupHit {
+                    text: h.text,
+                    weight,
+                    order: h.order,
+                    // 双拼同键音节计 0 处：不罚、也不标模糊（各处「非模糊」准入照常放行）。
+                    is_fuzzy: edits > 0,
+                    boundary: 0,
+                    typed_boundary,
+                    dict: Some((variant.clone(), h.boundary)),
+                };
+                if slot == results.len() {
+                    results.push(hit);
+                } else {
+                    results[slot] = hit;
                 }
             }
         }
@@ -2078,7 +2095,7 @@ impl PinyinEngine {
     }
 
     /// `code` 的全部模糊变体码，各附它的形态 `(变体边界, 所打码边界, 改动处数)`，**不含** `code` 本身；
-    /// 按最少改动处数、再按码排序（同文去重时先到者占位，改动少的先到）。
+    /// 按最少改动处数、再按码排序（同文去重取较高权重，同权重时先到者占位，改动少的先到）。
     ///
     /// 系统词库（[`Self::lookup_with_fuzzy`]）与用户/临时造词层（[`Self::search_store_fuzzy`]）
     /// 共用这一份判据 —— 两处各展开一遍的话，迟早一边多认一种变体、一边少认。展开本身与整句
