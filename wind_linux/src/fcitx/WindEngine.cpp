@@ -29,8 +29,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+#include <tuple>
 #include <tuple>
 #include <unistd.h>
+#include <dlfcn.h>
 
 FCITX_DEFINE_LOG_CATEGORY(windinput_log, "windinput");
 #define WIND_DEBUG() FCITX_LOGC(windinput_log, Debug)
@@ -480,6 +486,16 @@ WindEngine::WindEngine(fcitx::Instance* instance) : instance_(instance)
     push_->start();
     // 引擎一加载就把服务带起来，让它趁用户还没开始打字时完成词库加载。
     ensureConnected();
+    // 启动即打印实际加载的 addon 库路径与关键环境开关：多份构建（系统包 / 本地 install）、
+    // 多个桌面会话共存时，排查「改的库和跑的库不是同一份」全靠这一行。
+    // 成员函数指针转 void* 会带 -Wpmf-conversions 警告，dladdr 只需要「本 .so 里任一符号」，
+    // 直接用本翻译单元的日志类别变量，无警告。
+    if (Dl_info info{}; dladdr(reinterpret_cast<void*>(&windinput_log), &info) && info.dli_fname) {
+        WIND_INFO() << "WindInput addon 库 " << info.dli_fname;
+    }
+    if (const char* hs = std::getenv("WIND_INPUT_HOST_SCALE"); hs && *hs) {
+        WIND_INFO() << "候选窗强制光栅化倍数 WIND_INPUT_HOST_SCALE=" << hs;
+    }
     WIND_INFO() << "WindInput 引擎已加载，服务端点 " << requestSocketPath();
 }
 
@@ -672,6 +688,124 @@ uint64_t WindEngine::inputScopeMask(fcitx::InputContext* ic) const
         : 0;
 }
 
+namespace {
+
+/// 读取 Dota2 用户配置里的内部渲染分辨率（video.txt: setting.defaultres/defaultresheight）。
+std::optional<std::pair<int, int>> dota2ConfiguredResolution()
+{
+    const char* home = std::getenv("HOME");
+    if (!home) {
+        return std::nullopt;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<fs::path> bases = {
+        fs::path(home) / ".local/share/Steam/userdata",
+        fs::path(home) / ".steam/steam/userdata",
+    };
+    fs::path best;
+    fs::file_time_type bestTime{};
+    for (const auto& base : bases) {
+        if (!fs::exists(base, ec)) {
+            continue;
+        }
+        for (const auto& entry : fs::directory_iterator(base, ec)) {
+            fs::path cfg = entry.path() / "570/local/cfg/video.txt";
+            std::error_code ec2;
+            if (!fs::exists(cfg, ec2)) {
+                continue;
+            }
+            auto t = fs::last_write_time(cfg, ec2);
+            if (best.empty() || (!ec2 && t > bestTime)) {
+                best = cfg;
+                bestTime = t;
+            }
+        }
+    }
+    if (best.empty()) {
+        return std::nullopt;
+    }
+    std::ifstream in(best);
+    if (!in) {
+        return std::nullopt;
+    }
+    int w = 0, h = 0;
+    std::string line;
+    auto valueAfterKey = [](const std::string& text, const char* key) -> int {
+        const size_t pos = text.find(key);
+        if (pos == std::string::npos) {
+            return 0;
+        }
+        size_t i = pos + std::char_traits<char>::length(key);
+        while (i < text.size() && (text[i] < '0' || text[i] > '9')) {
+            ++i;
+        }
+        int v = 0;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+            v = v * 10 + (text[i] - '0');
+            ++i;
+        }
+        return v;
+    };
+    while (std::getline(in, line)) {
+        if (w == 0) {
+            w = valueAfterKey(line, "setting.defaultres\"");
+        }
+        if (h == 0) {
+            h = valueAfterKey(line, "setting.defaultresheight\"");
+        }
+    }
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) {
+        return std::nullopt;
+    }
+    return std::make_pair(w, h);
+}
+
+/// Dota2 的 XIM 坐标以 video.txt 内部分辨率上报，按当前 X11 窗口逻辑尺寸动态换算。
+double ximCaretScale(const fcitx::InputContext* ic, X11CandidatePanel* panel)
+{
+    if (!ic || !panel || ic->program() != "dota2") {
+        return 1.0;
+    }
+    const auto res = dota2ConfiguredResolution();
+    if (!res) {
+        return 1.0;
+    }
+    const auto geo = panel->activeWindowGeometry();
+    if (!geo || geo->w <= 0 || geo->h <= 0) {
+        return 1.0;
+    }
+    const double sx = double(geo->w) / double(res->first);
+    const double sy = double(geo->h) / double(res->second);
+    if (sx < 0.25 || sx > 4.0) {
+        return 1.0;
+    }
+    if (std::abs(sx - sy) > 0.05 * std::max(sx, sy)) {
+        return 1.0;
+    }
+    if (std::abs(sx - 1.0) < 0.01) {
+        return 1.0;
+    }
+    return sx;
+}
+
+/// Dota2 比赛内聊天框的兜底插入点：按窗口宽高比例取，16px 行高。
+std::optional<std::pair<int32_t, int32_t>> dota2MatchFallbackCaret(X11CandidatePanel* panel)
+{
+    if (!panel) {
+        return std::nullopt;
+    }
+    const auto geo = panel->activeWindowGeometry();
+    if (!geo || geo->w <= 0 || geo->h <= 0) {
+        return std::nullopt;
+    }
+    const int32_t x = int32_t(std::lround(double(geo->w) * 0.34714));
+    const int32_t y = int32_t(std::lround(double(geo->h) * 0.73241));
+    return std::make_pair(x, y);
+}
+
+} // namespace
+
 void WindEngine::sendHostDisplay(fcitx::InputContext* ic)
 {
     // 告诉服务端当前焦点宿主的显示环境，两样都随焦点变：
@@ -738,7 +872,14 @@ HostOutput WindEngine::hostOutput(fcitx::InputContext* ic)
         } else
 #endif
         {
-            at = std::make_pair(caret.left(), caret.top());
+            int32_t sx = caret.left();
+            int32_t sy = caret.top();
+            const double scale = ximCaretScale(ic, panel_.get());
+            if (std::abs(scale - 1.0) > 0.001) {
+                sx = int32_t(std::lround(double(sx) * scale));
+                sy = int32_t(std::lround(double(sy) * scale));
+            }
+            at = std::make_pair(sx, sy);
         }
     } else {
         at = panel_->pointerPosition();
@@ -772,7 +913,20 @@ void WindEngine::sendFocusGained(fcitx::InputContext* ic)
 void WindEngine::sendCaretUpdate(fcitx::InputContext* ic)
 {
     const fcitx::Rect& r = ic->cursorRect();
-    if (r.height() <= 0 && r.width() <= 0 && r.left() == 0 && r.top() == 0) {
+    const bool dota2 = ic && ic->program() == "dota2";
+    const bool empty = r.height() <= 0 && r.width() <= 0 && r.left() == 0 && r.top() == 0;
+    if (empty && dota2 && panel_) {
+        // Linux 版 Dota2 在比赛内聊天框不上报 XIM 插入点时，按窗口比例回退到比赛内聊天框；
+        // 主菜单聊天会正常上报底部坐标，保持原样不动。
+        if (const auto fallback = dota2MatchFallbackCaret(panel_.get())) {
+            const int32_t fx = fallback->first;
+            const int32_t fy = fallback->second;
+            WIND_DEBUG() << "Dota2 空坐标回退到比赛内聊天框 -> (" << fx << "," << fy << ")";
+            sendAndDrain(encodeCaretUpdateFrame(fx, fy, 16));
+            return;
+        }
+    }
+    if (empty) {
         return; // 宿主没报过光标位置：宁可不报，也别把候选窗钉到屏幕左上角
     }
 #ifdef WIND_HAVE_WAYLAND
@@ -791,8 +945,17 @@ void WindEngine::sendCaretUpdate(fcitx::InputContext* ic)
 #endif
     // X11 客户端报的是根窗口坐标（物理像素、左上原点、y 向下），正是 wire 坐标系。
     // y 取行顶、height 取行高（对位 Swift `CaretCoords.caretRectToWire`）。
+    int32_t x = r.left();
+    int32_t y = r.top();
+    const double scale = ximCaretScale(ic, panel_.get());
+    if (std::abs(scale - 1.0) > 0.001) {
+        x = int32_t(std::lround(double(x) * scale));
+        y = int32_t(std::lround(double(y) * scale));
+        WIND_INFO() << "Dota2 XIM 坐标自动缩放 x" << scale << " (" << r.left() << "," << r.top()
+                    << ")→(" << x << "," << y << ")";
+    }
     int h = r.height() > 0 ? r.height() : 16;
-    sendAndDrain(encodeCaretUpdateFrame(r.left(), r.top(), h));
+    sendAndDrain(encodeCaretUpdateFrame(x, y, h));
 }
 
 void WindEngine::noteHostCursor(fcitx::InputContext* ic)

@@ -126,6 +126,8 @@ public:
     /// 屏幕点所在输出的 RandR 名字与工作区（输出矩形 ∩ `_NET_WORKAREA`）。没有 RandR、连接不可用、
     /// 点不在任何已点亮的输出上时返回空（调用方回落到 `screenWorkArea`、不报输出名）。
     std::optional<HostOutput> outputAt(int32_t x, int32_t y);
+    /// 当前活动窗口的几何（根坐标系，宽高有效）；未连上 / 无活动窗口 / 查询失败时返回空。
+    std::optional<Rect> activeWindowGeometry();
 
 private:
     /// 一个 override-redirect 窗口及其位图。候选窗与三层浮层各一个，共用一条 X 连接。
@@ -189,6 +191,8 @@ private:
     /// 哪一层浮层 / 哪块面板的窗口（都不是返回 0）。
     uint32_t overlayKindOf(xcb_window_t w) const;
     Rect workArea() const;
+    /// 候选窗应夹进的显示器工作区：按建议落点所在输出挑一块；没有 RandR 时退回整屏。
+    Rect candidateWorkArea(int32_t x, int32_t y);
     static Rect rectOf(const Surface& s) { return Rect{s.x, s.y, int32_t(s.pixW), int32_t(s.pixH)}; }
     void onReadable();
     void handleEvent(xcb_generic_event_t* ev);

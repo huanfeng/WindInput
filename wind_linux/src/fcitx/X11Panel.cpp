@@ -117,7 +117,10 @@ bool X11CandidatePanel::ensureConnection()
         return true;
     }
     dropConnection();
-    const char* display = std::getenv("DISPLAY");
+    const char* display = std::getenv("WINDINPUT_X11_DISPLAY");
+    if (!display || !*display) {
+        display = std::getenv("DISPLAY");
+    }
     if (!display || !*display) {
         if (!warnedNoDisplay_) {
             WIND_WARN() << "没有 DISPLAY：X11 候选窗不可用（Wayland 原生应用走 input popup，见 WaylandPanel）";
@@ -125,7 +128,7 @@ bool X11CandidatePanel::ensureConnection()
         }
         return false;
     }
-    conn_ = xcb_connect(nullptr, &screenNum_);
+    conn_ = xcb_connect(display, &screenNum_);
     if (xcb_connection_has_error(conn_)) {
         WIND_WARN() << "连不上 X 服务器 " << display << "，候选窗不显示";
         xcb_disconnect(conn_);
@@ -424,7 +427,41 @@ void X11CandidatePanel::applyShape(Surface& s, const SharedFrame& f, uint8_t kin
 
 Rect X11CandidatePanel::workArea() const
 {
-    return Rect{0, 0, screen_->width_in_pixels, screen_->height_in_pixels};
+    // xcb_screen_t 的宽高是连接建立时缓存的：KDE Xwayland 在非前台 tty 上会缩成 0×0，
+    // 切回桌面后这里仍返回 0，候选窗永远被钳到 (0,0)。每次按当前根窗口几何取。
+    if (conn_ && screen_) {
+        if (auto* g = xcb_get_geometry_reply(conn_, xcb_get_geometry(conn_, screen_->root), nullptr)) {
+            Rect r{0, 0, int32_t(g->width), int32_t(g->height)};
+            std::free(g);
+            if (r.w > 0 && r.h > 0) {
+                return r;
+            }
+        }
+    }
+    return screen_ ? Rect{0, 0, int32_t(screen_->width_in_pixels), int32_t(screen_->height_in_pixels)}
+                   : Rect{};
+}
+
+Rect X11CandidatePanel::candidateWorkArea(int32_t x, int32_t y)
+{
+    const std::vector<OutputInfo> outputs = queryOutputs();
+    if (outputs.empty()) {
+        return workArea();
+    }
+    std::vector<Rect> rects;
+    rects.reserve(outputs.size());
+    for (const OutputInfo& o : outputs) {
+        rects.push_back(o.rect);
+    }
+    // 用候选建议落点（对跟随光标即光标附近）判断所在输出；落点刚好压在下边界时往上退一点。
+    int i = outputIndexAt(rects, x, y);
+    if (i < 0) {
+        i = outputIndexAt(rects, x, std::max<int32_t>(0, y - 1));
+    }
+    if (i < 0) {
+        i = 0;
+    }
+    return outputs[size_t(i)].work;
 }
 
 bool X11CandidatePanel::present(Surface& s, const SharedFrame& f, const Rect& r, bool raise)
@@ -520,18 +557,22 @@ bool X11CandidatePanel::show(const SharedFrame& f, int32_t x, int32_t y, bool ab
         WIND_WARN() << "深度 " << int(cand_.depth) << " 的像素格式不是 32 bpp，候选窗不显示";
         return false;
     }
-    // 换帧：内容与落位都没变，照原位贴、不 raise。窗口刚重建（合成器起停）或尺寸变了就按普通帧走。
-    const bool inPlace = anim && cand_.mapped && cand_.pixW == f.width && cand_.pixH == f.height;
     if (content) {
         candContentX_ = content->first;
         candContentY_ = content->second;
     }
     candSuggestX_ = x;
     candSuggestY_ = y;
-    Rect r = inPlace ? Rect{cand_.x, cand_.y, int32_t(f.width), int32_t(f.height)}
-                     : placeCandidate(x, y, int32_t(f.width), int32_t(f.height), workArea(),
-                                      absolute, candPin_, candContentX_, candContentY_,
-                                      candidateAnchorBox(skin_, f.width, f.height));
+    const int32_t anchorX = candPin_ ? candPin_->first : x;
+    const int32_t anchorY = candPin_ ? candPin_->second : y;
+    const Rect wa = candidateWorkArea(anchorX, anchorY);
+    const Rect r = placeCandidate(x, y, int32_t(f.width), int32_t(f.height), wa, absolute, candPin_,
+                                  candContentX_, candContentY_,
+                                  candidateAnchorBox(skin_, f.width, f.height));
+    // 换帧：内容、尺寸与落位都没变才原位贴、不 raise；光标移动也要跟着重摆。
+    const bool inPlace =
+        anim && cand_.mapped && cand_.pixW == f.width && cand_.pixH == f.height && cand_.x == r.x
+        && cand_.y == r.y;
     if (!inPlace) {
         candShiftX_ = r.x - x;
         candShiftY_ = r.y - y;
@@ -553,7 +594,7 @@ void X11CandidatePanel::moveCandidate(int32_t wx, int32_t wy)
         return;
     }
     // 与下一帧按锚摆时同一条钳制（placeCandidate 的锚分支），松手后不会再跳一下。
-    const Rect r = placePanel(wx, wy, int32_t(cand_.pixW), int32_t(cand_.pixH), workArea(), true,
+    const Rect r = placePanel(wx, wy, int32_t(cand_.pixW), int32_t(cand_.pixH), candidateWorkArea(wx, wy), true,
                               candidateAnchorBox(skin_, cand_.pixW, cand_.pixH));
     candPin_ = std::make_pair(r.x + candContentX_, r.y + candContentY_);
     candShiftX_ = r.x - candSuggestX_;
@@ -1568,6 +1609,13 @@ double clampScale(double s)
 
 double X11CandidatePanel::hostScale(double textScaling)
 {
+    // KDE Wayland 会话的 XWayland 屏不继承合成器的缩放（RESOURCE_MANAGER 里仍是 96 dpi），
+    // 4K 物理屏上按 1 光栅化候选窗会偏小；WIND_INPUT_HOST_SCALE 让用户按屏幕物理密度指定。
+    if (const char* env = std::getenv("WIND_INPUT_HOST_SCALE"); env && *env) {
+        if (double v = std::atof(env); v > 0.0) {
+            return clampScale(v);
+        }
+    }
     if (!conn_) {
         ensureConnection(); // 没有连接才连：不会销毁任何现有窗口 / 事件源
     }
@@ -1593,7 +1641,6 @@ double X11CandidatePanel::hostScale(double textScaling)
     }
     return 1.0;
 }
-
 double X11CandidatePanel::textScaling()
 {
     if (!conn_) {
@@ -1917,6 +1964,20 @@ std::optional<HostOutput> X11CandidatePanel::outputAt(int32_t x, int32_t y)
         if (rectContains(o.rect, x, y)) {
             return HostOutput{o.name, o.work};
         }
+    }
+    return std::nullopt;
+}
+
+std::optional<Rect> X11CandidatePanel::activeWindowGeometry()
+{
+    if (!connectionUsable() || activeWindow_ == XCB_NONE) {
+        return std::nullopt;
+    }
+    xcb_get_geometry_cookie_t ck = xcb_get_geometry(conn_, activeWindow_);
+    if (auto* geo = xcb_get_geometry_reply(conn_, ck, nullptr)) {
+        Rect r{0, 0, int32_t(geo->width), int32_t(geo->height)};
+        std::free(geo);
+        return r;
     }
     return std::nullopt;
 }
