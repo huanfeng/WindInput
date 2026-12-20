@@ -1170,6 +1170,7 @@ toggle_s2t = "ctrl+shift+j"
 # 繁入简出的开关键，none 表示不绑。
 toggle_t2s = "none"
 # 激活清风输入法（切换到本输入法）的快捷键，通过系统的输入法直接切换热键注册表生效。
+# 在 Windows「输入语言热键」里另配的热键会保留，两个都能用；清空表示只用 Windows 里配的。
 activate_ime = "ctrl+shift+["
 # 截屏的快捷键。
 take_screenshot = "ctrl+shift+f11"
