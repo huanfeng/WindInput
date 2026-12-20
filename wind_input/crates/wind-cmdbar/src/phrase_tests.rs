@@ -156,7 +156,7 @@ fn run_ime_command_dispatches_to_controller() {
     assert_eq!(ime.0.lock().unwrap().as_slice(), &["s2t".to_string()]);
 }
 
-/// 端到端配对命令，锁住 `data/system.phrases.toml` 里 `cojk` 那条的实际写法。
+/// 端到端配对命令，锁住 `data/phrases/commands.phrases.toml` 里 `cojk` 那条的实际写法。
 ///
 /// 系统短语的语法错误**用户零感知**——候选照常出现，选中后什么都不发生。所以这条
 /// 走完整流程（解析 → 求值 → 派发），而不是只测函数本身。

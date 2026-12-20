@@ -5,7 +5,8 @@ import Cocoa
 //
 // 设计要点:
 //   - 服务端把按键当 Windows VK 编码处理 (跨平台镜像), 因此 macOS 这边需要把
-//     NSEvent.keyCode (Carbon kVK_*) 映射到 Win VK_*.
+//     NSEvent.keyCode (Carbon kVK_*) 映射到 Win VK_*. 符号键另按当前布局实际产出的字符
+//     折算成美式按法 (见 `stroke`), 服务端的美式键面表才能还原出同一字符.
 //   - Modifier 也按 Win 端 ModShift/ModCtrl/ModAlt/ModWin 的 bit 位编码.
 //   - macOS 上 Cmd ↔ Win 端 ModWin (Apple 物理 Cmd 键 ≈ Win 键的角色).
 //   - 不在这一层做任何"中英判定"逻辑; 让服务端决定怎么处理.
@@ -116,6 +117,83 @@ public enum KeyHandler {
         }
     }
 
+    // MARK: - 按布局字符折算按法
+
+    /// 一键在服务端口径下的按法: 美式 VK + Win 风格修饰位 (服务端按美式键面表出字)。
+    public struct KeyStroke: Equatable {
+        public let vk: UInt32
+        public let modifiers: UInt32
+        public init(vk: UInt32, modifiers: UInt32) {
+            self.vk = vk
+            self.modifiers = modifiers
+        }
+    }
+
+    /// 美式键盘符号键的键面 `(VK, 无 Shift 字符, Shift 字符)`, 与服务端 `key_convert::punct_char`
+    /// 逐项一致——两边不一致, 折算出的按法在服务端就还原不出同一个字符。
+    static let usSymbolKeys: [(vk: UInt32, base: Character, shifted: Character)] = [
+        (0x30, "0", ")"), (0x31, "1", "!"), (0x32, "2", "@"), (0x33, "3", "#"), (0x34, "4", "$"),
+        (0x35, "5", "%"), (0x36, "6", "^"), (0x37, "7", "&"), (0x38, "8", "*"), (0x39, "9", "("),
+        (0xBA, ";", ":"), (0xBB, "=", "+"), (0xBC, ",", "<"), (0xBD, "-", "_"), (0xBE, ".", ">"),
+        (0xBF, "/", "?"), (0xC0, "`", "~"), (0xDB, "[", "{"), (0xDC, "\\", "|"), (0xDD, "]", "}"),
+        (0xDE, "'", "\""),
+    ]
+
+    /// 字符 → 美式键盘上打出它的按法 `(VK, 是否 Shift)`。只含数字与 ASCII 标点, 不含字母。
+    static let usStrokeByChar: [Character: (vk: UInt32, shift: Bool)] = {
+        var map: [Character: (vk: UInt32, shift: Bool)] = [:]
+        for k in usSymbolKeys {
+            map[k.base] = (k.vk, false)
+            map[k.shifted] = (k.vk, true)
+        }
+        return map
+    }()
+
+    /// 按当前布局字符折算的物理键: 美式符号键、JIS 独有的 ¥(0x5D) / _(0x5E)、ISO 的 §(0x0A)。
+    /// 顶排数字键只在按住 Shift 时折算——无 Shift 的数字键是选词键, 须按位置恒为数字。
+    static func followsLayoutCharacter(_ macKeyCode: UInt16, shift: Bool) -> Bool {
+        switch macKeyCode {
+        case 0x29, 0x18, 0x2B, 0x1B, 0x2F, 0x2C, 0x32, 0x21, 0x2A, 0x1E, 0x27, 0x5D, 0x5E, 0x0A:
+            return true
+        case 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19, 0x1D:
+            return shift
+        default:
+            return false
+        }
+    }
+
+    /// 把一次按键折算成服务端口径的按法。
+    ///
+    /// 服务端按美式键面出字, 而符号键在非美式布局 (日文 JIS、欧洲各布局) 上的字符与美式不同,
+    /// 按物理位置上报会出错字。符号键因此按 `characters` (当前布局实际产出的字符) 反查
+    /// 美式按法, 修饰位的 Shift 随反查结果改写; 美式布局下结果与按位置映射完全相同。
+    /// 美式键盘打不出的字符 (如 ¥、é) 返回 VK 0, 交系统按布局原样输入。
+    /// 字母键、带 ⌘/⌃/⌥ 的组合 (热键按位置匹配)、死键 (`characters` 为空) 保持按位置映射。
+    public static func stroke(keyCode: UInt16, flags: NSEvent.ModifierFlags,
+                              characters: String?) -> KeyStroke {
+        let physical = KeyStroke(vk: toWindowsVK(keyCode), modifiers: toModifiers(flags))
+        guard followsLayoutCharacter(keyCode, shift: flags.contains(.shift)),
+              !isHostShortcut(flags),
+              let chars = characters, chars.count == 1, let ch = chars.first else {
+            return physical
+        }
+        if let us = usStrokeByChar[ch] {
+            let mods = us.shift ? physical.modifiers | 0x0001 : physical.modifiers & ~UInt32(0x0001)
+            return KeyStroke(vk: us.vk, modifiers: mods)
+        }
+        if ch.isASCII && ch.isLetter {
+            return physical
+        }
+        return KeyStroke(vk: 0, modifiers: physical.modifiers)
+    }
+
+    /// `stroke(keyCode:flags:characters:)` 的 NSEvent 入口; 只有按键事件才读 `characters`。
+    public static func stroke(for event: NSEvent) -> KeyStroke {
+        let isKey = event.type == .keyDown || event.type == .keyUp
+        return stroke(keyCode: event.keyCode, flags: event.modifierFlags,
+                      characters: isKey ? event.characters : nil)
+    }
+
     /// 把 NSEvent.modifierFlags 编码为服务端的 Win 风格 modifier bit 位.
     /// macOS Cmd 映射为 Win ModWin (与 Win 端 ModWin 0x0008 一致).
     public static func toModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
@@ -149,12 +227,13 @@ public enum KeyHandler {
     /// `seqChar`: 输入序列末字符代表值, 传 `router.seqTracker.seqChar`（见 [`InputSequenceTracker`]）。
     public static func encodeKeyEvent(_ event: NSEvent, seq: UInt16, prevChar: UInt16 = 0,
                                       seqChar: UInt16 = 0) -> Data? {
-        let vk = toWindowsVK(event.keyCode)
+        let ks = stroke(for: event)
+        let vk = ks.vk
         // VK==0 的键我们不发, 让 IMKit 自行 PassThrough.
         // (Modifier keys 本身的 keyDown/keyUp 在 IMKit 通常以 .flagsChanged 走, 这里 nil)
         guard vk != 0 else { return nil }
 
-        let mods = toModifiers(event.modifierFlags)
+        let mods = ks.modifiers
         var toggles: UInt8 = 0
         if event.modifierFlags.contains(.capsLock) {
             toggles |= 0x01 // ToggleCapsLock

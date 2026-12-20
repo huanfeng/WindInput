@@ -41,6 +41,7 @@ fn typing_during_warmup_keeps_frames() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     core.key_down('A' as u32, 0);
     let deadline = Instant::now() + Duration::from_secs(10);

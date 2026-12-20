@@ -1004,3 +1004,70 @@ fn sync_picks_up_phrase_and_shadow_hand_edits() {
     let p = sf.to_string_lossy().into_owned();
     assert!(s.reload_user_text_paths(&[p]).is_ok());
 }
+
+/// 通用词库的源文件与登记归 `TextPath::Universal`，重载返回 `universal` 一项。
+#[test]
+fn universal_paths_classify_and_reload() {
+    let base = std::path::Path::new("/u/data");
+    let p = |rel: &str| base.join(rel).to_string_lossy().into_owned();
+    for rel in ["universal/a.dict.yaml", "universal/index.toml"] {
+        assert!(
+            matches!(
+                classify_text_path(base, &p(rel), false).unwrap(),
+                TextPath::Universal
+            ),
+            "{rel}"
+        );
+    }
+    assert!(classify_text_path(base, &p("universal/a.txt"), false).is_err());
+    assert!(classify_text_path(base, &p("universal/sub/a.dict.yaml"), false).is_err());
+
+    let s = Store::open(tmp("wind_uw_reload_universal.redb")).unwrap();
+    let f = crate::universal::source_path(s.user_text_dir(), "a");
+    let idx = crate::universal::dir(s.user_text_dir()).join(crate::universal::INDEX);
+    let paths = [
+        f.to_string_lossy().into_owned(),
+        idx.to_string_lossy().into_owned(),
+    ];
+    assert_eq!(
+        s.reload_user_text_paths(&paths).unwrap(),
+        vec![UNIVERSAL_CHANGED.to_string()],
+        "两个路径合并成一项"
+    );
+}
+
+/// 用户层短语组的源文件与登记归 `TextPath::PhraseGroups`，重载返回 `phrase_groups` 一项；
+/// 根下的 `phrases.dict.yaml`（用户短语）不受影响。
+#[test]
+fn phrase_group_paths_classify_and_reload() {
+    let base = std::path::Path::new("/u/data");
+    let p = |rel: &str| base.join(rel).to_string_lossy().into_owned();
+    for rel in ["phrases/a.phrases.toml", "phrases/index.toml"] {
+        assert!(
+            matches!(
+                classify_text_path(base, &p(rel), false).unwrap(),
+                TextPath::PhraseGroups
+            ),
+            "{rel}"
+        );
+    }
+    assert!(classify_text_path(base, &p("phrases/a.txt"), false).is_err());
+    assert!(matches!(
+        classify_text_path(base, &p("phrases.dict.yaml"), false).unwrap(),
+        TextPath::Phrases
+    ));
+    assert!(classify_text_path(base, &p("phrases/sub/a.phrases.toml"), false).is_err());
+
+    let s = Store::open(tmp("wind_uw_reload_pgrp.redb")).unwrap();
+    let f = crate::phrase_groups::source_path(s.user_text_dir(), "a");
+    let idx = crate::phrase_groups::dir(s.user_text_dir()).join(crate::phrase_groups::INDEX);
+    let paths = [
+        f.to_string_lossy().into_owned(),
+        idx.to_string_lossy().into_owned(),
+    ];
+    assert_eq!(
+        s.reload_user_text_paths(&paths).unwrap(),
+        vec![PHRASE_GROUPS_CHANGED.to_string()]
+    );
+    assert!(s.begin_edit(&paths[0]).is_err(), "不开放外部编辑");
+}

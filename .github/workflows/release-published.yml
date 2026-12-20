@@ -243,6 +243,19 @@ jobs:
             echo "::notice::该 Release 没有完整的 rpm(x86_64 + aarch64),latest-linux.json 不带 rpms。"
             echo "rpm=false" >> "$GITHUB_OUTPUT"
           fi
+          # deepin / UOS 商店包(只有正式版才有)同样「有则同步」且非硬依赖:缺了只是 latest-linux.json 没有
+          # storeDebs,商店版设置程序读不到就当「这一版没有更新」。两个架构一起要,缺一个整组不推。
+          if [ "$LINUX_OK" = "1" ] \
+             && [ -f "./dl/WindInput-${VERSION}-linux-store-amd64.deb" ] \
+             && [ -f "./dl/WindInput-${VERSION}-linux-store-amd64.deb.sha256" ] \
+             && [ -f "./dl/WindInput-${VERSION}-linux-store-arm64.deb" ] \
+             && [ -f "./dl/WindInput-${VERSION}-linux-store-arm64.deb.sha256" ]; then
+            echo "store=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f ./dl/WindInput-*-linux-store-*
+            echo "::notice::该 Release 没有完整的商店包(amd64 + arm64),latest-linux.json 不带 storeDebs。"
+            echo "store=false" >> "$GITHUB_OUTPUT"
+          fi
           # 升级元数据里的 releaseNotesUrl 指向它(命名口径见 dev.ps1 New-UpdateManifest)
           gh release view "$TAG" --repo "${{ github.repository }}" --json body -q .body \
             > "./dl/WindInput-${VERSION}-Release.md"
@@ -491,8 +504,8 @@ jobs:
           finalize_manifest latest-mac.json
 
       # Linux:同样的契约(先传包后传 json),元数据按架构给出。键名 debs 与 exeUrl / pkgUrl 都不同,
-      # 客户端读到别的平台的元数据在解析阶段就会被拒。目前客户端侧还没有 Linux 在线升级的消费方
-      # (升级走 apt / 手动下载),这份 json 先作为官网下载页与后续升级功能的数据源,并用来记「R2 上
+      # 客户端读到别的平台的元数据在解析阶段就会被拒。设置程序的 Linux 在线升级读这份 json,
+      # 官网下载页也用它,并用来记「R2 上
       # 当前指向哪个版本」,让下面的清理步骤能删旧包。
       - name: Linux - 上传安装包与 latest-linux.json
         if: steps.gate.outputs.publish == 'true' && steps.prev.outputs.linux == 'true'
@@ -536,15 +549,38 @@ jobs:
                 '. + {($a): {url: $url, sha256: $sha, size: $size}}' <<<"$RPMS")
             done
           fi
+          # 商店包:键 storeDebs 按 deb 架构名(amd64 / arm64)给出,与 debs 并列;没有时不写这个键。
+          # 商店版设置程序只取它(通用 deb 与商店包互斥,不能混装)。
+          STORE_DEBS='{}'
+          if [ "${{ steps.dl.outputs.store }}" = "true" ]; then
+            for ARCH in amd64 arm64; do
+              F="WindInput-${VERSION}-linux-store-${ARCH}.deb"
+              SHA=$(awk '{print $1}' "./dl/$F.sha256")
+              ACTUAL=$(sha256sum "./dl/$F" | awk '{print $1}')
+              if [ "$SHA" != "$ACTUAL" ]; then
+                echo "ERROR: $F 的 sha256 sidecar($SHA) 与实际值($ACTUAL) 不符" >&2
+                exit 1
+              fi
+              SIZE=$(stat -c %s "./dl/$F")
+              wrangler r2 object put --remote "$R2_BUCKET/$F" --file "./dl/$F" \
+                --content-type "application/vnd.debian.binary-package"
+              wrangler r2 object put --remote "$R2_BUCKET/$F.sha256" --file "./dl/$F.sha256" \
+                --content-type "text/plain; charset=utf-8"
+              STORE_DEBS=$(jq -c --arg a "$ARCH" --arg url "${R2_BASE_URL}/$F" --arg sha "$SHA" --argjson size "$SIZE" \
+                '. + {($a): {url: $url, sha256: $sha, size: $size}}' <<<"$STORE_DEBS")
+            done
+          fi
           jq -n \
             --arg version "$VERSION" \
             --arg tag "$TAG" \
             --argjson debs "$DEBS" \
             --argjson rpms "$RPMS" \
+            --argjson storeDebs "$STORE_DEBS" \
             --arg releaseNotesUrl "${R2_BASE_URL}/WindInput-${VERSION}-Release.md" \
             --arg publishedAt "$PUBLISHED_AT" \
             '{version: $version, tag: $tag, channel: "stable", debs: $debs}
               + (if ($rpms | length) > 0 then {rpms: $rpms} else {} end)
+              + (if ($storeDebs | length) > 0 then {storeDebs: $storeDebs} else {} end)
               + {releaseNotesUrl: $releaseNotesUrl, publishedAt: $publishedAt}' > "$OUT"
           # shellcheck source=/dev/null
           . "$MANIFEST_LIB"
@@ -602,6 +638,13 @@ jobs:
             if [ "${{ steps.dl.outputs.rpm }}" = "true" ]; then
               for ARCH in x86_64 aarch64; do
                 F="WindInput-${VERSION}-linux-${ARCH}.rpm"
+                check "${R2_BASE_URL}/$F" "$(stat -c %s "./dl/$F")"
+                check "${R2_BASE_URL}/$F.sha256" ""
+              done
+            fi
+            if [ "${{ steps.dl.outputs.store }}" = "true" ]; then
+              for ARCH in amd64 arm64; do
+                F="WindInput-${VERSION}-linux-store-${ARCH}.deb"
                 check "${R2_BASE_URL}/$F" "$(stat -c %s "./dl/$F")"
                 check "${R2_BASE_URL}/$F.sha256" ""
               done
@@ -698,6 +741,11 @@ jobs:
             for ARCH in amd64 arm64; do
               wrangler r2 object delete --remote "$R2_BUCKET/WindInput-${PREV_LINUX}-linux-${ARCH}.deb" || true
               wrangler r2 object delete --remote "$R2_BUCKET/WindInput-${PREV_LINUX}-linux-${ARCH}.deb.sha256" || true
+            done
+            # 商店包同理:旧版没有就是无害的删空。
+            for ARCH in amd64 arm64; do
+              wrangler r2 object delete --remote "$R2_BUCKET/WindInput-${PREV_LINUX}-linux-store-${ARCH}.deb" || true
+              wrangler r2 object delete --remote "$R2_BUCKET/WindInput-${PREV_LINUX}-linux-store-${ARCH}.deb.sha256" || true
             done
             # 旧版若没发过 rpm,删不存在的对象只是 || true 吞掉的无害失败。
             for ARCH in x86_64 aarch64; do

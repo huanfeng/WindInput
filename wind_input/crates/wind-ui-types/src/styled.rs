@@ -315,13 +315,22 @@ impl StyledText {
 
     /// 截在字节位置 `cut`（字符边界），接上继承前一个字样式的 `mark`。
     pub fn cut_with_mark(&self, cut: usize, mark: &str) -> StyledText {
-        let mut out = self.slice(0, cut);
-        let prev = self.text[..cut]
+        self.elide_with_mark(cut, self.text.len(), mark)
+    }
+
+    /// 把 `[start, end)` 字节区间（字符边界）换成 `mark`，其余区间平移；`mark` 继承 `start` 前
+    /// 一个字的样式。`end == len` 即 [`Self::cut_with_mark`]。
+    pub fn elide_with_mark(&self, start: usize, end: usize, mark: &str) -> StyledText {
+        let mut out = self.slice(0, start);
+        let prev = self.text[..start]
             .char_indices()
             .next_back()
             .map(|(i, _)| self.style_at(i))
             .unwrap_or_default();
         out.push(mark, &prev);
+        if end < self.text.len() {
+            out.append(&self.slice(end, self.text.len()));
+        }
         out
     }
 

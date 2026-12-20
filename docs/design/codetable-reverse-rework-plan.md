@@ -95,8 +95,8 @@ Task 2/3 还原签名时以它为准（只还原变体相关 hunk，`ModeKind::R
 
 ## Global Constraints
 
-- **路径**：一切改动只在 `/home/dufeng/develop/windinput/wt-rev2/{WindInput,wind-setting,WindInputDocs}`；**绝不**碰
-  `/home/dufeng/develop/windinput/{WindInput,wind-setting,WindInputDocs}`。
+- **路径**：一切改动只在 `../wt-rev2/{WindInput,wind-setting,WindInputDocs}`；**绝不**碰
+  `../{WindInput,wind-setting,WindInputDocs}`。
 - **分支**：每次提交前 `git -C <仓> branch --show-current` 须为 `feat/reverse-rework`（三仓同名）。
 - **提交纪律**：禁止 `git add -A` / `git add .` / `git commit -a` / `git stash`；新文件先 `git add -- <path>`；提交一律
   `git commit -F - --only -- <自己的路径…>`（中文提交信息）；提交前 `git diff --cached --name-status` 核对暂存区，提交后
@@ -105,8 +105,8 @@ Task 2/3 还原签名时以它为准（只还原变体相关 hunk，`ModeKind::R
   `--check` 执行，否则按 diff 手工采纳自己那几处。
 - **测试环境**（zsh 下不要用 `env $T …` 的写法，按下面逐个 export）：
   ```bash
-  cd /home/dufeng/develop/windinput/wt-rev2/WindInput/wind_input
-  export CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-rev2 TMPDIR=/tmp/wct-rev2
+  cd ../wt-rev2/WindInput/wind_input
+  export CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-rev2 TMPDIR=/tmp/wct-rev2
   mkdir -p /tmp/wct-rev2
   ```
   cargo 一律在 `wind_input/` 下跑；全量加 `--no-fail-fast`。下文命令默认已在这个 shell 状态里。
@@ -183,9 +183,9 @@ Task 2/3 还原签名时以它为准（只还原变体相关 hunk，`ModeKind::R
 - [ ] **Step 0: 记全量基线**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev2/WindInput && git status --short --branch && git log --oneline -1
+cd ../wt-rev2/WindInput && git status --short --branch && git log --oneline -1
 for r in wind-setting WindInputDocs; do git -C ../$r status --short --branch; done
-cd wind_input && export CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-rev2 TMPDIR=/tmp/wct-rev2 && mkdir -p /tmp/wct-rev2
+cd wind_input && export CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-rev2 TMPDIR=/tmp/wct-rev2 && mkdir -p /tmp/wct-rev2
 cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-rev2/baseline.log | grep -E "^test result" | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
 grep -E "^test .* FAILED|panicked at" /tmp/wct-rev2/baseline.log | head
 cd ../../WindInputDocs && node scripts/check-config-coverage.mjs 2>&1 | tail -3
@@ -246,7 +246,7 @@ Expected：三仓分支 `feat/reverse-rework`、工作区除本计划文件外�
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev2/WindInput && git branch --show-current
+cd ../wt-rev2/WindInput && git branch --show-current
 rustfmt --edition 2024 --check wind_input/crates/wind-config/src/config.rs wind_input/crates/wind-config/src/config_schema.rs
 git commit -F - --only -- wind_input/crates/wind-config/src/config.rs wind_input/crates/wind-config/src/config_schema.rs data/config.toml <<'EOF'
 feat(config): 反查模式专属开关 input.reverse.lookup_disabled_dicts
@@ -808,14 +808,14 @@ EOF
 
 - [ ] **Step 3: 跑**
   - core：`cargo test -p wind-rpc --test wind_setting_assets` 绿。
-  - `cd /home/dufeng/develop/windinput/wt-rev2/wind-setting && ./scripts/dev.sh sg && git diff --stat`：快照与 mockdata 只应出现
+  - `cd ../wt-rev2/wind-setting && ./scripts/dev.sh sg && git diff --stat`：快照与 mockdata 只应出现
     `input.reverse.enabled` 消失、`input.reverse.lookup_disabled_dicts` 出现、`schema.codetable.lookup_disabled_dicts` 消失三类变化；多出的 `appVersion` 行手工改回。
   - `./scripts/dev.sh st` 全绿（记 passed / failed / ignored；上次基线 1276 / 0 / 5，数量随删一项可能变动，以零失败为准）。
 
 - [ ] **Step 4: 提交**（wind-setting 仓）
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev2/wind-setting && git branch --show-current && git diff --cached --name-status
+cd ../wt-rev2/wind-setting && git branch --show-current && git diff --cached --name-status
 git commit -F - --only -- src/assets/settings_manifest.toml src/dialogs/schema_codetable.rs src/assets/capabilities.snapshot.json src/mockdata/config.json <<'EOF'
 feat(setting): 反查模式去掉启用开关；「含扩展词库」挪进反查模式分组
 
@@ -984,7 +984,7 @@ EOF
 
 - [ ] **Step 3: 全量与回归**
   ```bash
-  cd /home/dufeng/develop/windinput/wt-rev2/WindInput/wind_input
+  cd ../wt-rev2/WindInput/wind_input
   cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-rev2/final.log | grep -E "^test result" | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
   grep -E "^test .* FAILED|panicked at" /tmp/wct-rev2/final.log | head
   cargo clippy -p wind-config -p wind-engine -p wind-coordinator --all-targets 2>&1 | grep -E "^(warning|error)" | head
@@ -996,7 +996,7 @@ EOF
 - [ ] **Step 4: 提交**（两仓分别提交）
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev2/WindInputDocs && git branch --show-current
+cd ../wt-rev2/WindInputDocs && git branch --show-current
 git commit -F - --only -- content/docs/guides/reverse-mode.mdx content/docs/settings/schema/codetable.mdx content/docs/guides/config/schema.mdx content/docs/guides/config/input.mdx content/docs/guides/config/keys.mdx <<'EOF'
 docs(reverse): 反查模式没有总开关；「含扩展词库」改为反查模式专属
 

@@ -51,7 +51,7 @@ pub fn unescape_field(s: &str) -> String {
 ///
 /// 命令栏语法条目（`$CC` / `$SS` / `$AA` / 含 `{}` 模板）不转义反斜杠：`\` 已由 cmdbar
 /// lexer 负责（见 `wind_cmdbar::decode_escape`），本层再转一次就是双重展开，`D:\\notes`
-/// 会变成含换行的路径，且同一条命令在 `system.phrases.toml` 里写法又不同。
+/// 会变成含换行的路径，且同一条命令在系统短语文件里写法又不同。
 ///
 /// 仍然保护换行与制表：`.wdict.yaml` 是一条记录一行的 TSV，而短语编辑框允许多行，不折成
 /// `\n` 文件结构就坏了。

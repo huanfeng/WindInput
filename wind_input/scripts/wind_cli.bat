@@ -1,4 +1,6 @@
 @echo off
+rem Keep this file ASCII-only: cmd parses it in the console code page (GBK on zh-CN),
+rem where UTF-8 comment bytes can swallow line breaks and run fragments as commands.
 setlocal
 
 if exist "%~dp0wind_input_dev.exe" (
@@ -12,21 +14,20 @@ if not exist "%TARGET%" (
     exit /b 127
 )
 
-rem 无参数：显示顶层帮助（列出全部子命令）
+rem No arguments: show top-level help (lists all subcommands).
 if "%~1"=="" (
     "%TARGET%" help
     exit /b %errorlevel%
 )
 
-rem 已知子命令与帮助/版本旗标：原样透传
-rem ⚠️ 本名单必须与 apps\service\src\main.rs 里拦截 CLI 的 matches! 保持同步：
-rem 漏一个子命令不会报"未知命令"，而是被下面的兼容分支塞进 `config`，
-rem 得到一句风马牛不相及的配置错误——排查时很难想到问题出在这份名单上。
-for %%s in (config schema dict phrase backup restart ui ime system help --help -h --version -V) do (
+rem Known subcommands and help/version flags are passed through as-is.
+rem Must match the CLI dispatch in apps\service\src\main.rs (guarded by wind_cli_bat_tests.rs):
+rem a missing name falls into the `config` fallback below and fails with an unrelated config error.
+for %%s in (config schema dict phrase backup restart theme ui ime sync path system help --help -h --version -V) do (
     if "%~1"=="%%s" goto passthrough
 )
 
-rem 其余参数：向后兼容旧用法，自动补 config 前缀（如 `wind_cli get ui.theme.name`）
+rem Anything else: legacy form, prefixed with `config` (e.g. `wind_cli get ui.theme.name`).
 "%TARGET%" config %*
 exit /b %errorlevel%
 

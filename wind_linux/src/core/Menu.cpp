@@ -2,6 +2,8 @@
 
 #include "ExtProtocol.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 namespace windlinux {
@@ -45,6 +47,70 @@ uint32_t menuIdleTimeoutMs(const char* env)
 uint32_t menuMaxGrabMs(const char* env)
 {
     return msFromEnv(env, kDefaultMenuMaxGrabMs);
+}
+
+int32_t x11MenuWheelDelta(uint8_t button)
+{
+    switch (button) {
+    case 4:
+        return kWheelDelta;
+    case 5:
+        return -kWheelDelta;
+    default:
+        return 0;
+    }
+}
+
+void MenuWheelFrame::axis(double value)
+{
+    axis_ += value;
+    hasAxis_ = true;
+}
+
+void MenuWheelFrame::discrete(int32_t steps)
+{
+    steps120_ += int64_t(steps) * kWheelDelta;
+    hasSteps_ = true;
+}
+
+void MenuWheelFrame::value120(int32_t v)
+{
+    steps120_ += v;
+    hasSteps_ = true;
+}
+
+int32_t MenuWheelFrame::take()
+{
+    double delta = 0;
+    if (hasSteps_) {
+        delta = -double(steps120_);
+        remainder_ = 0;
+    } else if (hasAxis_) {
+        const double raw = -axis_ * (kWheelDelta / kWheelAxisPerNotch);
+        // 余量只在同向的连续滚动之间延续：换向时丢掉，免得反向第一下被旧余量抵掉。
+        if ((raw > 0 && remainder_ < 0) || (raw < 0 && remainder_ > 0)) {
+            remainder_ = 0;
+        }
+        delta = raw + remainder_;
+        const double whole = std::trunc(delta);
+        remainder_ = delta - whole;
+        delta = whole;
+    }
+    axis_ = 0;
+    hasAxis_ = false;
+    steps120_ = 0;
+    hasSteps_ = false;
+    delta = std::clamp(delta, -1e9, 1e9);
+    return int32_t(delta);
+}
+
+void MenuWheelFrame::reset()
+{
+    axis_ = 0;
+    hasAxis_ = false;
+    steps120_ = 0;
+    hasSteps_ = false;
+    remainder_ = 0;
 }
 
 } // namespace windlinux

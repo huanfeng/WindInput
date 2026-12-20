@@ -18,6 +18,8 @@ constexpr uint16_t CMD_FRONT_CONTEXT = 0x0215;
 constexpr uint16_t CMD_MENU_POINTER = 0x021B;
 constexpr uint32_t MENU_POINTER_MOTION = 1;
 constexpr uint32_t MENU_POINTER_PRESS = 2;
+/// 滚轮：button 位按位存 i32 delta（一格 120，正 = 向上滚），x y 为指针位置。
+constexpr uint32_t MENU_POINTER_WHEEL = 3;
 /// 工具栏 / 软键盘上的指针事件：kind u32 + event u32 + button u32 + x i32 + y i32（20 字节，位图内坐标）。
 constexpr uint16_t CMD_PANEL_POINTER = 0x021C;
 constexpr uint32_t PANEL_POINTER_MOTION = 1;

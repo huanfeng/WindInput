@@ -18,7 +18,7 @@
 - `hint=false` 或 `enabled=false` 时，所有渲染与现状逐字节一致（golden 不变）。
 - 宁漏不错：字数 ≠ 音节数、简繁转换后字数变化 → 整条不标。
 - 提交：只用 `git commit -F - --only -- <路径…>`；不 `git add -A`、不 `cargo fmt --all`（只 fmt 自己改的文件）。
-- 各仓都在 worktree 分支 `feat/fuzzy-pinyin-hint` 上做：核心在 `/home/dufeng/develop/windinput/wt-fuzzyhint/WindInput`；其他仓在同一父目录下建同名 worktree（`wt-fuzzyhint/wind-setting`、`wt-fuzzyhint/WindInputAndroid` 等，平级放置以便相对路径依赖成立）。
+- 各仓都在 worktree 分支 `feat/fuzzy-pinyin-hint` 上做：核心在 `../wt-fuzzyhint/WindInput`；其他仓在同一父目录下建同名 worktree（`wt-fuzzyhint/wind-setting`、`wt-fuzzyhint/WindInputAndroid` 等，平级放置以便相对路径依赖成立）。
 - 真实词库在主仓 `build_dev/data`；worktree 要么整目录拷要么不放。测试隔离 TMPDIR；全量测试加 `--no-fail-fast`。
 
 ## Review Focus

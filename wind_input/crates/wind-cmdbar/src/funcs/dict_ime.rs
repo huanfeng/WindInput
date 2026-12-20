@@ -63,7 +63,7 @@ fn fn_dict_rev(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
 ///   「好吧」查的是「好吧」**这个词**在码表里的码，复制单字自然落回单字。剪贴板反查的
 ///   主场就是这个：用户从别处复制来的可能是一个字，也可能是一个词。
 /// - **给了 `n`** —— 取第 n 个字（1 起）：`dict.rev(clip(), 1..N)` 是 `$SS` 逐字展开的
-///   原子操作（写法见 `data/system.phrases.toml` 里 `cofc` 的注释块）。
+///   原子操作（写法见 `data/phrases/commands.phrases.toml` 里 `cofc` 的注释块）。
 ///
 /// 本层**只负责挑不挑字与填默认模板**，渲染在宿主侧（见
 /// [`EvalContext::reverse_lookup`](crate::context::EvalContext::reverse_lookup)）。那边收的

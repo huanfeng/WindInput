@@ -116,7 +116,8 @@ pub fn join_with_key(b: &dyn Backend, key: &str) -> Result<Dek, SyncError> {
     Ok(dek)
 }
 
-/// 重置远端：删光 `windinput-sync/v1/` 下所有对象，再生成新同步密钥并写 meta。
+/// 重置远端：删光 `windinput-sync/v1/` 下所有对象（经 [`Backend::delete_tree`]），再生成新同步密钥并写 meta。
+/// 中途失败可原样重试：meta 先删、新 meta 最后写，远端只会是「未初始化」或「已重置」。
 /// 之后各设备以自己的本地内容为准重新上传。调用方负责取得用户的明确确认。
 pub fn reset_remote(b: &dyn Backend) -> Result<Dek, SyncError> {
     let dek = Dek::generate();
@@ -132,13 +133,7 @@ pub fn reset_remote_with(b: &dyn Backend, dek: &Dek) -> Result<(), SyncError> {
     // 先删 meta：中途失败时远端是「未初始化」，旧库各设备的同步轮就此停下，不会在半毁的远端上
     // 把已删的设备当作清除；新 meta 最后写，重试即可
     b.delete(&manifest::meta_key())?;
-    let root = format!("{}/", manifest::ROOT);
-    for o in b.list(&root)? {
-        if !manifest::listed_within(&o.key, &root) || o.key == manifest::meta_key() {
-            continue;
-        }
-        b.delete(&o.key)?;
-    }
+    b.delete_tree(&format!("{}/", manifest::ROOT))?;
     b.put(&manifest::meta_key(), &meta)?;
     Ok(())
 }

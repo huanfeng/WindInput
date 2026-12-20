@@ -179,7 +179,7 @@ pub enum MenuCmd {
     /// 「确认单元格并移动」，配对后的光标回退无法实现（TSF 路线不可行）。
     AutoPairRule(u8),
     /// 为当前焦点应用设置候选窗定位方式（compat.toml 的 candidate_position_mode）。
-    /// 参数：0=跟随全局（清除规则）1=跟随光标 2=固定位置。
+    /// 参数：0=跟随全局（清除规则）1=跟随光标 2=固定位置 3=跟随工具栏。
     ///
     /// 「固定位置」给那些 caret 坐标本就报不准的宿主（自绘控件、坐标系错、多进程窗口
     /// 偏移）：位置由用户拖一次定下，存在该应用自己的规则里，不与别的应用共用。
@@ -476,15 +476,18 @@ impl MenuAnchor {
 
 /// 外部宿主报上来的菜单指针事件（Linux addon 的 X11 指针抓取，见 `UiCommand::MenuPointer`）。
 ///
-/// 只分出菜单关心的四种：Windows 进程内菜单对这四种的处置（`popup_menu` 的 wnd_proc 与菜单外
-/// 按下轮询）就是全部语义——移动跟手高亮；左键点条目；右键任何位置都只关菜单；中键只在菜单外
-/// 才关（菜单内忽略）。滚轮 Windows 菜单不处理，宿主不报。
+/// 只分出菜单关心的五种，语义同 Windows 进程内菜单（`popup_menu` 的 wnd_proc 与菜单外按下
+/// 轮询）：移动跟手高亮；左键点条目；右键任何位置都只关菜单；中键只在菜单外才关（菜单内忽略）；
+/// 滚轮滚指针下那一层（同 `WM_MOUSEWHEEL`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuPointerEvent {
     Move,
     LeftPress,
     RightPress,
     OtherPress,
+    /// 滚轮 / 触摸板滚动，量纲同 `WM_MOUSEWHEEL` 的 delta：一格 120，正 = 向上滚；高精度滚轮与
+    /// 触摸板报不足 120 的小值，由菜单累积。
+    Wheel(i32),
 }
 
 /// 菜单项规格（由协调器构建）。支持勾选态与子菜单。

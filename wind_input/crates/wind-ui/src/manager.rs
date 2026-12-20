@@ -432,6 +432,7 @@ impl UiManager {
                         fixed,
                         fixed_x,
                         fixed_y,
+                        follow_toolbar,
                     } => {
                         debug!(
                             "UI: UpdateCandidates ({} items, selected={}, hover={}, page={}/{}, pos={},{})",
@@ -470,6 +471,13 @@ impl UiManager {
                         );
                         candidate_window.set_position(caret_x, caret_y, caret_height, caret_valid);
                         candidate_window.set_fixed_position(fixed.then_some((fixed_x, fixed_y)));
+                        // 工具栏与候选窗同在本线程：按此刻工具栏的落位现取，它没显示就回退跟随光标。
+                        candidate_window.set_toolbar_anchor(
+                            toolbar
+                                .as_ref()
+                                .filter(|_| follow_toolbar)
+                                .and_then(|t| t.anchor_rect()),
+                        );
                         // host-render 分流：有活跃目标时渲染到 SHM，本地窗口互斥隐藏。
                         // 无目标或 host-render 未注入时落本地 LayeredWindow 路径（零改动）。
                         #[cfg(windows)]
@@ -1126,6 +1134,9 @@ impl UiManager {
                     UiCommand::SetPagerInPreedit(on) => {
                         candidate_window.set_pager_in_preedit(on);
                     }
+                    UiCommand::SetCandidateTruncateKeepTail(n) => {
+                        candidate_window.set_truncate_keep_tail(n);
+                    }
                     UiCommand::SetPagerDisplay { h, v } => {
                         candidate_window.set_pager_display(h, v);
                     }
@@ -1474,14 +1485,14 @@ fn try_host_render_candidates(
                 };
                 hr.write_frame_for_kind(HOST_WINDOW_CANDIDATE, &target, &params)
             };
-            let pass_layer = frame.pass_layer.take();
+            let mut pass_layer = frame.pass_layer.take();
             let mut written = write(
                 &frame.buf,
                 pass_layer.as_ref().map(|(p, below)| (p.as_slice(), *below)),
             );
             // 带穿透层放不下（SHM 4 MiB，两层各一份像素）：合回主层按单层再写（穿透装饰按 block）。
             if written.is_err()
-                && let Some((pass, below)) = pass_layer
+                && let Some((pass, below)) = pass_layer.take()
             {
                 tracing::debug!("host render: 带穿透层的候选帧放不下，合成单层再写");
                 if below {
@@ -1494,6 +1505,13 @@ fn try_host_render_candidates(
             match written {
                 Ok(()) => {
                     candidate_window.hide_local_window_only();
+                    // 截图取宿主显示的这一帧：本地窗口已隐藏，缓冲是旧的。
+                    candidate_window.record_host_frame(
+                        std::mem::take(&mut frame.buf),
+                        width,
+                        height,
+                        pass_layer,
+                    );
                     // 换帧重绘时悬停与落位都没变，气泡帧不必重写。
                     if candidate_window.is_anim_repaint() {
                         return true;

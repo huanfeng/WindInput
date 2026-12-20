@@ -1,10 +1,37 @@
 //! 密钥与存储相关的命令：凭据、测试连接、同步密钥（生成 / 导入 / 查看）、立即同步、设备列表、重置远端、
 //! 清除已移除设备的学习数据、刷新空间占用。
 
+use super::lan::same_key;
 use super::*;
 use learn_round::{Joined, LearnCtx};
 use wind_sync::backend::{AccountState, BASE_MISSING, NOT_ACTIVATED};
 use wind_sync::link::{self, LinkPayload};
+
+/// `set_key` 在锁定态的拒绝原因（含出路）。
+pub(crate) const SET_KEY_LOCKED: &str =
+    "本机已在用同步库，请到「重置远端」里使用指定密钥，或先关闭文件同步";
+/// `set_key` 在互联圈里未带 `confirm` 的拒绝原因；界面按文案里的 `confirm_leave_circle` 识别后弹确认。
+pub(crate) const CONFIRM_LEAVE_CIRCLE: &str =
+    "设置后本机会离开当前互联圈，请确认（confirm_leave_circle）";
+
+/// 可选参数 `key`：用户指定的同步密钥，没给（缺省 / null / 空串）为 None；给了就必须通过弱密钥校验。
+fn user_key_arg(args: &Value) -> Result<Option<Dek>, String> {
+    let Some(s) = str_arg(args, "key").filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    match Dek::from_user_key(s) {
+        Ok(d) => Ok(Some(d)),
+        // 用户输入的格式问题直接说清，不套「远端格式」的口径
+        Err(wind_sync::crypto::CryptoError::Format(d)) => Err(d),
+        Err(e) => Err(crypto_error(&e)),
+    }
+}
+
+/// 换密钥前的密钥与它的 key_shared，供发布失败时回滚。
+pub(super) struct PrevKey {
+    pub(super) dek: Option<String>,
+    shared: bool,
+}
 
 impl Runner {
     /// 以当前库与本机号构造学习数据上下文执行 `f`；没有库标识（未配置或无密钥）返回 None。
@@ -172,18 +199,24 @@ impl Runner {
     }
 
     /// 本机先存下密钥（发布远端 meta 之前），返回旧值供回滚。保存失败则不改动。
-    pub(super) fn store_dek(&mut self, dek: &Dek) -> Result<Option<String>, String> {
-        let prev = self.secrets.dek.replace(dek.to_base64());
+    /// `shared`：这把密钥是否已与别的设备共用（见 [`Secrets::key_shared`]），与密钥一起落盘。
+    pub(super) fn store_dek(&mut self, dek: &Dek, shared: bool) -> Result<PrevKey, String> {
+        let prev = PrevKey {
+            dek: self.secrets.dek.replace(dek.to_base64()),
+            shared: std::mem::replace(&mut self.secrets.key_shared, shared),
+        };
         if let Err(e) = self.save_secrets() {
-            self.secrets.dek = prev;
+            self.secrets.dek = prev.dek;
+            self.secrets.key_shared = prev.shared;
             return Err(e);
         }
         Ok(prev)
     }
 
-    /// 远端发布失败：把本机密钥退回原值。
-    pub(super) fn rollback_dek(&mut self, prev: Option<String>) {
-        self.secrets.dek = prev;
+    /// 远端发布失败：把本机密钥（连同它的 key_shared）退回原值。
+    pub(super) fn rollback_dek(&mut self, prev: PrevKey) {
+        self.secrets.dek = prev.dek;
+        self.secrets.key_shared = prev.shared;
         if let Err(e) = self.save_secrets() {
             log!("回滚本机同步密钥失败: {e}");
         }
@@ -209,14 +242,16 @@ impl Runner {
     }
 
     pub(super) fn adopt_dek(&mut self, dek: &Dek, init: bool) -> Result<(), String> {
-        let prev = self.store_dek(dek)?;
-        let changed = prev.as_deref() != Some(dek.to_base64().as_str());
+        let prev = self.store_dek(dek, true)?;
+        let changed = prev.dek.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, init);
         Ok(())
     }
 
     /// 远端还没有同步库：生成同步密钥并建库，本机身份自动确认；远端已有则拒绝。
-    pub(super) fn cmd_create_key(&mut self) -> Result<Value, String> {
+    /// `key`（可选）：用户指定的同步密钥，须通过弱密钥校验；没给就随机生成。
+    pub(super) fn cmd_create_key(&mut self, args: &Value) -> Result<Value, String> {
+        let given = user_key_arg(args)?;
         let b = self.fresh_backend(None)?;
         // 未开通的账号写入会被拒成「只读」，先给准确的提示
         if let Ok(Some(a)) = b.account()
@@ -227,9 +262,20 @@ impl Runner {
         if Self::read_meta(&*b)?.is_some() {
             return Err(sync_error(&SyncError::AlreadyInitialized));
         }
-        let dek = Dek::generate();
-        // 先存本机再发布：本机存不下就不建库，免得远端有库而用户没拿到密钥
-        let prev = self.store_dek(&dek)?;
+        // 之前无存储时已在本机生成过同步密钥（尚未绑定任何存储）：沿用它，不丢已配对设备
+        // 指定了别的密钥则按换密钥处理
+        let reuse = self.secrets.dek_backend_id.is_none()
+            && self
+                .dek()
+                .is_ok_and(|d| given.as_ref().is_none_or(|g| same_key(g, &d)));
+        let dek = match given {
+            Some(g) => g,
+            None if reuse => self.dek()?,
+            None => Dek::generate(),
+        };
+        // 先存本机再发布：本机存不下就不建库，免得远端有库而用户没拿到密钥。
+        // 建了库，密钥就是同步库的，别的设备凭它加入：算已共用
+        let prev = self.store_dek(&dek, true)?;
         // 学习数据状态也先落盘：建库后若写不下，下一轮会被误判为重新加入
         if let Err(e) = self.learn_join(Joined::ResetByMe, &*b) {
             self.drop_learn_state();
@@ -247,10 +293,46 @@ impl Runner {
             self.rollback_dek(prev);
             return Err(e);
         }
-        let changed = prev.as_deref() != Some(dek.to_base64().as_str());
+        let changed = reuse || prev.dek.as_deref() != Some(dek.to_base64().as_str());
         self.finish_adopt(changed, true);
         log!("已生成同步密钥");
         Ok(json!({ "ok": true, "key": dek.to_key_string() }))
+    }
+
+    /// 无存储时在本机生成同步密钥（只存机密，不碰远端）；已有则幂等返回，不重生成。
+    pub(super) fn cmd_create_key_local(&mut self) -> Result<Value, String> {
+        let dek = match self.dek() {
+            Ok(d) => d,
+            Err(_) if self.secrets.dek.is_none() => {
+                let d = Dek::generate();
+                self.store_dek(&d, false)?;
+                log!("已在本机生成同步密钥（无存储）");
+                d
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(json!({ "device": self.state.device, "key_check": Meta::new(&dek).check }))
+    }
+
+    /// 本机直接设置用户指定的同步密钥（不碰远端、不建库）。
+    /// 文件同步开着且有密钥（`locked`）拒绝；与现用相同什么都不写；在互联圈里（`circle`）要 `confirm: true`。
+    pub(super) fn cmd_set_key(&mut self, args: &Value) -> Result<Value, String> {
+        let dek = user_key_arg(args)?.ok_or("请填写同步密钥")?;
+        if self.key_locked() {
+            return Err(SET_KEY_LOCKED.into());
+        }
+        if self.dek().is_ok_and(|d| same_key(&d, &dek)) {
+            return Ok(json!({ "ok": true, "same": true }));
+        }
+        let confirmed = args.get("confirm").and_then(Value::as_bool) == Some(true);
+        if self.key_state() == "circle" && !confirmed {
+            return Err(CONFIRM_LEAVE_CIRCLE.into());
+        }
+        self.switch_key(&dek)?;
+        log!("已按用户指定设置同步密钥");
+        self.save_state();
+        self.reconcile_clip();
+        Ok(json!({ "ok": true, "same": false, "key_check": Meta::new(&dek).check }))
     }
 
     /// 粘贴同步密钥加入已有同步库；身份待确认。
@@ -294,7 +376,8 @@ impl Runner {
         Ok(json!({ "link": link::encode(&p, pass), "encrypted": pass.is_some() }))
     }
 
-    /// 只解析、不连接：导入前给用户确认存储位置。不回密码与密钥。
+    /// 只解析、不连接：导入前给用户确认存储位置。默认不回密码与密钥；`reveal: true` 时解析成功的回执
+    /// 另带 `secret`（存储密码，没有则空串）与 `key`（同步密钥），供界面逐步填充，只经本机管道，不进日志。
     /// 解析失败不走错误通道，回 `{error_code, error}`（`encrypted` 能判断时也带上），界面据码决定
     /// 是否显示口令框；参数错误才报错。
     pub(super) fn cmd_inspect_link(&self, args: &Value) -> Result<Value, String> {
@@ -322,6 +405,10 @@ impl Runner {
             "backend": masked(&p.backend),
             "skip_cert_verify": p.skip_cert_verify,
         });
+        if args.get("reveal").and_then(Value::as_bool) == Some(true) {
+            v["secret"] = p.secret.clone().unwrap_or_default().into();
+            v["key"] = p.key.clone().into();
+        }
         if let Some(e) = invalid {
             v["error_code"] = "invalid_settings".into();
             v["error"] = e.into();
@@ -388,6 +475,7 @@ impl Runner {
         self.secrets.password = Some(password.clone());
         self.secrets.backend_id = backend_fingerprint(settings.backend.as_ref());
         let prev = self.secrets.dek.replace(dek.to_base64());
+        self.secrets.key_shared = true;
         if let Err(e) = self.save_secrets() {
             self.secrets = old_secrets;
             let restored = match old_file {
@@ -579,14 +667,15 @@ impl Runner {
         Ok(json!({ "ok": true, "removed": removed }))
     }
 
-    /// 清空远端后以本机为准重新上传。需 `confirm: true`；生成新的同步密钥并回执，其他设备须用新密钥重新加入。
+    /// 清空远端后以本机为准重新上传。需 `confirm: true`；生成新的同步密钥（或用 `key` 指定的）并回执，其他设备须用新密钥重新加入。
     pub(super) fn cmd_reset_remote(&mut self, args: &Value) -> Result<Value, String> {
         if args.get("confirm").and_then(Value::as_bool) != Some(true) {
             return Err("重置远端会清空其中全部同步数据，须明确确认（confirm=true）".into());
         }
+        let dek = user_key_arg(args)?.unwrap_or_else(Dek::generate);
         let b = self.fresh_backend(None)?;
-        let dek = Dek::generate();
-        let prev = self.store_dek(&dek)?;
+        // 新密钥进了同步库：其他设备凭它重新加入，算已共用
+        let prev = self.store_dek(&dek, true)?;
         if let Err(e) = self.learn_join(Joined::ResetByMe, &*b) {
             self.drop_learn_state();
             self.rollback_dek(prev);

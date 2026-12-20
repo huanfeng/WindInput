@@ -216,10 +216,11 @@ impl MessageHandler for DeferredHandler {
         client_token: u64,
         window_class: &str,
         window_title: &str,
+        bundle_id: &str,
     ) -> (bool, bool, bool) {
         // 未就绪时回中文模式 + 中文标点（安全默认）；就绪后委派真实处理器读权威模式。
         self.with_handler((true, false, true), |h| {
-            h.get_current_mode(client_token, window_class, window_title)
+            h.get_current_mode(client_token, window_class, window_title, bundle_id)
         })
     }
 

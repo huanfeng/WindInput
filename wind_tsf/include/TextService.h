@@ -249,7 +249,8 @@ public:
     // pRejectedOutsideView: 候选窗更新用。TSF 坐标被判越界时输出原因并停止回退。
     BOOL GetCaretPosition(LONG* px, LONG* py, LONG* pHeight, int* pSource = nullptr,
                           RECT* pCompRect = nullptr, BOOL* pHasCompRect = nullptr,
-                          BOOL* pRejectedOutsideView = nullptr);
+                          BOOL* pRejectedOutsideView = nullptr,
+                          BOOL bAllowSyncTsfSession = TRUE);
     void SendCaretPositionUpdate();
 
     // 非按键上下文（WM_TIMER 等）专用：用异步 edit session 取坐标，结果经 OnAsyncCaretRectReady
@@ -350,6 +351,9 @@ public:
     void _QueryFocusRootWindowIdentity(ITfDocumentMgr* pDocMgr, std::wstring& windowClass,
                                        std::wstring& windowTitle);
     ULONGLONG GetFocusSessionId() const { return _focusSessionId; }
+    // 异步 InputScope 会话的回调出口（CQueryInputScopeAsyncSession 在文档锁可得时执行）。
+    // sessionTag 与 _focusSessionId 不一致说明焦点已翻篇，静默丢弃。
+    void OnInputScopeMaskReady(ULONGLONG sessionTag, UINT64 mask);
     // 记录 CapsLock 按键活动时刻（物理按键或服务端 cancel_on_mode_switch 的注入）。
     // Windows 输入系统会在 CapsLock 状态变化后联动写 OPENCLOSE compartment；
     // OnCompartmentChange 据此时间戳抑制该联动噪声，防止被误判为用户模式切换。
@@ -538,6 +542,8 @@ private:
     // 当前焦点的 InputScope 掩码（与 focus_gained / CMD_INPUT_STATE_REPORT 上报的同值）。
     // 上报给 core 之外自己也留一份：IsPasswordSuppressActive 的吃键门控须本地可算。
     UINT64 _focusInputScopeMask;
+    UINT64 _focusRawScopeMask = 0;     // 折位前的原始 InputScope（异步会话回调写入），OnSetFocus 内联场景取用
+    bool   _deferInputScopeReport = false; // OnSetFocus 发起异步请求期间置位：内联回调不单独发 input_state_report
     BOOL  _passwordSuppressEnabled;   // 抑制策略开关（core 经 CONFIG_KEY_PASSWORD_SUPPRESS 推；默认开）
     // 空文本兜底占位档位（core 经 CONFIG_KEY_COMPOSITION_PLACEHOLDER 推；默认 0 = 空格）。
     // 见 SetCompositionPlaceholderKind / CompositionPlaceholder.h。
@@ -733,7 +739,13 @@ private:
 
     // 读取焦点文档的 TSF InputScope 集合并编码为 bitmask（bit N = 枚举值 N 存在）。
     // 失败或无 InputScope 时返回 0。随 focus_gained 上报给服务端做密码框等决策。
+    // ⚠ 含 TF_ES_SYNC 会话，仅限锁可得性有保障的上下文（按键期 / Activate 补读）；
+    //   OnSetFocus 焦点路径必须走 _RequestInputScopeMaskAsync（CAD 后台线程持锁时同步版会卡死 UI 线程）。
     UINT64 _QueryInputScopeMask(ITfDocumentMgr* pDocMgr);
+
+    // 焦点路径专用：异步（TF_ES_ASYNC）发起 InputScope 查询，立即返回、不阻塞宿主 UI 线程。
+    // TSF 在文档锁可得时执行会话，结果经 OnInputScopeMaskReady 补全。
+    BOOL _RequestInputScopeMaskAsync(ITfDocumentMgr* pDocMgr, ULONGLONG focusSessionId);
 
     // 激活（含切回本输入法）时补读一次当前焦点的 InputScope / context 级 KEYBOARD_DISABLED，
     // 更新自留掩码并上报 input_state_report。原因：切换输入法不会重发 OnSetFocus，

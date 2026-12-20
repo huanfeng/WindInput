@@ -39,7 +39,7 @@ public:
         /// 候选窗上右键：target ≥ 0 为命中的候选（页内下标），-1 为空白 / 翻页按钮（主菜单）；
         /// (x, y) 为根窗口坐标。
         std::function<void(int32_t target, int32_t x, int32_t y)> contextMenu;
-        /// 菜单打开期间的指针事件（MENU_POINTER_*、X11 按键号、根窗口坐标）→ CMD_MENU_POINTER。
+        /// 菜单打开期间的指针事件（MENU_POINTER_*、X11 按键号或滚轮 delta、根窗口坐标）→ CMD_MENU_POINTER。
         /// 上报失败时引擎就地 `closeMenu(nullptr)`——服务不响应，没人画菜单也没人收它，指针却
         /// 还被抓着，整个桌面的鼠标都会失灵。
         std::function<void(uint32_t event, uint32_t button, int32_t x, int32_t y)> menuPointer;

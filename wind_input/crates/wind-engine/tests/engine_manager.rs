@@ -1511,6 +1511,40 @@ fn generate_words_pinyin_matches_one_by_one() {
     assert_eq!(batch, one_by_one, "批量与逐个生成必须逐位一致");
 }
 
+/// 多读音批量：主读音与单读音批量逐位一致；整词命中的词不带备选。
+#[test]
+fn generate_words_readings_primary_matches_single() {
+    let dir = data_dir();
+    if !schema_exists(&dir, "pinyin")
+        || !dir.join("schemas/pinyin/cn_dicts/base.dict.yaml").exists()
+    {
+        eprintln!("跳过：pinyin schema/词库不存在");
+        return;
+    }
+    let mgr = EngineManager::new(&make_config(&["pinyin"]), Some(&dir));
+    let texts = ["银行", "行人", "中国", "曾国藩"];
+    let single = mgr.generate_words_pinyin("pinyin", &texts);
+    let multi = mgr.generate_words_readings(
+        "pinyin",
+        &texts,
+        wind_engine::pinyin::generate::ReadingOptions::default(),
+    );
+    assert_eq!(multi.len(), texts.len());
+    for ((w, s), m) in texts.iter().zip(&single).zip(&multi) {
+        assert_eq!(m.first(), s.as_ref(), "{w}");
+        assert!(
+            m.len() <= wind_engine::pinyin::generate::MAX_WORD_READINGS,
+            "{w}"
+        );
+    }
+    assert_eq!(
+        multi[0].len(),
+        1,
+        "银行 整词命中，不该有备选：{:?}",
+        multi[0]
+    );
+}
+
 /// 批量入口存在理由本身的对照：批量必须显著快于逐个。
 ///
 /// 默认 `#[ignore]`（性能数字随机器波动），需要时手动跑：

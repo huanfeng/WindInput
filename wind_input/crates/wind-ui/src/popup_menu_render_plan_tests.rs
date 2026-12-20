@@ -8,6 +8,7 @@ fn base() -> LevelRender {
     LevelRender {
         items: vec![item("a"), item("b")],
         selected: 0,
+        scroll: 0,
         geom: (100, 200, 80, 40),
     }
 }
@@ -59,4 +60,13 @@ fn resize_needs_repaint_too() {
     let mut want = base();
     want.geom = (100, 200, 120, 40);
     assert_eq!(plan_render(Some(&prev), &want), (true, true));
+}
+
+/// 只滚动了（视窗首行变了）→ 重绘不摆位；漏判的话滚轮 / 箭头滚了屏上却不动。
+#[test]
+fn scroll_change_repaints_without_restacking() {
+    let prev = base();
+    let mut want = base();
+    want.scroll = 3;
+    assert_eq!(plan_render(Some(&prev), &want), (true, false));
 }

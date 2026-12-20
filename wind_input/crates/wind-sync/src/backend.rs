@@ -11,9 +11,12 @@ pub enum BackendError {
     /// 凭据被拒；不重试，等用户处理。
     #[error("auth: {0}")]
     Auth(String),
-    /// 网络抖动、限流、5xx：可退避重试。
+    /// 网络抖动、5xx：可退避重试。
     #[error("transient: {0}")]
     Transient(String),
+    /// 存储服务限流（HTTP 429 / 503，或带限流说明的 403）：可稍后重试，批量操作应立即停下而不是继续请求。
+    #[error("rate limited: {0}")]
+    RateLimited(String),
     /// 远端格式不认识等：不重试。
     #[error("fatal: {0}")]
     Fatal(String),
@@ -53,6 +56,9 @@ impl std::fmt::Display for QuotaReason {
 /// 官方同步账号未开通（`usage.state = none`）时测试连接、初始化给的提示。
 pub const NOT_ACTIVATED: &str = "尚未开通官方同步，请到账号中心查看";
 
+/// 存储服务限流时给用户的提示前缀，后面接「（细节）」；界面可据此识别。
+pub const RATE_LIMITED: &str = "存储服务限流，请稍后再试";
+
 /// 存储目录（用户填的地址）不存在时测试连接给的提示前缀，后面接「：地址」；界面据此询问是否创建。
 pub const BASE_MISSING: &str = "存储目录不存在";
 
@@ -61,7 +67,10 @@ pub use wind_sync_ipc::RELOGIN;
 
 impl BackendError {
     pub fn retryable(&self) -> bool {
-        matches!(self, BackendError::Transient(_) | BackendError::Quota(_))
+        matches!(
+            self,
+            BackendError::Transient(_) | BackendError::RateLimited(_) | BackendError::Quota(_)
+        )
     }
 }
 
@@ -118,6 +127,17 @@ pub trait Backend: Sync {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, BackendError>;
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), BackendError>;
     fn delete(&self, key: &str) -> Result<(), BackendError>;
+
+    /// 删除 `prefix`（以 `/` 结尾的目录前缀）下的全部对象，没有对象也算成功。
+    /// 默认逐个列举再删；能一次删整棵目录的后端（WebDAV 集合）应覆盖，且失败时回退到逐个删。
+    fn delete_tree(&self, prefix: &str) -> Result<(), BackendError> {
+        for o in self.list(prefix)? {
+            if crate::manifest::listed_within(&o.key, prefix) {
+                self.delete(&o.key)?;
+            }
+        }
+        Ok(())
+    }
 
     /// 单个对象的元信息；不存在返回 `None`。
     /// 默认用 `list(key)` 过滤出精确等于 key 的项（兼容自定义后端）；真实后端应覆盖为单对象请求。
@@ -183,6 +203,8 @@ struct MemInner {
     calls: Calls,
     /// (还剩几次 put 后失败, 错误)：计到 1 时这一次 put 失败，且只失败一次。
     fail_put: Option<(u64, BackendError)>,
+    /// 同 `fail_put`，针对 delete。
+    fail_delete: Option<(u64, BackendError)>,
     fail_all: Option<BackendError>,
     provider: Option<ProviderUsage>,
     account: Option<AccountStatus>,
@@ -229,6 +251,10 @@ impl MemBackend {
     /// 从现在起第 `n` 次（1 起）put 失败一次。
     pub fn fail_put_nth(&self, n: u64, err: BackendError) {
         self.g().fail_put = Some((n, err));
+    }
+    /// 从现在起第 `n` 次（1 起）delete 失败一次。
+    pub fn fail_delete_nth(&self, n: u64, err: BackendError) {
+        self.g().fail_delete = Some((n, err));
     }
     /// 所有操作都返回该错误，传 None 取消。
     pub fn fail_all(&self, err: Option<BackendError>) {
@@ -346,6 +372,12 @@ impl Backend for MemBackend {
         g.calls.ops.push(format!("delete {key}"));
         if let Some(e) = &g.fail_all {
             return Err(e.clone());
+        }
+        if let Some((n, e)) = g.fail_delete.take() {
+            if n <= 1 {
+                return Err(e);
+            }
+            g.fail_delete = Some((n - 1, e));
         }
         g.objs.remove(key);
         Ok(())

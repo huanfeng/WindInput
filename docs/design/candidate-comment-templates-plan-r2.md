@@ -20,7 +20,7 @@
 - 提交只用 `git commit -F - --only -- <路径…>`；禁用 `git add -A` / `git add .` / `git commit -a` / `git stash` / `--no-verify`；
   `reset` 只用 `--mixed`。
 - 格式化只对自己改的文件跑 `rustfmt --edition 2024`，不跑 `cargo fmt --all`。
-- 测试隔离：`TMPDIR=/home/dufeng/.cache/wt-comment-tmp`。core 全量用 `cargo test --workspace --no-fail-fast`。
+- 测试隔离：`TMPDIR=$HOME/.cache/wt-comment-tmp`。core 全量用 `cargo test --workspace --no-fail-fast`。
   已知预存红：`config_load_sites_are_all_classified`、`every_line_based_parser_normalizes`、
   `capabilities_snapshot_matches_core`（core）；`snapshot_matches_core_generated_capabilities`、
   `mock_config_matches_core_system_preset`（setting，若本任务改了 core 配置键则必须让它们按新键更新而不是更红）。
@@ -34,7 +34,7 @@
 - 提交信息与注释简短，一句结论，不写日期 / GH 号 / 实测过程。
 - 设置端 UI 改动必须用离屏截图自验：`WIND_RPC_MOCK=1 target/debug/wind_setting --page ui --size W H --screenshot out.png`，
   可加 `--click X Y`（可多次）/ `--hover X Y` / `--rclick X Y` / `--key …`；mock 首启会弹设置向导，先找出关掉它的办法
-  （mockdata 或参数）。截图存 `/home/dufeng/.cache/wt-comment-tmp/shots/`，报告里列出文件路径与看到了什么。
+  （mockdata 或参数）。截图存 `$HOME/.cache/wt-comment-tmp/shots/`，报告里列出文件路径与看到了什么。
 
 ## Review Focus
 

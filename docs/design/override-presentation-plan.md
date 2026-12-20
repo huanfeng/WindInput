@@ -24,7 +24,7 @@
 - 改已发布键的类型或语义，必须在 `Config::load` 链上加 Value 层迁移（`migrate_user_layer_value`），并同步 `prune_user_config` / `set_user_value` 两条路径（R4）。
 - 非 config.toml 的落点写回，一律登记 `SideCommitter`，不另加保存按钮（R2）。
 - 提交只用 `git commit -F - --only -- <自己的路径…>`，禁用 `git add -A` / `git add .` / `git commit -a` / `git stash`（本工作区常有并发会话）。
-- 主仓测试命令，在 `wind_input/` 下执行：`CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt TMPDIR=/tmp/wct-ovr cargo test -p <crate> <filter>`，之前先 `mkdir -p /tmp/wct-ovr`。依赖 `build_dev/data` 的集成测试缺数据时会静默跳过：耗时 0.0x 秒的「通过」算假绿。
+- 主仓测试命令，在 `wind_input/` 下执行：`CARGO_TARGET_DIR=$HOME/.cache/wi-tgt TMPDIR=/tmp/wct-ovr cargo test -p <crate> <filter>`，之前先 `mkdir -p /tmp/wct-ovr`。依赖 `build_dev/data` 的集成测试缺数据时会静默跳过：耗时 0.0x 秒的「通过」算假绿。
 - 设置端测试：`./scripts/dev.sh st`，在 WindInput 仓根目录执行，无法按名过滤，整套约 1.6 秒。改了主仓的 REGISTRY 或 capabilities 后先跑 `./scripts/dev.sh sg` 重生成快照；重生成后 `appVersion` 那一行的 diff 不要提交。
 - 格式化只对自己改的文件跑：`rustfmt --edition 2021 <file>`。不跑 `cargo fmt --all`，它会改到并发会话未提交的文件。
 
@@ -145,7 +145,7 @@ mod follow_values_tests {
 ```
 
 - [ ] **Step 2: 确认测试失败。**
-  运行：`cd wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt TMPDIR=/tmp/wct-ovr cargo test -p wind-coordinator follow_values_tests`
+  运行：`cd wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt TMPDIR=/tmp/wct-ovr cargo test -p wind-coordinator follow_values_tests`
   预期：编译错误 `cannot find function follow_values_of`。
 
 - [ ] **Step 3: 实现。**
@@ -751,7 +751,7 @@ fn badge_text_truncates_after_three() {
   - 字重下拉里的 `{value="0",label="默认"}` 在 Task 8 之后应已不再显示（跟随改由勾选行表达）。如果仍然作为选项存在，就删掉这一项。
 
 - [ ] **Step 2: 全量测试。**
-  - 主仓：`cd wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt TMPDIR=/tmp/wct-ovr cargo test -p wind-config -p wind-coordinator -p wind-webdata -p wind-rpc`。与开工前的通过数对比，失败数必须为 0。
+  - 主仓：`cd wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt TMPDIR=/tmp/wct-ovr cargo test -p wind-config -p wind-coordinator -p wind-webdata -p wind-rpc`。与开工前的通过数对比，失败数必须为 0。
   - 设置端：`./scripts/dev.sh st && ./scripts/dev.sh sk`。
   - 两个仓都跑 clippy：主仓 `cargo clippy -p wind-config -p wind-coordinator -p wind-webdata -- -D warnings`。
 

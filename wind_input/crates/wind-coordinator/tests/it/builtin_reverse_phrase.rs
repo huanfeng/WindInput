@@ -3,13 +3,13 @@
 //! 系统短语语法错时 `evaluate_phrase` 返回 Err、短语层只记 warn 丢弃整条，用户侧与「剪贴板为空」
 //! 同形，只能靠测试守。
 //!
-//! 读的是仓库 `data/system.phrases.toml` 而非 `build_dev/data/`：后者是部署产物，在 worktree 里
+//! 读的是仓库 `data/phrases/commands.phrases.toml` 而非 `build_dev/data/`：后者是部署产物，在 worktree 里
 //! 是指向主仓的符号链接，拿它跑等于验主仓的旧文件。
 
 use std::path::PathBuf;
 
 fn repo_phrases() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/system.phrases.toml")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/phrases/commands.phrases.toml")
 }
 
 fn layer() -> wind_phrase::PhraseLayer {
@@ -38,6 +38,8 @@ fn factory_cofc_parses_and_renders_clipboard_lookup() {
     let host = wind_phrase::PhraseHost {
         clip: &clip,
         reverse: &reverse,
+        sync_clip: &|_| None,
+        sync_clip_on: &|| false,
     };
 
     let hits = layer().lookup("cofc", &[], &host, &wind_phrase::PhraseScope::ALL);
@@ -87,6 +89,8 @@ fn factory_cofc_hints_when_empty_and_never_commits_the_hint() {
         let host = wind_phrase::PhraseHost {
             clip: &clip,
             reverse: &reverse,
+            sync_clip: &|_| None,
+            sync_clip_on: &|| false,
         };
         let hits = layer().lookup("cofc", &[], &host, &wind_phrase::PhraseScope::ALL);
         assert_eq!(hits.len(), 1, "{name}：应出一条提示候选，而不是什么都没有");

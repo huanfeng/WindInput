@@ -10,5 +10,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 
+[features]
+default = []
+# 互传任意文件（第二步）的开发期开关，默认关；依赖本 crate 的各 crate 转发它。
+any-file = []
+
 [lints]
 workspace = true

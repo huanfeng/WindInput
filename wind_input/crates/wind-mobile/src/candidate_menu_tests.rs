@@ -132,6 +132,7 @@ fn menu_and_run_by_absolute_index() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     assert!(m.candidate_menu(0).is_empty(), "无候选时菜单为空");
     for ch in ['A', 'A'] {

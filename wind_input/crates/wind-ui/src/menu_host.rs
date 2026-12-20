@@ -173,6 +173,25 @@ impl MenuHost {
         self.sync(sink);
     }
 
+    /// 悬停滚动箭头时下一步连续滚动的时刻，由宿主循环登记进它的 deadline 清单。
+    pub(crate) fn next_deadline(&self) -> Option<std::time::Instant> {
+        self.menu.as_ref()?.scroll_deadline()
+    }
+
+    /// 宿主循环到期时调用：推进悬停箭头的连续滚动（指针不动就没有事件，只能靠计时）。
+    pub(crate) fn tick(&mut self, sink: &dyn HostRenderSink) {
+        let due = self
+            .next_deadline()
+            .is_some_and(|d| d <= std::time::Instant::now());
+        if !due {
+            return;
+        }
+        if let Some(m) = &mut self.menu {
+            m.tick();
+        }
+        self.sync(sink);
+    }
+
     /// 协调器要求收菜单（`HideMenu`）。收掉的是**可见**菜单时回送 `MenuClose`：协调器有几条路
     /// （候选收起时收候选右键菜单，见 `notify_ui_hide`）是在持 `state` 锁时发的 `HideMenu`，
     /// 那里不能顺手复位 `menu_open`，靠这条回送收口。菜单已自己收起（点了条目 / Esc）时不回送，

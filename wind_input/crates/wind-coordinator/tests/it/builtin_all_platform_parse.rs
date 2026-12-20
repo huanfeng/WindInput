@@ -10,24 +10,37 @@
 use std::path::PathBuf;
 
 fn repo_phrases() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/system.phrases.toml")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../data/phrases")
 }
 
 #[test]
 fn every_platform_entry_parses_as_a_command_phrase() {
-    let p = repo_phrases();
-    let raw = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("读 {}：{e}", p.display()));
-    let doc: toml::Value = toml::from_str(&raw).expect("system.phrases.toml 不是合法 TOML");
-    let phrases = doc
-        .get("phrases")
-        .and_then(|v| v.as_array())
-        .expect("缺 [[phrases]]");
+    let dir = repo_phrases();
+    let mut phrases = Vec::new();
+    for e in std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("读 {}：{e}", dir.display()))
+        .flatten()
+    {
+        let p = e.path();
+        if !p.to_string_lossy().ends_with(".phrases.toml") {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&p).unwrap();
+        let doc: toml::Value =
+            toml::from_str(&raw).unwrap_or_else(|e| panic!("{} 不是合法 TOML：{e}", p.display()));
+        phrases.extend(
+            doc.get("phrases")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
     assert!(!phrases.is_empty(), "解析出 0 条，下面的断言会空过");
 
     let mut checked = 0usize;
     let mut platforms = std::collections::BTreeSet::new();
     let mut bad = Vec::new();
-    for ph in phrases {
+    for ph in &phrases {
         let code = ph.get("code").and_then(|v| v.as_str()).unwrap_or("?");
         let text = ph.get("text").and_then(|v| v.as_str()).unwrap_or("");
         let platform = ph.get("platform").and_then(|v| v.as_str()).unwrap_or("all");

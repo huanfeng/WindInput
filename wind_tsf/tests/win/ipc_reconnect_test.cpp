@@ -6,6 +6,7 @@
 //   - 陈旧失败不计入熔断；
 //   - DiscardStaleConnection 只丢已断的连接，不碰活连接；
 //   - 服务端彻底不在时返回 FALSE，不挂死、不无限重试。
+//   - 推送管道不存在时 StartAsyncReader 立即返回，由读线程在管道出现后连上。
 //
 // 管道名由本文件的 WindPipeName() 桩提供（含 pid 的测试专用名），绝不会连到真实服务；
 // WindResolveInstallRoot 桩恒失败，_StartService 因此拉不起任何进程。
@@ -366,6 +367,70 @@ void TestServiceGone()
     Expect(client.GetCircuitState() == CircuitState::Open, "circuit opens after repeated real failures");
 }
 
+#ifndef IPC_TEST_LEGACY
+// 推送管道迟到：只挂一个实例，等客户端连上并读出 8 字节令牌握手。
+bool AcceptPushToken(DWORD timeoutMs, uint64_t* token)
+{
+    HANDLE h = CreateNamedPipeW(g_pushPipeName.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 4096, 4096, 0,
+                                nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    OVERLAPPED ov = {};
+    ov.hEvent = ev;
+    bool ok = false;
+    BOOL connected = ConnectNamedPipe(h, &ov);
+    DWORD err = GetLastError();
+    if (!connected && err == ERROR_IO_PENDING)
+        connected = WaitForSingleObject(ev, timeoutMs) == WAIT_OBJECT_0;
+    else if (!connected && err == ERROR_PIPE_CONNECTED)
+        connected = TRUE;
+    if (connected)
+    {
+        uint8_t buf[8] = {};
+        DWORD n = 0;
+        OVERLAPPED rov = {};
+        rov.hEvent = ev;
+        ResetEvent(ev);
+        BOOL r = ReadFile(h, buf, sizeof(buf), &n, &rov);
+        if (!r && GetLastError() == ERROR_IO_PENDING && WaitForSingleObject(ev, 2000) == WAIT_OBJECT_0)
+            r = GetOverlappedResult(h, &rov, &n, FALSE);
+        if (r && n == sizeof(buf))
+        {
+            uint64_t v = 0;
+            for (int i = 7; i >= 0; i--)
+                v = (v << 8) | buf[i];
+            *token = v;
+            ok = true;
+        }
+    }
+    CancelIo(h);
+    CloseHandle(ev);
+    CloseHandle(h);
+    return ok;
+}
+
+// 推送管道不存在时 StartAsyncReader 不得在调用方（宿主 UI）线程上睡等重试，但读线程
+// 必须照常起来，并在管道出现后自行连上、发令牌——否则服务晚于宿主启动时永远收不到推送。
+void TestPushPipeAbsentDefersToReader()
+{
+    printf("[push pipe absent: StartAsyncReader returns fast, reader connects later]\n");
+    CIPCClient client;
+    const DWORD t0 = GetTickCount();
+    Expect(client.StartAsyncReader() == TRUE, "StartAsyncReader succeeds without push pipe");
+    const DWORD elapsed = GetTickCount() - t0;
+    printf("  (StartAsyncReader took %lums)\n", elapsed);
+    Expect(elapsed < 150, "StartAsyncReader does not sleep-retry on the caller thread");
+    Expect(client.IsAsyncReaderRunning() == TRUE, "async reader thread is running");
+
+    uint64_t token = 0;
+    Expect(AcceptPushToken(5000, &token), "reader connects once the push pipe appears");
+    Expect((token >> 32) == GetCurrentProcessId(), "reader sends this client's token");
+    client.StopAsyncReader();
+}
+#endif
+
 } // namespace
 
 int main()
@@ -383,6 +448,7 @@ int main()
     TestRepeatedRestartsKeepCircuitClosed();
 #ifndef IPC_TEST_LEGACY
     TestDiscardStaleConnection();
+    TestPushPipeAbsentDefersToReader();
 #endif
     TestServiceGone();
 

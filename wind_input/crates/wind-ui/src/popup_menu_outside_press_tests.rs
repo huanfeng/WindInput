@@ -67,6 +67,7 @@ fn state_with_panel_at(ox: i32, oy: i32, w: u32, h: u32) -> MenuState {
         dirty: false,
         closed: false,
         events: tx,
+        scroll: PointerScroll::default(),
     }
 }
 

@@ -204,7 +204,7 @@ H2 剩下的 11 处差异逐条审视：新更对 0、新更差 9、不分优劣
 已发布行为的变化（T4 登记 changelog）：词组首字 / 中间字的串尾辅码不再提前（`uidup` → 释读、`goqkk` → 国庆 国情、
 `uidupl` → 释读），单字 2 位也不再提前（`xlrn` → 像、`jxlm` → 架；万象要补 `/`，我们不做 `/`，维护者裁定与万象一致）。
 连续模式串尾一步只做奇数长 1 位（`merge_direct_hits_into` 遇 2 位辅码直接返回）；末字 2 位由引擎出。
-万象探针原始输入输出：`/home/dufeng/tmp-wanxiang/work/out/t1/`（`probe_input.txt`、`probe_output.tsv`）。
+万象探针原始输入输出：`$HOME/tmp-wanxiang/work/out/t1/`（`probe_input.txt`、`probe_output.tsv`）。
 
 changelog 变化清单草案（T4 登记 `candidate-behavior-changelog.md`，连续模式下，逃生口不变）：
 - `xlrn` 不再把 像 提到首位并吃掉辅码（原：像/4）；`jxlm` 不再提前 架。

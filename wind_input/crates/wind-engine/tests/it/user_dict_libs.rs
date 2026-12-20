@@ -187,6 +187,27 @@ fn pinyin_libs_live_under_the_folded_data_schema() {
     assert!(!texts(&m, &id, "houjibofa").contains(&"厚积薄发".to_string()));
 }
 
+/// 拼音分库没写权重的行按主库缺省档补权重，不再按 0 近乎禁用。
+#[test]
+fn pinyin_lib_rows_without_weight_get_default_tier() {
+    // 缺省档在这组分布上约 45：高于竞争词 30，按 0 则低于它。
+    let mut main = String::from("---\nname: main\n...\n厚极\thou ji\t30\n");
+    for i in 1..=30 {
+        main.push_str(&format!("八{i}\tba ba\t{}\n", i * 10));
+    }
+    let fx = Fx::new("pyw", &pinyin_toml, &main);
+    let id = fx.id.clone();
+    write(
+        &fx.lib("pinyin", "cy"),
+        "---\nname: 词\n...\n厚积\thou ji\n",
+    );
+    let m = fx.manager();
+    let t = texts(&m, &id, "houji");
+    let a = t.iter().position(|x| x == "厚积").expect("分库词要出现");
+    let b = t.iter().position(|x| x == "厚极").unwrap();
+    assert!(a < b, "无权重分库词应排在权重 30 的主库词前：{t:?}");
+}
+
 #[test]
 fn libs_of_other_data_schemas_are_not_registered() {
     let fx = Fx::new("other", &codetable_toml, CT_MAIN);

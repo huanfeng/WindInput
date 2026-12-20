@@ -7,8 +7,8 @@ use wind_sync::scope::{Kind, kind};
 /// 保留的备份份数。
 const KEEP: usize = 3;
 
-/// unix 秒 → `YYYYMMDD-HHMMSS`（UTC）。
-fn stamp(now: u64) -> String {
+/// unix 秒 → `YYYYMMDD-HHMMSS`（UTC）。互传的默认文件名也用它（先加上本地时区偏移）。
+pub(crate) fn stamp(now: u64) -> String {
     let (days, secs) = (now / 86400, now % 86400);
     // 公历换算（Howard Hinnant civil_from_days）
     let z = days as i64 + 719_468;

@@ -74,6 +74,55 @@ int main()
     CHECK_EQ(int32_t(u32At(f, HEADER_SIZE + 8)), -20);
     CHECK_EQ(int32_t(u32At(f, HEADER_SIZE + 12)), 700);
 
+    CASE("滚轮帧：button 位按位存 i32 delta（负 = 向下滚）");
+    f = encodeMenuPointerFrame(MENU_POINTER_WHEEL, uint32_t(-kWheelDelta), 5, 6);
+    CHECK_EQ(u32At(f, HEADER_SIZE + 0), MENU_POINTER_WHEEL);
+    CHECK_EQ(int32_t(u32At(f, HEADER_SIZE + 4)), -120);
+
+    CASE("X11 滚轮按键：4 上 / 5 下各一格，横向 6/7 与普通键不算");
+    CHECK_EQ(x11MenuWheelDelta(4), 120);
+    CHECK_EQ(x11MenuWheelDelta(5), -120);
+    CHECK_EQ(x11MenuWheelDelta(6), 0);
+    CHECK_EQ(x11MenuWheelDelta(7), 0);
+    CHECK_EQ(x11MenuWheelDelta(1), 0);
+
+    CASE("Wayland 滚轮帧：value120 优先于同帧的连续值，方向取反成「正 = 向上」");
+    {
+        MenuWheelFrame w;
+        w.value120(120);
+        w.axis(10.0);
+        CHECK_EQ(w.take(), -120);
+        CHECK_EQ(w.take(), 0); // 收过的帧不再报
+        w.value120(-30); // 高精度滚轮的分数格原样报
+        CHECK_EQ(w.take(), 30);
+    }
+
+    CASE("Wayland 滚轮帧：v5–7 的 axis_discrete 按格 ×120，同样压过连续值");
+    {
+        MenuWheelFrame w;
+        w.axis(-15.0);
+        w.discrete(-1);
+        CHECK_EQ(w.take(), 120);
+    }
+
+    CASE("Wayland 滚轮帧：只有连续值（触摸板）按 10 单位一格折算，不足 1 的余量攒到下一帧");
+    {
+        MenuWheelFrame w;
+        w.axis(10.0);
+        CHECK_EQ(w.take(), -120);
+        w.axis(0.05); // 0.6
+        CHECK_EQ(w.take(), 0);
+        w.axis(0.05); // 0.6 + 0.6
+        CHECK_EQ(w.take(), -1);
+        w.axis(-0.05); // 换向：旧余量丢掉，不抵掉这一下
+        CHECK_EQ(w.take(), 0);
+        w.axis(-0.05);
+        CHECK_EQ(w.take(), 1);
+        w.reset();
+        w.axis(-0.05);
+        CHECK_EQ(w.take(), 0);
+    }
+
     CASE("menu.open / menu.dismiss 信封：kind 与 body 格式对位 Rust decode_menu_open");
     std::string kind;
     std::string body = extBody(encodeMenuOpenFrame(-1, 300, 420, 0, 0, 1280, 800), kind);

@@ -98,7 +98,7 @@ grid_top: Option<usize>,
 | 鼠标在候选窗上往下滚、或点翻页栏的 › | 展开（与翻页键同语义） |
 
 **不展开**的情况：只有一页、竖排或旋转布局（v1，见 §9）、TSF UI-less 宿主、候选窗被隐藏、
-联想态、快捷输入的数字 / 自由透镜、临拼 / 临英 / 快捷输入以外的 overlay 模式（辅助码筛选、特殊模式等）。判据收在
+联想态、快捷输入的数字 / 自由透镜、辅助码筛选、网址 / 邮箱 / Unicode / 生僻字 / 反查等 overlay 模式。判据收在
 `Coordinator::grid_eligible` 一处，只在进入时判。
 
 ### 5.2 展开态的按键
@@ -112,6 +112,7 @@ grid_top: Option<usize>,
 | PageDown / PageUp | `grid_pageupdown_screen` 开着（默认）时滚一整屏（`rows` 行），首屏再上翻回到首行；关掉同上逐行。只看物理键，不管绑在哪组 |
 | 绑了 `page_screen_next` / `page_screen_prev`（上一屏 / 下一屏）的键 | 恒滚一整屏，与 `grid_pageupdown_screen` 无关；**未展开时就是普通翻页**（同 `page_next` / `page_prev`，首次下翻先展开）。与 `page_*` 是两个并列动词：翻页键家族（`=` `,` `.` 等）仍逐行，想让某个键翻整屏就给它绑翻屏动词（GH#272） |
 | Tab / Shift+Tab | 切换分类标签（决策 D5，§8）；没有标签栏时（`grid_categories` 少于两个）照旧是绑定表里的动作，默认即换行 |
+| 绑了 `grid_category_next` / `grid_category_prev` 的键 | 同 Tab / Shift+Tab 切分类，给 Tab 另有绑定的用户换键用；未展开或没有标签栏时不吞键，落回该键原本的语义 |
 | 1–9 / 0、`;'`、Alt/Ctrl+数字 | 从高亮行行首起按序号选；序号按 `grid_index_fill` 顺延到下面的行（见 §5.3） |
 | 空格 | 上屏高亮项；分步上屏（拼音只吃掉前一段）时余下那段照样展开，整串上屏才结束 |
 | 回车 | 保持现有的 `enter_behavior`（上屏原码 / 清空） |
@@ -352,6 +353,8 @@ Windows host-render 的气泡窗口纯显示、鼠标移不进去，不存在这
 - **按键**：Tab / Shift+Tab 在 `grid_key` 里截下（先于绑定表），但只在 Tab 没被另作他用时：
   没绑会话动作、或绑的就是默认的高亮上下（展开态下本是换行，方向键照样能换行），且不是整句
   切换键。用户把 Tab 绑成 `aux_code:page_next` / `cancel` 等时不截；没有标签栏时也不截。
+  这时可在 `keys.session_actions` 给别的键绑 `grid_category_next` / `grid_category_prev`，走同一个
+  循环（`grid_category_key`）；会话表不收 Ctrl / Alt 组合，Ctrl+Tab 绑不上。
 - 标签栏在表格**下方**、与翻页箭头同一行整体居中（`[标签栏]  ‹ ›`），展开期间恒在，切分类时
   窗口高度不变。最初放在表格上方，靶机试用发现它把首行往下推、展开不像「原地往下长出来」，改到
   下方后首行位置与收起态的单行一致。翻页箭头在展开态滚一行（同滚轮）。实测切换耗时（Release）：首批就够时约 20µs，
@@ -369,6 +372,7 @@ Windows host-render 的气泡窗口纯显示、鼠标移不进去，不存在这
 | 码表、通配 | ✅ 共用同一套机制；是否默认开启见 D2 |
 | 快捷输入 | 文本 / 词组透镜 ✅，且须其有效布局为横排（默认竖排，不展开）；数字透镜与格式表依赖单页 ❌，自由透镜只有原文与历史 ❌ |
 | 辅助码筛选中 | ❌ 辅助码本身就在缩小候选范围，不扩容 |
+| 特殊方案（`special:<id>`、z 键引导） | ✅ 与主路径一致（原先排除，导致同一方案 z 引导不展开、改用单引号引导却能展开） |
 | 竖排 / 旋转（蒙古文） | ❌ 竖排的自然形态是「多列并排」（MS-IME 那种），另立项 |
 | TSF UI-less（游戏） | ❌ 宿主自己画候选，`uielement_page_snapshot` 保持单页 |
 | Windows host-render、macOS、Linux | ✅ 共用渲染器，宿主不用改 |
@@ -388,6 +392,18 @@ grid_pageupdown_screen = true # PageUp/PageDown 翻整屏；其余翻页键恒�
 grid_page_skip_numbered = false # 逐行翻页键一次跳过带序号的行（默认关）；带号行数随 grid_index_fill，off 时仍逐行
 grid_categories     = ["all", "single", "phrase", "rare"]   # P3；可加 "symbol"
 ```
+
+### 10.1 方案级覆盖
+
+`grid_expand` / `grid_rows` / `grid_expand_advance` / `grid_page_skip_numbered` /
+`grid_pageupdown_screen` / `grid_index_fill` / `grid_categories` 已登记为通用折叠键
+（见 [schema-scoped-behavior.md](schema-scoped-behavior.md) §3.4）：方案文件或
+`schema_overrides/{id}.toml` 的 `[candidate]` 下写同名键，即覆盖全局，只对该方案生效；
+写错的值整条丢弃并进降级提示。读取一律走 `Coordinator::eff_candidate()`。
+`grid_cell_max_chars` 属渲染截断，未开放。
+
+**尚未做**：更细的「按模式」覆盖（如只让某个特殊方案不展开）。归属是活跃方案，不随模式逐键变化；
+需要时再给特殊方案的 spec 加字段，读取点已收在 `grid_eligible` 一处。
 
 - Esc 两段式（D4）是固定行为，不设开关。
 - 预置 `data/config.toml` 按惯例列全三个键（`data_config_toml_covers_registry` 守这条）。

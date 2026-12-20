@@ -10,6 +10,7 @@ pub mod candidate_preview;
 pub mod candidate_pull;
 #[cfg(test)]
 pub(crate) mod charset_test_support;
+pub mod clip_history;
 pub(crate) mod comment;
 pub(crate) mod comment_switch;
 #[cfg(all(unix, not(target_os = "android")))]
@@ -69,6 +70,7 @@ pub(crate) mod hint_text;
 pub(crate) mod hook_events;
 pub mod host_services;
 pub mod hotkey_match;
+pub(crate) mod inline_preview;
 pub mod input_diag;
 pub mod input_profile;
 pub mod key_convert;

@@ -20,6 +20,7 @@ fn system_phrase_default_off_survives_restore_defaults() {
             position: 0,
             category: String::new(),
             enabled: false,
+            group: String::new(),
         },
         SystemPhrase {
             code: "rq".into(),
@@ -28,6 +29,7 @@ fn system_phrase_default_off_survives_restore_defaults() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
     ];
     s.set_system_phrases(&sys).unwrap();
@@ -60,6 +62,7 @@ fn sync_system_phrases_add_update_remove() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
         SystemPhrase {
             code: "em".into(),
@@ -68,6 +71,7 @@ fn sync_system_phrases_add_update_remove() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
     ];
     let st = s.sync_system_phrases(&v1).unwrap();
@@ -83,6 +87,7 @@ fn sync_system_phrases_add_update_remove() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
         SystemPhrase {
             code: "nn".into(),
@@ -91,6 +96,7 @@ fn sync_system_phrases_add_update_remove() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
     ];
     let st2 = s.sync_system_phrases(&v2).unwrap();
@@ -117,6 +123,7 @@ fn sync_keeps_user_phrases() {
         position: 0,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }])
     .unwrap();
     // 再同步（sys 消失）应删 sys 但保留用户 me
@@ -163,6 +170,7 @@ fn list_system_and_user_split() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
         SystemPhrase {
             code: "b".into(),
@@ -171,6 +179,7 @@ fn list_system_and_user_split() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
     ])
     .unwrap();
@@ -215,6 +224,7 @@ fn enabled_for_input_and_resets() {
         position: 0,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }])
     .unwrap();
     s.add_phrase("u", "用户", 0, 1).unwrap();
@@ -288,6 +298,7 @@ fn import_duplicate_shadows_system_entry() {
         position: 5,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }];
     s.sync_system_phrases(&sys).unwrap();
 
@@ -328,6 +339,7 @@ fn user_phrase_shadows_system_entry() {
         position: 1,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }];
     s.sync_system_phrases(&sys).unwrap();
 
@@ -388,6 +400,7 @@ fn clearing_user_phrases_restores_shadowed_system_entry() {
         position: 1,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }];
     s.sync_system_phrases(&sys).unwrap();
     s.add_phrase("date", "$Y年$M月$D日", 9, 5000).unwrap();
@@ -414,6 +427,7 @@ fn ensure_system_phrases_only_fills_gaps() {
             position: 1,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
         SystemPhrase {
             code: "b".into(),
@@ -422,6 +436,7 @@ fn ensure_system_phrases_only_fills_gaps() {
             position: 2,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         },
     ];
     s.sync_system_phrases(&sys).unwrap();
@@ -465,6 +480,7 @@ fn sync_overwrites_user_edits_on_system_rows() {
         position: 1,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }];
     s.sync_system_phrases(&sys).unwrap();
     s.update_phrase("a", "甲", None, None, Some(9), Some(5555))
@@ -492,6 +508,7 @@ fn editing_system_phrase_keeps_system_ownership() {
         position: 0,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }])
     .unwrap();
     s.update_phrase("em", "（＾＿＾）", None, None, None, Some(42))
@@ -515,6 +532,7 @@ fn reclaim_restores_downgraded_system_rows() {
         position: 5,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }];
     // 手工制造受损现场：用户行在先，且与系统条目同键
     s.add_phrase("date", "二〇二六年", 0, 1).unwrap();
@@ -546,6 +564,7 @@ fn sync_does_not_overwrite_user_row() {
         position: 0,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }])
     .unwrap();
     // 用户行应保持 is_system=false，不被系统化
@@ -635,6 +654,7 @@ fn sys(code: &str, text: &str, w: i32) -> SystemPhrase {
         position: 0,
         category: String::new(),
         enabled: true,
+        group: String::new(),
     }
 }
 
@@ -749,4 +769,67 @@ fn phrase_sys_hash_roams_with_user_dir() {
     }
     let s = Store::open_with_state(base.join("b.redb"), loc("state2")).unwrap();
     assert_eq!(s.phrase_sys_hash().unwrap().as_deref(), Some("h1"));
+}
+
+/// 叠加视图带组：系统条目与它的修改行带所属组 id，遮蔽它的用户行为空（用户短语不受组规则约束）。
+#[test]
+fn overlay_carries_group_to_system_and_modified_rows() {
+    let path = tmp("wind_phrases_group_overlay.redb");
+    let s = Store::open(&path).unwrap();
+    let g = |code: &str, group: &str| SystemPhrase {
+        code: code.into(),
+        text: "t".into(),
+        weight: 100,
+        enabled: true,
+        group: group.into(),
+        ..Default::default()
+    };
+    let all = [g("a", "datetime"), g("b", "symbols")];
+    s.set_system_phrases(&all).unwrap();
+    s.update_phrase("a", "t", None, None, None, Some(7))
+        .unwrap();
+    s.add_phrase("b", "t", 0, 9).unwrap();
+    let by = |code: &str| {
+        s.list_phrases()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.code == code)
+            .unwrap()
+    };
+    let a = by("a");
+    assert!(a.is_system && a.weight == 7 && a.group == "datetime");
+    let b = by("b");
+    assert!(!b.is_system && b.group.is_empty());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// 按组同步：只把列出的组的修改行刷回文件值，别的组的改动不动；已没有的键照样删修改行。
+#[test]
+fn sync_in_groups_only_touches_listed_groups() {
+    let path = tmp("wind_phrases_sync_in.redb");
+    let s = Store::open(&path).unwrap();
+    let g = |code: &str, group: &str| SystemPhrase {
+        code: code.into(),
+        text: "t".into(),
+        weight: 100,
+        enabled: true,
+        group: group.into(),
+        ..Default::default()
+    };
+    s.set_system_phrases(&[g("a", "x"), g("b", "y"), g("c", "y")])
+        .unwrap();
+    for c in ["a", "b", "c"] {
+        s.update_phrase(c, "t", None, None, None, Some(7)).unwrap();
+    }
+    let only: std::collections::HashSet<String> = ["y".to_string()].into();
+    s.sync_system_phrases_in(&[g("a", "x"), g("b", "y")], Some(&only))
+        .unwrap();
+    let w: Vec<(String, i32)> = s
+        .list_system_phrases()
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.code, p.weight))
+        .collect();
+    assert_eq!(w, [("a".into(), 7), ("b".into(), 100)]);
+    let _ = std::fs::remove_file(&path);
 }

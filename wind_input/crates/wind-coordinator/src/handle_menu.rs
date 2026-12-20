@@ -491,10 +491,11 @@ impl Coordinator {
     /// 拖动候选窗释放后的落位处理，是否持久化取决于当前定位方式：
     ///
     /// - `fixed`：写回 `ui.candidate.custom_x/custom_y`，永久生效。
-    /// - `follow_caret`：不落盘。本次组合内保持不动，组合结束（`hide()` → `reset_drag()`）即恢复。
+    /// - `follow_caret` / `follow_toolbar`：不落盘。本次组合内保持不动，组合结束（`hide()` →
+    ///   `reset_drag()`）即恢复。
     ///
     /// per-app 规则命中时落到该应用自己的那份坐标，不碰全局（否则在 A 应用里拖一下所有
-    /// 跟随全局的应用全被改掉）。判据与读取侧 `candidate_fixed_pos` 同源。
+    /// 跟随全局的应用全被改掉）。判据与读取侧 `candidate_position` 同源。
     pub(crate) fn save_candidate_pos(&self, x: i32, y: i32) {
         let name = self.active_process_name();
         if let Some((rule_fixed, _, _)) =
@@ -504,7 +505,7 @@ impl Coordinator {
                 let (x, y) = avoid_unset_sentinel(x, y);
                 self.save_candidate_pos_for_app(&name, x, y);
             }
-            // 规则显式配了 follow_caret：与全局跟随模式同义，拖动是临时的，不落盘。
+            // 规则显式配了 follow_caret / follow_toolbar：拖动是临时的，不落盘。
             return;
         }
         if !self.rt().config.ui.candidate.is_fixed_position() {
@@ -545,7 +546,7 @@ impl Coordinator {
     }
 
     /// 为当前焦点应用设置候选窗定位方式，并写入用户层 compat.toml。
-    /// `mode_id`：0=跟随全局（清除规则）1=跟随光标 2=固定位置。
+    /// `mode_id`：0=跟随全局（清除规则）1=跟随光标 2=固定位置 3=跟随工具栏。
     ///
     /// 三步与 [`Self::set_first_show_mode`] 同构。切到「固定位置」时不预设坐标：`(0,0)` 由 UI
     /// 落到屏幕默认锚点，用户拖一次即定。与状态气泡「以当前实际位置落盘」不同：候选窗此刻
@@ -555,6 +556,7 @@ impl Coordinator {
         let mode = match mode_id {
             1 => Some(M::FollowCaret),
             2 => Some(M::Fixed),
+            3 => Some(M::FollowToolbar),
             _ => None,
         };
         let name = self.active_process_name();
@@ -1414,6 +1416,25 @@ impl Coordinator {
         }
     }
 
+    /// 有文件待确认：拉起设置端的确认小窗（`--transfer <id>`，设置端已在运行时由它自己转交）。
+    /// 不是用户在宿主里的操作，不经宿主转发，由服务进程自己拉起（同 compat `launch_by_service`）。
+    /// `id` 须已确认可原样放进命令行（`wind_sync_ipc::transfer_id_is_plain`）。
+    pub fn open_transfer_window(&self, id: &str) {
+        let extra = format!("--transfer {id}");
+        #[cfg(ext_presenter)]
+        self.open_settings_with(None, &extra);
+        #[cfg(not(ext_presenter))]
+        match crate::coordinator::settings_app_path() {
+            Some(app) => {
+                let _ = self.ui_tx.send(UiCommand::OpenApp {
+                    path: app,
+                    args: extra,
+                });
+            }
+            None => tracing::warn!("打开互传确认窗失败：未找到 wind_setting 程序"),
+        }
+    }
+
     /// 菜单「词库管理」：直接落到当前正在用的方案域，而不是默认的命令短语域。
     /// 方案 id 取不到时退化为不带参数。
     pub(crate) fn open_dictionary(&self) {
@@ -1862,9 +1883,8 @@ impl Coordinator {
                 // 「固定位置」给 caret 坐标报不准的宿主。位置不在这里选：落点由用户拖一次候选窗
                 // 定下（存进该应用自己的规则），只给开关不给坐标框。
                 M::submenu("状态提示位置", status_children),
-                M::submenu(
-                    "候选窗定位",
-                    vec![
+                M::submenu("候选窗定位", {
+                    let mut items = vec![
                         M::leaf(
                             "跟随全局",
                             cmd(MenuCmd::CandidatePositionRule(0)),
@@ -1883,8 +1903,18 @@ impl Coordinator {
                             enabled,
                             cur_cand_pos == Some(CP::Fixed),
                         ),
-                    ],
-                ),
+                    ];
+                    // macOS 没有悬浮工具栏，选了也只会回退跟随光标，不列出。
+                    if cfg!(not(target_os = "macos")) {
+                        items.push(M::leaf(
+                            "跟随工具栏",
+                            cmd(MenuCmd::CandidatePositionRule(3)),
+                            enabled,
+                            cur_cand_pos == Some(CP::FollowToolbar),
+                        ));
+                    }
+                    items
+                }),
                 // 给自作主张写 compartment 切中英的宿主（WinForms/WPF 焦点落到按钮就关 IME、
                 // SSMS 内部焦点切换时打开 IME），开和关两个方向都管。
                 //
@@ -2482,7 +2512,10 @@ impl Coordinator {
     /// 有意接受的后果：工具栏无法停在非焦点屏（拖到副屏而焦点仍在主屏，下一次 `notify_toolbar`
     /// 就拽回来）。工具栏放在用户没在看的屏上违背其用途，别「修」成 sticky 或加开关。拖动期间
     /// 前台窗口未变，本函数 early-return，不会拖到一半被拽走。
-    fn sync_toolbar_monitor(&self) {
+    ///
+    /// 调用点：`notify_toolbar`（焦点 / 模式变化）与每次下发候选（`notify_ui_update`、加词面板）。
+    /// 后者覆盖「应用窗口被拖到另一块屏、焦点没变」：不会有新的焦点事件，打字时才发现换了屏。
+    pub(crate) fn sync_toolbar_monitor(&self) {
         let Some(mon) = self.current_monitor() else {
             return;
         };
@@ -3904,6 +3937,22 @@ mod linux_menu_tests {
             )),
             "{cmds:?}"
         );
+        // 滚轮：`button` 位按位存 i32 delta；delta 为 0 的不转发。
+        c.handle_menu_pointer(MENU_POINTER_WHEEL, (-40i32) as u32, 9, 10);
+        c.handle_menu_pointer(MENU_POINTER_WHEEL, 0, 9, 10);
+        let cmds = drain(&rx);
+        let wheels: Vec<_> = cmds
+            .iter()
+            .filter_map(|m| match m {
+                UiCommand::MenuPointer {
+                    event: wind_ui_types::MenuPointerEvent::Wheel(d),
+                    x: 9,
+                    y: 10,
+                } => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wheels, vec![-40], "{cmds:?}");
     }
 
     /// 宿主报来的皮肤装饰点击原样交给渲染端；载荷坏了就丢。
@@ -4591,3 +4640,9 @@ mod linux_panel_tests {
         }
     }
 }
+
+/// 跟随焦点换屏的补充时机（下发候选时校正工具栏显示器）。走 addon 上报的输出名才测得到换屏，
+/// 故只在 Linux 外部宿主形态编译。
+#[cfg(all(test, target_os = "linux", ext_presenter))]
+#[path = "handle_menu_toolbar_resync_tests.rs"]
+mod toolbar_resync_tests;

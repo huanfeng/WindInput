@@ -197,7 +197,7 @@ fn build_cycle(anchor: i32) -> Cycle {
         let start = jde_to_china_jd(new_moon_jde(k0 + i as f64));
         let next = jde_to_china_jd(new_moon_jde(k0 + i as f64 + 1.0));
         // 含中气 ⟺ 月首与月末的 30° 区间号不同（朔望月至多跨一个中气）
-        let has_term = major_term_index(start) != major_term_index(next - 1);
+        let has_term = major_term_index(start) != major_term_index(next);
         let mut leap = false;
         if is_leap_year && !leap_done && !has_term && i > 0 {
             // 闰月沿用上一个月的月号，故这一轮不递增 label

@@ -1,7 +1,7 @@
 # Linux：KDE Plasma（input-method-v1）候选窗适配
 
 > 状态：**已实施并真机验证**（2026-10-12，分支 `feat/kde-im-v1`）。验证环境：PVE 虚拟机
-> Kubuntu 26.04.1 / KWin 6.6.6 / Fcitx5 5.1.19（`admin@192.168.5.51`）。
+> Kubuntu 26.04.1 / KWin 6.6.6 / Fcitx5 5.1.19。
 > 实施中追加：Wayland 下候选窗右键菜单改开在屏幕坐标系（v1 / v2 共用），见 §5。
 > 起因：GH#192——KDE Plasma 6 / Wayland 下 Wayland 原生应用（Konsole、Kate、KRunner、启动器）
 > 没有候选窗。KWin 只实现 input-method-v1，`WaylandCandidatePanel` 只接了 v2。
@@ -73,7 +73,7 @@ registry 绑定。
 - [ ] 先切输入法触发 classicui 提示，再打字：候选窗恢复
 - [ ] 连续打字、反复上屏若干分钟：surface 数量不增长（日志里打退役 / 销毁计数）
 - [ ] 125% / 150% 分数缩放；多显示器
-- [ ] 回归：XWayland 应用（Chrome / VS Code）走 X11 不变；treeland（192.168.5.50）v2 不变；
+- [ ] 回归：XWayland 应用（Chrome / VS Code）走 X11 不变；treeland 测试机v2 不变；
       既有 e2e 全过
 
 ## 4. 真机结果（2026-10-12）

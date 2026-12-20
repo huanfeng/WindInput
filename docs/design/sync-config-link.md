@@ -36,7 +36,7 @@
 
 - 导出、导入都在同步进程内完成（密码只在那里）：
   - `export_link {passphrase?}` → `{link, encrypted}`；
-  - `inspect_link {link, passphrase?}` → `{encrypted, backend, skip_cert_verify}`：只解析不连接，不含密码与密钥，导入前给用户确认存储位置（防止误导入别人的配置文本，把本机数据传到对方的存储）。失败也是正常回执，带 `error_code` 与 `error`：`broken` / `need_passphrase` / `bad_passphrase` / `too_new`（解析失败），`invalid_settings`（能解析但过不了 `SyncSettings::validate`，同时带 backend，地址里内嵌的账号密码遮成 `***@`）。界面据码分支（`need_passphrase` 显示口令框）。`import_link` 等命令的同类错误走错误通道，原文与 `wind_sync_ipc::LINK_ERR_*` 整串相等；等超时为 `LINK_IMPORT_UNKNOWN`；
+  - `inspect_link {link, passphrase?, reveal?}` → `{encrypted, backend, skip_cert_verify}`：只解析不连接，默认不含密码与密钥；`reveal: true` 且解析成功时另带 `secret`（存储密码，没有则空串）与 `key`（52 字符同步密钥），供界面逐步填充存储设置、并在远端为空时用 `create_key {key}` 建库；只经本机管道回给界面，不写日志。导入前给用户确认存储位置（防止误导入别人的配置文本，把本机数据传到对方的存储）。失败也是正常回执，带 `error_code` 与 `error`：`broken` / `need_passphrase` / `bad_passphrase` / `too_new`（解析失败），`invalid_settings`（能解析但过不了 `SyncSettings::validate`，同时带 backend，地址里内嵌的账号密码遮成 `***@`）。界面据码分支（`need_passphrase` 显示口令框）。`import_link` 等命令的同类错误走错误通道，原文与 `wind_sync_ipc::LINK_ERR_*` 整串相等；等超时为 `LINK_IMPORT_UNKNOWN`；
   - `import_link {link, passphrase?}` 先验后写：解析 → 校验设置（`SyncSettings::validate`）→ 连接新存储、确认远端有库、核对密钥，全部通过才写设置文件与机密；机密写不进去就恢复设置文件。任一步失败不留半套配置。
 - 导入进行中（含设置端等超时之后、同步进程仍在导入时），宿主拒绝改配置的命令与 setSettings（`LINK_IMPORT_BUSY`），免得排在导入后面的旧设置把新密码丢掉。
 - 桌面未启用同步时，这三条命令临时拉起同步进程，结束后按设置收回。导入结束后宿主不论成败都重读设置文件采用；设置端最多等 180 秒，超时回 `LINK_IMPORT_UNKNOWN` 而不是失败。导入已成功但宿主读不出设置文件时回 `LINK_IMPORT_ADOPT_FAILED` 前缀的错误。

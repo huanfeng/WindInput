@@ -43,11 +43,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod cli_inproc;
 pub mod config_api;
 mod schema_settings;
 mod scheme_form;
 pub mod sync;
 mod touch;
+mod touch_bindings;
 
 pub use schema_settings::{SchemaSetting, SchemaSettingGroup, SchemaSettingKind, SchemaSettings};
 pub use scheme_form::SchemeForm;
@@ -210,6 +212,7 @@ fn phrase_preview(code: &str, text: &str, now: chrono::DateTime<chrono::Local>) 
         position: 0,
         is_system: false,
         category: String::new(),
+        group: String::new(),
     }]);
     let hits = layer
         .lookup_at(
@@ -434,6 +437,8 @@ pub struct MobileCore {
     auto_space: AtomicBool,
     /// 触摸键盘的 `;` 是否进快捷输入（宿主设置项，默认关），见 [`Self::set_touch_quick_trigger`]
     touch_quick_trigger: AtomicBool,
+    /// 触屏字符键的按键 → 动作绑定（手机专用，默认空），见 [`Self::set_touch_key_bindings`]
+    touch_bindings: std::sync::RwLock<touch_bindings::TouchKeyBindings>,
 }
 
 impl MobileCore {
@@ -513,14 +518,18 @@ impl MobileCore {
         // 拼音类方案：各声母第一次查询的一次性开销提前在后台付掉（见该函数说明）
         coord.prewarm_single_initials();
 
-        Arc::new(Self {
+        let core = Arc::new(Self {
             coord,
             warming,
             data_dir: data_dir.to_path_buf(),
             auto_spaced: AtomicBool::new(false),
             auto_space: AtomicBool::new(true),
             touch_quick_trigger: AtomicBool::new(false),
-        })
+            touch_bindings: Default::default(),
+        });
+        // `wind.cli(...)` 在手机上没有子进程可起：改在本进程里执行（见 cli_inproc）
+        cli_inproc::install(&core);
+        core
     }
 
     /// 按下键（`vk` = wind-keys VK 码，`modifiers` 见 [`wind_host::Modifiers`]）。

@@ -729,8 +729,8 @@ impl MessageHandler for Coordinator {
         }
     }
 
-    /// Linux addon 报来的菜单指针事件（按键号：1 左 / 2 中 / 3 右）。菜单已关还收到事件 =
-    /// 两端认识错开（addon 还挂着上一帧），让 UI 收菜单、补推隐藏帧。
+    /// Linux addon 报来的菜单指针事件（按键号：1 左 / 2 中 / 3 右；滚轮时 `button` 是 delta）。
+    /// 菜单已关还收到事件 = 两端认识错开（addon 还挂着上一帧），让 UI 收菜单、补推隐藏帧。
     fn handle_menu_pointer(&self, event: u32, button: u32, x: i32, y: i32) {
         #[cfg(ext_presenter)]
         {
@@ -745,6 +745,7 @@ impl MessageHandler for Coordinator {
                 (MENU_POINTER_PRESS, 1) => E::LeftPress,
                 (MENU_POINTER_PRESS, 3) => E::RightPress,
                 (MENU_POINTER_PRESS, _) => E::OtherPress,
+                (MENU_POINTER_WHEEL, d) if d != 0 => E::Wheel(d as i32),
                 _ => return,
             };
             self.touch_menu();
@@ -1013,13 +1014,7 @@ impl MessageHandler for Coordinator {
         }
         // 扩展事件：取最终结果（上面两道改判之后），占位替换只是显示层加工，不影响它。
         self.hook_after_key(data, &action);
-        if self.preedit_uses_placeholder() {
-            action.with_composition_placeholder(self.composition_placeholder())
-        } else if let Some(sep) = self.syllable_separator() {
-            action.with_syllable_separator(&sep)
-        } else {
-            action
-        }
+        self.present_composition(data, action)
     }
 
     fn handle_key_event(&self, data: &KeyEventData) -> KeyAction {
@@ -1139,17 +1134,20 @@ impl MessageHandler for Coordinator {
         // 输入法期间切换大写时不会到达，镜像会陈旧——表现为 cancel_on_mode_switch 在
         // "英文+大写"场景读到 caps_lock=false 而跳过取消。服务进程自身 GetKeyState 的
         // toggle 位跨线程不可靠，故以事件快照为权威。
-        {
+        // 返回校准前的镜像，供下方 CapsLock keyup 判断这次是否真的切换了大写。
+        let caps_before = {
             let caps_now = (data.toggles & 0x01) != 0;
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.caps_lock != caps_now {
+            let before = s.caps_lock;
+            if before != caps_now {
                 debug!(
                     "CapsLock mirror recalibrated from key toggles: {}",
                     caps_now
                 );
                 s.caps_lock = caps_now;
             }
-        }
+            before
+        };
 
         // 〔K5 key_up：切换键与修饰键选词〕
         // ── key_up：toggle 模式键（Shift/Ctrl/CapsLock）直接切换 ──
@@ -1200,6 +1198,15 @@ impl MessageHandler for Coordinator {
                         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         s.caps_lock = caps_lock_on;
                     }
+                    self.push_state_update();
+                    self.show_status();
+                    self.notify_toolbar();
+                    return KeyAction::StatusUpdate(self.build_status());
+                }
+                // 按住 CapsLock 期间打过字时，那些键已把镜像校准成新状态，此刻的编码是切换之后
+                // 才打的，keyup 只是迟到的通知：只刷新指示，不按切换处置编码。
+                // 见 `caps_off_keyup_keeps_input_typed_while_held`。
+                if caps_before == caps_lock_on {
                     self.push_state_update();
                     self.show_status();
                     self.notify_toolbar();
@@ -2603,22 +2610,9 @@ impl MessageHandler for Coordinator {
         // 旧值必须在 `update_active_compat` 整体覆写之前取，否则「切出规则应用后模式恢复」
         // 会静默失效。
         let new_pid = (data.client_token >> 32) as u32;
-        // macOS：宿主名只能由 `.app` 告知（服务进程的 `process_name` 恒空）。必须先于
-        // update_active_compat 落进缓存，否则那边读到空名 → compat 规则匹配不上、per-app
-        // 记忆表查不到，整条按应用链路静默退化成全局行为。Windows 恒为空串，不进此分支。
-        if !data.bundle_id.is_empty() && new_pid != 0 {
-            let name = data.bundle_id.to_lowercase();
-            let prev = self
-                .pid_names
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(new_pid, name.clone());
-            // 名字变了（含首次落缓存）：按键路径预提取的值按新名字重算。下面的
-            // update_active_compat 在同 pid 同窗口时会早退，不会替它刷。
-            if prev.as_deref() != Some(name.as_str()) {
-                self.refresh_active_compat_lookups();
-            }
-        }
+        // 必须先于 update_active_compat 落进缓存（详见 note_host_proc_name）。同步段
+        // get_current_mode 通常已落过，这里是旧宿主不走同步段时的兜底，重复调用无副作用。
+        self.note_host_proc_name(new_pid, &data.bundle_id);
         // 取自 `mode_scope` 而非 `active_compat`：后者会被过渡窗口（任务栏）更新，
         // 拿它当「上一个模式归属宿主」会让紧随其后的桌面焦点被判成同进程、规则不再生效。
         // 详见 `mode_scope` 字段注释。
@@ -2963,6 +2957,7 @@ impl MessageHandler for Coordinator {
         client_token: u64,
         window_class: &str,
         window_title: &str,
+        bundle_id: &str,
     ) -> (bool, bool, bool) {
         // 回传三元组（中英 / 全半角 / 中英标点）。标点态不可省：DLL 的标点透传判据要按
         // 它在两份集合间二选一，漏了就会在焦点切换后的竞态窗口里误用英文态超集
@@ -2976,6 +2971,9 @@ impl MessageHandler for Coordinator {
         // 简化版：兜底层级（remember_last_state、配置默认）一漏，同步段就会回传上一个应用的
         // 模式，系统语言指示器闪一下，首键也按错的模式处理，而同步回传正是为消除这个竞态。
         let new_pid = (client_token >> 32) as u32;
+        // 宿主告知的程序名先落缓存，下面的 cached_proc_name 才查得到：否则每个应用第一次
+        // 切入都会走「进程名未知 → 跳过 per-app 重算」，回传上一个应用的模式。
+        self.note_host_proc_name(new_pid, bundle_id);
         let old_scope = self
             .mode_scope
             .lock()

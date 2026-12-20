@@ -24,6 +24,7 @@ fn tooltip_by_absolute_index() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     assert!(m.candidate_tooltip(0).is_empty(), "无候选时为空");
     for ch in ['W', 'Q', 'V', 'B'] {
@@ -82,6 +83,7 @@ fn window_with_comments_matches_items() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     dispatch_key(&m.coord, 'A' as u32, 0);
     let plain = m.candidates(0, 20);
@@ -123,6 +125,7 @@ fn window_grows_past_loaded_candidates() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     dispatch_key(&m.coord, 'A' as u32, 0);
     let first = m.candidates(0, 24);
@@ -167,6 +170,7 @@ fn prewarm_leaves_no_composition() {
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     m.coord.prewarm_single_initials();
     std::thread::sleep(std::time::Duration::from_millis(1500));

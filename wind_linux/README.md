@@ -59,8 +59,12 @@ sudo apt install ./windinput_*.deb     # 会带上 fcitx5 及 GTK/Qt 前端
   [gnome-shell-extension/README.md](gnome-shell-extension/README.md)。KDE / treeland 不走这条折算。
 - **KDE Plasma（Wayland）**：要在「系统设置 → 键盘 → 虚拟键盘」里选「Fcitx 5」并重新登录——KWin
   只把输入法协议（input-method-v1）交给它自己拉起的 Fcitx5，否则 Wayland 原生应用里没有候选窗。
-  并按 Fcitx5 的建议**不要**设 `QT_IM_MODULE` / `GTK_IM_MODULE`：设了的 Wayland 原生应用走 D-Bus、
-  报的是窗口内坐标，候选窗会落到屏幕左上角。
+- **Wayland 会话（KDE / niri 等）**：按 Fcitx5 的建议**不要**设 `QT_IM_MODULE` / `GTK_IM_MODULE`。
+  设了的话 Wayland 原生应用走 D-Bus 前端，WindInput 拿不到输入法 popup，只能退回 X11 候选窗：
+  KDE 上候选窗落在屏幕左上角（报的是窗口内坐标）；niri（XWayland 由 xwayland-satellite 提供）上
+  候选窗会被映射成普通窗口，弹出瞬间抢走应用焦点。排查：`busctl --user call org.fcitx.Fcitx5
+  /controller org.fcitx.Fcitx.Controller1 DebugInfo` 里该应用显示 `frontend:dbus` 就是这条路；
+  清掉变量、完全退出应用再启动，应变成 `frontend:wayland_v2`。
 - Wayland 工具栏 / 软键盘可跨屏拖动：拖动源保留隐式指针抓取，透明显示，预览落在目标输出；
   松手后才重建原窗口的输出绑定并上报位置。位移按全局逻辑坐标累计，不能先夹在源屏内。
 - **COSMIC（Wayland）与 Ghostty**：Ghostty 用 `GTK_IM_MODULE=fcitx` 走 D-Bus 时，窗口内坐标在部分环境下

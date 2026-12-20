@@ -1,5 +1,5 @@
 use super::*;
-use crate::context::MemoryContext;
+use crate::context::{MemoryContext, SyncClip};
 use chrono::TimeZone;
 
 fn ctx_at(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> MemoryContext {
@@ -137,4 +137,102 @@ fn code_tail_clip() {
 fn invalid_offset_errors() {
     let ctx = ctx_at(2026, 6, 14, 0, 0, 0);
     assert!(fn_date(&ctx, &["YYYY".into(), "1d".into()]).is_err());
+}
+
+fn sync_ctx() -> MemoryContext {
+    let mut ctx = MemoryContext::new();
+    // 新的在前：先到账号、后到密码
+    ctx.sync_clips = vec![
+        SyncClip::text("手机", "p@ss"),
+        SyncClip::text("", "第一行\n第二行"),
+    ];
+    ctx
+}
+
+#[test]
+fn sync_clip_takes_nth_newest_text() {
+    let ctx = sync_ctx();
+    assert_eq!(fn_sync_clip(&ctx, &[]).unwrap(), "p@ss", "省略 n 取最新");
+    assert_eq!(fn_sync_clip(&ctx, &["1".into()]).unwrap(), "p@ss");
+    assert_eq!(fn_sync_clip(&ctx, &["2".into()]).unwrap(), "第一行\n第二行");
+    assert_eq!(fn_sync_clip(&ctx, &["3".into()]).unwrap(), "", "越界为空");
+    assert_eq!(fn_sync_clip(&ctx, &["0".into()]).unwrap(), "");
+    assert!(fn_sync_clip(&ctx, &["x".into()]).is_err(), "n 写错报错");
+}
+
+#[test]
+fn sync_clip_label_names_device_and_previews() {
+    let ctx = sync_ctx();
+    assert_eq!(
+        fn_sync_clip_label(&ctx, &["1".into()]).unwrap(),
+        "来自 手机：p@ss"
+    );
+    // 设备名取不到时不留空；多行只预览首行
+    assert_eq!(
+        fn_sync_clip_label(&ctx, &["2".into()]).unwrap(),
+        "来自 其他设备：第一行…"
+    );
+    assert_eq!(fn_sync_clip_label(&ctx, &["3".into()]).unwrap(), "");
+}
+
+#[test]
+fn sync_clip_label_truncates_long_text_for_display_only() {
+    let mut ctx = MemoryContext::new();
+    let long = "字".repeat(40);
+    ctx.sync_clips = vec![SyncClip::text("手机", &long)];
+    let label = fn_sync_clip_label(&ctx, &[]).unwrap();
+    assert_eq!(
+        label,
+        format!("来自 手机：{}…", "字".repeat(SYNC_CLIP_PREVIEW_CHARS))
+    );
+    assert_eq!(fn_sync_clip(&ctx, &[]).unwrap(), long, "上屏取的是全文");
+}
+
+#[test]
+fn sync_clip_label_marks_images_with_device_and_size() {
+    let mut ctx = MemoryContext::new();
+    ctx.sync_clips = vec![
+        SyncClip::image("书房", 1_572_864),
+        SyncClip::image("", 2048),
+        SyncClip::image("手机", 300),
+    ];
+    assert_eq!(
+        fn_sync_clip_label(&ctx, &["1".into()]).unwrap(),
+        "[图片] 来自 书房（1.5 MB）"
+    );
+    assert_eq!(
+        fn_sync_clip_label(&ctx, &["2".into()]).unwrap(),
+        "[图片] 来自 其他设备（2 KB）"
+    );
+    assert_eq!(
+        fn_sync_clip_label(&ctx, &["3".into()]).unwrap(),
+        "[图片] 来自 手机（300 B）"
+    );
+}
+
+/// 选中图片条目：不上屏任何文字，只请宿主去取原图（第几条交给宿主按显示快照解析）。
+#[test]
+fn sync_clip_on_image_inserts_nothing_and_requests_fetch() {
+    let mut ctx = MemoryContext::new();
+    ctx.sync_clips = vec![SyncClip::text("手机", "文字"), SyncClip::image("手机", 10)];
+    assert_eq!(fn_sync_clip(&ctx, &["2".into()]).unwrap(), "");
+    assert_eq!(fn_sync_clip(&ctx, &["1".into()]).unwrap(), "文字");
+    assert_eq!(*ctx.image_fetches.lock().unwrap(), [2]);
+    // 标签求值（显示）从不触发取图
+    let _ = fn_sync_clip_label(&ctx, &["2".into()]).unwrap();
+    assert_eq!(ctx.image_fetches.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn sync_clip_empty_wording_follows_switch() {
+    let mut ctx = MemoryContext::default();
+    assert_eq!(
+        fn_sync_clip_empty(&ctx, &[]).unwrap(),
+        "同步来的剪贴板（暂无，需开启「同步剪贴板」）"
+    );
+    ctx.sync_clip_on = true;
+    assert_eq!(
+        fn_sync_clip_empty(&ctx, &[]).unwrap(),
+        "同步来的剪贴板（暂无同步内容）"
+    );
 }

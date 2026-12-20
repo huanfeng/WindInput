@@ -649,7 +649,8 @@ pub const REVERSE_INDEX_TAG: &str = "reverse-index/v1";
 ///
 /// 各版语义：
 /// - v1 = 初始
-pub const SINGLE_CHAR_CODES_TAG: &str = "single-char-codes/v1";
+/// - v2 = 每字保留同长有效全码列表，并叠加 stem
+pub const SINGLE_CHAR_CODES_TAG: &str = "single-char-codes/v2";
 
 /// 英文词组分词索引（`.wphr`，`wind_engine::english_phrase`）的指纹 tag。
 ///

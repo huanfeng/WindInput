@@ -326,6 +326,16 @@ pub trait Engine: Send + Sync {
         None
     }
 
+    /// 纯词表注音：主读音在首，其后为备选读音（见 `pinyin::generate::generate_word_readings`）。
+    /// 默认只给 [`Self::generate_word_pinyin`] 的那一个。
+    fn generate_word_readings(
+        &self,
+        word: &str,
+        _opts: crate::pinyin::generate::ReadingOptions,
+    ) -> Vec<String> {
+        self.generate_word_pinyin(word).into_iter().collect()
+    }
+
     /// 反查某条已知 `(code, text)` 在词典里记录的音节边界；查不到或非拼音方案返回 0
     /// （= 无边界信息，消费方降级）。
     ///
@@ -510,8 +520,13 @@ pub trait Engine: Send + Sync {
     }
 
     /// 九宫格左栏逐段选拼音：键串 `unit`（`2`-`9`，不含分词键）开头那一段的候选读法——
-    /// 落在这些键上的完整音节与只取声母的单字母，常用的在前。不支持 → 空。
-    fn keypad_readings(&self, _unit: &str, _map: &crate::pinyin::t9::KeypadMap) -> Vec<String> {
+    /// 全拼是落在这些键上的完整音节与只取声母的单字母，双拼是开头一对键的各种读音，
+    /// 常用的在前。不支持 → 空。
+    fn keypad_readings(
+        &self,
+        _unit: &str,
+        _map: &crate::pinyin::t9::KeypadMap,
+    ) -> Vec<crate::pinyin::t9::KeypadReading> {
         Vec::new()
     }
 

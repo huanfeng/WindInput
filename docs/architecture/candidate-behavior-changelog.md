@@ -27,6 +27,56 @@
 
 ---
 
+## 2026-12-17 · 手动分隔符下拼写纠错照常生效（0.137）
+
+- 合入：待合并；范围：全拼带手动分隔符 `'` 的输入（含混输的拼音侧），双拼不涉及
+- 变化：纠错召回原先整步跳过带 `'` 的输入，手动分隔就没有任何纠错候选。`bu'chogn'tu` /
+  `bu'chogntu` / `buchogn'tu` 前：「补充」「不出」…，没有「不冲突」 → 后：首选「\*不冲突」；
+  `gogn'ping` 前：「干呕」「管够」… → 后：首选「\*公平」，选「\*公」后留 `ping` 续打。
+  分隔符是纠错的硬边界：纠错只在 `'` 划定的段内认，`go'gnping`、`x'ai` 不纠；带分隔符、
+  打对了的输入首选不变（评测 A–F 类逐条位次不变）。
+- 触发条件：开着拼写纠错且命中的规则开着（`gn_ng` 默认关）；分隔符用哪个键按
+  `schema.pinyin.separator`（默认 `auto`：`'` 被选词键占着时用反引号），进编码都是 `'`
+- 回退旧行为：`input.correction.enabled = false`（或关掉对应规则），无单独开关
+- 钉住的测试：`pinyin::tests::{separator_input_keeps_correction, separator_bounds_correction}`、
+  `pinyin_correction_sentence::{separator_correction_tops, separator_typed_input_top_unchanged}`、
+  `wind-coordinator` 的 `pinyin_correction::separator_correction_tops_with_typed_preedit`
+- 来源：GH#444
+
+## 2026-12-16 · 句中纠错音节参与整句（0.137）
+
+- 合入：待合并；范围：全拼（含混输的拼音侧），双拼与手动分隔符不涉及
+- 变化：纠错音节前后都有完整音节、整串又不是词条时，多出一条纠错整句。`buchogntu`
+  前：「补充」「不」等，没有「不冲突」 → 后：首选「\*不冲突」（编码栏仍为 `bu'chogn'tu`）；
+  `womenbuyognqu` 前：首选「我们不哟功能去」 → 后：首选「\*我们不用去」。
+  打对的输入不变：纠错整句让位于吃满整串的非纠错词条（`nagni` 仍是「拿给你」），D6 照常。
+- 触发条件：开着拼写纠错且命中的规则开着（`gn_ng` 默认关）
+- 回退旧行为：`input.correction.enabled = false`（或关掉对应规则），无单独开关
+- 钉住的测试：`pinyin::tests::correction_syllable_joins_sentence`、
+  `pinyin_correction_sentence::{mid_sentence_correction_tops, typed_input_top_unchanged}`、
+  `wind-coordinator` 的 `pinyin_correction::mid_sentence_correction_tops_with_typed_preedit`
+- 来源：GH#444
+
+## 2026-12-10 · 特殊方案可展开；展开相关键可被方案覆盖（0.137）
+
+- 合入：待合并；范围：`special:<id>` / z 键引导的特殊模式；展开态 `grid_*` 配置
+- 变化：特殊模式下翻页键与主路径一样先展开（需开着 `grid_expand`）。例：五笔 `z` 引导特殊方案，
+  原先翻页一次一行，现在展开整屏。辅助码、网址、邮箱、Unicode、生僻字、反查仍不展开。
+  另外 `grid_expand` 等 7 个键可在方案 `[candidate]` 里覆盖，如某方案写 `grid_expand = false` 即对它关闭。
+- 触发条件：全局 `ui.candidate.grid_expand` 开着；方案覆盖显式声明才生效
+- 回退旧行为：无单独开关（覆盖归属活跃方案，写 `grid_expand = false` 会连该方案主路径一起关）；按模式覆盖见设计文档 §10.1「尚未做」
+- 钉住的测试：`candidate_grid_tests::special_mode_expands_but_aux_code_does_not`；`schema_ui_fold::grid_expand_*`
+- 来源：AtomGit #16
+
+## 2026-12-05 · 「发送到」定向发送不再产生 `cojt` 候选（0.137）
+- 范围：桌面与移动端核心的 `cojt`；只影响别的设备用「发送到」定向发来的内容。
+- 变化：别的设备用「发送到」发来文字或图片。前：进 `cojt`（图片还要选中后取原图写剪贴板）→ 后：`cojt` 里没有它；
+  ≤ 16 KiB 的文字直接写剪贴板并提示，其余（图片、更长的文字）原格式存到接收目录并提示。普通的「同步剪贴板」广播内容仍进 `cojt`。
+- 触发条件：需开「同步剪贴板」；不再受接收方「同步图片」开关限制。
+- 回退旧行为：无（设计变更）。
+- 钉住的测试：`wind_input/apps/sync/src/clip/engine_transfer_tests.rs::{jpeg_lands_as_file_with_same_bytes, text_of_16k_goes_to_clipboard_not_disk}`
+- 来源：内部（docs/design/sync-transfer.md §9）
+
 ## 2026-12-05 · 码表新增「空码顶功」，顶码顶出高亮项（0.137）
 - 合入：9648a0dcb；范围：码表方案（含混输里的码表侧）
 - 变化：①`blh` 再打 `a`（`blha` 无候选、`blh` 有「阵」）。前：停在空码 → 后（开 `top_on_empty`）：「阵」上屏，`a` 留下续打；`aa` 这类还能续打成更长码的串不顶。②顶码（满码 +1）顶出的不再固定是第一项：前：方向键停在第二项再续打，仍顶出第一项 → 后：顶出高亮项（没动过高亮时不变）。③顶码/顶功上屏后留下续打的码，候选窗按上屏后的插入点重新定位（前：沿用旧位置，光标移动不足 88px 被容差吞掉）
@@ -34,6 +84,46 @@
 - 回退旧行为：①`top_on_empty = false`；②③无（设计变更）
 - 钉住的测试：`top_on_empty::{pushes_first_candidate_and_keeps_last_code,pushes_highlighted_candidate_not_first,does_not_push_when_longer_code_exists,overflow_top_code_also_marks_first_show_after_commit}`
 - 来源：GH#289
+
+## 2026-12-04 · 系统短语分组：整组开关、按方案关闭（0.137）
+- 合入：待填；范围：全部方案
+- 变化：系统短语拆成 `data/phrases/` 下的多个组（日期时间、日期时间 zz、特殊符号、命令、手机常用），条目不变，默认全部启用、不按方案关闭，候选与之前一致。组关闭或当前方案在组的 `off_schemas` 里时，该组短语不出候选、也不再占码位（不否决顶码 / 自动上屏）。市场安装的短语组（原短语集）条目分类不再默认取组名
+- 触发条件：设置里关组或勾掉方案（`data/phrases/index.toml`），或组文件头写 `enabled = false` / `off_schemas`
+- 回退旧行为：打开该组、清空其不生效方案（恢复默认）
+- 钉住的测试：`wind-coordinator/tests/phrase_groups_hooks.rs`、`wind-coordinator/tests/it/phrase_scope.rs::group_off_for_active_schema_hides_and_releases_code`、`::group_off_uses_mixed_schema_own_id`
+- 来源：内部（`docs/design/phrase-groups.md`）
+
+## 2026-12-04 · 通用词库：启用后按方案派生编码并挂载（0.137）
+- 合入：待填；范围：码表（有造词规则）与拼音族方案
+- 变化：`data/universal/` 下启用的通用词库为每个生效方案派生编码，作为扩展库 `universal:<id>` 挂载（码表 `base_order = 5`，排在主库与随包扩展库之后）。未启用时零影响；派生在后台完成后才出现候选
+- 触发条件：词库窗或协议导入通用词库并启用，且方案不在其关闭列表
+- 回退旧行为：停用或删除该通用词库
+- 钉住的测试：`wind-engine/tests/it/universal.rs::enabled_universal_derives_then_mounts`、`::off_schemas_excludes_only_listed_schema`
+- 来源：GH#362
+
+## 2026-12-04 · 拼音用户分库无权重的词不再近乎禁用（0.137）
+- 合入：待填；范围：拼音族方案挂的用户分库（`data/pinyin/dicts/*.dict.yaml`）
+- 变化：权重列为空或 0 的行按主库多字词分布的缺省档（2000 档，随包拼音约为 4）补权重。前：这些词按 0 计、几乎排不到前面（评测中新词首选 0%）；后：首选 76.7%，主库高频双字词首选不受影响
+- 触发条件：拼音用户分库存在无权重行
+- 回退旧行为：给该行写负权重（沉底）
+- 钉住的测试：`wind-engine/tests/it/user_dict_libs.rs::pinyin_lib_rows_without_weight_get_default_tier`
+- 来源：内部（通用词库设计 §7）
+
+## 2026-12-03 · 拼音纯词表导入补多音备选读音、可按人名注音（0.137）
+- 合入：3c2aa030b；范围：拼音方案的纯词表导入（`dict.encodeWords`）
+- 变化：没被整词 / 子词定下读音的多音字，额外写入常用次读音（每词 ≤4，备选行权重减半），如词库里没有的「乐行善」前：只有 le xing shan → 后：le xing shan + yue xing shan（词库已有的整词不补）；勾「按人名处理」时姓氏按姓氏读音，如「曾国藩」zeng guo fan 在首位。手工加词仍只用主读音
+- 触发条件：导入纯词表时「多音字生成备选读音」默认开；「按人名处理」默认关
+- 回退旧行为：导入时取消勾选「多音字生成备选读音」
+- 钉住的测试：`wind-engine/src/pinyin/generate_tests.rs::unresolved_polyphone_gets_common_alternate`、`::name_mode_uses_surname_reading_first`
+- 来源：内部（通用词库设计 §6）
+
+## 2026-12-03 · 码表造词按 stem 与多全码出码（0.137）
+- 合入：429aef0ae；范围：码表方案的自动造词（草稿层）、纯词表导入、`dict.encodeWords`
+- 变化：字有多个同长全码时，词的编码由一个变为多个（jjm「班级」类词）；词库给字写了 stem 列时按 stem 构词（虎码「的」code `u` stem `un`：「的人」由 `uire` 变 `unre`）。手工加词对话框仍只给主码
+- 触发条件：出厂即生效；单码方案（五笔86/98/06）结果不变
+- 回退旧行为：无（设计变更）
+- 钉住的测试：`wind-engine/tests/stem_encoding.rs::without_stem_all_significant_full_codes_participate`、`::stem_overrides_codes_when_forming_words`
+- 来源：内部（通用词库设计 §5）
 
 ## 2026-12-03 · 空码空格可选「原码上屏并补空格」（0.136）
 - 合入：0acd484ce；范围：主输入路 / 临时拼音 / 快捷输入，与方案无关
@@ -57,6 +147,35 @@
   `zero_weight_exact_word_leads_without_any_split`、`positive_weight_exact_word_still_demotes_sentence`、
   `score_node_zero_weight_is_far_below_weight_one`）
 - 来源：内部（输入 `sangedian` 出现「三个丶」）
+
+## 2026-11-30 · `cojt` 列出同步来的图片，选中写剪贴板、不上屏（0.137）
+- 范围：桌面与移动端核心的 `cojt`（仅开了「同步剪贴板」与「同步图片」时）。
+- 变化：别的设备复制了图片。前：`cojt` 里没有它 → 后：与文字按到达顺序混排，显示
+  「[图片] 来自 设备（大小）」；选中**不上屏任何文字**，由同步进程经局域网向来源设备取原图写进系统剪贴板，
+  完成后提示「图片已放入剪贴板，可按 Ctrl+V 粘贴」（失败提示原因）。显示候选从不取图；同一次选中只取一次。
+  已知局限：码表顶码（满码后再按键把首选顶上屏）若首选恰是图片条目，走的是只求文本的路径，
+  上屏空文本、不取图；要取图须用选择键选中。
+- 触发条件：需开「同步剪贴板」与「同步图片」，且收到过图片预告。
+- 回退旧行为：关闭「同步图片」。
+- 钉住的测试：`wind-coordinator/tests/sync_clip_candidates.rs::{received_image_is_listed_and_picking_it_fetches_without_text, image_arriving_while_shown_does_not_shift_the_fetch}`、
+  `wind-cmdbar/src/funcs/value_tests.rs::{sync_clip_label_marks_images_with_device_and_size, sync_clip_on_image_inserts_nothing_and_requests_fetch}`
+- 来源：内部（剪贴板同步，docs/design/sync-clipboard.md §7）
+
+## 2026-11-30 · 新增 `cojt` 同步来的剪贴板；display 为空的 `$CC` 命令不再出空白候选（0.137）
+- 范围：桌面所有方案的短语（含前缀列举与词库值里的 `$CC`）。
+- 变化：
+  - 打 `cojt`。前：无此短语 → 后：列出别的设备经「同步剪贴板」发来的内容，新的在前，
+    显示「来自 设备：预览」，选中上屏全文；一条都没收到时只出一条提示，选中不上屏：开关开着为
+    「同步来的剪贴板（暂无同步内容）」，关着为「同步来的剪贴板（暂无，需开启「同步剪贴板」）」。`cojt` 不进前缀列举（打 `co`、`coj` 时不列）。
+  - 显示部分求值为空的 `$CC` 命令（如上屏历史为空时的 `coll`）。前：出一条空白候选 / 空白前缀导航 →
+    后：整条不出，与无动作短语的空展开同处置。用户自写的短语若拿 `sel()` / `app()` / `title()` 等在短语上下文
+    恒为空的取值当 display，以前出一条空白但选中仍会执行的候选，现在整条不出——给 display 换成固定文字或包一层
+    `default(..., "说明")` 即可恢复。
+- 触发条件：`cojt` 需开「同步剪贴板」并收到过内容；空白 `$CC` 那条出厂即生效。
+- 回退旧行为：无（设计变更）；不想要 `cojt` 可在短语管理里停用。
+- 钉住的测试：`wind-coordinator/tests/sync_clip_candidates.rs`、
+  `wind-phrase/src/lib_tests.rs::{sync_clip_commands_list_newest_first_and_drop_absent, empty_command_display_is_not_listed_in_prefix_nav, dict_value_empty_command_display_drops}`
+- 来源：内部（剪贴板同步，docs/design/sync-clipboard.md §6）
 
 ## 2026-11-28 · 空码时入缓冲符号（出厂 `-`）也进编码栏（0.134）
 - 范围：所有方案；以五笔等码表方案最明显。

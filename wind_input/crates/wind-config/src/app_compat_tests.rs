@@ -849,3 +849,37 @@ fn empty_class_list_blocks_everything_for_that_process() {
     assert!(!c.initial_mode_applies_to_window("explorer.exe", "Progman"));
     assert!(c.initial_mode_applies_to_window("notepad.exe", "Notepad"));
 }
+
+// ── 候选窗定位 ────────────────────────────────────────────
+
+/// 三种定位方式都能解析、回写同串；compat.toml 写 follow_toolbar 读得出来，拼错的退回「跟随全局」。
+#[test]
+fn candidate_position_mode_roundtrip_and_parse() {
+    for v in ["follow_caret", "fixed", "follow_toolbar"] {
+        let m = CandidatePositionMode::from_config(v).unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(m.as_config(), v);
+    }
+    let c = parse_rules(
+        "[[apps]]\nprocess = \"a.exe\"\ncandidate_position_mode = \"follow_toolbar\"\n\n\
+         [[apps]]\nprocess = \"b.exe\"\ncandidate_position_mode = \"follow_toolbr\"\n",
+    );
+    let a = c.get_rule("a.exe").unwrap().candidate_position_mode;
+    assert_eq!(a, Some(CandidatePositionMode::FollowToolbar));
+    assert!(a.unwrap().follows_toolbar() && !a.unwrap().is_fixed());
+    assert_eq!(c.get_rule("b.exe").unwrap().candidate_position_mode, None);
+}
+
+/// 全局 `ui.candidate.position_mode` 的解析：认大小写，认不出的按默认（跟随光标）。
+#[test]
+fn global_candidate_position_parses_with_default_fallback() {
+    let mut c = crate::config::UiCandidateConfig::default();
+    for (raw, want) in [
+        ("follow_toolbar", CandidatePositionMode::FollowToolbar),
+        ("FIXED", CandidatePositionMode::Fixed),
+        ("follow_caret", CandidatePositionMode::FollowCaret),
+        ("bogus", CandidatePositionMode::FollowCaret),
+    ] {
+        c.position_mode = raw.into();
+        assert_eq!(c.position(), want, "{raw}");
+    }
+}

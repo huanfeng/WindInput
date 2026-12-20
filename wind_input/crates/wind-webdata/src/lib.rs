@@ -8,6 +8,8 @@
 
 mod theme_render;
 pub use theme_render::set_preview_build_id;
+mod phrase_groups;
+mod universal;
 mod user_dicts;
 
 use serde_json::{Value, json};
@@ -641,6 +643,23 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "userDicts.delete" => user_dicts::delete(h, params),
         "userDicts.importAs" => user_dicts::import_as(h, params),
         "userDicts.setEnabled" => user_dicts::set_enabled(h, params),
+        "universal.list" => universal::list(h, params),
+        "universal.import" => universal::import(h, params),
+        "universal.update" => universal::update(h, params),
+        "universal.entries" => universal::entries(h, params),
+        "universal.saveEntries" => universal::save_entries(h, params),
+        "universal.setEnabled" => universal::set_enabled(h, params),
+        "universal.setScope" => universal::set_scope(h, params),
+        "universal.delete" => universal::delete(h, params),
+        "universal.status" => universal::status(h, params),
+        "phraseGroups.list" => phrase_groups::list(h, params),
+        "phraseGroups.setEnabled" => phrase_groups::set_enabled(h, params),
+        "phraseGroups.setScope" => phrase_groups::set_scope(h, params),
+        "phraseGroups.reset" => phrase_groups::reset(h, params),
+        "phraseGroups.preview" => phrase_groups::preview(h, params),
+        "phraseGroups.import" => phrase_groups::import(h, params),
+        "phraseGroups.update" => phrase_groups::update(h, params),
+        "phraseGroups.delete" => phrase_groups::delete(h, params),
         // 删除一个方案的全部用户数据（数据方案目录、它的备份、方案覆盖）；共用数据的拒绝。
         "userdata.purgeSchema" => h.web_userdata_purge_schema(params),
 
@@ -2342,13 +2361,46 @@ pub trait WebDataRpc: WebDataHost {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(json!({ "codes": self.encode_texts(schema, &texts) }))
+        let opts = wind_engine::pinyin::generate::ReadingOptions {
+            alternates: params
+                .get("polyphone")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            as_name: params
+                .get("asName")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        };
+        let all = self.encode_texts_all(schema, &texts, opts);
+        let codes: Vec<&str> = all
+            .iter()
+            .map(|v| v.first().map_or("", String::as_str))
+            .collect();
+        Ok(json!({ "codes": codes, "allCodes": all }))
     }
 
     /// 出码统一入口：拼音类方案出拼音码，其余（码表/混输）按方案 `[[encoder.rules]]` 出词组码，
     /// 单字直取其全码（词组公式不接受单字，见 `EngineManager::encode_words`）。
     /// 返回与 `texts` 同序等长，失败位置为空串。一次性准备在这一层之下完成，单元素切片无额外代价。
     fn encode_texts(&self, schema: &str, texts: &[String]) -> Vec<String> {
+        // 单条取码（加词）只要主读音，不必算备选。
+        let opts = wind_engine::pinyin::generate::ReadingOptions {
+            alternates: false,
+            as_name: false,
+        };
+        self.encode_texts_all(schema, texts, opts)
+            .into_iter()
+            .map(|v| v.into_iter().next().unwrap_or_default())
+            .collect()
+    }
+
+    /// 多码版 [`Self::encode_texts`]：码表方案给出全部构词码（首个为主码），失败位置为空列表。
+    fn encode_texts_all(
+        &self,
+        schema: &str,
+        texts: &[String],
+        opts: wind_engine::pinyin::generate::ReadingOptions,
+    ) -> Vec<Vec<String>> {
         if texts.is_empty() {
             return Vec::new();
         }
@@ -2361,12 +2413,14 @@ pub trait WebDataRpc: WebDataHost {
         if !is_pinyin {
             // 与自动造词/快捷加词同一取码入口（码源=码表词库自身，规则=方案声明的公式），
             // 见 docs/design/codetable-auto-phrase.md §2「码源统一」。
-            return self.engine_mgr().encode_words(schema, &refs);
+            return self.engine_mgr().encode_words_all(schema, &refs);
         }
         // 优先词级消歧（多音字按词典权重），引擎无果时回退逐字反查表。
         // 两条路都回带空格的音节码（与 word_item 同形）；写入侧 normalize_add_code 会拆回扁平 key，
         // 并把空格当作显式切分采信。
-        let generated = self.engine_mgr().generate_words_pinyin(schema, &refs);
+        let generated = self
+            .engine_mgr()
+            .generate_words_readings(schema, &refs, opts);
         // 反查表的读锁在循环外取一次：逐词加锁在万级批量上纯属浪费。
         let reverse = self
             .reverse_lookup()
@@ -2375,7 +2429,13 @@ pub trait WebDataRpc: WebDataHost {
         generated
             .into_iter()
             .zip(&refs)
-            .map(|(code, text)| code.unwrap_or_else(|| reverse.gen_pinyin(text)))
+            .map(|(codes, text)| {
+                if !codes.is_empty() {
+                    return codes;
+                }
+                let c = reverse.gen_pinyin(text);
+                if c.is_empty() { Vec::new() } else { vec![c] }
+            })
             .collect()
     }
 
@@ -2993,6 +3053,8 @@ pub trait WebDataRpc: WebDataHost {
                     "weight": p.weight,
                     "enabled": p.enabled,
                     "isSystem": p.is_system,
+                    // 系统条目所属的短语组 id（用户短语为空串）
+                    "group": p.group,
                 })
             })
             .collect();
@@ -3115,6 +3177,7 @@ pub trait WebDataRpc: WebDataHost {
                 json!({
                     "code": p.code, "text": ui_text(&p.text), "weight": p.weight,
                     "position": p.position, "enabled": p.enabled, "isSystem": true,
+                    "group": p.group,
                 })
             })
             .collect();

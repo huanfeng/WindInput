@@ -96,6 +96,50 @@ fn plan_present(
     }
 }
 
+/// 主层与穿透装饰层（同尺寸的预乘 BGRA）按屏上叠放顺序合成的整张位图；`below` = 装饰垫在主层
+/// 下面。截图要的是用户看到的样子，而穿透装饰画在另一层上，主层里没有它们。
+fn compose_pass_layer(main: &[u8], pass: Option<(&[u8], bool)>) -> Vec<u8> {
+    let mut out = main.to_vec();
+    match pass {
+        Some((p, true)) => scene::composite_under(&mut out, p),
+        Some((p, false)) => scene::composite_over(&mut out, p),
+        None => {}
+    }
+    out
+}
+
+/// 最近一次成功交给宿主显示的候选帧（Windows host-render）：主层 + 穿透装饰层（同尺寸，`bool` =
+/// 垫在主层下面）。宿主显示期间本地窗口是隐藏的，缓冲停在上一次本地显示的样子，截图得取这一帧。
+#[cfg_attr(not(windows), allow(dead_code))]
+struct HostShownFrame {
+    buf: Vec<u8>,
+    width: u32,
+    height: u32,
+    pass: Option<(Vec<u8>, bool)>,
+}
+
+/// 截图取的像素 `(预乘 BGRA, 宽, 高)`：宿主正显示着候选帧就取它，否则取本地窗口（主层 + 正显示的
+/// 穿透窗口）。两边都按屏上叠放顺序合成穿透装饰层。
+fn shown_pixels(
+    host: Option<&HostShownFrame>,
+    local: &[u8],
+    local_size: (u32, u32),
+    local_pass: Option<(&[u8], bool)>,
+) -> (Vec<u8>, u32, u32) {
+    match host {
+        Some(f) => (
+            compose_pass_layer(&f.buf, f.pass.as_ref().map(|(p, b)| (p.as_slice(), *b))),
+            f.width,
+            f.height,
+        ),
+        None => (
+            compose_pass_layer(local, local_pass),
+            local_size.0,
+            local_size.1,
+        ),
+    }
+}
+
 use crate::window::{LayeredWindow, WindowMouse};
 use scene::{CandidateScene, CandidateSceneInput, CandidateSceneOptions};
 use std::time::{Duration, Instant};
@@ -142,15 +186,12 @@ pub struct RenderedFrame {
 impl RenderedFrame {
     /// 主层与穿透装饰层合成后的整张位图（截图用）。没拆层时就是 `buf`。
     pub fn composed(&self) -> Vec<u8> {
-        let mut out = self.buf.clone();
-        if let Some((pass, below)) = &self.pass_layer {
-            if *below {
-                scene::composite_under(&mut out, pass);
-            } else {
-                scene::composite_over(&mut out, pass);
-            }
-        }
-        out
+        compose_pass_layer(
+            &self.buf,
+            self.pass_layer
+                .as_ref()
+                .map(|(p, below)| (p.as_slice(), *below)),
+        )
     }
 }
 
@@ -401,9 +442,14 @@ pub struct CandidateWindow {
     /// 穿透窗口当前的屏上几何 (x, y, w, h)；None = 未显示。
     #[cfg(windows)]
     pass_presented: Option<(i32, i32, u32, u32)>,
+    /// 穿透窗口当前是否叠在主窗口下面（随最近一次调整 z 序时的帧，截图按它合成）。
+    #[cfg(windows)]
+    pass_below: bool,
     /// 穿透窗口建不出来：之后不再拆，穿透装饰回落到主窗口（按 block）。
     #[cfg_attr(not(windows), allow(dead_code))]
     pass_window_failed: bool,
+    /// 宿主正显示着的候选帧（截图用）；本地窗口显示或候选窗收起时清掉。
+    host_shown: Option<HostShownFrame>,
     /// 系统是否允许界面动画，默认 [`system_allows_animation`]；测试换桩。
     motion_allowed: fn() -> bool,
     /// `ui.theme.animation`（缺省开）。
@@ -491,6 +537,11 @@ pub struct CandidateWindow {
     /// 来自 ui.candidate.position_mode + custom_x/custom_y，每次 UpdateCandidates 同步。
     /// `Some((0, 0))` 是"已开启固定但尚未设定位置"，定位时落到屏幕默认锚点。
     fixed_pos: Option<(i32, i32)>,
+    /// 跟随工具栏模式下工具栏的可见矩形；`None` = 不跟随工具栏，或工具栏没显示（回退跟随光标）。
+    /// 每次 UpdateCandidates 由 UI 线程按当时的工具栏状态同步，优先级低于 `fixed_pos`。
+    toolbar_anchor: Option<toolbar_follow::ScreenRect>,
+    /// 跟随工具栏时上一帧选中的方位（粘滞用），组合结束清空。
+    toolbar_placement: Option<toolbar_follow::Placement>,
     /// 展开态（多行网格）的版式；`None` = 普通单行 / 单列。每次 UpdateCandidates 同步。
     /// 设计见 `docs/design/candidate-grid-expand.md`。
     grid: Option<wind_ui_types::CandidateGrid>,
@@ -582,7 +633,10 @@ impl CandidateWindow {
             pass_window: None,
             #[cfg(windows)]
             pass_presented: None,
+            #[cfg(windows)]
+            pass_below: false,
             pass_window_failed: false,
+            host_shown: None,
             motion_allowed: system_allows_animation,
             theme_animation: true,
             anim_allowed: system_allows_animation(),
@@ -618,6 +672,8 @@ impl CandidateWindow {
             user_offset: (0, 0),
             theme_shadow: true,
             fixed_pos: None,
+            toolbar_anchor: None,
+            toolbar_placement: None,
             grid: None,
             pin_hint_on: true,
             grid_box: Cell::new((0.0, 0.0, 0.0)),
@@ -709,19 +765,16 @@ impl CandidateWindow {
 
     /// 候选窗所在显示器的工作区 `(宽, 高)`（设备像素），交给场景算文字预算与屏幕安全上限。
     ///
-    /// Windows 按固定点（固定位置模式）或光标点查——固定位置可能落在与光标不同缩放/不同显示器
-    /// 的另一块屏上，取点与 DPI 探测一致。其它平台本地服务进程查不到显示器几何，给 None，
-    /// 场景退化为保守的兜底常量（见 [`CandidateSceneInput::screen_safety_max_width_px`]）。
+    /// Windows 按 [`Self::placement_probe`] 的点查（固定点 / 工具栏 / 光标），取点与 DPI 探测一致。
+    /// 其它平台本地服务进程查不到显示器几何，给 None，场景退化为保守的兜底常量（见
+    /// [`CandidateSceneInput::screen_safety_max_width_px`]）。
     ///
     /// 每帧只在渲染入口开头查一次，存进 [`Self::screen_extent`]（见 [`Self::layout_frame`]），
     /// 场景输入一律读存下的值。
     fn query_screen_extent(&self) -> Option<(u32, u32)> {
         #[cfg(windows)]
         {
-            let (px, py) = match self.fixed_pos {
-                Some(f) if f != (0, 0) => f,
-                _ => (self.x, self.y),
-            };
+            let (px, py) = self.placement_probe();
             let extent = crate::sys::monitor_work_area_width_at(px, py)
                 .zip(crate::sys::monitor_work_area_height_at(px, py));
             if extent.is_none() {
@@ -1034,6 +1087,11 @@ impl CandidateWindow {
         self.scene_opts.pager_in_preedit = on;
     }
 
+    /// 设置候选文字截断时保留的末尾字数（0=省略号在末尾）。来自 ui.candidate.truncate_keep_tail。
+    pub fn set_truncate_keep_tail(&mut self, n: u32) {
+        self.scene_opts.truncate_keep_tail = n;
+    }
+
     /// 设置翻页栏显示覆盖（横排档、竖排档）。来自 ui.candidate.pager_bar_display。
     pub fn set_pager_display(&mut self, h: String, v: String) {
         self.scene_opts.pager_display = (h, v);
@@ -1287,6 +1345,50 @@ impl CandidateWindow {
         self.fixed_pos = pos;
     }
 
+    /// 设置跟随工具栏的锚点：`Some(rect)`=贴在这块工具栏可见矩形旁边，`None`=不跟随工具栏。
+    pub fn set_toolbar_anchor(&mut self, rect: Option<toolbar_follow::ScreenRect>) {
+        self.toolbar_anchor = rect;
+    }
+
+    /// 定位所在屏的取点（DPI 与工作区查询共用）：固定点 > 工具栏 > 光标。
+    ///
+    /// 固定位置或工具栏可能落在与光标不同缩放 / 不同显示器的另一块屏上，按光标算会让窗口用错误
+    /// 的 DPI 渲染（字号忽大忽小）。
+    #[cfg_attr(not(any(windows, ext_presenter)), allow(dead_code))]
+    fn placement_probe(&self) -> (i32, i32) {
+        match (self.fixed_pos, self.toolbar_anchor) {
+            (Some(f), _) if f != (0, 0) => f,
+            (None, Some((l, t, _, _))) => (l, t),
+            _ => (self.x, self.y),
+        }
+    }
+
+    /// 跟随工具栏的落点，返回内容左上（与跟随光标分支的 `(px, py)` 同义）。
+    ///
+    /// `content` / `margin` / `keep_in` 须与 `toolbar` 同一坐标系（外部宿主路径先换成逻辑点）。
+    /// 记下方位供下一帧粘滞；间距默认 0（可见边直接相接），见 docs/design/candidate-follow-toolbar.md。
+    #[cfg_attr(not(any(windows, ext_presenter)), allow(dead_code))]
+    fn place_toolbar(
+        &mut self,
+        toolbar: toolbar_follow::ScreenRect,
+        content: (i32, i32),
+        margin: (i32, i32, i32, i32),
+        keep_in: (i32, i32, i32, i32),
+    ) -> (i32, i32) {
+        let (l, t, r, b) = toolbar;
+        let out = toolbar_follow::place_beside_toolbar(&toolbar_follow::Input {
+            toolbar,
+            content,
+            margin,
+            keep_in,
+            work: toolbar_work_area((l + r) / 2, (t + b) / 2),
+            gap: 0,
+            sticky: self.toolbar_placement,
+        });
+        self.toolbar_placement = Some(out.placement);
+        out.content
+    }
+
     /// 当前候选窗内容左上屏幕坐标（窗口左上 + 阴影扩边）。
     /// 供「定位方式」切到 fixed 时把当前实际位置落盘成 custom_x/custom_y。
     pub fn content_origin(&self) -> (i32, i32) {
@@ -1354,6 +1456,7 @@ impl CandidateWindow {
     #[cfg(windows)]
     pub fn show(&mut self) {
         let t_start = Instant::now();
+        self.host_shown = None;
         self.split_pass_decor = !self.pass_window_failed;
         let frame = self.render_frame();
         self.split_pass_decor = false;
@@ -1541,13 +1644,8 @@ impl CandidateWindow {
             return None;
         }
 
-        // DPI：按光标所在屏取缩放（Retina=2），几何/字号由 self.scale 派生。
-        // 固定位置模式按固定点取——固定位置可能落在与光标不同缩放的另一块屏上，
-        // 按光标算会让窗口用错误的 DPI 渲染（字号忽大忽小）。与 Windows 分支同一判据。
-        let (dpi_x, dpi_y) = match self.fixed_pos {
-            Some(f) if f != (0, 0) => f,
-            _ => (self.x, self.y),
-        };
+        // DPI：按定位所在屏取缩放（Retina=2），几何/字号由 self.scale 派生。取点见 placement_probe。
+        let (dpi_x, dpi_y) = self.placement_probe();
         let new_scale = crate::dpi::scale_for_point(dpi_x, dpi_y);
         if (new_scale - self.scale).abs() > 0.01 {
             self.scale = new_scale;
@@ -1563,13 +1661,13 @@ impl CandidateWindow {
         let (content_w, content_h) = (frame.content_w, frame.content_h);
         let (width, height) = frame.size();
 
-        // ── 定位：fixed_pos（用户固定位置）> place_window（跟随光标）──
+        // ── 定位：fixed_pos（用户固定位置）> toolbar_anchor（跟随工具栏，仅 Linux 有）> place_window（跟随光标）──
         //
         // Windows 那边还有第三级 `drag_pin`（本次组合内冻结拖动落位）。macOS 的拖动发生在
         // `.app` 侧的 NSPanel 上，服务进程这边的 mouse handler 是不产生事件的 mock，
         // `drag_pin` 恒为 None——会话内的落位冻结由 `.app` 自己记（见 CandidatePanel.dragPin）。
-        let (px, py, absolute, above_xy, clamp) = match self.fixed_pos {
-            Some(f) => {
+        let (px, py, absolute, above_xy, clamp) = match (self.fixed_pos, self.toolbar_anchor) {
+            (Some(f), _) => {
                 // 固定位置下窗口不随光标上下移动，"上翻"随之失去意义：placed_above 必须归 false，
                 // 否则 flip_when_above / swap_preedit_when_above 会让内容在一个不动的窗口里倒序。
                 self.placed_above = false;
@@ -1590,7 +1688,23 @@ impl CandidateWindow {
                 let (cx, cy) = (wx + lg(ml), wy + lg(mt));
                 (cx, cy, true, (cx, cy), (0, 0, 0, 0))
             }
-            None => {
+            // 跟随工具栏：工具栏矩形是宿主坐标，内容尺寸与扩边同固定分支一样先换成逻辑点。
+            // 坐标由服务端算定，按绝对位置交宿主（宿主只做越界夹回）。
+            (None, Some(tb)) => {
+                self.placed_above = false;
+                self.last_content_pos = None;
+                let s = self.scale.max(1.0);
+                let lg = |v: u32| (v as f32 / s).round() as i32;
+                let (kl, kt, kr, kb) = self.scene.skin_place_anchor(1.0 / s, self.scale).clamp;
+                let (cx, cy) = self.place_toolbar(
+                    tb,
+                    (lg(content_w), lg(content_h)),
+                    (lg(ml), lg(mt), lg(mr), lg(mb)),
+                    (kl, kt, kr, kb),
+                );
+                (cx, cy, true, (cx, cy), (0, 0, 0, 0))
+            }
+            (None, None) => {
                 // place_window 约定 caret_y 为光标【底端】（下方锚点=底端+gap），但 macOS .app 的
                 // caretRectToWire 发的是光标行【顶端】(top-left)，故这里把行高补上传光标底端 =
                 // self.y + self.caret_height，候选窗才落在光标行下方、不遮挡输入。
@@ -1778,12 +1892,8 @@ impl CandidateWindow {
             return None;
         }
 
-        // DPI 探测点：固定位置模式按固定点取缩放，而不是光标点——固定位置可能落在
-        // 与光标不同缩放的另一块屏上，按光标算会让窗口用错误的 DPI 渲染（字号忽大忽小）。
-        let (dpi_x, dpi_y) = match self.fixed_pos {
-            Some(f) if f != (0, 0) => f,
-            _ => (self.x, self.y),
-        };
+        // DPI 探测点见 placement_probe（固定点 / 工具栏 / 光标）。
+        let (dpi_x, dpi_y) = self.placement_probe();
         let new_scale = crate::dpi::scale_for_point(dpi_x, dpi_y);
         if (new_scale - self.scale).abs() > 0.01 {
             self.scale = new_scale;
@@ -1811,7 +1921,7 @@ impl CandidateWindow {
             );
         }
 
-        // ── 定位：三级优先级 drag_pin > fixed_pos > place_window(跟随光标) ──
+        // ── 定位：四级优先级 drag_pin > fixed_pos > toolbar_anchor > place_window(跟随光标) ──
         // 用户已手动拖动过本次组合的候选窗 → 冻结落位：位置固定、上/下方排列也不再翻转，
         // 否则窗口停在原处但内容突然倒序，视觉上会"自己变了个样"。
         // 落位按写入时的扩边记；换算到本帧扩边（无皮肤时两者相等，原样不变）。
@@ -1824,33 +1934,47 @@ impl CandidateWindow {
                 )
             })
         };
-        let mut screen_xy: Option<(i32, i32)> = match (drag_pin, self.fixed_pos) {
-            // 拖动落定：placed_above 保持不变（同上，避免窗口不动而内容倒序）。
-            (Some(p), _) => Some(p),
-            // 固定位置模式：窗口不再随光标上下移动，"上翻"随之失去意义 —— placed_above
-            // 必须归 false，否则 flip_when_above / swap_preedit_when_above 会让内容
-            // 在一个位置固定的窗口里莫名倒序。
-            (None, Some(f)) => {
-                self.placed_above = false;
-                self.last_content_pos = None;
-                Some(Self::place_fixed(
-                    f,
-                    self.x,
-                    self.y,
-                    width,
-                    height,
-                    (ml as i32, mt as i32, mr as i32, mb as i32),
-                ))
-            }
-            // 换帧重绘：内容没变，沿用上一帧落位（拖动中走上面的 drag_pin 分支）。
-            (None, None) if self.anim_repaint && self.visible => self
-                .last_content_pos
-                .map(|(px, py)| (px - ml as i32, py - mt as i32)),
-            (None, None) => None,
-        };
+        let mut screen_xy: Option<(i32, i32)> =
+            match (drag_pin, self.fixed_pos, self.toolbar_anchor) {
+                // 拖动落定：placed_above 保持不变（同上，避免窗口不动而内容倒序）。
+                (Some(p), _, _) => Some(p),
+                // 固定位置模式：窗口不再随光标上下移动，"上翻"随之失去意义 —— placed_above
+                // 必须归 false，否则 flip_when_above / swap_preedit_when_above 会让内容
+                // 在一个位置固定的窗口里莫名倒序。
+                (None, Some(f), _) => {
+                    self.placed_above = false;
+                    self.last_content_pos = None;
+                    Some(Self::place_fixed(
+                        f,
+                        self.x,
+                        self.y,
+                        width,
+                        height,
+                        (ml as i32, mt as i32, mr as i32, mb as i32),
+                    ))
+                }
+                // 跟随工具栏：与固定位置同理不再「上翻」。按可见内容盒对齐，扩边只用来换算窗口左上；
+                // 主题 / 用户偏移是相对光标的微调，这里不叠加。
+                (None, None, Some(tb)) => {
+                    self.placed_above = false;
+                    self.last_content_pos = None;
+                    let (cx, cy) = self.place_toolbar(
+                        tb,
+                        (content_w as i32, content_h as i32),
+                        (ml as i32, mt as i32, mr as i32, mb as i32),
+                        self.scene.skin_place_anchor(1.0, self.scale).clamp,
+                    );
+                    Some((cx - ml as i32, cy - mt as i32))
+                }
+                // 换帧重绘：内容没变，沿用上一帧落位（拖动中走上面的 drag_pin 分支）。
+                (None, None, None) if self.anim_repaint && self.visible => self
+                    .last_content_pos
+                    .map(|(px, py)| (px - ml as i32, py - mt as i32)),
+                (None, None, None) => None,
+            };
         if screen_xy.is_none() {
             // Windows 的 self.y 已是光标底端（与 show() 语义一致），直接传入。
-            // 主题位置偏移只在这条「跟随光标」分支叠加——上面两个分支是用户显式定位。
+            // 主题位置偏移只在这条「跟随光标」分支叠加——上面几个分支是用户显式定位。
             let offset = self.position_offset_px();
             let (px0, py0, above) = Self::place_window(
                 self.x,
@@ -1892,9 +2016,9 @@ impl CandidateWindow {
         let shadow = frame.shadow;
 
         self.mark_visible();
-        // 上方三级定位分支穷尽，此处必为 Some；debug 下断言，release 兜底到光标处而非
+        // 上方各定位分支穷尽，此处必为 Some；debug 下断言，release 兜底到光标处而非
         // (0,0)——真出现逻辑漏洞时窗口至少还在光标附近，不会莫名飞到屏幕左上角。
-        debug_assert!(screen_xy.is_some(), "定位三分支必有其一赋值 screen_xy");
+        debug_assert!(screen_xy.is_some(), "定位各分支必有其一赋值 screen_xy");
         let (screen_x, screen_y) = screen_xy.unwrap_or((self.x, self.y));
         self.apply_pager_follow(screen_x, screen_y);
         self.last_origin = (screen_x, screen_y);
@@ -2521,6 +2645,7 @@ impl CandidateWindow {
                 );
             },
             _ => unsafe {
+                self.pass_below = below;
                 let insert_after = if below { main } else { HWND_TOPMOST };
                 let _ = SetWindowPos(
                     pw.hwnd(),
@@ -2551,6 +2676,7 @@ impl CandidateWindow {
     pub fn hide(&mut self) {
         self.window.hide();
         self.hide_pass_window();
+        self.host_shown = None;
         #[cfg(windows)]
         {
             self.presented = None;
@@ -2566,6 +2692,7 @@ impl CandidateWindow {
         self.content_rect = None;
         self.last_content_pos = None; // 组合结束，下次显示重新落位
         self.placed_above = false; // 清除上方粘滞，下次组合按下方默认重新判定
+        self.toolbar_placement = None;
         self.report_flip_state(); // 粘滞一清，反转随之失效，须立刻让协调器跟上
         {
             let mut m = self.mouse.borrow_mut();
@@ -2593,6 +2720,23 @@ impl CandidateWindow {
         if let Some(t) = self.tooltip.as_mut() {
             t.hide_force();
         }
+    }
+
+    /// host-render 写帧成功后登记宿主正显示的那一帧（主层 + 穿透装饰层），截图按它出图。
+    #[cfg(windows)]
+    pub fn record_host_frame(
+        &mut self,
+        buf: Vec<u8>,
+        width: u32,
+        height: u32,
+        pass: Option<(Vec<u8>, bool)>,
+    ) {
+        self.host_shown = Some(HostShownFrame {
+            buf,
+            width,
+            height,
+            pass,
+        });
     }
 
     /// UI 循环每轮调用：推进悬停防抖（稳定后才发出 Hover 事件），并推进候选右键对气泡的
@@ -2717,14 +2861,35 @@ impl CandidateWindow {
         self.window.hwnd()
     }
 
+    /// 屏上看到的候选窗像素 `(预乘 BGRA, 宽, 高)`，取法见 [`shown_pixels`]。
+    fn capture_pixels(&self) -> (Vec<u8>, u32, u32) {
+        let size = self.window.size();
+        #[cfg(windows)]
+        let local_pass = self
+            .pass_window
+            .as_ref()
+            .filter(|pw| self.pass_presented.is_some() && pw.size() == size)
+            .map(|pw| (pw.buffer(), self.pass_below));
+        #[cfg(not(windows))]
+        let local_pass = None;
+        shown_pixels(
+            self.host_shown.as_ref(),
+            self.window.buffer(),
+            size,
+            local_pass,
+        )
+    }
+
     /// 将当前渲染帧保存为 PNG 文件（截图用）。
     pub fn capture_to_file(&self, path: &std::path::Path) -> Result<(), String> {
-        self.window.capture_to_file(path)
+        let (buf, w, h) = self.capture_pixels();
+        crate::screenshot::save_bgra_to_png(&buf, w, h, path)
     }
 
     /// 将当前渲染帧复制到剪贴板（截图用）。
     pub fn capture_to_clipboard(&self) -> Result<(), String> {
-        self.window.capture_to_clipboard()
+        let (buf, w, h) = self.capture_pixels();
+        crate::screenshot::copy_bgra_to_clipboard(&buf, w, h)
     }
 }
 
@@ -4902,11 +5067,32 @@ mod comment_above_tests;
 #[cfg(all(test, mock_text))]
 mod render_golden;
 
+/// 工具栏所在显示器的工作区（跟随工具栏定位用），取点为工具栏中心。
+#[cfg(windows)]
+fn toolbar_work_area(x: i32, y: i32) -> Option<toolbar_follow::ScreenRect> {
+    crate::sys::work_area_at(x, y)
+}
+
+/// Linux 外部宿主：屏幕几何只有 addon 拿得到，用它最近一次报来的那份（随打开菜单上报，整块根窗口、
+/// 不分显示器）；没报过为 `None`，落位取默认方位，越界由 addon 夹回。
+#[cfg(all(target_os = "linux", ext_presenter))]
+fn toolbar_work_area(_x: i32, _y: i32) -> Option<toolbar_follow::ScreenRect> {
+    crate::popup_menu::host_work_area()
+}
+
+/// 其它形态没有可跟随的工具栏（macOS 无悬浮工具栏、host 测试是 mock）。
+#[cfg(not(any(windows, all(target_os = "linux", ext_presenter))))]
+#[allow(dead_code)]
+fn toolbar_work_area(_x: i32, _y: i32) -> Option<toolbar_follow::ScreenRect> {
+    None
+}
+
 /// 场景已迁入 wind-scene；保留 `scene::` 这个路径名给本模块与子模块用。
 use wind_scene::candidate as scene;
 mod preview;
 pub use preview::PreviewQueue;
 mod skin_frame;
+mod toolbar_follow;
 
 /// 用户外观覆盖：阴影开关与位置偏移（ui.candidate.shadow / offset_x / offset_y）。
 ///

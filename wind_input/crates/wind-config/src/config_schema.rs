@@ -626,6 +626,16 @@ static REGISTRY: &[ConfigField] = &[
     ),
     f("ui.candidate.syllable_separator", Str),
     f("ui.candidate.hide_window", Bool),
+    f("ui.candidate.inline_highlight.enabled", Bool),
+    f(
+        "ui.candidate.inline_highlight.content",
+        Enum(&["candidate", "code_candidate"]),
+    ),
+    f(
+        "ui.candidate.inline_highlight.timing",
+        Enum(&["always", "hidden", "code_in_window"]),
+    ),
+    f("ui.candidate.inline_highlight.association", Bool),
     // 候选窗首显策略的全局默认档。per-app 覆盖走 compat.toml（右键菜单管理），
     // 那里的「跟随全局」一档就是回到本键。
     f(
@@ -650,6 +660,7 @@ static REGISTRY: &[ConfigField] = &[
         LayoutEnum(&["", "show", "hide"]),
     ),
     f("ui.candidate.max_chars", Int),
+    f("ui.candidate.truncate_keep_tail", Int),
     f("ui.candidate.min_window_width_horizontal", Int),
     f("ui.candidate.min_window_width_vertical", Int),
     f("ui.candidate.min_window_height_horizontal", Int),
@@ -688,7 +699,7 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.candidate.double_click_screenshot", Bool),
     f(
         "ui.candidate.position_mode",
-        Enum(&["follow_caret", "fixed"]),
+        Enum(&["follow_caret", "fixed", "follow_toolbar"]),
     ),
     f("ui.candidate.offset_x", Int),
     f("ui.candidate.offset_y", Int),
@@ -1045,6 +1056,48 @@ pub const SCHEMA_OVERRIDES: &[SchemaOverride] = &[
         key: "ui.candidate.per_page",
         section: "[candidate]",
         note: "方案可覆盖每页候选数；方案没写则用这里的值。临拼、快捷等扩展档不受影响。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_expand",
+        section: "[candidate]",
+        note: "方案可单独开关候选展开；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_rows",
+        section: "[candidate]",
+        note: "方案可覆盖展开态的可见行数；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_expand_advance",
+        section: "[candidate]",
+        note: "方案可覆盖「首次展开时高亮下移一行」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_page_skip_numbered",
+        section: "[candidate]",
+        note: "方案可覆盖「逐行翻页跳过带序号的行」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_pageupdown_screen",
+        section: "[candidate]",
+        note: "方案可覆盖「PageUp/PageDown 翻整屏」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_index_fill",
+        section: "[candidate]",
+        note: "方案可覆盖展开态序号的顺延方式；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_categories",
+        section: "[candidate]",
+        note: "方案可覆盖展开态的分类标签；方案没写则用这里的值。",
         fold: true,
     },
 ];

@@ -122,7 +122,8 @@ impl Coordinator {
     ///   与常驻策略无关（[`wind_engine::EngineManager::evict_idle_caches`]）；
     /// - 常驻关着时再摘掉闲置 `idle` 以上的方案引擎。
     ///
-    /// 放掉了东西就整理一次堆（释放只是回到分配器手里）。返回被摘的方案 id。
+    /// 放掉了东西、或上一拍以来建过引擎（按需加载、缓存重建、词库变动后重建都在取引擎的线程里
+    /// 现建，构建期的临时分配留在分配器手里），就整理一次堆。返回被摘的方案 id。
     pub(crate) fn idle_sweep(&self, idle: Duration) -> Vec<String> {
         let released = self.engine_mgr.evict_idle_caches(idle);
         let evicted = if self.rt().config.schema.keep_all_loaded {
@@ -130,7 +131,8 @@ impl Coordinator {
         } else {
             self.engine_mgr.evict_idle(idle)
         };
-        if !evicted.is_empty() || !released.is_empty() {
+        let built = self.engine_mgr.take_heap_dirty();
+        if !evicted.is_empty() || !released.is_empty() || built {
             crate::heap_trim::release_free_heap();
         }
         evicted
@@ -160,6 +162,32 @@ impl Coordinator {
             });
         if let Err(e) = spawned {
             tracing::warn!("无法启动闲置清扫线程: {e}（方案引擎不会自动卸载）");
+        }
+    }
+
+    /// 起通用词库派生线程：有复核请求（方案加载完、通用词库变动）才重建派生文件，
+    /// 每轮 upgrade、用完即放，不长期持有协调器；协调器析构后自行退出。
+    #[cfg(feature = "desktop-ui")]
+    pub(crate) fn spawn_universal_derive(&self) {
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("universal-derive".into())
+            .spawn(move || {
+                loop {
+                    let Some(c) = weak.upgrade() else {
+                        break;
+                    };
+                    if c.engine_mgr
+                        .wait_universal_work(std::time::Duration::from_secs(5))
+                    {
+                        c.engine_mgr.refresh_universal();
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("无法启动通用词库派生线程: {e}（通用词库不会自动生效）");
         }
     }
 

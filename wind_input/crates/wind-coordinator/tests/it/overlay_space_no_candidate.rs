@@ -74,6 +74,7 @@ fn install_zz(coord: &Coordinator) {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }]);
 }
 

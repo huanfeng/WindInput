@@ -39,6 +39,7 @@ fn leading_literal_wildcard_makes_whole_buffer_literal() {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     };
     c.debug_install_phrases(vec![seed("zzbd", "、")]);
     assert_eq!(c.wildcard_decision("", 'z'), Yield, "首位活码让位");
@@ -83,6 +84,7 @@ fn seed(code: &str, text: &str) -> wind_phrase::PhraseSeed {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }
 }
 

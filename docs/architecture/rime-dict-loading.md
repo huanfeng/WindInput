@@ -70,7 +70,7 @@
 |---|---|---|---|
 | 无 `columns:` 时列序 | 恒 `[text, code, weight]` | **投票探测**列序，权重仍取第 3 列 | 见 §3.3；兜底默认与 librime 一致 |
 | 必需列 | 仅 `text` | **text 与 code 都必需** | 缺任一 → 整库跳过并 ERROR（不静默降级），见 §6 R1 |
-| `stem` 列 | 用于造词/词素反查 | 占位顺延下标，不取用 | 无对应特性，无后果 |
+| `stem` 列 | 用于造词：带 stem 的字只用 stem；无 stem 的字所有占比 ≥5% 的码（含简码）参与 | 带 stem 的字只用其全部 stem；无 stem 的字只用**同长全码**档内占比 ≥5% 的码，简码不参与；组合 ≤32 | 不产出简码拼成的短废码（见 `docs/design/universal-dicts.md` §5） |
 | weight `%` 后缀 | 按预设词库缩放 | 解析失败 → 0，并计入 `ParseStats.bad_weight` 汇总告警 | 见 §6 R5 |
 | `use_preset_vocabulary` | essay 预设词库 | 未实现 | `%` 无基准可缩放 |
 | `# no comment` | 关闭注释处理 | **已实现**（见 §3.5） | 对齐 |

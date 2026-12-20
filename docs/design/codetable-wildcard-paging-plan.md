@@ -20,9 +20,9 @@
   5. **已知**：扩充后同组常用字进入，智能档先前放行的生僻字会被滤走、前页内容可能移位——用例钉住现状（Task 1 `smart_wildcard_group_without_common_keeps_all_until_common_arrives`）。**调用方永不向 `search_pattern` 传 0**（Composite 把 0 当不限、各层把 0 当空）。
 - 关闭通配 ⇒ 一切与现状逐键相同；开通配但串里没有通配位 ⇒ 分组、首批上限与关闭时相同（到底判据的改动对所有引擎生效，是契约 3 本意）。
 - 提交纪律：禁止 `git add -A` / `git add .` / `git commit -a` / `git stash`；新文件先 `git add -- <path>`；提交一律 `git commit -F - --only -- <自己的路径…>`；提交前 `git diff --cached --name-status` 核对暂存区、提交后 `git show --stat HEAD` 核对文件数/行数与自己的改动量相符。**任何提交都不带 `wind_input/Cargo.lock`**。每次提交前 `git -C <仓> branch --show-current` 须为 `feat/wildcard-paging`。
-- 路径：一切改动都在 `/home/dufeng/develop/windinput/wt-wcpage/{WindInput,WindInputDocs}` 下；**绝不**碰 `/home/dufeng/develop/windinput/{WindInput,wind-setting,WindInputDocs}`。wind-setting 本计划不改（见 Task 4 Step 1 的核对）。
+- 路径：一切改动都在 `../wt-wcpage/{WindInput,WindInputDocs}` 下；**绝不**碰 `../{WindInput,wind-setting,WindInputDocs}`。wind-setting 本计划不改（见 Task 4 Step 1 的核对）。
 - 格式化：禁止 `cargo fmt` / `cargo fmt --all`；只对自己改过的文件跑 `rustfmt --edition 2024 --check <file>`，其 diff 只落在自己 hunk 内才去掉 `--check` 执行，否则按 diff 手工采纳自己那几处。
-- 测试环境：cargo 一律在 `wind_input/` 下、带 `CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage`（先 `mkdir -p /tmp/wct-wcpage`；路径要短，别用 scratchpad）；全量跑加 `--no-fail-fast`。
+- 测试环境：cargo 一律在 `wind_input/` 下、带 `CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage`（先 `mkdir -p /tmp/wct-wcpage`；路径要短，别用 scratchpad）；全量跑加 `--no-fail-fast`。
 - 已知偶发红：`handle_direct_aux::tests::schema_source_not_ready_is_noop_then_warms`（并发时序，与本计划无关）。全量里它红了，单独重跑一次；单跑绿即记为偶发，不改它。
 - 集成测试依赖 `build_dev/data`，缺失时静默跳过而计数照绿——以 `--test codetable_wildcard` 耗时 ≥ 1s 且输出无「跳过」为数据在位判据。
 - 日志：`info!` 不得含用户输入 / 候选。
@@ -61,8 +61,8 @@
 - [ ] **Step 0: 记全量基线**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput && git status --short --branch && git log --oneline -1
-cd wind_input && mkdir -p /tmp/wct-wcpage && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcpage/baseline.log | grep -E "^test result" | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
+cd ../wt-wcpage/WindInput && git status --short --branch && git log --oneline -1
+cd wind_input && mkdir -p /tmp/wct-wcpage && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcpage/baseline.log | grep -E "^test result" | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
 ```
 
 Expected: 分支 `feat/wildcard-paging`，工作区除本计划文件外干净（若出现 `M wind_input/Cargo.lock`，不属于本计划、永不提交）；记下 `passed=` / `failed=` 两个数（Task 5 对照用）。`failed` 非 0 时先把失败名单记下（`grep -E "^test .* FAILED|panicked" /tmp/wct-wcpage/baseline.log`），它们不属于本计划；已知偶发项见 Global Constraints。
@@ -198,9 +198,9 @@ fn pure_wildcard_smart_filters_like_general() {
 - [ ] **Step 2: 跑，确认红**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput/wind_input && mkdir -p /tmp/wct-wcpage
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-candidate --lib filter::tests
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard pure_wildcard_smart_filters_like_general
+cd ../wt-wcpage/WindInput/wind_input && mkdir -p /tmp/wct-wcpage
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-candidate --lib filter::tests
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard pure_wildcard_smart_filters_like_general
 ```
 
 Expected: `smart_treats_all_wildcard_results_as_one_group` 红（kept 是 `["虑","眓","虙"]`）、`wildcard_group_does_not_leak_into_code_groups` 红（「佢」被 `merged_codes` 遮蔽）、`smart_wildcard_group_without_common_keeps_all_until_common_arrives` 红在第二个断言；`pure_wildcard_smart_filters_like_general` 红在 `assert_eq!(smart, general)`（`hanz` 智能 9 条 vs 常用 4 条量级）。
@@ -292,9 +292,9 @@ fn build_has_common(candidates: &[Candidate]) -> std::collections::HashMap<Smart
 - [ ] **Step 4: 跑，确认绿 + 相邻回归**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-candidate --lib filter::tests
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard --test codetable_filter_scope_consistency --test rare_phrase_scope --test common_chars_override --no-fail-fast
+cd ../wt-wcpage/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-candidate --lib filter::tests
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard --test codetable_filter_scope_consistency --test rare_phrase_scope --test common_chars_override --no-fail-fast
 ```
 
 Expected: 全绿；`codetable_wildcard` 耗时 ≥ 1s 且无「跳过」。
@@ -302,7 +302,7 @@ Expected: 全绿；`codetable_wildcard` 耗时 ≥ 1s 且无「跳过」。
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput
+cd ../wt-wcpage/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-candidate/src/filter.rs wind_input/crates/wind-coordinator/tests/codetable_wildcard.rs
 git -C . branch --show-current
 git diff --cached --name-status
@@ -644,10 +644,10 @@ fn pure_wildcard_first_batch_is_100_and_expands() {
 - [ ] **Step 2: 跑，确认红**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-engine --lib wildcard
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --lib expand_stop_tests
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard pure_wildcard_first_batch_is_100_and_expands
+cd ../wt-wcpage/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-engine --lib wildcard
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --lib expand_stop_tests
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard pure_wildcard_first_batch_is_100_and_expands
 ```
 
 Expected: wind-engine 编译失败 `error[E0425]: cannot find value \`CANDIDATE_LIMIT_CAP\` in module \`crate::engine\``（先把新测试里这一行注释掉可看到另外两条红：`wildcard_respects_single_code_input_and_max_candidates` 得 100 ≠ 150、`wildcard_primary_follows_max_candidates` 得 100 ≠ 150；看完恢复）；`expansion_continues_past_an_all_filtered_batch` 红在 `left: 100, right: 150`；`pure_wildcard_first_batch_is_100_and_expands` 红在 `has_more`。
@@ -775,10 +775,10 @@ pub(crate) const WILDCARD_INITIAL_LIMIT: usize = 100;
 - [ ] **Step 4: 跑，确认绿 + 相邻回归**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput/wind_input
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-engine --lib wildcard
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --lib expand_stop_tests handle_direct_aux handle_aux_code
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard --test input_flow --test codetable_filter_scope_consistency --test temp_pinyin_candidate_limit --no-fail-fast
+cd ../wt-wcpage/WindInput/wind_input
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-engine --lib wildcard
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --lib expand_stop_tests handle_direct_aux handle_aux_code
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard --test input_flow --test codetable_filter_scope_consistency --test temp_pinyin_candidate_limit --no-fail-fast
 ```
 
 Expected: 全绿（`handle_direct_aux::tests::schema_source_not_ready_is_noop_then_warms` 偶发红按 Global Constraints 处理）。重点看：`input_flow` 的 `test_dynamic_paging_expands_candidates`、`handle_direct_aux::tests::hits_survive_page_expansion`、`handle_aux_code::tests::arrow_navigation_does_not_lose_filter`（三者都走 `expand_candidates`）；`codetable_wildcard` 里 §10 的混输用例（`mixed_hanz_merges_wildcard_and_pinyin` / `mixed_azi_wildcard_first_then_pinyin` 等）在混输首批从 300 缩到 100 后仍绿。
@@ -788,7 +788,7 @@ Expected: 全绿（`handle_direct_aux::tests::schema_source_not_ready_is_noop_th
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput
+cd ../wt-wcpage/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-engine/src/engine.rs wind_input/crates/wind-engine/src/codetable/engine.rs wind_input/crates/wind-engine/src/mixed/engine.rs wind_input/crates/wind-coordinator/src/wildcard.rs wind_input/crates/wind-coordinator/src/handle_candidate.rs wind_input/crates/wind-coordinator/tests/codetable_wildcard.rs
 git -C . branch --show-current
 git diff --cached --name-status
@@ -989,9 +989,9 @@ fn page_end_relax_appends_filtered_wildcard_results() {
 - [ ] **Step 3: 跑**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput/wind_input
-time CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard --no-fail-fast 2>&1 | tail -30
-CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_filter_scope_consistency --test rare_phrase_scope --test common_chars_override --test single_char --no-fail-fast
+cd ../wt-wcpage/WindInput/wind_input
+time CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_wildcard --no-fail-fast 2>&1 | tail -30
+CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test -p wind-coordinator --test codetable_filter_scope_consistency --test rare_phrase_scope --test common_chars_override --test single_char --no-fail-fast
 ```
 
 Expected: 全绿、耗时 ≥ 1s、无「跳过」。第二条是「非通配 smart 分组与扩充行为不变」的既有锁；「关闭通配时逐键相同」由既有 `wildcard_off_by_default_changes_nothing` 覆盖。
@@ -1004,7 +1004,7 @@ Expected: 全绿、耗时 ≥ 1s、无「跳过」。第二条是「非通配 sm
 - [ ] **Step 4: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput
+cd ../wt-wcpage/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-coordinator/tests/codetable_wildcard.rs
 git -C . branch --show-current
 git diff --cached --name-status
@@ -1034,7 +1034,7 @@ git show --stat HEAD
 - [ ] **Step 1: 核对设置说明不需要改**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/wind-setting
+cd ../wt-wcpage/wind-setting
 grep -n 'schema.codetable.wildcard' -A8 src/assets/settings_manifest.toml | grep -nE '100|上限|最多' || echo "hint 不提条数，wind-setting 不改"
 ```
 
@@ -1082,7 +1082,7 @@ Expected: `hint 不提条数，wind-setting 不改`。若有命中，停下回�
 Run:
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInputDocs && pnpm install --frozen-lockfile && pnpm lint
+cd ../wt-wcpage/WindInputDocs && pnpm install --frozen-lockfile && pnpm lint
 ```
 
 Expected: 通过。
@@ -1131,7 +1131,7 @@ Expected: 通过。
 - [ ] **Step 4: 两个仓各自提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInputDocs
+cd ../wt-wcpage/WindInputDocs
 git branch --show-current
 git diff --cached --name-status
 git commit -F - --only -- content/docs/settings/schema/codetable.mdx content/docs/settings/input/index.mdx content/docs/guides/config/input.mdx <<'EOF'
@@ -1157,8 +1157,8 @@ git show --stat HEAD
 - [ ] **Step 1: 全量测试**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput/wind_input
-time CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcpage/full.log | grep -E "^test result|FAILED|panicked" | tail -60
+cd ../wt-wcpage/WindInput/wind_input
+time CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage TMPDIR=/tmp/wct-wcpage cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-wcpage/full.log | grep -E "^test result|FAILED|panicked" | tail -60
 grep -E "^test result" /tmp/wct-wcpage/full.log | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
 ```
 
@@ -1167,8 +1167,8 @@ Expected: `failed` 与开工前基线相同（基线为 0 则为 0；偶发项�
 - [ ] **Step 2: 编译门**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput/wind_input && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage cargo check-headless
-cd .. && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-wcpage ./scripts/dev.sh k
+cd ../wt-wcpage/WindInput/wind_input && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage cargo check-headless
+cd .. && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-wcpage ./scripts/dev.sh k
 ```
 
 Expected: 均通过。
@@ -1176,7 +1176,7 @@ Expected: 均通过。
 - [ ] **Step 3: 占位与提交范围自查**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-wcpage/WindInput
+cd ../wt-wcpage/WindInput
 base=$(git merge-base HEAD main)
 git log --oneline "$base"..HEAD
 git diff "$base"..HEAD --stat

@@ -1725,6 +1725,8 @@ impl CaretEnd {
 /// - `"page_screen_prev"` / `"page_screen_next"`：候选展开后翻一整屏（`rows` 行），未展开时
 ///   与 `page_prev` / `page_next` 相同
 /// - `"highlight_up"` / `"highlight_down"`：高亮上移 / 下移
+/// - `"grid_category_prev"` / `"grid_category_next"`：展开候选的分类标签切到上一个 / 下一个，
+///   未展开时不起作用（按键照旧）
 /// - `"cancel"`（别名 `"clear"`）：放弃当前输入，等同 Esc
 /// - `"select_candidate:N"`：选中当前页第 N 个候选（N 从 1 起、至多 10，`2` 即次选键）
 /// - `"select_char:N"`：以词定字，取当前高亮候选词的第 N 个字（N 从 1 起）
@@ -1744,6 +1746,12 @@ pub enum SessionAction {
     PageScreenNext,
     HighlightUp,
     HighlightDown,
+    /// 展开候选的分类标签（全部 / 单字 / 词组…）循环切到上一个 / 下一个，同展开态的
+    /// Shift+Tab / Tab；给 Tab 另有绑定、或想换个键的用户用。
+    ///
+    /// 只在展开且有标签栏时吞键，否则返回 `None` 让键落回原语义（见 `candidate_grid::grid_category_key`）。
+    GridCategoryPrev,
+    GridCategoryNext,
     /// 放弃当前输入：清空编码与候选，并退出 overlay 模式，语义等同 Esc。
     ///
     /// 诉求是 Esc 的替代键，不另立「只清空不退模式」的语义（普通输入下两者无区别）。`"clear"` 收作
@@ -1910,6 +1918,8 @@ impl SessionAction {
             "page_screen_next" => Self::PageScreenNext,
             "highlight_up" => Self::HighlightUp,
             "highlight_down" => Self::HighlightDown,
+            "grid_category_prev" => Self::GridCategoryPrev,
+            "grid_category_next" => Self::GridCategoryNext,
             // 与 `BoundAction::parse` 的同名动词逐字一致：同一个功能在两张表里写法不同的话，
             // 用户把配置从一张表挪到另一张就会静默失效。
             // （`key_actions` 那张表没有共键形态：它只认符号键与字母 z，翻页键压根解析不出来。）
@@ -2009,6 +2019,8 @@ impl std::fmt::Display for SessionAction {
             Self::PageScreenNext => f.write_str("page_screen_next"),
             Self::HighlightUp => f.write_str("highlight_up"),
             Self::HighlightDown => f.write_str("highlight_down"),
+            Self::GridCategoryPrev => f.write_str("grid_category_prev"),
+            Self::GridCategoryNext => f.write_str("grid_category_next"),
             // 别名 `clear` 刻意不回写——规范名只有一个，避免同一份配置在两次保存后
             // 出现两种写法。
             Self::Cancel => f.write_str("cancel"),
@@ -6048,6 +6060,9 @@ pub struct UiCandidateConfig {
     pub syllable_separator: String,
     #[serde(default)]
     pub hide_window: bool,
+    /// 嵌入高亮候选在光标处（`[ui.candidate.inline_highlight]`），见 [`InlineHighlightConfig`]。
+    #[serde(default)]
+    pub inline_highlight: InlineHighlightConfig,
     /// 候选文本字号：0（默认）= 跟随主题 `behavior.font_size`，>0 = 用户指定。
     ///
     /// 0 号字本身不合法，故可作「跟随」哨兵（R3「外观覆盖主题」）。旧的 `font_size_follow_theme`
@@ -6092,6 +6107,12 @@ pub struct UiCandidateConfig {
     /// 候选文本最大显示字数，超出截断（0=不限）。
     #[serde(default)]
     pub max_chars: usize,
+    /// 候选文字被截断时保留末尾几个字，省略号移到中间（0=省略号在末尾）。
+    ///
+    /// 同前缀的长短语只差在末尾，末尾省略时显示成同一串，无法区分。字数截断（[`Self::max_chars`]）
+    /// 与候选窗按像素宽度的截断都按此执行；放不下时先减末尾字数，头部至少留一个字。
+    #[serde(default)]
+    pub truncate_keep_tail: usize,
     /// 横排候选窗的最小宽度，单位 dp（0=关闭，跟随内容）。
     ///
     /// 下限量的是整个窗口（含翻页栏、内边距、序号列），候选照常紧凑左对齐，凑不满的宽度留在右侧，
@@ -6220,8 +6241,9 @@ pub struct UiCandidateConfig {
     /// 只认空白处：候选项按下即上屏、窗口消失，翻页键会换页；空白处单击只起拖动，双击不误伤。
     #[serde(default)]
     pub double_click_screenshot: bool,
-    /// 候选窗定位方式："follow_caret"（默认，跟随光标）/ "fixed"（固定屏幕坐标）。
-    /// fixed 下窗口不再随光标移动，也不再上翻（flip/swap_when_above 随之失去意义）。
+    /// 候选窗定位方式："follow_caret"（默认，跟随光标）/ "fixed"（固定屏幕坐标）/
+    /// "follow_toolbar"（贴在工具栏旁边；工具栏没显示时回退跟随光标，自动隐藏仍按原位置）。
+    /// 后两种下窗口不再随光标移动，也不再上翻（flip/swap_when_above 随之失去意义）。
     #[serde(default = "default_candidate_position_mode")]
     pub position_mode: String,
     /// 候选窗相对光标的用户偏移（dp，X 正值向右，Y 正值恒为「远离光标」：下方定位向下推、
@@ -6261,6 +6283,88 @@ fn default_candidate_shadow() -> String {
 
 fn default_candidate_position_mode() -> String {
     "follow_caret".to_string()
+}
+
+/// 嵌入高亮候选在光标处：把当前高亮候选放进应用光标处的组合串里预览，按空格上屏的就是它。
+///
+/// 只改组合串的显示，不改上屏语义，也不改编码显示方式（`preedit_display`）：编码在不在光标处、
+/// 候选窗里显不显示编码，都照 `preedit_display` 原样。见 docs/design/inline-first-candidate.md。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InlineHighlightConfig {
+    /// 总开关，默认关。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 显示内容：`"candidate"`（默认，只显示高亮候选）/ `"code_candidate"`（编码 + 高亮候选）。
+    #[serde(default = "default_inline_highlight_content")]
+    pub content: String,
+    /// 显示时机：`"always"`（默认）/ `"hidden"`（仅候选窗隐藏时）/ `"code_in_window"`
+    /// （非嵌入编码模式：编码显示在候选窗里、且候选窗看得见时）。值域会随新的时机扩展。
+    #[serde(default = "default_inline_highlight_timing")]
+    pub timing: String,
+    /// 联想态是否也嵌入高亮的联想候选，默认开。预留项，不进设置页。
+    #[serde(default = "default_true")]
+    pub association: bool,
+}
+
+impl Default for InlineHighlightConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            content: default_inline_highlight_content(),
+            timing: default_inline_highlight_timing(),
+            association: true,
+        }
+    }
+}
+
+fn default_inline_highlight_content() -> String {
+    "candidate".to_string()
+}
+
+fn default_inline_highlight_timing() -> String {
+    "always".to_string()
+}
+
+/// 嵌入高亮候选的显示内容（解析自 `ui.candidate.inline_highlight.content`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineHighlightContent {
+    /// 只显示高亮候选。
+    Candidate,
+    /// 编码 + 高亮候选。
+    CodeCandidate,
+}
+
+impl InlineHighlightContent {
+    /// 解析配置字符串（未知 → 默认 `Candidate`）。
+    pub fn from_config(s: &str) -> Self {
+        match s.trim() {
+            "code_candidate" => Self::CodeCandidate,
+            _ => Self::Candidate,
+        }
+    }
+}
+
+/// 嵌入高亮候选的显示时机（解析自 `ui.candidate.inline_highlight.timing`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineHighlightTiming {
+    /// 总是。
+    Always,
+    /// 仅候选窗隐藏时（`hide_window` 或运行时切换）。
+    Hidden,
+    /// 非嵌入编码模式：编码显示在候选窗里（`candidate_top` / `candidate_inline`）且候选窗看得见，
+    /// 保证用户始终看得到编码。
+    CodeInWindow,
+}
+
+impl InlineHighlightTiming {
+    /// 解析配置字符串（未知 → 默认 `Always`）。
+    pub fn from_config(s: &str) -> Self {
+        match s.trim() {
+            "hidden" => Self::Hidden,
+            "code_in_window" => Self::CodeInWindow,
+            _ => Self::Always,
+        }
+    }
 }
 
 /// 编码显示方式（解析自 ui.candidate.preedit_display）。
@@ -6335,10 +6439,12 @@ impl Default for UiCandidateConfig {
             preedit_display: default_preedit_display(),
             syllable_separator: default_syllable_separator(),
             hide_window: false,
+            inline_highlight: InlineHighlightConfig::default(),
             font_size: 0.0,
             pager_bar_display: ByLayout::default(),
             page_number_display: ByLayout::default(),
             max_chars: 16,
+            truncate_keep_tail: 0,
             // 五项下限均默认关闭：任何非零默认都会让存量用户升级后候选窗突然变宽/变高。
             min_window_width_horizontal: 0,
             min_window_width_vertical: 0,
@@ -6377,6 +6483,12 @@ impl UiCandidateConfig {
     /// 是否为固定位置模式（position_mode="fixed"）。
     pub fn is_fixed_position(&self) -> bool {
         self.position_mode.eq_ignore_ascii_case("fixed")
+    }
+
+    /// 解析后的定位方式；认不出的取值按跟随光标（默认值）处理。
+    pub fn position(&self) -> crate::app_compat::CandidatePositionMode {
+        crate::app_compat::CandidatePositionMode::from_config(&self.position_mode)
+            .unwrap_or(crate::app_compat::CandidatePositionMode::FollowCaret)
     }
 
     /// 解析后的编码显示方式。
@@ -6436,8 +6548,10 @@ impl UiCandidateConfig {
     ///
     /// 「字」按字素簇计（口径同悬停提示的截断与折行）：按码位切会把 emoji ZWJ 序列、
     /// 组合符、变体选择符拦腰切开，屏上冒出半个字形。
+    ///
+    /// [`Self::truncate_keep_tail`] 非 0 时省略号在中间（见 [`truncate_graphemes`]）。
     pub fn truncate_display(&self, text: &str) -> String {
-        truncate_graphemes(text, self.max_chars)
+        truncate_graphemes(text, self.max_chars, self.truncate_keep_tail)
     }
 
     /// 展开态网格单格的显示截断：取 `max_chars` 与 `grid_cell_max_chars` 中更紧的那个
@@ -6448,7 +6562,7 @@ impl UiCandidateConfig {
             (m, 0) => m,
             (m, g) => m.min(g),
         };
-        truncate_graphemes(text, limit)
+        truncate_graphemes(text, limit, self.truncate_keep_tail)
     }
 
     /// 展开态的生效可见行数（夹进 [`GRID_ROWS_RANGE`]）。
@@ -6458,13 +6572,45 @@ impl UiCandidateConfig {
     }
 }
 
-/// 按字素簇截断到 `limit` 个（0 = 不截），超出时追加 [`TRUNCATION_MARK`]。
-fn truncate_graphemes(text: &str, limit: usize) -> String {
+/// 按字素簇截断到 `limit` 个（0 = 不截），超出时加 [`TRUNCATION_MARK`]。
+///
+/// `keep_tail` = 0 时截成「前 `limit` 簇 + …」；否则截成「头 + … + 末尾 `keep_tail` 簇」，头尾合计
+/// `limit` 簇，头部至少留一簇（`keep_tail` 因此最多取 `limit - 1`）。
+fn truncate_graphemes(text: &str, limit: usize, keep_tail: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    match text.grapheme_indices(true).nth(limit) {
-        Some((cut, _)) if limit > 0 => format!("{}{TRUNCATION_MARK}", &text[..cut]),
-        _ => text.to_string(),
+    if limit == 0 {
+        return text.to_string();
     }
+    let starts: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+    if starts.len() <= limit {
+        return text.to_string();
+    }
+    let tail = keep_tail.min(limit - 1);
+    let head = limit - tail;
+    let tail_start = if tail == 0 {
+        text.len()
+    } else {
+        starts[starts.len() - tail]
+    };
+    format!(
+        "{}{TRUNCATION_MARK}{}",
+        &text[..starts[head]],
+        &text[tail_start..]
+    )
+}
+
+/// 把显示文本 `disp` 拆回截断前后的两段：`disp` 是 `full` 截掉一段、换成 [`TRUNCATION_MARK`] 的
+/// 产物时返回 `(头, 尾)`（尾为空即末尾截断），未截断或不是这种形态返回 `None`。
+///
+/// 原文本身含 `…` 时可能有多种拆法，取尾最短的那种；各种拆法拼出的显示文本相同。
+pub fn split_truncated<'a>(full: &str, disp: &'a str) -> Option<(&'a str, &'a str)> {
+    if disp == full {
+        return None;
+    }
+    let mark_len = TRUNCATION_MARK.len_utf8();
+    disp.rmatch_indices(TRUNCATION_MARK)
+        .map(|(i, _)| (&disp[..i], &disp[i + mark_len..]))
+        .find(|(h, t)| full.len() > h.len() + t.len() && full.starts_with(h) && full.ends_with(t))
 }
 
 /// 显示截断追加的标记。候选窗（[`UiCandidateConfig::truncate_display`]）与悬停提示共用：
@@ -8997,7 +9143,7 @@ impl Config {
         out
     }
 
-    /// 解析数据根下的程序自带文件（`system.phrases.toml` / `pinyin_map.txt` 等）：
+    /// 解析数据根下的程序自带文件（`system.comments.toml` / `pinyin_map.txt` 等）：
     /// 按 `user > custom > data` 逐层找，整体替换语义（不做键级合并）。各层均无返回 None。
     ///
     /// 合并语义只有 `config.toml`（四层）与 `compat.toml`（字段级）两处，各有专用加载器，不走本函数。

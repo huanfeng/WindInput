@@ -1503,8 +1503,17 @@ void X11CandidatePanel::handleMenuEvent(xcb_generic_event_t* ev)
     }
     case XCB_BUTTON_PRESS: {
         auto* e = reinterpret_cast<xcb_button_press_event_t*>(ev);
+        if (const int32_t delta = x11MenuWheelDelta(e->detail); delta != 0) {
+            // 滚轮（4/5）：服务端滚指针下那一层（不在菜单上就忽略）。先报积着的移动，滚动后的
+            // 悬停按这个位置重算。同移动不续空闲计时：真滚动了会来新菜单帧，那条路会续。
+            flushMenuMotion();
+            if (menuOpen() && cb_.menuPointer) {
+                cb_.menuPointer(MENU_POINTER_WHEEL, uint32_t(delta), e->root_x, e->root_y);
+            }
+            break;
+        }
         if (e->detail < 1 || e->detail > 3) {
-            break; // 滚轮（4/5）与侧键：Windows 菜单不处理，这里也不报
+            break; // 横向滚轮（6/7）与侧键不报
         }
         flushMenuMotion();
         if (!menuOpen()) {

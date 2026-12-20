@@ -482,6 +482,9 @@ pub enum CandidatePositionMode {
     FollowCaret,
     /// 固定在 `candidate_x/candidate_y`（该应用自己的一份坐标）。
     Fixed,
+    /// 跟随工具栏：贴在工具栏旁边，按可见边对齐。工具栏没显示时回退跟随光标。
+    /// 见 docs/design/candidate-follow-toolbar.md。
+    FollowToolbar,
 }
 
 impl CandidatePositionMode {
@@ -491,6 +494,7 @@ impl CandidatePositionMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "follow_caret" => Some(Self::FollowCaret),
             "fixed" => Some(Self::Fixed),
+            "follow_toolbar" => Some(Self::FollowToolbar),
             _ => None,
         }
     }
@@ -499,11 +503,16 @@ impl CandidatePositionMode {
         match self {
             Self::FollowCaret => "follow_caret",
             Self::Fixed => "fixed",
+            Self::FollowToolbar => "follow_toolbar",
         }
     }
     /// 是否固定位置。
     pub fn is_fixed(self) -> bool {
         matches!(self, Self::Fixed)
+    }
+    /// 是否跟随工具栏。
+    pub fn follows_toolbar(self) -> bool {
+        matches!(self, Self::FollowToolbar)
     }
 }
 

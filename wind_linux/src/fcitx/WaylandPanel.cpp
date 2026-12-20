@@ -84,6 +84,7 @@ struct WaylandListeners {
         if ((caps & WL_SEAT_CAPABILITY_POINTER) && !self->pointer_) {
             self->pointer_ = wl_seat_get_pointer(seat);
             wl_pointer_add_listener(self->pointer_, &kPtr, self);
+            self->menuWheel_.reset();
             self->ensureRelativePointer();
         } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && self->pointer_) {
             if (self->relPtr_) {
@@ -138,10 +139,8 @@ struct WaylandListeners {
         if (!self->isPopupSurface(surface)) {
             return;
         }
-        // 子 surface 的原点就是位图原点；主 surface 的原点是位图里的 mainOrigin（裁切时非 0）。
-        const double sc = self->reportedScale_;
-        self->ptrOffX_ = surface == self->child_ ? 0 : self->mainOriginX_ / sc;
-        self->ptrOffY_ = surface == self->child_ ? 0 : self->mainOriginY_ / sc;
+        self->ptrOnChild_ = surface == self->child_;
+        self->updatePtrOffset();
         self->pointerInside_ = true;
         self->pointerX_ = wl_fixed_to_double(x) + self->ptrOffX_;
         self->pointerY_ = wl_fixed_to_double(y) + self->ptrOffY_;
@@ -154,6 +153,7 @@ struct WaylandListeners {
     {
         auto* self = static_cast<WaylandCandidatePanel*>(data);
         self->retired_.pointerLeave(self->retiredKey(surface));
+        self->menuWheel_.reset();
         self->reapRetired(false); // 指针停在退役 surface 上时拖着没销毁的，此刻可以了
         if (surface && surface == self->menuPtrSurface_) {
             self->menuPtrSurface_ = nullptr;
@@ -340,9 +340,19 @@ struct WaylandListeners {
             self->openContextMenu(contextMenuTarget(hit));
         }
     }
-    static void ptrAxis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value)
+    static void ptrAxis(void* data, wl_pointer* ptr, uint32_t, uint32_t axis, wl_fixed_t value)
     {
         auto* self = static_cast<WaylandCandidatePanel*>(data);
+        if (self->menuWheelTarget()) {
+            // 菜单：成帧后在 ptrFrame 报（同帧可能还有离散值）；没有 frame 事件的旧版本当场报。
+            if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+                self->menuWheel_.axis(wl_fixed_to_double(value));
+                if (!pointerHasFrames(ptr)) {
+                    self->flushMenuWheel();
+                }
+            }
+            return;
+        }
         if (LayerSurf* ls = self->pointerLayer_; ls && WaylandCandidatePanel::isPanel(*ls)) {
             // 工具栏 / 软键盘：同 X11 的滚轮按钮编号，4 = 上、5 = 下（正值 = 向下）
             if (!ls->dragging && !self->screenMenu_ && axis == WL_POINTER_AXIS_VERTICAL_SCROLL
@@ -357,6 +367,38 @@ struct WaylandListeners {
             return;
         }
         self->cb_.scroll(value > 0 ? -120 : 120);
+    }
+
+    // wl_pointer v5+：一次滚动的各部分（axis / axis_discrete / axis_value120）以 frame 收尾。
+    // 候选窗与面板仍按逐条 axis 处理（与 v1 时一致），只有菜单按帧取 delta。
+    static bool pointerHasFrames(wl_pointer* ptr)
+    {
+#ifdef WL_POINTER_FRAME_SINCE_VERSION
+        return ptr && wl_pointer_get_version(ptr) >= WL_POINTER_FRAME_SINCE_VERSION;
+#else
+        (void)ptr;
+        return false;
+#endif
+    }
+    static void ptrFrame(void* data, wl_pointer*)
+    {
+        static_cast<WaylandCandidatePanel*>(data)->flushMenuWheel();
+    }
+    static void ptrAxisSource(void*, wl_pointer*, uint32_t) {}
+    static void ptrAxisStop(void*, wl_pointer*, uint32_t, uint32_t) {}
+    static void ptrAxisDiscrete(void* data, wl_pointer*, uint32_t axis, int32_t discrete)
+    {
+        auto* self = static_cast<WaylandCandidatePanel*>(data);
+        if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && self->menuWheelTarget()) {
+            self->menuWheel_.discrete(discrete);
+        }
+    }
+    static void ptrAxisValue120(void* data, wl_pointer*, uint32_t axis, int32_t value120)
+    {
+        auto* self = static_cast<WaylandCandidatePanel*>(data);
+        if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && self->menuWheelTarget()) {
+            self->menuWheel_.value120(value120);
+        }
     }
 
     static void relMotion(void* data, zwp_relative_pointer_v1*, uint32_t, uint32_t, wl_fixed_t dx,
@@ -493,16 +535,18 @@ struct WaylandListeners {
         r->owner->reapRetired(false);
     }
 
-    static void popupRect(void*, zwp_input_popup_surface_v2*, int32_t x, int32_t y, int32_t w,
+    static void popupRect(void* data, zwp_input_popup_surface_v2*, int32_t x, int32_t y, int32_t w,
                           int32_t h)
     {
-        // 合成器告知的文本光标矩形（popup 自己的坐标系里）。仅诊断用：摆位是合成器的事。
+        // 合成器告知的文本光标矩形（popup 主 surface 的坐标系里）。摆位是合成器的事，这里只据它判
+        // popup 有没有被翻到光标上方。
         static int32_t last[4] = {-1, -1, -1, -1};
         if (last[0] != x || last[1] != y || last[2] != w || last[3] != h) {
             last[0] = x, last[1] = y, last[2] = w, last[3] = h;
             WIND_DEBUG() << "popup text_input_rectangle (" << x << "," << y << " " << w << "x" << h
                         << ")";
         }
+        static_cast<WaylandCandidatePanel*>(data)->onPopupTextRect(y, h);
     }
 };
 
@@ -569,7 +613,8 @@ const zwlr_layer_surface_v1_listener kProbeListener = [] {
 }();
 } // namespace
 
-// 绑的是 wl_pointer v1，较新的 frame / axis_* 事件不会来；逐成员赋值免得各版本头文件的成员数不同而告警。
+// wl_seat 按 kSeatVersion 绑，wl_pointer 随之同版本：该版本会发的事件在这里必须都有回调
+// （libwayland 收到空回调的事件直接崩）。逐成员赋值免得各版本头文件的成员数不同而告警。
 const wl_pointer_listener WaylandListeners::kPtr = [] {
     wl_pointer_listener l{};
     l.enter = ptrEnter;
@@ -577,6 +622,15 @@ const wl_pointer_listener WaylandListeners::kPtr = [] {
     l.motion = ptrMotion;
     l.button = ptrButton;
     l.axis = ptrAxis;
+#ifdef WL_POINTER_FRAME_SINCE_VERSION
+    l.frame = ptrFrame;
+    l.axis_source = ptrAxisSource;
+    l.axis_stop = ptrAxisStop;
+    l.axis_discrete = ptrAxisDiscrete;
+#endif
+#ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
+    l.axis_value120 = ptrAxisValue120;
+#endif
     return l;
 }();
 
@@ -702,7 +756,17 @@ void WaylandCandidatePanel::onGlobal(uint32_t name, const char* iface, uint32_t 
             onScaleChanged_();
         }
     } else if (std::strcmp(iface, "wl_seat") == 0 && !seat_) {
-        seat_ = static_cast<wl_seat*>(wl_registry_bind(registry_, name, &wl_seat_interface, 1));
+        // 菜单滚轮要 wl_pointer v8 的 axis_value120（退一步 v5 的 axis_discrete）；头文件太旧、
+        // 回调接不全的版本不绑（见 kPtr）。v9 的 axis_relative_direction 没接，不能越过 8。
+#if defined(WL_POINTER_AXIS_VALUE120_SINCE_VERSION)
+        constexpr uint32_t kSeatVersion = 8;
+#elif defined(WL_POINTER_FRAME_SINCE_VERSION)
+        constexpr uint32_t kSeatVersion = 5;
+#else
+        constexpr uint32_t kSeatVersion = 1;
+#endif
+        seat_ = static_cast<wl_seat*>(
+            wl_registry_bind(registry_, name, &wl_seat_interface, std::min(version, kSeatVersion)));
         wl_seat_add_listener(seat_, &kSeatListener, this);
     }
     // 输出、compositor、layer-shell 到达的先后不定：哪个最后到，哪次补建。
@@ -911,6 +975,9 @@ void WaylandCandidatePanel::teardown(bool alive)
     childViewport_ = nullptr;
     childMapped_ = false;
     mainOriginX_ = mainOriginY_ = 0;
+    candOffX_ = candOffY_ = 0;
+    popupFlipped_ = false;
+    mainLogicalH_ = 0;
     lastMode_ = WaylandSkinMode::Whole;
     surfaceRole_ = Role::None;
     panelSurf_ = nullptr;
@@ -937,6 +1004,7 @@ void WaylandCandidatePanel::dropPopup()
         popup_ = nullptr;
     }
     im_ = nullptr;
+    popupFlipped_ = false; // 新 popup 等合成器报了光标矩形再判
 }
 
 void WaylandCandidatePanel::releaseBuffer(wl_buffer* b)
@@ -1206,9 +1274,9 @@ void WaylandCandidatePanel::hideAll()
 
 bool WaylandCandidatePanel::present(fcitx::InputContext* ic)
 {
-    // 凑出要显示的层并排版。候选恒在左上角（命中表坐标因此不受影响）；tooltip 在已知悬停行时
-    // 贴在候选窗右侧、与该行顶对齐，否则与状态气泡、Toast 一起竖排在候选下方。层与层之间的
-    // 间隙由各层自带的阴影扩边提供。
+    // 凑出要显示的层并排版。坐标按候选窗坐标系（候选恒在原点，命中表坐标因此不受影响）；tooltip
+    // 在已知悬停行时按服务端的落位摆在行下方 / 窗口右侧，否则与状态气泡、Toast 一起竖排在候选下方。
+    // 层与层之间的间隙由各层自带的阴影扩边提供。
     struct Placed {
         const SharedFrame* f;
         int32_t x, y; // 菜单的阴影扩边可能落到负坐标（超出 surface 左上，被裁掉）
@@ -1220,18 +1288,37 @@ bool WaylandCandidatePanel::present(fcitx::InputContext* ic)
         return l.on && !l.onLayer && f.width != 0 && f.height != 0 && f.stride >= f.width * 4
                && f.bgra.size() >= size_t(f.stride) * f.height;
     };
-    uint32_t candW = 0, candH = 0, canvasW = 0, canvasH = 0;
+    auto menuUsable = [](const MenuLayer& m) {
+        return m.on && m.frame.width && m.frame.height
+               && m.frame.bgra.size() >= size_t(m.frame.stride) * m.frame.height;
+    };
+    bool menuOn = false;
+    for (const auto& m : menus_) {
+        menuOn = menuOn || menuUsable(m);
+    }
+    uint32_t candW = 0, candH = 0;
+    // 各层在候选窗坐标系里的外接范围；rest* 不含跟随候选的 tooltip（合成器摆位只看它以外的部分）。
+    int32_t minX = 0, minY = 0;
+    int64_t maxX = 0, maxY = 0, restW = 0, restH = 0;
     popupStatusRect_.reset();
-    auto grow = [&](const Placed& p) {
-        canvasW = std::max<int64_t>(canvasW, int64_t(p.x) + p.f->width);
-        canvasH = std::max<int64_t>(canvasH, int64_t(p.y) + p.f->height);
+    auto grow = [&](const Placed& p, bool tip) {
+        maxX = std::max<int64_t>(maxX, int64_t(p.x) + p.f->width);
+        maxY = std::max<int64_t>(maxY, int64_t(p.y) + p.f->height);
+        if (!tip) {
+            restW = std::max<int64_t>(restW, int64_t(p.x) + p.f->width);
+            restH = std::max<int64_t>(restH, int64_t(p.y) + p.f->height);
+        }
     };
     if (usable(layers_[0])) {
         placed[n++] = {&layers_[0].frame, 0, 0};
         candW = layers_[0].frame.width;
         candH = layers_[0].frame.height;
-        grow(placed[0]);
+        grow(placed[0], false);
     }
+    // 皮肤的窗体（没皮肤时是整个候选窗）：合成器该据以摆位与翻转的那块。
+    const Rect box = candW > 0 ? candidateAnchorBox(skin_, candW, candH) : Rect{};
+    const bool skinBox = candW > 0
+                         && (box.x != 0 || box.y != 0 || uint32_t(box.w) != candW || uint32_t(box.h) != candH);
     int32_t stackY = int32_t(candH);
     for (int k = 1; k < kLayers; ++k) {
         if (!usable(layers_[k])) {
@@ -1240,13 +1327,20 @@ bool WaylandCandidatePanel::present(fcitx::InputContext* ic)
         const SharedFrame* f = &layers_[k].frame;
         Placed p{f, 0, int32_t(stackY)};
         bool stacked = true;
-        if (k == 1 && candW > 0) {
+        if (k == OVERLAY_KIND_TOOLTIP && candW > 0) {
             // 按服务端的落位（横排：行下方 / 行上方；竖排：窗口右 / 左侧）摆：它的坐标系里候选窗
-            // 左上是 (screenX, screenY)，我们的位图里候选窗在 (0,0)，平移一下即可。
-            Rect r = placeOverlay(layers_[1].geo, virtualWorkArea(), -layers_[0].frame.screenX,
+            // 左上是 (screenX, screenY)，我们的位图里候选窗在 (0,0)，平移一下即可。popup 被翻到
+            // 光标上方时提示改放候选上方（只有拆层能把它挂到主 surface 之外；菜单开着时不挪）。
+            const bool above = popupFlipped_ && subcomp_ && !forceClip_ && !menuOn;
+            const Rect wa = waylandTooltipWorkArea(virtualWorkArea(), box.y + box.h, above);
+            Rect r = placeOverlay(layers_[1].geo, wa, -layers_[0].frame.screenX,
                                   -layers_[0].frame.screenY);
             p = {f, r.x, r.y};
             stacked = false;
+            if (above) {
+                minX = std::min(minX, r.x);
+                minY = std::min(minY, r.y);
+            }
         }
         if (stacked) {
             stackY += int32_t(f->height);
@@ -1255,17 +1349,13 @@ bool WaylandCandidatePanel::present(fcitx::InputContext* ic)
             popupStatusRect_ = Rect{p.x, p.y, int32_t(f->width), int32_t(f->height)};
         }
         placed[n++] = p;
-        grow(p);
+        grow(p, !stacked);
     }
-    bool menuOn = false;
     for (size_t k = 0; k < kMenuLevels; ++k) {
-        if (menus_[k].on && menus_[k].frame.width && menus_[k].frame.height
-            && menus_[k].frame.bgra.size()
-                   >= size_t(menus_[k].frame.stride) * menus_[k].frame.height) {
+        if (menuUsable(menus_[k])) {
             placed[n] = {&menus_[k].frame, menus_[k].rect.x, menus_[k].rect.y};
-            grow(placed[n]);
+            grow(placed[n], false);
             ++n;
-            menuOn = true;
         }
     }
     if (n == 0) {
@@ -1275,16 +1365,19 @@ bool WaylandCandidatePanel::present(fcitx::InputContext* ic)
     if (!ready() || !ensurePopup(ic)) {
         return false;
     }
-    // 合成器按主 surface 摆位：皮肤带外扩时按窗体拆层 / 裁切（没皮肤时锚块是整张，照旧整张贴）。
-    Rect anchor{0, 0, int32_t(canvasW), int32_t(canvasH)};
-    if (candW > 0) {
-        const Rect box = candidateAnchorBox(skin_, candW, candH);
-        if (box.x != 0 || box.y != 0 || uint32_t(box.w) != candW || uint32_t(box.h) != candH) {
-            anchor = box;
-        }
-    }
+    // 合成位图 = 候选窗坐标系平移 (offX, offY)（提示摆到候选上方时为正）。
+    const int32_t offX = -minX, offY = -minY;
+    const uint32_t canvasW = uint32_t(maxX + offX), canvasH = uint32_t(maxY + offY);
+    // 合成器按主 surface 摆位与翻转。锚块：皮肤取窗体；否则取 tooltip 以外的各层——tooltip 若算进去，
+    // 它一出现主 surface 就变大，合成器把整块重新摆位（翻到光标上方 / 夹回屏内），候选窗被挤离指针，
+    // 提示随之收起、候选窗回原位，如此往复。锚块小于整张时拆层，tooltip 挂在子 surface 上。
+    Rect anchor = skinBox ? box : Rect{0, 0, int32_t(restW), int32_t(restH)};
+    anchor.x += offX;
+    anchor.y += offY;
     const WaylandSkinPlan plan = planWaylandSkin(anchor, canvasW, canvasH, subcomp_ != nullptr, forceClip_);
-    // 菜单开着时整张位图都收鼠标（菜单项的命中在服务端按位图坐标做）。
+    candOffX_ = offX;
+    candOffY_ = offY;
+    // 菜单开着时整张位图都收鼠标（菜单项的命中在服务端按位图坐标做；此时 off 恒为 0）。
     if (menuOn) {
         candW = canvasW;
         candH = canvasH;
@@ -1297,11 +1390,14 @@ bool WaylandCandidatePanel::present(fcitx::InputContext* ic)
     std::vector<uint8_t> canvas(size_t(stride) * canvasH, 0);
     for (int i = 0; i < n; ++i) {
         const SharedFrame& f = *placed[i].f;
+        const int32_t px0 = placed[i].x + offX, py0 = placed[i].y + offY;
         // 裁掉落在 surface 左 / 上之外的部分
-        const int32_t sx = std::max(0, -placed[i].x), sy = std::max(0, -placed[i].y);
+        const int32_t sx = std::max(0, -px0), sy = std::max(0, -py0);
+        if (sx >= int32_t(f.width)) {
+            continue;
+        }
         for (int32_t r = sy; r < int32_t(f.height); ++r) {
-            uint8_t* dst = canvas.data() + size_t(placed[i].y + r) * stride
-                           + size_t(placed[i].x + sx) * 4;
+            uint8_t* dst = canvas.data() + size_t(py0 + r) * stride + size_t(px0 + sx) * 4;
             const uint8_t* src = f.bgra.data() + size_t(r) * f.stride + size_t(sx) * 4;
             // 预乘 alpha 的 over：dst = src + dst * (1 - srcA)。多数层互不重叠（dst 为 0，等于拷贝）；
             // tooltip 会压到候选窗的阴影边上，需要真混合。
@@ -1387,7 +1483,7 @@ bool WaylandCandidatePanel::attachPixels(const uint8_t* data, uint32_t w, uint32
     const double sc = reportedScale_;
     // 只有候选那一块接收鼠标：旁边的 tooltip、状态气泡、Toast 以及透明留白不拦指针
     // （否则指针滑进 tooltip 会触发离开 / 悬停抖动，Toast 还会挡住下面的应用）。
-    // 坐标是位图像素，(ox, oy) 是该 surface 原点在位图里的位置。
+    // 坐标是候选窗坐标系的位图像素，(ox, oy) 是该 surface 原点在这个坐标系里的位置。
     auto inputRegion = [&](int32_t ox, int32_t oy) {
         wl_region* region = wl_compositor_create_region(compositor_);
         auto add = [&](const Rect& px) {
@@ -1443,7 +1539,7 @@ bool WaylandCandidatePanel::attachPixels(const uint8_t* data, uint32_t w, uint32
         applyScale(child_, childViewport_, w, h);
         wl_subsurface_set_position(childSub_, -int32_t(std::lround(p.originX / sc)),
                                    -int32_t(std::lround(p.originY / sc)));
-        wl_region* childRegion = inputRegion(0, 0);
+        wl_region* childRegion = inputRegion(-candOffX_, -candOffY_);
         wl_surface_set_input_region(child_, childRegion);
         wl_region_destroy(childRegion);
         commitTo(child_, full, w, h);
@@ -1469,7 +1565,7 @@ bool WaylandCandidatePanel::attachPixels(const uint8_t* data, uint32_t w, uint32
             return false;
         }
         unmapChild();
-        wl_region* region = inputRegion(p.originX, p.originY);
+        wl_region* region = inputRegion(p.originX - candOffX_, p.originY - candOffY_);
         wl_surface_set_input_region(surface_, region);
         wl_region_destroy(region);
     }
@@ -1481,12 +1577,38 @@ bool WaylandCandidatePanel::attachPixels(const uint8_t* data, uint32_t w, uint32
     }
     mainOriginX_ = p.originX;
     mainOriginY_ = p.originY;
+    mainLogicalH_ = int32_t(std::lround(p.mainH / sc));
+    updatePtrOffset(); // 原点可能变了（提示上下换边）：指针没动也得按新原点折算后续的局部坐标
     applyScale(surface_, viewport_, p.mainW, p.mainH);
     commitTo(surface_, buf, p.mainW, p.mainH);
     wl_surface_commit(surface_);
     wl_display_flush(display_);
     buffer_ = buf;
     return true;
+}
+
+void WaylandCandidatePanel::updatePtrOffset()
+{
+    // 子 surface 的原点是合成位图原点，主 surface 的原点是位图里的 mainOrigin；再扣掉候选窗在位图里的偏移。
+    const double sc = reportedScale_;
+    ptrOffX_ = ((ptrOnChild_ ? 0 : mainOriginX_) - candOffX_) / sc;
+    ptrOffY_ = ((ptrOnChild_ ? 0 : mainOriginY_) - candOffY_) / sc;
+}
+
+void WaylandCandidatePanel::onPopupTextRect(int32_t y, int32_t h)
+{
+    const bool flipped = waylandPopupFlippedAbove(y, h, mainLogicalH_);
+    if (flipped == popupFlipped_) {
+        return;
+    }
+    popupFlipped_ = flipped;
+    WIND_DEBUG() << "Wayland popup " << (flipped ? "在光标上方" : "在光标下方");
+    const Layer& tip = layers_[OVERLAY_KIND_TOOLTIP];
+    if (tip.on && !tip.onLayer) {
+        if (auto* ic = instance_->mostRecentInputContext()) {
+            present(ic); // 提示换到候选的另一侧；主 surface 尺寸不变，不会再触发重新摆位
+        }
+    }
 }
 
 bool WaylandCandidatePanel::ensureChild()
@@ -1548,6 +1670,26 @@ void WaylandCandidatePanel::reportMenuPointer(uint32_t event, uint32_t button)
     }
     if (cb_.menuPointer) {
         cb_.menuPointer(event, button, x, y);
+    }
+}
+
+bool WaylandCandidatePanel::menuWheelTarget() const
+{
+    // 同 ptrMotion / ptrButton 的分流：屏幕菜单看指针是否在它的 surface 上，popup 里的菜单看
+    // 指针是否在 popup 里（底板还没映射上时两者都不算）。
+    return menuPtrSurface_ || (pointerInside_ && !screenMenu_ && !pointerLayer_ && menuOpen());
+}
+
+void WaylandCandidatePanel::flushMenuWheel()
+{
+    const int32_t delta = menuWheel_.take();
+    if (delta == 0) {
+        return;
+    }
+    if (menuPtrSurface_) {
+        reportScreenMenuPointer(MENU_POINTER_WHEEL, uint32_t(delta));
+    } else if (menuWheelTarget()) {
+        reportMenuPointer(MENU_POINTER_WHEEL, uint32_t(delta));
     }
 }
 
@@ -3027,8 +3169,8 @@ void WaylandCandidatePanel::reportScreenMenuPointer(uint32_t event, uint32_t but
             return;
         }
         lastMenuMotion_ = std::make_pair(x, y);
-    } else {
-        // 按下才续空闲计时：移动不续，服务卡死时指针还在动，续下去底板就永远收不掉
+    } else if (event == MENU_POINTER_PRESS) {
+        // 按下才续空闲计时：移动与滚轮不续，服务卡死时指针还在动，续下去底板就永远收不掉
         armTimer(menuIdle_, menuIdleMs_, &WaylandCandidatePanel::onMenuIdleExpired);
     }
     if (cb_.menuPointer) {

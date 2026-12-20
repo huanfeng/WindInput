@@ -89,14 +89,27 @@ impl Coordinator {
     /// 归属取 `effective_data_schema`，与词频读写、右键菜单同源，临时英文因此按 `english`
     /// 方案的 `[phrases]` 走。不能改用 `overlay_engine_schema`：它在 `show_candidates = false`
     /// 时返回 `None`（回答的是「要不要出候选」），用户一关候选显示短语作用域就静默换回主方案。
-    pub(crate) fn phrase_spec_of(&self, state: &State) -> std::sync::Arc<wind_config::PhrasesSpec> {
-        let id = self
-            .effective_data_schema(state)
-            .unwrap_or_else(|| self.engine_mgr.active_schema_id());
-        let behavior = self.engine_mgr.behavior_for(&id);
+    /// 短语组的方案判据则取当前激活方案，见 [`PhraseScopeSrc::schema`]。
+    pub(crate) fn phrase_spec_of(&self, state: &State) -> PhraseScopeSrc {
+        let active = self.engine_mgr.active_schema_id();
+        let id = self.effective_data_schema(state);
+        let behavior = self
+            .engine_mgr
+            .behavior_for(id.as_deref().unwrap_or(&active));
         // `behavior_for` 返回整段快照的 Arc；这里只要 `[phrases]` 那一段，克隆一次
         // （两个 Vec，通常都是空的）好过让调用方拿着整段。
-        std::sync::Arc::new(behavior.phrases.clone())
+        PhraseScopeSrc {
+            spec: behavior.phrases.clone(),
+            schema: active,
+        }
+    }
+
+    /// 某方案（`[phrases]` 规格与短语组的方案判据都取它）的作用域来源。
+    pub(crate) fn phrase_scope_src(&self, schema: String) -> PhraseScopeSrc {
+        PhraseScopeSrc {
+            spec: self.engine_mgr.behavior_for(&schema).phrases.clone(),
+            schema,
+        }
     }
 
     /// 当前方案声明的候选布局意图（`[candidate] layout`）。
@@ -215,15 +228,23 @@ impl Coordinator {
     }
 }
 
-/// 把 `[phrases]` 规格折成一次查询的作用域。
+/// 一次短语查询的作用域来源：`[phrases]` 规格 + 判短语组 `off_schemas` 用的方案 id。
+pub(crate) struct PhraseScopeSrc {
+    pub(crate) spec: wind_config::PhrasesSpec,
+    /// 当前激活方案自身的 id（混输就是混输的 id，不看成员；临时方案也不换）。
+    pub(crate) schema: String,
+}
+
+/// 把作用域来源折成一次查询的作用域。
 ///
 /// 单独一个自由函数而不是方法：`PhraseScope` 借用 spec 里的两个 `Vec`，调用点必须先把
-/// spec 绑成局部变量再取 scope，方法形态反而藏不住这一步。
-pub(crate) fn phrase_scope(spec: &wind_config::PhrasesSpec) -> wind_phrase::PhraseScope<'_> {
+/// 来源绑成局部变量再取 scope，方法形态反而藏不住这一步。
+pub(crate) fn phrase_scope(src: &PhraseScopeSrc) -> wind_phrase::PhraseScope<'_> {
     wind_phrase::PhraseScope {
-        enabled: spec.enabled,
-        categories: &spec.categories,
-        exclude: &spec.exclude_categories,
+        enabled: src.spec.enabled,
+        categories: &src.spec.categories,
+        exclude: &src.spec.exclude_categories,
+        schema: &src.schema,
     }
 }
 

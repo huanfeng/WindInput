@@ -107,13 +107,13 @@
   `git commit -F - --only -- <自己的路径…>`；提交前 `git diff --cached --name-status` 核对暂存区、提交后
   `git show --stat HEAD` 核对文件数 / 行数与自己的改动量相符。**任何提交都不带 `wind_input/Cargo.lock`**。
   每次提交前 `git -C <仓> branch --show-current` 须为 `feat/codetable-reverse`（三仓同名分支）。
-- 路径：一切改动都在 `/home/dufeng/develop/windinput/wt-rev/{WindInput,wind-setting,WindInputDocs}` 下；**绝不**碰
-  `/home/dufeng/develop/windinput/{WindInput,wind-setting,WindInputDocs}`。
+- 路径：一切改动都在 `../wt-rev/{WindInput,wind-setting,WindInputDocs}` 下；**绝不**碰
+  `../{WindInput,wind-setting,WindInputDocs}`。
 - 格式化：禁止 `cargo fmt` / `cargo fmt --all`；只对自己改过的文件跑 `rustfmt --edition 2024 --check <file>`，其 diff 只落在
   自己 hunk 内才去掉 `--check` 执行，否则按 diff 手工采纳自己那几处。
-- 测试环境：cargo 一律在 `wind_input/` 下、带 `CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-rev TMPDIR=/tmp/wct-rev`
+- 测试环境：cargo 一律在 `wind_input/` 下、带 `CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-rev TMPDIR=/tmp/wct-rev`
   （先 `mkdir -p /tmp/wct-rev`；路径要短，别用 scratchpad）；全量跑加 `--no-fail-fast`。下文把这串前缀简写为 `$T`：
-  `T="CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-rev TMPDIR=/tmp/wct-rev"`，命令写作 `env $T cargo test …`。
+  `T="CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-rev TMPDIR=/tmp/wct-rev"`，命令写作 `env $T cargo test …`。
 - 已知偶发红：`handle_direct_aux::tests::schema_source_not_ready_is_noop_then_warms`（并发时序）。全量里它红了单独重跑；单跑绿即记偶发。
 - 集成测试依赖 `build_dev/data`（本 worktree 里是实拷贝，已核实 `schemas/wubi86/wubi86_jidian_extra_district.dict.yaml`
   等在位），缺失时静默跳过而计数照绿——以 `--test codetable_wildcard` / `--test codetable_reverse` 耗时 ≥ 1s 且输出无「跳过」为数据在位判据。
@@ -193,9 +193,9 @@
 - [ ] **Step 0: 记全量基线**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput && git status --short --branch && git log --oneline -1
+cd ../wt-rev/WindInput && git status --short --branch && git log --oneline -1
 for r in wind-setting WindInputDocs; do git -C ../$r status --short --branch; done
-T="CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-rev TMPDIR=/tmp/wct-rev"; mkdir -p /tmp/wct-rev
+T="CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-rev TMPDIR=/tmp/wct-rev"; mkdir -p /tmp/wct-rev
 cd wind_input && env $T cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-rev/baseline.log | grep -E "^test result" | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
 cd ../../WindInputDocs && node scripts/check-config-coverage.mjs 2>&1 | tail -1
 ```
@@ -253,7 +253,7 @@ Expected: 三仓分支均为 `feat/codetable-reverse`，WindInput 工作区除�
 - [ ] **Step 2: 跑，确认红**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput/wind_input
+cd ../wt-rev/WindInput/wind_input
 env $T cargo test -p wind-config --lib codetable_wildcard_single_only_folds_from_schema
 ```
 
@@ -291,7 +291,7 @@ Expected: wind-config 全绿（`registry_covers_every_config_key` / `data_config
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput
+cd ../wt-rev/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-config/src/{schema,config,config_schema}.rs
 git -C . branch --show-current && git diff --cached --name-status
 git commit -F - --only -- wind_input/crates/wind-config/src/schema.rs wind_input/crates/wind-config/src/config.rs wind_input/crates/wind-config/src/config_schema.rs data/config.toml <<'EOF'
@@ -413,7 +413,7 @@ git show --stat HEAD
 - [ ] **Step 2: 跑，确认红**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput/wind_input
+cd ../wt-rev/WindInput/wind_input
 env $T cargo test -p wind-engine --lib wildcard
 ```
 
@@ -470,7 +470,7 @@ Expected: 全绿；既有 `wildcard_*` 用例（含 `wildcard_hard_cap_matches_e
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput
+cd ../wt-rev/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-engine/src/codetable/engine.rs wind_input/crates/wind-engine/src/mixed/engine.rs wind_input/crates/wind-engine/src/manager.rs
 git -C . branch --show-current && git diff --cached --name-status
 git commit -F - --only -- wind_input/crates/wind-engine/src/codetable/engine.rs wind_input/crates/wind-engine/src/mixed/engine.rs wind_input/crates/wind-engine/src/manager.rs <<'EOF'
@@ -517,7 +517,7 @@ hint = "通配与反查模式的结果只列单字，词组不出。不影响正
 - [ ] **Step 2: core 侧对账 + 重生成 + 全量**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput/wind_input && env $T cargo test -p wind-rpc --test wind_setting_assets
+cd ../wt-rev/WindInput/wind_input && env $T cargo test -p wind-rpc --test wind_setting_assets
 cd .. && ./scripts/dev.sh sg && ./scripts/dev.sh st 2>&1 | tail -15
 git -C ../wind-setting diff --stat
 ```
@@ -530,7 +530,7 @@ snapshot（新增一条 `schema.codetable.wildcard_single_only`，带 `schemaOve
 - [ ] **Step 3: 提交（wind-setting 仓）**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/wind-setting
+cd ../wt-rev/wind-setting
 git branch --show-current && git diff --cached --name-status
 git commit -F - --only -- src/assets/settings_manifest.toml src/dialogs/schema_codetable.rs src/assets/capabilities.snapshot.json src/mockdata/config.json <<'EOF'
 feat(settings): 码表「通配仅出单字」开关
@@ -636,7 +636,7 @@ fn mixed_single_only_keeps_pinyin_words() {
 - [ ] **Step 2: 跑**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput/wind_input
+cd ../wt-rev/WindInput/wind_input
 time env $T cargo test -p wind-coordinator --test codetable_wildcard --no-fail-fast 2>&1 | tail -20
 ```
 
@@ -646,7 +646,7 @@ Expected: 全绿、耗时 ≥ 1s、无「跳过」。核对点：`single_only_az
 - [ ] **Step 3: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput
+cd ../wt-rev/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-coordinator/tests/codetable_wildcard.rs
 git -C . branch --show-current && git diff --cached --name-status
 git commit -F - --only -- wind_input/crates/wind-coordinator/tests/codetable_wildcard.rs <<'EOF'
@@ -687,7 +687,7 @@ git show --stat HEAD
     ```
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInputDocs && pnpm install --frozen-lockfile && pnpm lint && node scripts/check-config-coverage.mjs 2>&1 | tail -1
+cd ../wt-rev/WindInputDocs && pnpm install --frozen-lockfile && pnpm lint && node scripts/check-config-coverage.mjs 2>&1 | tail -1
 ```
 
 Expected: lint 通过；缺失数 **13**（wildcard 两键补上、`wildcard_single_only` 不在清单）。
@@ -701,10 +701,10 @@ Expected: lint 通过；缺失数 **13**（wildcard 两键补上、`wildcard_sin
 - [ ] **Step 3: 全量测试与编译门**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput/wind_input
+cd ../wt-rev/WindInput/wind_input
 time env $T cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/wct-rev/p1.log | grep -E "^test result|FAILED|panicked" | tail -40
 grep -E "^test result" /tmp/wct-rev/p1.log | awk '{p+=$4; f+=$6} END {print "passed="p, "failed="f}'
-env $T cargo check-headless && cd .. && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-rev ./scripts/dev.sh k
+env $T cargo check-headless && cd .. && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-rev ./scripts/dev.sh k
 ```
 
 Expected: `failed` 同基线；`passed` = 基线 + **7**（Task 1：1；Task 2：码表 2 + 混输 1；Task 4：3）。两道编译门通过。
@@ -712,7 +712,7 @@ Expected: `failed` 同基线；`passed` = 基线 + **7**（Task 1：1；Task 2�
 - [ ] **Step 4: 回归与提交范围自查、两仓提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput
+cd ../wt-rev/WindInput
 base=$(git merge-base HEAD main)
 git log --oneline "$base"..HEAD && git diff "$base"..HEAD --stat
 git diff "$base"..HEAD | grep -nE "^\+.*(TODO|todo!|unimplemented!|#\[ignore\]|\.only\(|chars\(\)\.count\(\) == 1)" || echo clean
@@ -801,7 +801,7 @@ Expected: `clean`、`lock ok`。回归核对：`wildcard_off_by_default_changes_
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput
+cd ../wt-rev/WindInput
 rustfmt --edition 2024 --check wind_input/crates/wind-candidate/src/candidate.rs
 git -C . branch --show-current && git diff --cached --name-status
 git commit -F - --only -- wind_input/crates/wind-candidate/src/candidate.rs <<'EOF'
@@ -1117,7 +1117,7 @@ env $T cargo test -p wind-engine --no-fail-fast 2>&1 | grep -E "^test result|FAI
 - [ ] **Step 5: 格式与提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput
+cd ../wt-rev/WindInput
 git add -- wind_input/crates/wind-engine/src/codetable/disabled_dicts.rs
 rustfmt --edition 2024 --check wind_input/crates/wind-engine/src/codetable/{disabled_dicts,engine,mod}.rs
 git -C . branch --show-current && git diff --cached --name-status
@@ -1716,7 +1716,7 @@ EOF
     参考表加 `| \`lookup_disabled_dicts\` <Since v="0.125" /> | 布尔 | — | \`false\` | 通配、反查模式与候选注释反查也查未启用（\`default_enabled = false\` 且未手动启用）的扩展词库，已启用的排前；普通打字候选不变 |`
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInputDocs && pnpm lint && node scripts/check-config-coverage.mjs 2>&1 | tail -1
+cd ../wt-rev/WindInputDocs && pnpm lint && node scripts/check-config-coverage.mjs 2>&1 | tail -1
 ```
 
 Expected: lint 通过；缺失 13。
@@ -2624,7 +2624,7 @@ EOF
     正文一句「进入键在 [`key_actions`](/docs/guides/config/keys#key-actions) 里绑动词 `reverse`，默认不绑。详见[反查模式](/docs/guides/reverse-mode)」。
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInputDocs && pnpm lint && pnpm build && pnpm lint:links && node scripts/check-config-coverage.mjs 2>&1 | tail -1
+cd ../wt-rev/WindInputDocs && pnpm lint && pnpm build && pnpm lint:links && node scripts/check-config-coverage.mjs 2>&1 | tail -1
 ```
 
 Expected: 全部通过；缺失 13（`input.reverse.*` 不在清单）。
@@ -2645,7 +2645,7 @@ Expected: `failed` 同基线；`passed` = P2 结束时 + **23**（Task 15：conf
 - [ ] **Step 4: 回归与提交范围自查、三仓提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-rev/WindInput
+cd ../wt-rev/WindInput
 base=$(git merge-base HEAD main)
 git diff "$base"..HEAD | grep -nE "^\+.*(TODO|todo!|unimplemented!|#\[ignore\]|\.only\(|chars\(\)\.count\(\) == 1)" || echo clean
 git diff "$base"..HEAD --name-only | grep -x "wind_input/Cargo.lock" && echo "!! Cargo.lock 被提交" || echo "lock ok"
