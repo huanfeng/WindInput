@@ -19,6 +19,7 @@ pub mod config;
 pub mod config_schema;
 pub mod custom_settings;
 pub mod dir_var;
+pub mod emoji_table;
 pub mod font_name;
 pub mod hotkey;
 pub mod patch;

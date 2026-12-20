@@ -33,6 +33,7 @@ pub trait CoreRpc: Send + Sync {
     fn is_chinese_mode(&self) -> bool;
     fn active_schema_id(&self) -> String;
     /// config.setItems 落盘后重新加载并即时应用用户配置；返回是否仍需重启才能完全生效。
+    /// 持配置写锁调用，宿主不得在此同步重入写配置或重载 RPC。
     /// 默认实现保守返回 true（未接入热重载的宿主，如测试 stub）。
     fn apply_config(&self) -> bool {
         true
@@ -91,9 +92,19 @@ pub fn dispatch(state: &DispatchState, req: Request) -> Response {
 pub const DENY_UNTRUSTED: &str = "拒绝：调用方权限不足";
 
 /// 需要「可信调用方」才能调用的方法：同步（含导出密钥、改后端），以及只有同步进程经进程内
-/// 可信通道才调用的整表替换统计。
+/// 可信通道才调用的整表替换统计。用户对照表的读取和编辑也仅开放给可信调用方。
 fn requires_trusted(method: &str) -> bool {
-    method.starts_with("sync.") || method == "stats.replaceMonths"
+    method.starts_with("sync.")
+        || matches!(
+            method,
+            "stats.replaceMonths"
+                | "emoji.readTable"
+                | "emoji.saveEntry"
+                | "emoji.createTable"
+                | "emoji.exportTable"
+                | "config.setEmojiModule"
+                | "config.setEmojiMinChars"
+        )
 }
 
 /// 带调用方可信度的分发。`trusted=false` 来自传输层对连接对端的核验（见各 transport）；
@@ -195,6 +206,8 @@ fn handle(state: &DispatchState, method: &str, params: &Value) -> anyhow::Result
             Ok(serde_json::to_value(v)?)
         }
         "config.setItems" => set_items(state, params),
+        "config.setEmojiModule" => set_emoji_module(state, params),
+        "config.setEmojiMinChars" => set_emoji_min_chars(state, params),
         // 配置片段（TOML 文本）逐键预览：键/当前值/新值/错误，只读不落盘。
         "config.previewPatch" => preview_patch(params),
         // 配置片段应用：与 previewPatch 同一套校验，任何一条有错即整体拒绝（不做半应用）。
@@ -206,10 +219,7 @@ fn handle(state: &DispatchState, method: &str, params: &Value) -> anyhow::Result
         "config.reload" => {
             // 手改 `config.toml` 或被别的工具改过之后，请求核心重读并应用（core 不监听文件）；
             // 随后广播变更事件，供订阅者（TSF/UI）刷新。
-            let needs_restart = state.core.apply_config();
-            state.events.emit_config_changed(
-                json!({ "reason": "reload", "needsRestart": needs_restart }),
-            );
+            let needs_restart = reload_config(state, "reload", config_write_lock());
             Ok(json!({ "ok": true, "needsRestart": needs_restart }))
         }
         // compat.*：转发到宿主；写方法成功后广播 compat.changed（右键菜单的写入不经这里，
@@ -289,7 +299,79 @@ fn degradation_for_write_back(
     Ok(slot.as_ref().expect("just filled"))
 }
 
+// ctrl 每连接一线程。读、合并、写盘和发布运行时快照必须串行，否则较早的
+// 重载可能在较新的重载之后完成，用旧配置覆盖新状态。不同 DispatchState 共用配置。
+static CONFIG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn config_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_emoji_min_chars(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
+    const KEY: &str = "input.emoji.min_word_chars";
+    let (Some(expected), Some(next @ 1..=8)) =
+        (params["expected"].as_u64(), params["value"].as_u64())
+    else {
+        anyhow::bail!("请提供原最少字数和 1 到 8 之间的新字数");
+    };
+    let guard = config_write_lock();
+    let cfg = Config::load(Config::data_dir().as_deref())?;
+    anyhow::ensure!(
+        !cfg.degradation.taints(KEY),
+        "配置解析失败，请先修复配置再调整最少字数"
+    );
+    let current = cfg.input.emoji.min_word_chars as u64;
+    // 超时重试或另一窗口已设为目标值时，不重复改写文件。
+    let needs_restart = if current == next {
+        reload_config(state, "setEmojiMinChars", guard)
+    } else {
+        anyhow::ensure!(
+            current == expected,
+            "最少字数已在其他窗口更改，请重新打开词条。"
+        );
+        let value = toml::Value::Integer(next as i64);
+        wind_config::config_schema::validate(KEY, &value)?;
+        apply_writes(state, vec![(KEY.into(), value)], "setEmojiMinChars", guard)?
+    };
+    Ok(json!({"value":next,"needsRestart":needs_restart}))
+}
+
+fn set_emoji_module(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
+    let (Some(id), Some(expected), Some(enabled)) = (
+        params["id"].as_str(),
+        params["expected"].as_bool(),
+        params["enabled"].as_bool(),
+    ) else {
+        anyhow::bail!("需要词表名、原开关及目标状态");
+    };
+    let guard = config_write_lock();
+    let data = Config::data_dir();
+    anyhow::ensure!(
+        Config::emoji_modules(data.as_deref())
+            .iter()
+            .any(|m| m.id == id && wind_config::emoji_table::user_path(m).is_some()),
+        "没有找到此用户表，请刷新列表"
+    );
+    let cfg = Config::load(data.as_deref())?;
+    const KEY: &str = "input.emoji.modules";
+    anyhow::ensure!(
+        !cfg.degradation.taints(KEY),
+        "配置解析失败，请先修复配置再更改开关"
+    );
+    anyhow::ensure!(
+        cfg.input.emoji.module_enabled(id) == expected,
+        "开关状态有变化，请重新确认。"
+    );
+    let mut modules = cfg.input.emoji.modules;
+    modules.insert(id.to_owned(), enabled);
+    let value = toml::Value::try_from(modules)?;
+    wind_config::config_schema::validate(KEY, &value)?;
+    let needs_restart = apply_writes(state, vec![(KEY.into(), value)], "setEmojiModule", guard)?;
+    Ok(json!({"id":id, "enabled":enabled, "needsRestart":needs_restart}))
+}
+
 fn set_items(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
+    let guard = config_write_lock();
     let items = params
         .get("items")
         .and_then(|v| v.as_array())
@@ -344,7 +426,7 @@ fn set_items(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
         );
     }
     // 第二遍：落盘合法项（IO 失败仍为硬错误）+ 热重载 + 事件广播。
-    let needs_restart = apply_writes(state, writes, "setItems")?;
+    let needs_restart = apply_writes(state, writes, "setItems", guard)?;
     Ok(json!({ "needsRestart": needs_restart, "applied": applied, "skipped": skipped }))
 }
 
@@ -355,6 +437,7 @@ fn apply_writes(
     state: &DispatchState,
     writes: Vec<(String, toml::Value)>,
     reason: &str,
+    guard: std::sync::MutexGuard<'_, ()>,
 ) -> anyhow::Result<bool> {
     for (key, toml_val) in writes {
         // 旧的类型级全局键写进当前方案的设置，不进 config.toml。
@@ -368,11 +451,20 @@ fn apply_writes(
         let parts: Vec<&str> = key.split('.').collect();
         Config::set_user_value(&parts, toml_val)?;
     }
+    Ok(reload_config(state, reason, guard))
+}
+
+fn reload_config(
+    state: &DispatchState,
+    reason: &str,
+    guard: std::sync::MutexGuard<'_, ()>,
+) -> bool {
     let needs_restart = state.core.apply_config();
+    drop(guard);
     state
         .events
         .emit_config_changed(json!({ "reason": reason, "needsRestart": needs_restart }));
-    Ok(needs_restart)
+    needs_restart
 }
 
 /// 解析 + 展平 + 校验配置片段（previewPatch / applyPatch 共用）。
@@ -437,6 +529,7 @@ fn preview_patch(params: &Value) -> anyhow::Result<Value> {
 ///
 /// 响应不回带 `info`（`[package]` 只给导入界面看，校验在 [`patch_entries`]）。
 fn apply_patch(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
+    let guard = config_write_lock();
     let (entries, current, _) = patch_entries(params)?;
     let bad: Vec<String> = entries
         .iter()
@@ -456,7 +549,7 @@ fn apply_patch(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
             Ok(json!({ "key": key, "value": serde_json::to_value(value)? }))
         })
         .collect::<anyhow::Result<_>>()?;
-    let needs_restart = apply_writes(state, writes, "applyPatch")?;
+    let needs_restart = apply_writes(state, writes, "applyPatch", guard)?;
     Ok(json!({
         "ok": true,
         "applied": applied,
