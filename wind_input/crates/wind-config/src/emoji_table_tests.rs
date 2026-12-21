@@ -33,7 +33,7 @@ fn concurrent_creation_does_not_replace_the_winner() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
-// 导入导出必须保留字节序标记、全角空格和不同换行符，同名重试不能覆盖。
+// 新建或导入词表必须保留字节序标记、全角空格和不同换行符，同名重试不能覆盖。
 #[test]
 fn new_file_keeps_bytes_and_refuses_an_existing_target() {
     let dir = tempfile::tempdir().unwrap();

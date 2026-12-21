@@ -135,53 +135,8 @@ fn emoji_module_updates_preserve_other_windows() {
     .unwrap();
     assert_eq!(after["value"]["甲"], true);
     assert_eq!(after["value"]["乙"], false);
-    let change = |next: u64| {
-        call(
-            &state,
-            "config.setEmojiMinChars",
-            json!({"expected":2, "value":next}),
-        )
-    };
-    // 同一份初值，两个窗口只能成功一个。旧请求不可覆盖另一个窗口的决定。
-    let winners = std::thread::scope(|s| {
-        let first = s.spawn(|| change(1));
-        let second = s.spawn(|| change(3));
-        [first.join().unwrap(), second.join().unwrap()]
-    });
-    let mut applied = winners.iter().filter_map(|r| r.as_ref().ok());
-    let next = applied.next().unwrap()["value"].as_u64().unwrap();
-    assert!(next == 1 || next == 3);
-    assert!(applied.next().is_none());
-    assert!(
-        winners
-            .iter()
-            .any(|r| r.as_ref().is_err_and(|e| e.contains("最少字数已")))
-    );
-    let persisted = std::fs::read(&file).unwrap();
-    assert_eq!(
-        core.live
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .input
-            .emoji
-            .min_word_chars,
-        next as usize
-    );
-    assert_eq!(
-        Config::load(Config::data_dir().as_deref())
-            .unwrap()
-            .input
-            .emoji
-            .min_word_chars,
-        next as usize
-    );
-    assert_eq!(change(next).unwrap()["value"], next, "重试已完成的请求");
-    assert_eq!(std::fs::read(&file).unwrap(), persisted);
     let broken = "[input.emoji]\nenabled = 'bad'\n[input.emoji.modules]\nexisting = true\n";
     std::fs::write(&file, broken).unwrap();
     assert!(enable("乙").unwrap_err().contains("配置解析失败"));
-    assert!(change(1).unwrap_err().contains("配置解析失败"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
 }

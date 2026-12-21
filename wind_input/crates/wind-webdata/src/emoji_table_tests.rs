@@ -50,3 +50,31 @@ fn add_keeps_real_leading_key() {
     let s = update("原词\tA", "", "新增", "新增 B").unwrap();
     assert_eq!(parse_opencc(&s)[1].1, ["新增", "B"]);
 }
+
+// 首、中、末行分别覆盖 BOM、混合换行和末行没有换行符。
+#[test]
+fn delete_preserves_every_other_byte() {
+    let raw = "\u{feff}首\t①\r\n# 注释\r中\t甲　乙\n\n尾\t🔎";
+    assert_eq!(
+        remove_entry(raw, "首").unwrap(),
+        "\u{feff}# 注释\r中\t甲　乙\n\n尾\t🔎"
+    );
+    assert_eq!(
+        remove_entry(raw, "中").unwrap(),
+        "\u{feff}首\t①\r\n# 注释\r\n尾\t🔎"
+    );
+    assert_eq!(
+        remove_entry(raw, "尾").unwrap(),
+        "\u{feff}首\t①\r\n# 注释\r中\t甲　乙\n\n"
+    );
+    assert_eq!(remove_entry("一\t①\r二\t②", "一").unwrap(), "二\t②");
+}
+
+// 表头、注释、只有原词的无效行和分散在多行的词均不可删除。
+#[test]
+fn delete_rejects_ambiguous_or_protected_entries() {
+    let raw = "# 注释\tA\n---分组\tB\n空\t空\n一\t①\n二\t②\n 一\t⑴\n";
+    for word in ["", "# 注释", "---分组", "空", "一", "三"] {
+        assert!(remove_entry(raw, word).is_err(), "{word}");
+    }
+}

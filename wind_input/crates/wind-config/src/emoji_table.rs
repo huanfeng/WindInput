@@ -31,7 +31,7 @@ pub fn user_path(entry: &EmojiModuleEntry) -> Option<PathBuf> {
     .then_some(path)
 }
 
-/// 发布一份新词表。导入和导出共用，禁止覆盖已经存在的目标。
+/// 发布一份新词表。新建与导入共用，禁止覆盖已经存在的目标。
 #[cfg(feature = "emoji-table-io")]
 pub fn write_new(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;

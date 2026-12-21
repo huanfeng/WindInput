@@ -103,9 +103,9 @@ const CONFIG_LOAD_SITES: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/wind-rpc/src/dispatch.rs",
-        7,
+        6,
         "config.get / getItem 只读；patch_entries 与 setItems 的 Map 键已闸；\
-         setEmojiModule 用生效表合并、setEmojiMinChars 用生效字数比对，分别检查对应键的 taints；\
+         setEmojiModule 用生效表合并，检查对应键的 taints；\
          config.degradation 只读且**只报告降级本身**（把 degradation 原样交给设置页显示，\
          不产生任何写回种子）",
     ),

@@ -562,6 +562,7 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "emoji.exportTable" => emoji_table::export(params),
         "emoji.readTable" => emoji_table::read(h, params),
         "emoji.saveEntry" => emoji_table::save(h, params),
+        "emoji.deleteEntry" => emoji_table::delete(h, params),
         "dict.listPaged" => h.web_dict_list_paged(params),
         "dict.search" => h.web_dict_search(params),
         "dict.add" => h.web_dict_add(params),

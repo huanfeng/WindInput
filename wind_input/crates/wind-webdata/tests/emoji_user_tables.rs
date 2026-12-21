@@ -155,5 +155,46 @@ fn import_and_export_user_table() -> anyhow::Result<()> {
     assert_eq!(call("emoji.saveEntry", args.clone())?["reloaded"], true);
     assert_eq!(coord.debug_emoji_lookup("测试").as_deref(), Some("📝 🔎"));
     assert!(call("emoji.saveEntry", args).is_err());
+
+    // 删除与编辑共用版本检查。删掉最后一条后，文件保留，旧索引不再返回符号。
+    let delete = |id: &str, revision: &serde_json::Value, word: &str| {
+        call(
+            "emoji.deleteEntry",
+            json!({"id":id,"revision":revision,"word":word}),
+        )
+    };
+    assert!(delete(active, &original["revision"], "测试").is_err());
+    assert_eq!(coord.debug_emoji_lookup("测试").as_deref(), Some("📝 🔎"));
+    let latest = call("emoji.readTable", json!({"id":active}))?;
+    let deleted = delete(active, &latest["revision"], "测试")?;
+    assert!(coord.debug_emoji_lookup("测试").is_none());
+    let empty = call("emoji.readTable", json!({"id":active}))?;
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["revision"], deleted["revision"]);
+    assert_eq!(deleted["empty"], true);
+    assert!(delete(active, &deleted["revision"], "测试").is_err());
+
+    // 空表可继续编辑。删除其中一项时，另一项仍可立即查到。
+    let add = |revision: &serde_json::Value, word: &str| {
+        call(
+            "emoji.saveEntry",
+            json!({"id":active,"revision":revision,
+              "original":"","word":word,"symbols":"⭐"}),
+        )
+    };
+    let one = add(&deleted["revision"], "甲词")?;
+    let two = add(&one["revision"], "乙词")?;
+    let remaining = delete(active, &two["revision"], "甲词")?;
+    assert_eq!(remaining["reloaded"], true);
+    assert!(coord.debug_emoji_lookup("甲词").is_none());
+    assert_eq!(coord.debug_emoji_lookup("乙词").as_deref(), Some("⭐"));
+
+    // 外部合并产生多行同键时，整份拒写，原文保持不变。
+    let path = root.join("userdata/emoji/备用.txt");
+    let duplicate = "# 注释\r\n天气\t☀️\r\n天气\t⛅";
+    fs::write(&path, duplicate)?;
+    let table = call("emoji.readTable", json!({"id":"备用"}))?;
+    assert!(delete("备用", &table["revision"], "天气").is_err());
+    assert_eq!(fs::read_to_string(path)?, duplicate);
     Ok(())
 }

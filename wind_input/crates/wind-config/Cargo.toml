@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-# 只有桌面核心与设置端新建、导出用户表才需要临时文件。
+# 只有桌面核心新建或导入用户表才需要临时文件。
 emoji-table-io = ["dep:tempfile"]
 
 [dependencies]

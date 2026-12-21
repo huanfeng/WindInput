@@ -126,7 +126,7 @@ pub(super) fn create(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value
     )
 }
 
-/// 只返回用户表原文，由设置端写入用户在文件对话框中选择的新文件。
+/// 只返回用户表原文，由设置端写入用户在文件对话框中选择的文件。
 pub(super) fn export(p: &Value) -> Result<Value> {
     let (_, text) = load(str_param(p, "id")?)?;
     ensure!(
@@ -280,7 +280,56 @@ fn update(text: &str, old: &str, word: &str, symbols: &str) -> Result<String> {
     Ok(output)
 }
 
+/// 仅移除目标行及其行尾。BOM 属于文件，首行被删除时也要保留。
+fn remove_entry(text: &str, word: &str) -> Result<String> {
+    ensure!(!word.is_empty(), "请输入有效候选词");
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut offset = text.len() - body.len();
+    let mut target = None;
+    for (line, eol) in lines(body) {
+        let end = offset + line.len() + eol.len();
+        if line
+            .trim_start()
+            .split_once('\t')
+            .is_some_and(|(key, _)| key == word)
+        {
+            ensure!(target.is_none(), "这个词分散在多行，请先合并后再删除");
+            ensure!(
+                parse_opencc(line)
+                    .first()
+                    .is_some_and(|(key, _)| key == word),
+                "不能删除注释、分组标题或无效词条"
+            );
+            target = Some(offset..end);
+        }
+        offset = end;
+    }
+    let range = target.context("原词条已变化，请刷新")?;
+    let mut result = text.to_owned();
+    result.replace_range(range, "");
+    Ok(result)
+}
+
 pub(super) fn save(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value> {
+    edit(h, p, |text| {
+        update(
+            text,
+            str_param(p, "original")?,
+            str_param(p, "word")?,
+            str_param(p, "symbols")?,
+        )
+    })
+}
+
+pub(super) fn delete(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value> {
+    edit(h, p, |text| remove_entry(text, str_param(p, "word")?))
+}
+
+fn edit(
+    h: &(impl WebDataHost + ?Sized),
+    p: &Value,
+    change: impl FnOnce(&str) -> Result<String>,
+) -> Result<Value> {
     if let Some(reason) = h.storage_readonly_reason() {
         anyhow::bail!("{reason}")
     }
@@ -291,12 +340,7 @@ pub(super) fn save(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value> 
         version(&text) == str_param(p, "revision")?,
         "文件已被其他程序修改，请先刷新再编辑"
     );
-    let next = update(
-        &text,
-        str_param(p, "original")?,
-        str_param(p, "word")?,
-        str_param(p, "symbols")?,
-    )?;
+    let next = change(&text)?;
     if text != next {
         ensure!(
             !fs::metadata(&path)?.permissions().readonly(),
@@ -308,7 +352,12 @@ pub(super) fn save(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value> 
     let cfg = h.emoji_config();
     let active = cfg.enabled && cfg.module_enabled(id);
     let reloaded = active && h.reload_user_emoji(id);
-    Ok(json!({"enabled":active,"reloaded":reloaded,"revision":version(&next)}))
+    let mut result = json!({"enabled":active,"reloaded":reloaded,"revision":version(&next)});
+    // 最后一条删除后，核心已卸载旧索引，空表不会挂载新索引。
+    if active && !reloaded {
+        result["empty"] = json!(parse_opencc(&next).is_empty());
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

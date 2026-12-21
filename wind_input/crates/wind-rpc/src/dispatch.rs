@@ -100,10 +100,10 @@ fn requires_trusted(method: &str) -> bool {
             "stats.replaceMonths"
                 | "emoji.readTable"
                 | "emoji.saveEntry"
+                | "emoji.deleteEntry"
                 | "emoji.createTable"
                 | "emoji.exportTable"
                 | "config.setEmojiModule"
-                | "config.setEmojiMinChars"
         )
 }
 
@@ -207,7 +207,6 @@ fn handle(state: &DispatchState, method: &str, params: &Value) -> anyhow::Result
         }
         "config.setItems" => set_items(state, params),
         "config.setEmojiModule" => set_emoji_module(state, params),
-        "config.setEmojiMinChars" => set_emoji_min_chars(state, params),
         // 配置片段（TOML 文本）逐键预览：键/当前值/新值/错误，只读不落盘。
         "config.previewPatch" => preview_patch(params),
         // 配置片段应用：与 previewPatch 同一套校验，任何一条有错即整体拒绝（不做半应用）。
@@ -305,35 +304,6 @@ static CONFIG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn config_write_lock() -> std::sync::MutexGuard<'static, ()> {
     CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn set_emoji_min_chars(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {
-    const KEY: &str = "input.emoji.min_word_chars";
-    let (Some(expected), Some(next @ 1..=8)) =
-        (params["expected"].as_u64(), params["value"].as_u64())
-    else {
-        anyhow::bail!("请提供原最少字数和 1 到 8 之间的新字数");
-    };
-    let guard = config_write_lock();
-    let cfg = Config::load(Config::data_dir().as_deref())?;
-    anyhow::ensure!(
-        !cfg.degradation.taints(KEY),
-        "配置解析失败，请先修复配置再调整最少字数"
-    );
-    let current = cfg.input.emoji.min_word_chars as u64;
-    // 超时重试或另一窗口已设为目标值时，不重复改写文件。
-    let needs_restart = if current == next {
-        reload_config(state, "setEmojiMinChars", guard)
-    } else {
-        anyhow::ensure!(
-            current == expected,
-            "最少字数已在其他窗口更改，请重新打开词条。"
-        );
-        let value = toml::Value::Integer(next as i64);
-        wind_config::config_schema::validate(KEY, &value)?;
-        apply_writes(state, vec![(KEY.into(), value)], "setEmojiMinChars", guard)?
-    };
-    Ok(json!({"value":next,"needsRestart":needs_restart}))
 }
 
 fn set_emoji_module(state: &DispatchState, params: &Value) -> anyhow::Result<Value> {

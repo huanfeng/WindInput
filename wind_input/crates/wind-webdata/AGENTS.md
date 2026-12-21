@@ -19,6 +19,6 @@
 
 ## Emoji/OpenCC 用户表
 
-`src/emoji_table.rs` 提供 emoji.readTable、emoji.saveEntry、emoji.createTable 与 emoji.exportTable。所有文件定位由核心完成，RPC 不接收路径。emoji.modules 的 user 也包含定制层，编辑器只列 editable 的用户文件。保存与导出检查读取时的 revision。新建在同目录写完并同步临时文件，再以 persist_noclobber 发布，拒绝覆盖同名文件，导入的 preview 阶段不写盘。创建沿用同名模块开关，若已启用则尝试加载并返回 reloaded。现有表按词更新，保留其他行。表内容限定 2 MiB UTF-8。通过 WebDataHost 读取配置并刷新目标表。
+`src/emoji_table.rs` 提供 emoji.readTable、emoji.saveEntry、emoji.deleteEntry、emoji.createTable 与 emoji.exportTable。所有文件定位由核心完成，RPC 不接收路径。emoji.modules 的 user 也包含定制层，编辑器只列 editable 的用户文件。保存、删除与导出检查读取时的 revision。删除只接受 id、revision 和 word 定位单条记录，遇到重复词拒绝修改。删除后重建已启用表的索引，最后一条删完时 empty 为真，旧索引卸载。新建在同目录写完并同步临时文件，再以 persist_noclobber 发布，拒绝覆盖同名文件，导入的 preview 阶段不写盘。创建沿用同名模块开关，若已启用则尝试加载并返回 reloaded。现有表按词更新，保留其他行。表内容限定 2 MiB UTF-8。通过 WebDataHost 读取配置并刷新目标表。
 
 独立测试位于 `tests/emoji_user_tables.rs`，用 `cargo test -p wind-webdata --test emoji_user_tables` 运行。
