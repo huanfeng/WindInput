@@ -190,6 +190,23 @@ int outputIndexAt(const std::vector<Rect>& outputs, int32_t x, int32_t y)
     return -1;
 }
 
+int nearestOutputIndex(const std::vector<Rect>& outputs, int32_t x, int32_t y)
+{
+    int best = -1;
+    int64_t bestDist = 0;
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        const Rect& o = outputs[i];
+        const int64_t dx = int64_t(std::clamp(x, o.x, o.x + std::max(o.w, 1) - 1)) - x;
+        const int64_t dy = int64_t(std::clamp(y, o.y, o.y + std::max(o.h, 1) - 1)) - y;
+        const int64_t d = dx * dx + dy * dy;
+        if (best < 0 || d < bestDist) {
+            best = int(i);
+            bestDist = d;
+        }
+    }
+    return best;
+}
+
 int panelOutputIndex(const std::vector<Rect>& outputs, const Rect& window, int fallback)
 {
     if (outputs.empty()) {

@@ -330,7 +330,7 @@ WindEngine::WindEngine(fcitx::Instance* instance) : instance_(instance)
             wlPanel_->clearPanelMenuPending(); // X11 浮层的菜单，不是面板的
         }
 #endif
-        Rect wa = panel_->screenWorkArea().value_or(Rect{});
+        Rect wa = panel_->screenAreaAt(x, y).value_or(Rect{});
         WIND_DEBUG() << "请求打开浮层菜单 target=" << target << " @(" << x << "," << y << ")";
         sendAndDrain(target == MENU_TARGET_TOOLTIP
                          ? encodeMenuOpenFrame(target, x, y, wa.x, wa.y, wa.x + wa.w,
@@ -1752,7 +1752,7 @@ void WindEngine::armKeyHoldExpiry()
 void WindEngine::requestMenu(int32_t target, int32_t x, int32_t y)
 {
     // 工作区随请求报上去：菜单的翻转 / 子菜单左右展开在服务端做，屏幕几何只有这边拿得到。
-    Rect wa = panel_->screenWorkArea().value_or(Rect{});
+    Rect wa = panel_->screenAreaAt(x, y).value_or(Rect{});
 #ifdef WIND_HAVE_WAYLAND
     // Wayland 应用：x y 是 popup 位图里的坐标，工作区也在这套坐标系里
     if (wlPanel_ && wlPanel_->handles(focusedIC())) {

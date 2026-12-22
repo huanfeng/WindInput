@@ -302,6 +302,10 @@ Rect outputWorkArea(const Rect& output, const std::optional<Rect>& netWorkArea);
 /// 屏幕点落在第几块输出（半开区间）；都不在返回 -1。
 int outputIndexAt(const std::vector<Rect>& outputs, int32_t x, int32_t y);
 
+/// 屏幕点所在的输出，都不在时取离它最近的一块（矮屏下方的空洞归矮屏）；没有输出返回 -1。
+/// 光标下方的浮窗要用它：光标贴着矮屏底边时，落点已经在屏幕外面。
+int nearestOutputIndex(const std::vector<Rect>& outputs, int32_t x, int32_t y);
+
 /// 窗口中心落在第几块输出；都不在时取 `fallback`（越界取第一块），没有输出返回 -1。
 /// 工具栏 / 软键盘按它决定摆在哪块屏、夹进哪块工作区。
 int panelOutputIndex(const std::vector<Rect>& outputs, const Rect& window, int fallback);
