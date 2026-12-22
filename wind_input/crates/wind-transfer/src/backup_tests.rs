@@ -237,7 +237,11 @@ fn restoring_a_pooled_wdat_invalidates_the_reader() {
 }
 
 fn seed_store(dir: &std::path::Path) -> wind_store::store::Store {
-    let s = wind_store::store::Store::open(dir.join("t.redb")).unwrap();
+    seed_store_as(dir, "t")
+}
+
+fn seed_store_as(dir: &std::path::Path, tag: &str) -> wind_store::store::Store {
+    let s = open_store(dir, tag);
     s.add_user_word("wb", "a", "工", 100, 0).unwrap();
     s.learn_temp_word("wb", "ab", "临", 5, 0).unwrap();
     s.record_freq("wb", "a", "工").unwrap();
@@ -1245,4 +1249,265 @@ fn old_user_dict_entries_still_restore() {
             .join("pinyin/dicts/成语.dict.yaml")
             .is_file()
     );
+}
+
+/// 各类数据都有一份的用户目录，返回（store、用户目录）。
+fn full_user(dir: &std::path::Path) -> (Store, PathBuf) {
+    let user = dir.join("user");
+    fs::create_dir_all(&user).unwrap();
+    // 用正式的库名：旁边的引擎状态目录按名字识别为本机项
+    let s = seed_store_as(&user, "userdata");
+    s.set_system_phrases(&[wind_store::phrases::SystemPhrase {
+        code: "sj".into(),
+        text: "时间".into(),
+        enabled: true,
+        ..Default::default()
+    }])
+    .unwrap();
+    s.set_phrase_enabled("sj", "时间", false).unwrap();
+    s.import_quick_format_yaml("kinds:\n  date:\n    disabled: [a]\n", true)
+        .unwrap();
+    s.put_daily_stat(
+        "2026-01-02",
+        &wind_store::stats::DailyStats {
+            chinese: 5,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let root = s.user_text_dir().to_path_buf();
+    put(&root, "phrases/工作.phrases.dict.yaml", "# lib\n");
+    put(&root, "phrases/libs.toml", "# reg\n");
+    for f in [
+        "config.toml",
+        "compat.toml",
+        "schemas/my.schema.toml",
+        "schemas/my/d.yaml",
+        "schema_overrides/my.toml",
+        "themes/dark/theme.toml",
+        "extensions/k/extension.toml",
+        "wind_setting.toml",
+        "state/state.toml",
+    ] {
+        put(&user, f, &format!("# {f}\n"));
+    }
+    (s, user)
+}
+
+fn full_backup(s: &Store, user: &std::path::Path, out: &std::path::Path) -> Manifest {
+    let at = |n: &str| user.join(n);
+    create_backup(
+        s,
+        &BackupSources {
+            user_config_file: Some(&at("config.toml")),
+            compat_file: Some(&at("compat.toml")),
+            user_schemas_dir: Some(&at("schemas")),
+            user_schema_overrides_dir: Some(&at("schema_overrides")),
+            user_themes_dir: Some(&at("themes")),
+            state_file: Some(&at("state/state.toml")),
+            user_dir: Some(user),
+            skip_dirs: &[],
+        },
+        out,
+        "0",
+        "test",
+        "t",
+        &BackupOptions {
+            include_stats: true,
+            include_state: true,
+        },
+    )
+    .unwrap();
+    crate::bundle::verify_bundle(out).unwrap()
+}
+
+fn with_targets<T>(user: &std::path::Path, f: impl FnOnce(&RestoreTargets) -> T) -> T {
+    let at = |n: &str| user.join(n);
+    f(&RestoreTargets {
+        user_config_file: Some(&at("config.toml")),
+        compat_file: Some(&at("compat.toml")),
+        user_schemas_dir: Some(&at("schemas")),
+        user_schema_overrides_dir: Some(&at("schema_overrides")),
+        user_themes_dir: Some(&at("themes")),
+        state_file: Some(&at("state/state.toml")),
+        user_dir: Some(user),
+    })
+}
+
+/// 包内全部条目的内容。
+fn contents(pkg: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    let m = crate::bundle::read_manifest(pkg).unwrap();
+    let mut r = crate::bundle::BundleReader::open(pkg).unwrap();
+    m.contents
+        .iter()
+        .map(|e| {
+            let b = r.entry(&e.path).unwrap();
+            (e.path.clone(), String::from_utf8(b).unwrap())
+        })
+        .collect()
+}
+
+/// 重置全部后什么用户内容都不剩；用那份备份还原，再备份出来逐条目一致。
+#[test]
+fn reset_removes_everything_backed_up_and_restores_back() {
+    let t = tempfile::tempdir().unwrap();
+    let (s, user) = full_user(t.path());
+    // 备份里没有的（只属于本机）不动
+    put(&user, "logs/a.log", "x");
+    let pkg = t.path().join("a.zip");
+    let m = full_backup(&s, &user, &pkg);
+    let before = contents(&pkg);
+    let covered: std::collections::BTreeSet<&str> = m
+        .contents
+        .iter()
+        .map(|e| section_of(&e.r#type, &e.path))
+        .collect();
+    assert_eq!(
+        covered,
+        SECTIONS.iter().copied().collect(),
+        "夹具须覆盖每一段，否则漏清了也看不出来"
+    );
+
+    // 备份之后才出现的文件不在包里，不能删
+    put(&user, "themes/new/theme.toml", "n");
+    let r = with_targets(&user, |x| reset_to_defaults(&m, &s, x, None));
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.removed.len(), m.contents.len());
+    assert_eq!(r.schemas_touched, ["wb"]);
+    assert_eq!(
+        fs::read_to_string(user.join("themes/new/theme.toml")).unwrap(),
+        "n"
+    );
+    assert!(user.join("logs/a.log").is_file());
+    for gone in [
+        "config.toml",
+        "schemas/my",
+        "themes/dark",
+        "extensions",
+        "state/state.toml",
+    ] {
+        assert!(!user.join(gone).exists(), "{gone} 还在");
+    }
+    fs::remove_dir_all(user.join("themes/new")).unwrap();
+
+    let empty = t.path().join("b.zip");
+    full_backup(&s, &user, &empty);
+    let rows: Vec<String> = contents(&empty)
+        .into_values()
+        .flat_map(|v| v.lines().map(str::to_string).collect::<Vec<_>>())
+        .filter(|l| {
+            [
+                "工",
+                "临",
+                "恭",
+                "北京",
+                "时间",
+                "槮",
+                "disabled",
+                "2026-01-02",
+            ]
+            .iter()
+            .any(|w| l.contains(w))
+        })
+        .collect();
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(
+        s.list_phrases().unwrap().iter().all(|p| p.enabled),
+        "系统短语回到默认"
+    );
+
+    with_targets(&user, |x| {
+        restore_backup(&pkg, &s, x, crate::merge::Strategy::Replace, None).unwrap()
+    });
+    let again = t.path().join("c.zip");
+    full_backup(&s, &user, &again);
+    assert_eq!(contents(&again), before);
+}
+
+/// 只清勾选的段；其余原样。
+#[test]
+fn reset_honours_sections() {
+    let t = tempfile::tempdir().unwrap();
+    let (s, user) = full_user(t.path());
+    let pkg = t.path().join("a.zip");
+    let m = full_backup(&s, &user, &pkg);
+    let before = contents(&pkg);
+    let r = with_targets(&user, |x| {
+        reset_to_defaults(&m, &s, x, Some(&["themes".into(), "phrase".into()]))
+    });
+    let mut removed = r.removed.clone();
+    removed.sort();
+    assert_eq!(
+        removed,
+        [
+            "data/phrases/libs.toml",
+            "data/phrases/工作.phrases.dict.yaml",
+            "themes/dark/theme.toml",
+            "userdata/phrases.wdict",
+            "userdata/system_phrases.wdict",
+        ]
+    );
+    let after = t.path().join("b.zip");
+    full_backup(&s, &user, &after);
+    let after = contents(&after);
+    for (k, v) in &before {
+        if !removed.contains(k) {
+            assert_eq!(after.get(k), Some(v), "{k}");
+        }
+    }
+}
+
+/// 正在外部编辑的不清、记进跳过，其余照清。
+#[test]
+fn reset_skips_files_under_external_edit() {
+    let t = tempfile::tempdir().unwrap();
+    let (s, user) = full_user(t.path());
+    let m = full_backup(&s, &user, &t.path().join("a.zip"));
+    s.begin_edit("phrases.dict.yaml").unwrap();
+    let r = with_targets(&user, |x| reset_to_defaults(&m, &s, x, None));
+    assert_eq!(
+        r.skipped,
+        ["userdata/phrases.wdict", "userdata/system_phrases.wdict"]
+    );
+    assert!(s.list_phrases().unwrap().iter().any(|p| p.text == "北京"));
+}
+
+/// 备份中途失败：同名的旧备份原样留着，不留临时文件。
+#[cfg(unix)]
+#[test]
+fn failed_backup_keeps_the_previous_package() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let s = open_store(t.path(), "a");
+    let out = t.path().join("b.zip");
+    fs::write(&out, "old").unwrap();
+    let cfg = t.path().join("config.toml");
+    fs::write(&cfg, "x").unwrap();
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o0)).unwrap();
+    if fs::read(&cfg).is_ok() {
+        return; // root 不受权限约束，造不出读失败
+    }
+    let src = BackupSources {
+        user_config_file: Some(&cfg),
+        ..empty_sources()
+    };
+    assert!(create_backup(&s, &src, &out, "0", "test", "t", &plain_opts()).is_err());
+    assert_eq!(fs::read_to_string(&out).unwrap(), "old");
+    assert!(!t.path().join("b.zip.tmp").exists());
+}
+
+/// 校验能发现被截断 / 改坏的包。
+#[test]
+fn verify_bundle_detects_damage() {
+    let t = tempfile::tempdir().unwrap();
+    let pkg = t.path().join("a.zip");
+    pack(
+        &pkg,
+        &[("config/config.toml", "config", &"abc".repeat(2000))],
+    );
+    crate::bundle::verify_bundle(&pkg).unwrap();
+    let mut b = fs::read(&pkg).unwrap();
+    b[60] ^= 0xff; // 第一个条目的压缩数据
+    fs::write(&pkg, &b).unwrap();
+    assert!(crate::bundle::verify_bundle(&pkg).is_err());
 }

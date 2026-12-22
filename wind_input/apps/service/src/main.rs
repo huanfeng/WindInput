@@ -733,6 +733,79 @@ impl RpcCore {
         self.extensions.resume(&ids);
         r
     }
+
+    fn reset_to_defaults(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        run_reset(
+            params,
+            wind_config::Config::user_config_dir().as_deref(),
+            |p| self.coord.web_data_rpc("backup.create", p),
+            || self.sync.detach_for_reset(),
+            |p, made| {
+                let ids = backup_extension_ids(made, p);
+                self.extensions.suspend(&ids);
+                let r = self.coord.web_data_rpc("backup.applyReset", p);
+                self.extensions.resume(&ids);
+                r
+            },
+        )
+    }
+}
+
+/// 重置为默认设置：完整备份到 `path` 并校验 → 清除本机同步配置 → 按 `sections` 清本机数据。
+/// 前两步任一失败都不动用户数据。
+///
+/// 同步必须先断开：留着的话，这里的删除会被同步到云端和其他设备。
+fn run_reset(
+    params: &serde_json::Value,
+    user_dir: Option<&std::path::Path>,
+    backup: impl FnOnce(&serde_json::Value) -> anyhow::Result<serde_json::Value>,
+    detach_sync: impl FnOnce() -> Result<bool, String>,
+    apply: impl FnOnce(&serde_json::Value, &serde_json::Value) -> anyhow::Result<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::Context as _;
+    let path = params
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("缺少参数 path（备份保存位置）"))?;
+    if user_dir.is_some_and(|d| is_inside(std::path::Path::new(path), d)) {
+        anyhow::bail!("请把备份保存到用户数据目录以外的位置");
+    }
+    let mut args = serde_json::json!({ "path": path });
+    // 类型不对或不认识的段当场报错：缺省是「全部」，写错了不能悄悄变成全清
+    match params.get("sections") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(v) => {
+            let known = |s: &serde_json::Value| {
+                s.as_str()
+                    .is_some_and(|s| wind_webdata::BACKUP_SECTIONS.contains(&s))
+            };
+            match v.as_array() {
+                Some(a) if a.is_empty() => anyhow::bail!("未选择重置范围"),
+                Some(a) if a.iter().all(known) => args["sections"] = v.clone(),
+                _ => anyhow::bail!("重置范围不对: {v}"),
+            }
+        }
+    }
+    // 备份总是完整的，与重置范围无关
+    let made = backup(&serde_json::json!({
+        "path": path, "includeStats": true, "includeState": true, "verify": true,
+    }))
+    .context("备份失败，未重置任何内容")?;
+    let sync_cleared = detach_sync()
+        .map_err(anyhow::Error::msg)
+        .context("未能断开本机的数据同步，未重置任何内容（备份已保存）")?;
+    let mut r = apply(&args, &made)?;
+    r["path"] = serde_json::json!(path);
+    r["syncCleared"] = serde_json::json!(sync_cleared);
+    Ok(r)
+}
+
+/// `path` 是否落在目录 `dir` 里（`path` 可以还不存在，按其上级目录判断）。
+fn is_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = real(dir);
+    path.ancestors().skip(1).any(|a| real(a) == dir)
 }
 
 /// 本次还原涉及的扩展 id（没勾「扩展」段则为空）。
@@ -772,6 +845,9 @@ impl wind_rpc::CoreRpc for RpcCore {
         match method {
             "extensions.inventory" => Ok(self.extensions.inventory()),
             "backup.restore" => self.restore_backup(params),
+            "backup.reset" => self.reset_to_defaults(params),
+            // 内部步骤：不先备份、不断开同步，不放给外部
+            "backup.applyReset" => anyhow::bail!("unknown method: {method}"),
             m if m.starts_with("sync.") => self.sync.rpc(m, params),
             _ => self.coord.web_data_rpc(method, params),
         }
@@ -1341,3 +1417,7 @@ mod ext_ids_tests {
 #[cfg(test)]
 #[path = "wind_cli_bat_tests.rs"]
 mod wind_cli_bat_tests;
+
+#[cfg(test)]
+#[path = "reset_tests.rs"]
+mod reset_tests;

@@ -692,6 +692,74 @@ impl Store {
         Ok((imported, skipped))
     }
 
+    /// 导出对系统短语的修改（启停、位置、权重），整机备份用。
+    pub fn export_system_phrase_edits_wdict(&self, exported_at: &str) -> anyhow::Result<String> {
+        self.phrase_table().sync();
+        let rows: Vec<crate::wdict::PhraseIo> = self
+            .file_phrase_rows()
+            .into_iter()
+            .filter(|r| r.overrides_system)
+            .map(|r| crate::wdict::PhraseIo {
+                code: r.code,
+                text: r.text,
+                weight: r.weight,
+                position: r.position,
+                enabled: r.enabled,
+            })
+            .collect();
+        Ok(crate::wdict::export_phrases_wdict(&rows, exported_at))
+    }
+
+    /// 导入 [`Self::export_system_phrase_edits_wdict`] 的产物。`replace` ⇒ 本机已有的修改先清掉；
+    /// 否则只补本机没有行的键。
+    pub fn import_system_phrase_edits_wdict(
+        &self,
+        text: &str,
+        replace: bool,
+    ) -> anyhow::Result<usize> {
+        let (rows, _) = crate::wdict::parse_phrases_wdict(text).map_err(|e| anyhow::anyhow!(e))?;
+        self.phrase_table().sync();
+        let local = self.file_phrase_rows();
+        let user: std::collections::HashSet<_> = local
+            .iter()
+            .filter(|r| !(replace && r.overrides_system))
+            .map(FileRow::key)
+            .collect();
+        let categories: std::collections::HashMap<_, _> = self
+            .system_phrases()
+            .iter()
+            .map(|e| ((e.code.clone(), e.text.clone()), e.category.clone()))
+            .collect();
+        let mut edits: std::collections::BTreeMap<(String, String), Option<FileRow>> = local
+            .iter()
+            .filter(|r| replace && r.overrides_system)
+            .map(|r| (r.key(), None))
+            .collect();
+        let mut n = 0;
+        for r in rows {
+            let key = (r.code.clone(), r.text.clone());
+            if user.contains(&key) {
+                continue;
+            }
+            n += 1;
+            let category = categories.get(&key).cloned().unwrap_or_default();
+            edits.insert(
+                key,
+                Some(FileRow {
+                    code: r.code,
+                    text: r.text,
+                    weight: r.weight,
+                    position: r.position,
+                    enabled: r.enabled,
+                    category,
+                    overrides_system: true,
+                }),
+            );
+        }
+        self.put_phrase_rows(edits.into_iter().collect())?;
+        Ok(n)
+    }
+
     /// 分发导入时一条短语的落点（只新增、不改动既有条目）。
     pub fn plan_phrase_import(
         &self,

@@ -97,7 +97,9 @@ fn requires_trusted(method: &str) -> bool {
     method.starts_with("sync.")
         || matches!(
             method,
-            "stats.replaceMonths"
+            // 会断开同步、删掉本机密钥
+            "backup.reset"
+                | "stats.replaceMonths"
                 | "emoji.readTable"
                 | "emoji.saveEntry"
                 | "emoji.deleteEntry"
@@ -241,6 +243,10 @@ fn handle(state: &DispatchState, method: &str, params: &Value) -> anyhow::Result
                 };
                 state.events.emit_schema_config_changed(data);
             }
+            // 整批换掉了配置：开着的设置页手里那份是旧的，不通知的话它下次保存会按旧值算差异
+            if matches!(method, "backup.restore" | "backup.reset") {
+                state.events.emit_config_changed(json!({ "reason": method }));
+            }
             Ok(out)
         }
     }
@@ -258,7 +264,11 @@ fn schema_config_write_id<'a>(method: &str, params: &'a Value) -> Option<Option<
             "id"
         }
         "userDicts.setEnabled" | "userdata.purgeSchema" => "schemaId",
-        "scheme.importPackage" | "scheme.importText" | "backup.restore" | "schema.reloadFiles" => {
+        "scheme.importPackage"
+        | "scheme.importText"
+        | "backup.restore"
+        | "backup.reset"
+        | "schema.reloadFiles" => {
             return Some(None);
         }
         _ => return None,

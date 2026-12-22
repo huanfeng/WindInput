@@ -1185,6 +1185,7 @@ impl SyncHost {
                     "settings": inner.settings,
                     "installed": (self.installed)(),
                     "has_secret": inner.status.has_secret,
+                    "configured": self.is_configured(&inner),
                 }))
             }
             "sync.setSettings" => {
@@ -1435,6 +1436,26 @@ impl SyncHost {
         }
         rx.recv_timeout(self.command_timeout)
             .unwrap_or_else(|_| Err(wind_sync_ipc::CLEAR_UNKNOWN.into()))
+    }
+
+    /// 本机留有同步配置（不论开没开）。
+    fn is_configured(&self, inner: &Inner) -> bool {
+        inner.settings != SyncSettings::default()
+            || inner.status.has_secret
+            || self
+                .paths
+                .as_ref()
+                .is_some_and(|p| p.settings_file.exists())
+    }
+
+    /// 重置为默认设置之前断开同步：本机配过同步（哪怕已关闭）就清除同步配置，返回是否清了。
+    /// 已关闭的也要清：留着配置，日后再打开时重置造成的删除仍会传给其他设备。
+    pub fn detach_for_reset(&self) -> Result<bool, String> {
+        if !self.is_configured(&lock(&self.inner)) {
+            return Ok(false);
+        }
+        self.command(Op::ClearConfig, json!({ "confirm": true }))?;
+        Ok(true)
     }
 
     /// 清除结束（成败或同步进程退出）后采用结果：成功或设置文件已被删掉按已清除处理，否则以磁盘上的设置为准。

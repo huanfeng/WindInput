@@ -93,8 +93,8 @@ const SCHEMAS_SITES: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/wind-webdata/src/lib.rs",
-        4,
-        "3 处**用户层**写入侧：user_schemas_dir（导入方案包）与两处备份源；\
+        3,
+        "2 处**用户层**写入侧：user_schemas_dir（导入方案包）与备份 / 还原 / 重置共用的 BackupPaths；\
          1 处 system_schemas_dirs 已按层序展开（非 user 的每一层各一个 schemas/，\
          喂给 wind_transfer 的方案包导出/删除）",
     ),
@@ -109,8 +109,8 @@ const THEMES_SITES: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/wind-webdata/src/lib.rs",
-        3,
-        "全是**用户层**：user_themes_dir（导入/删除的落点）与两处备份源。\
+        2,
+        "全是**用户层**：user_themes_dir（导入/删除的落点）与备份 / 还原 / 重置共用的 BackupPaths。\
          主题搜索链走 theme_search_dirs（已按层序）",
     ),
 ];

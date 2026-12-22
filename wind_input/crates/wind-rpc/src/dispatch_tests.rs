@@ -165,6 +165,7 @@ fn untrusted_caller_cannot_reach_sync_methods() {
         "sync.status",
         "sync.now",
         "stats.replaceMonths",
+        "backup.reset",
     ] {
         let r = dispatch_as(&state(), req(m, json!({})), false);
         assert_eq!(r.error.as_deref(), Some(DENY_UNTRUSTED), "{m}");
@@ -676,6 +677,7 @@ fn schema_config_write_methods_and_ids() {
         ("scheme.importPackage", Some(None)),
         ("scheme.importText", Some(None)),
         ("backup.restore", Some(None)),
+        ("backup.reset", Some(None)),
         ("schema.reloadFiles", Some(None)),
         ("schema.getConfig", None),
         ("scheme.previewImport", None),

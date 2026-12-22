@@ -29,11 +29,18 @@ fn schema_mutating_rpcs_refresh_key_gate() {
         "web_schema_delete",
         "web_scheme_import_package",
         "web_scheme_import_text",
-        "web_backup_restore",
+        "refresh_after_bulk_change",
     ] {
         assert!(
             fn_body(name).contains("refresh_schema_derived_config()"),
             "{name} 改了方案文件 / override，却没重建吃键集（GH#144 同根）"
+        );
+    }
+    // 还原与恢复默认经公共的刷新函数接上
+    for name in ["web_backup_restore", "web_backup_apply_reset"] {
+        assert!(
+            fn_body(name).contains("refresh_after_bulk_change("),
+            "{name}"
         );
     }
 }

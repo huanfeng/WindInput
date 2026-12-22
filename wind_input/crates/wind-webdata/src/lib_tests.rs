@@ -5579,3 +5579,61 @@ fn install_origin_from_params() {
             if market_id == "m1" && version == "1.2"
     ));
 }
+
+/// 恢复默认后运行时立即跟上：用户词、短语、统计都清掉，收集器不把清掉的数写回来。
+/// 只用数据域的段——测试里文件域的目录是真实的用户目录。
+#[test]
+fn apply_reset_refreshes_runtime_state() {
+    use wind_store::stat_collector::StatEvent;
+    let c = coord("apply_reset");
+    let store = c.user_store().cloned().unwrap();
+    let col = c.stat_collector().expect("采集器");
+    c.web_data_rpc(
+        "dict.add",
+        &json!({ "schemaId": "wb", "code": "a", "text": "工", "weight": 100 }),
+    )
+    .unwrap();
+    store.add_phrase("zzrs", "重置短语", 0, 10).unwrap();
+    col.record(StatEvent {
+        timestamp: chrono::Local::now(),
+        chinese: 100,
+        english: 0,
+        punct: 0,
+        other: 0,
+        code_len: 2,
+        candidate_pos: 0,
+        keystrokes: 2,
+        schema_id: "wb".into(),
+        source: Default::default(),
+    });
+    col.flush();
+    let pkg = std::env::temp_dir().join(format!("wind_apply_reset_{}.zip", std::process::id()));
+    let path = pkg.to_string_lossy().into_owned();
+    c.web_data_rpc(
+        "backup.create",
+        &json!({ "path": path, "includeStats": true, "verify": true }),
+    )
+    .unwrap();
+    let r = c
+        .web_data_rpc(
+            "backup.applyReset",
+            &json!({ "path": path, "sections": ["dict", "phrase", "stats"] }),
+        )
+        .unwrap();
+    assert_eq!(r["skipped"], json!([]), "{r}");
+    col.flush();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    assert_eq!(store.get_daily_stat(&today).unwrap().chinese, 0);
+    let l = c
+        .web_data_rpc("dict.listPaged", &json!({ "schemaId": "wb", "limit": 10 }))
+        .unwrap();
+    assert_eq!(l["total"], json!(0));
+    assert!(
+        !store
+            .list_phrases()
+            .unwrap()
+            .iter()
+            .any(|p| p.text == "重置短语")
+    );
+    let _ = std::fs::remove_file(&pkg);
+}

@@ -2970,3 +2970,32 @@ fn closed_link_keeps_recorded_outcomes() {
     assert_eq!(get("live")["state"], "failed");
     assert_eq!(get("live")["reason"], "同步进程已退出");
 }
+
+/// 重置前断开同步：没配过的不拉起进程；配过的（哪怕已关闭）发清除；同步进程拒绝时报错、设置照旧。
+#[test]
+fn detach_for_reset_clears_only_configured_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert_eq!(host.detach_for_reset(), Ok(false));
+    assert!(!lock(&host.inner).sup.wanted());
+
+    lock(&host.inner).settings = webdav(false);
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.detach_for_reset());
+    let (mut stub, id) = expect_link_command(&host, Op::ClearConfig);
+    stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    assert_eq!(call.join().unwrap(), Ok(true));
+    assert_eq!(lock(&host.inner).settings, SyncSettings::default());
+
+    let mut r = rig();
+    assert!(matches!(r.stub.next(), ToSync::Hello { .. }));
+    let h = r.host.clone();
+    let call = std::thread::spawn(move || h.detach_for_reset());
+    let ToSync::Command { id, .. } = r.stub.next() else {
+        panic!("应收到命令");
+    };
+    r.stub
+        .send(FromSync::command_reply(id, Err("正在同步".into())));
+    assert!(call.join().unwrap().is_err());
+    assert_eq!(lock(&r.host.inner).settings, webdav(true));
+}

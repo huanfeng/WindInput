@@ -81,6 +81,10 @@ impl BundleWriter {
         })
     }
 
+    pub fn created_at(&self) -> &str {
+        &self.manifest.created_at
+    }
+
     /// 写入一个条目,并在 manifest.contents 里登记(type 由调用方后续细化;空 type 为 P1 兼容)。
     pub fn add_bytes(&mut self, name: &str, data: &[u8]) -> anyhow::Result<()> {
         self.add_bytes_with(name, data, "", serde_json::Value::Null)
@@ -120,7 +124,7 @@ impl BundleWriter {
         self.writer
             .start_file(MANIFEST_NAME, zip::write::SimpleFileOptions::default())?;
         self.writer.write_all(text.as_bytes())?;
-        self.writer.finish()?;
+        self.writer.finish()?.sync_all()?;
         Ok(())
     }
 }
@@ -173,6 +177,47 @@ pub fn read_manifest(path: &Path) -> anyhow::Result<Manifest> {
     entry.read_to_string(&mut buf)?;
     let manifest: Manifest = toml::from_str(&buf)?;
     manifest.validate()?;
+    Ok(manifest)
+}
+
+/// 打开一次、逐条读取的归档。条目多时不要逐条 [`extract_entry`]：那样每条都重新解析一遍中央目录。
+pub struct BundleReader {
+    archive: zip::ZipArchive<std::io::BufReader<std::fs::File>>,
+}
+
+impl BundleReader {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        Ok(Self {
+            archive: zip::ZipArchive::new(file)?,
+        })
+    }
+
+    /// 读取单个条目字节（读到尾时 zip 会核对 CRC）。
+    pub fn entry(&mut self, name: &str) -> anyhow::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        self.copy(name, &mut buf)?;
+        Ok(buf)
+    }
+
+    fn copy(&mut self, name: &str, out: &mut impl Write) -> anyhow::Result<()> {
+        let mut entry = self
+            .archive
+            .by_name(name)
+            .map_err(|_| anyhow::anyhow!("归档缺少条目 {name}"))?;
+        std::io::copy(&mut entry, out)?;
+        Ok(())
+    }
+}
+
+/// 从头到尾读一遍归档：清单登记的每个条目都在、CRC 都对得上。返回清单。
+pub fn verify_bundle(path: &Path) -> anyhow::Result<Manifest> {
+    let manifest = read_manifest(path)?;
+    let mut r = BundleReader::open(path)?;
+    for e in &manifest.contents {
+        r.copy(&e.path, &mut std::io::sink())
+            .map_err(|err| anyhow::anyhow!("归档校验失败（{}）: {err}", e.path))?;
+    }
     Ok(manifest)
 }
 
