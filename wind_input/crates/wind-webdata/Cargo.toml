@@ -7,7 +7,7 @@ edition.workspace = true
 # 依赖方向是本 crate → coordinator（反过来会把 wind-transfer/fontdb 拉回
 # Android 闭包）；移动端形态（wind-mobile）不依赖本 crate。
 wind-coordinator = { path = "../wind-coordinator", default-features = false }
-wind-config = { path = "../wind-config" }
+wind-config = { path = "../wind-config", features = ["emoji-table-io"] }
 wind-engine = { path = "../wind-engine" }
 # 内存诊断读词库缓存策略的累计字节（wind_dict::mapping）。
 wind-dict = { path = "../wind-dict" }

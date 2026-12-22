@@ -70,3 +70,7 @@
 提交前跑 `cargo fmt`；日志 INFO 级不得含词库条目内容（见根 `AGENTS.md`）。
 
 <!-- MANUAL: 此行以下为人工补充区，重新生成时保留 -->
+
+### 用户表重建
+
+emojidict::rebuild_user_table 用于编辑器显式保存用户 OpenCC 表。它跳过旧指纹命中以支持同长度换位，仍复用同一个解析、写缓存和打开读取器的实现。普通加载继续使用 load_or_build。

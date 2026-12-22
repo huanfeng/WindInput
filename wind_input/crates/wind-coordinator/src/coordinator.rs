@@ -4474,6 +4474,14 @@ impl Coordinator {
     /// 三种结局分开处置：功能关（记录，置 None）、加载成功（记录）、加载失败（不记录）。失败不记录
     /// 让下次 sync 重试，用户补跑 `gen-data` 后不必改配置就能生效。
     pub(crate) fn sync_emoji_dict(&self) {
+        self.refresh_emoji_tables(None);
+    }
+
+    /// 保存后只强制重建指定用户表，其余表仍复用索引。返回该表是否实际挂载。
+    pub(crate) fn refresh_emoji_tables(&self, target: Option<&str>) -> bool {
+        // 编辑表和重载配置都可能刷新索引。先串行化再取配置，避免旧索引最后发布。
+        // 按键路径只读 emoji_dict，不需要等待这把锁。
+        let mut current = self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner());
         let (enabled, categories, modules) = {
             let rt = self.rt();
             let e = &rt.config.input.emoji;
@@ -4517,18 +4525,15 @@ impl Coordinator {
             modules.iter().map(|m| m.id.clone()).collect(),
             files,
         );
-        {
-            let cur = self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner());
-            if cur.as_ref() == Some(&spec) {
-                return;
-            }
+        if target.is_none() && current.as_ref() == Some(&spec) {
+            return false;
         }
         // 关闭：连数据文件都不打开。
         if !enabled {
             *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = None;
-            *self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
+            *current = Some(spec);
             info!("emoji 扩展已关闭");
-            return;
+            return false;
         }
         // 一表一缓存之前是主表 + 分类表合建的一份 `emoji.wemj`，现已无人读它
         if let Some(dir) = Config::cache_dir() {
@@ -4541,12 +4546,12 @@ impl Coordinator {
         // 回来，像是偶发）。池里只存 Weak（见 `reader_pool`），本字段是唯一强引用；写锁会等正在
         // `apply_emoji_suggestions` 里的读者退出，之后旧映射即释放。
         *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = None;
-        let loaded = Self::load_emoji_dict(categories, &modules);
-        let ok = loaded.is_some();
+        let mut mounted = false;
+        let loaded = Self::load_emoji_dict(categories, &modules, target, &mut mounted);
+        let ok = loaded.is_some() && (target.is_none() || mounted);
         *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = loaded;
-        if ok {
-            *self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
-        }
+        *current = ok.then_some(spec);
+        mounted
     }
 
     /// 本次会加载的各 emoji 源文件的 `(相对路径, 修改时间+大小)`（缺失为 None）。
@@ -4582,6 +4587,8 @@ impl Coordinator {
     fn load_emoji_dict(
         categories: bool,
         modules: &[wind_config::EmojiModuleEntry],
+        target: Option<&str>,
+        mounted: &mut bool,
     ) -> Option<EmojiTables> {
         let data_dir = Config::data_dir();
         let dd = data_dir.as_deref();
@@ -4635,13 +4642,15 @@ impl Coordinator {
             } else {
                 m.id.clone()
             };
-            if let Some(r) = wind_dict::emojidict::load_or_build(
-                &[src],
-                &[],
-                &cache_of(&cache_id),
-                &m.sections,
-                None,
-            ) {
+            let cache = cache_of(&cache_id);
+            let selected = m.user && target == Some(m.id.as_str());
+            let reader = if selected {
+                wind_dict::emojidict::rebuild_user_table(&src, &cache)
+            } else {
+                wind_dict::emojidict::load_or_build(&[src], &[], &cache, &m.sections, None)
+            };
+            if let Some(r) = reader {
+                *mounted |= selected;
                 readers.push(r);
             }
         }
