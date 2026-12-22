@@ -74,7 +74,8 @@ pub fn split_direct(input: &str) -> Option<DirectSplit<'_>> {
 /// 前缀解码结果里的这条候选能否参与直接辅助：**完整覆盖前缀**的词或单字（含用户词）。
 ///
 /// 排除：没吃满前缀的（子短语 / 半截）、预测了没打的音节的（前缀补全）、引擎新合成的
-/// 整句（`is_synthesized`——词库里有的词即便同时是整句解，也照常参与）、简拼与全拼降级
+/// 整句（`is_synthesized`——词库里有的词即便同时是整句解，也照常参与；自造词与合成整句同文
+/// 合并后仍带这个标记，按来源认出它是词）、简拼与全拼降级
 /// （都不是双拼的全音节解读）、草稿层猜测词（恒沉底，辅码不该把它顶上来）、短语 / 命令 / 组，
 /// 以及检索范围临时放宽补进来的候选（`is_scope_filtered`：自动补充的恒沉底，是硬约束）。
 pub fn is_direct_source(c: &Candidate, prefix_len: usize) -> bool {
@@ -82,7 +83,7 @@ pub fn is_direct_source(c: &Candidate, prefix_len: usize) -> bool {
         && effective_consumed(c, prefix_len) == prefix_len
         && !c.is_partial
         && !c.is_prefix
-        && !c.is_synthesized
+        && (!c.is_synthesized || c.meta.is_user_dict || c.meta.is_temp_dict)
         && !c.is_abbrev
         && !c.is_fullpinyin_fallback
         && !c.is_draft

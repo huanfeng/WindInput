@@ -978,6 +978,41 @@ fn deleting_user_word_hit_drops_prefix_snapshot() {
     assert_eq!(t.first().map(String::as_str), Some("释读"), "{t:?}");
 }
 
+/// 自造词用多了会成为整句首选：它与引擎合成的整句同文合并，仍按词参与直接辅助。
+#[test]
+fn learned_word_that_wins_sentence_is_still_a_hit() {
+    for (tag, aux) in [
+        ("learned_tail", TAIL_ONLY),
+        ("learned_cont", "enabled = true\ndirect = true\n"),
+    ] {
+        let (dir, _f) = fixture(tag, "shuangpin", aux);
+        let (c, store) = coord(tag, &dir);
+        // 想读：词库没有，只在临时词里；读 = yd。
+        for _ in 0..6 {
+            store
+                .learn_temp_word("pinyin", "xiangdu", "想读", 5000, 0b10_0001)
+                .unwrap();
+        }
+        type_str(&c, "xldu");
+        let merged = c
+            .state
+            .lock()
+            .unwrap()
+            .candidates
+            .iter()
+            .any(|x| x.text == "想读" && x.is_synthesized && x.meta.is_temp_dict);
+        assert!(merged, "{tag}: 前提是临时词已并入合成整句：{:?}", texts(&c));
+        type_str(&c, "y");
+        let s = c.state.lock().unwrap();
+        let top = &s.candidates[0];
+        assert!(
+            top.text == "想读" && top.is_direct_aux,
+            "{tag}: {:?}",
+            top.text
+        );
+    }
+}
+
 /// 同上的通用一面：组合中途词库被别处写了（设置页加词），下一键不得复用旧快照。
 #[test]
 fn store_write_mid_composition_invalidates_snapshot() {
