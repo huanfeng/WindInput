@@ -897,6 +897,28 @@ _sign_body() {
         err "  ✗ 同步 docs/VERSION 失败"; rm -f "$vf"; return 1
     fi
     rm -f "$vf"
+    # sign 9s 会在编译机上【重新生成安装清单并打包】, 用的是编译机那份脚本与 app.toml,
+    # 而不是 CI 打包时的那份。两边不一致时签名照样通过, 但安装包内容会悄悄退回旧版 ——
+    # 故从 tag 里取出来传过去 (不用工作区的, 那里可能有未提交改动)。
+    local repo f sf rroot; rroot="$(dirname "$WIND_BUILD_ROOT")"
+    while read -r repo f; do
+        sf="$(mktemp)"
+        if ! git -C "$WORK_ROOT/$repo" show "v$v:$f" > "$sf"; then
+            err "  ✗ 本机取不到 $repo v$v 里的 $f (先 git fetch --tags --force)"; rm -f "$sf"; return 1
+        fi
+        # </dev/null: scp/ssh 会吃掉循环的标准输入, 少了它只会同步第一个文件。
+        if ! rbuild_scp "$sf" "$WIND_BUILD_REMOTE:$rroot/$repo/$f" "$repo/$f" </dev/null; then
+            err "  ✗ 同步 $repo/$f 失败"; rm -f "$sf"; return 1
+        fi
+        rm -f "$sf"
+    done <<'SYNC'
+WindInput scripts/dev.ps1
+WindInput scripts/sign.ps1
+WindInput scripts/pe_tool.py
+WindInput config/app.toml
+wind-installer scripts/pack.ps1
+SYNC
+    say "  ✓ 编译机的打包脚本与安装清单基底已对齐到 v$v"
     if [ "$arm" = 1 ] && ! rbuild_scp "$armzip" "$WIND_BUILD_REMOTE:$WIND_BUILD_ROOT/dist/" "ARM64 中转产物"; then
         err "  ✗ 上传 ARM64 中转产物失败"; return 1
     fi
