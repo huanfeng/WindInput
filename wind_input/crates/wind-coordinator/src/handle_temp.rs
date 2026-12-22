@@ -1,4 +1,4 @@
-//! 临时拼音 / 临时英文输入模式
+//! 临时拼音 / 临时英文 / 小键盘直入临时英文输入模式
 //!
 //! 触发键判定、进入/退出、候选刷新、按键处理、选词上屏。
 
@@ -14,9 +14,18 @@ use wind_bridge::handler::{KeyAction, KeyEventData};
 use wind_candidate::{Candidate, CandidateSource};
 use wind_config::config::RawCandidateMode;
 use wind_engine::manager::ENGLISH_SCHEMA;
-use wind_ipc::protocol::{MOD_SHIFT, MOD_SHORTCUT};
+use wind_ipc::protocol::{
+    MOD_ALT, MOD_CTRL, MOD_LCTRL, MOD_LSHIFT, MOD_RCTRL, MOD_RSHIFT, MOD_SHIFT, MOD_SHORTCUT,
+    MOD_WIN, TOGGLE_NUMLOCK,
+};
 use wind_keys::keymap;
 use wind_transform::fullwidth::to_full_width;
+
+/// 小键盘直入临英的触发判据之一：不带任何修饰键。通用位与左右具体位都算（TSF 转发的 modifiers
+/// 可能只带其中一种）；`MOD_CAPSLOCK` 只是 CapsLock 自身 key_up 上的切换键标记，不是修饰键
+/// （大写锁定态另在 `toggles` 里），故不计入。
+const NUMPAD_TEMP_ENGLISH_MOD_MASK: u32 =
+    MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_WIN | MOD_LSHIFT | MOD_RSHIFT | MOD_LCTRL | MOD_RCTRL;
 
 impl Coordinator {
     /// VK → 组合区前缀字符（统一映射，见 `keymap`；缺省回退反引号）。
@@ -1478,6 +1487,85 @@ impl Coordinator {
             .temp_english_buffer
             .chars()
             .any(|c| !c.is_ascii_alphabetic())
+    }
+
+    /// 小键盘直入临时英文的触发入口（K19a）：中文组词中按不带修饰键的小键盘数字或 `+ - * /`
+    /// （NumLock 开）进入该模式。返回 `None` = 条件不满足，键照常走后续链路。
+    ///
+    /// `raw_key_code` / `raw_modifiers` 必须是 K4 小键盘归一化之前的值：follow_main 会把键码改写成
+    /// 主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了「无修饰键」。小数点 `.` 不纳入。
+    ///
+    /// 进入后原编码原样留在组合区（组合区显示不变），候选清空并隐藏，触发字符进追加缓冲。
+    pub(crate) fn try_enter_numpad_temp_english(
+        &self,
+        state: &mut State,
+        raw_key_code: u32,
+        raw_modifiers: u32,
+        toggles: u8,
+    ) -> Option<KeyAction> {
+        let is_trigger_key = (keymap::VK_NUMPAD0..=keymap::VK_NUMPAD9).contains(&raw_key_code)
+            || matches!(
+                raw_key_code,
+                keymap::VK_MULTIPLY | keymap::VK_ADD | keymap::VK_SUBTRACT | keymap::VK_DIVIDE
+            );
+        if !self.rt().config.input.numpad_temp_english
+            || state.active.is_some()
+            || !state.chinese_mode
+            || state.assoc_active()
+            || (state.input_buffer.is_empty() && state.committed_text.is_empty())
+            || toggles & TOGGLE_NUMLOCK == 0
+            || raw_modifiers & NUMPAD_TEMP_ENGLISH_MOD_MASK != 0
+            || !is_trigger_key
+        {
+            return None;
+        }
+        let ch = numpad_char(raw_key_code)?;
+        debug!("numpad_temp_english: enter (vk=0x{:02X})", raw_key_code);
+        state.active = Some(ModeKind::NumpadTempEnglish);
+        state.candidates.clear();
+        self.reset_candidate_view(state);
+        // 先清再装：上一次会话若经未收口的路径退出，残留的追加串不得拼进这一次。
+        state.numpad_temp_english_buffer.clear();
+        state.numpad_temp_english_buffer.push(ch);
+        self.notify_ui_hide();
+        Some(KeyAction::Consumed)
+    }
+
+    /// 小键盘直入临时英文模式的按键处理。返回 `None` = 本模式不接管该键，调用方（K16 臂）会先退出本模式再放行。
+    ///
+    /// key_up 事件不进本处理器（K5 已处理）。Shift keyup 目前照旧走 K5 的中英切换，切换会经
+    /// `take_input_on_mode_switch_raw` 把整个组合连同追加缓冲一并丢弃。
+    /// TODO(slice-4): 在 K5 `is_toggle_mode_keycode` 之前把 Shift keyup 截胡为提交。
+    pub(crate) fn handle_numpad_temp_english_key(
+        &self,
+        state: &mut State,
+        data: &KeyEventData,
+    ) -> Option<KeyAction> {
+        // Ctrl/Alt/Win 组合一律不接管（同各处理器的 overlay_ctrl_alt_guard）：交主链路清组合并把键还给宿主。
+        if data.modifiers & MOD_SHORTCUT != 0 {
+            return None;
+        }
+        match data.key_code {
+            // Esc：放弃整个组合并回中文空闲，原编码不恢复。实现收口在 `cancel_session`。
+            keymap::VK_ESCAPE => Some(self.cancel_session(state)),
+            keymap::VK_BACK => {
+                state.numpad_temp_english_buffer.pop();
+                if state.numpad_temp_english_buffer.is_empty() {
+                    // 删到空：与 Esc 同一出口，回中文空闲、原编码不恢复。
+                    Some(self.cancel_session(state))
+                } else {
+                    Some(KeyAction::Consumed)
+                }
+            }
+            // TODO(slice-4): 上屏 committed_text + input_buffer + 追加缓冲，回中文空闲。
+            keymap::VK_SPACE | keymap::VK_RETURN => None,
+            // TODO(slice-4): 追加一个字符，Shift 按住时取大写。
+            keymap::VK_A..=keymap::VK_Z => None,
+            // TODO(slice-4): 追加一个字符。
+            keymap::VK_0..=keymap::VK_9 => None,
+            // TODO(slice-4): 可打印 ASCII 标点与小键盘原始字符各追加一个字符。其余功能键原样透传。
+            _ => None,
+        }
     }
 
     /// 临时英文模式按键处理：缓冲累积，空格/回车/数字/标点等各出口上屏。

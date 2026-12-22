@@ -126,6 +126,7 @@
 | K17 | 方案级锁外状态切换 | P2 |
 | K18 | 空缓冲模式激活 `try_activate_mode` | P2 |
 | K19 | 前缀夺取 `try_prefix_hijack` | P2 |
+| K19a | 小键盘直入临时英文触发 `try_enter_numpad_temp_english` | P2 |
 | K20 | 编码字符闸门 / 符号缓冲闸门 | P2 |
 | K21 | 以词定字 | P2 |
 | K22 | 会话动作（导航 / 翻页 / 取消…，`apply_session_action`） | P2 |

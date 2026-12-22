@@ -1092,6 +1092,10 @@ impl MessageHandler for Coordinator {
         // 而 `input.numpad_half_width` 要在出字那一步知道。写进 `state` 见下方加锁处
         // （此处还没拿到锁）。
         let numpad_origin = numpad_to_main(data.key_code).is_some();
+        // 小键盘直入临英（K19a）在归一化之后仍要认原始键码与原始修饰位：follow_main 会改写键码并
+        // 给 `*`、`+` 补 Shift。与来源标记同理，必须在改写之前取。
+        let raw_key_code = data.key_code;
+        let raw_modifiers = data.modifiers;
         let normalized;
         let data = match numpad_to_main(data.key_code) {
             Some((vk, need_shift)) if self.rt().config.input.numpad_behavior == "follow_main" => {
@@ -1514,7 +1518,16 @@ impl MessageHandler for Coordinator {
             }
             Some(ModeKind::Mix(_)) => return self.handle_mix_key(&mut state, data),
             Some(ModeKind::AuxCode) => return self.handle_aux_code_key(&mut state, data),
-            None | Some(ModeKind::NumpadTempEnglish) => {}
+            Some(ModeKind::NumpadTempEnglish) => {
+                if let Some(act) = self.handle_numpad_temp_english_key(&mut state, data) {
+                    return act;
+                }
+                // 处理器不接管的键：先退出本模式再放行，组合保留。
+                // 不退则组合经主链路结束后 active 与追加缓冲残留，之后的退格 / Esc 会被本模式吃掉。
+                state.active = None;
+                state.numpad_temp_english_buffer.clear();
+            }
+            None => {}
         }
 
         // 〔K17 方案级锁外状态切换〕
@@ -1593,6 +1606,22 @@ impl MessageHandler for Coordinator {
             data.prev_char,
             state.input_buffer
         );
+
+        // 〔K19a 小键盘直入临时英文〕
+        // 中文组词中按不带修饰键的小键盘数字或 `+ - * /`（NumLock 开）→ 进入小键盘临时英文模式：
+        // 原编码留在组合区，候选清空并隐藏，触发字符进追加缓冲。
+        //
+        // 位置：K19 前缀夺取之后（`u+` 一类前缀照旧先判），K20 码元闸门之前——开关开着时小键盘键
+        // 恒进本模式，码元闸门 / 符号缓冲闸门 / 会话动作绑定 / 数字选词 / 小键盘 direct 一律让位。
+        // 必须用 K4 归一化之前的原始键码与修饰位，理由见 `try_enter_numpad_temp_english`。
+        if let Some(act) = self.try_enter_numpad_temp_english(
+            &mut state,
+            raw_key_code,
+            raw_modifiers,
+            data.toggles,
+        ) {
+            return act;
+        }
 
         // 〔K20 编码字符闸门 / 符号缓冲闸门〕
         // 非字母码元闸门：本方案把某个数字/符号配成了码元（如 `a-z0-9` 要打 `Win10`、
