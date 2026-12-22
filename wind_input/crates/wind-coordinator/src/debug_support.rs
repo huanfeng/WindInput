@@ -71,6 +71,12 @@ impl Coordinator {
         );
     }
 
+    /// 执行命令短语的 `ime.reload()`（测试/诊断用）：直通生产装配的 `ImeController`。
+    pub fn debug_ime_reload(self: &std::sync::Arc<Self>) -> anyhow::Result<()> {
+        use wind_cmdbar::ImeController;
+        crate::handle_cmdbar::CoordIme(std::sync::Arc::downgrade(self)).reload_config()
+    }
+
     /// 弹一条状态气泡（测试/诊断用）：直通生产入口 [`Self::show_tip`]。
     pub fn debug_show_tip(&self, text: &str) {
         self.show_tip(text);
