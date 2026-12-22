@@ -1012,6 +1012,8 @@ fn set_transfer_compacts_log() {
         })
         .to_string()
     };
+    // tnode 里已接过一次：等那次的压缩做完再写，否则它可能读到写了一半的空文件并改名盖回来
+    n.e.flush_records();
     std::fs::write(&n.log, format!("{}\n垃圾\n{}\n", rec("x1"), rec("x2"))).unwrap();
     n.e.set_transfer(Some(n.recv.clone()), Some(n.log.clone()));
     n.e.flush_records();
