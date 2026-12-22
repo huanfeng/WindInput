@@ -91,9 +91,9 @@ P2c 曾裁定「用户分库并入扩展词库目录，不另建机制」，理�
 
 ### 4.1 可编辑的文件
 
-`data/<数据方案>/user.dict.yaml`、`shadow.dict.yaml`、`temp.dict.yaml`、`freq.table.yaml`、`dicts.toml`、用户分库，`data/phrases.dict.yaml`、`quick_format.toml`、`common_chars.yaml`、`charsets/*.yaml`。
+`data/<数据方案>/user.dict.yaml`、`shadow.dict.yaml`、`temp.dict.yaml`、`freq.table.yaml`、`dicts.toml`、用户分库，`data/phrases.dict.yaml`、`data/phrases/*.phrases.dict.yaml`（用户短语分库）与 `data/phrases/libs.toml`、`quick_format.toml`、`common_chars.yaml`、`charsets/*.yaml`。
 
-`data.beginEdit` / `data.endEdit` 的目标：`{path}`，或按类别 `{kind: words|shadow|temp|freq|user_dicts, schemaId}`、`{kind: user_dict, schemaId, name}`、`{kind: phrases|quick_format|common_chars}`、`{kind: charsets, key}`（方案按数据方案换算，拼音族折叠到 `pinyin`）。
+`data.beginEdit` / `data.endEdit` 的目标：`{path}`，或按类别 `{kind: words|shadow|temp|freq|user_dicts, schemaId}`、`{kind: user_dict, schemaId, name}`、`{kind: phrases|quick_format|common_chars|phrase_libs}`、`{kind: phrase_lib, name}`、`{kind: charsets, key}`（方案按数据方案换算，拼音族折叠到 `pinyin`）。
 
 - **临时词 / 词频**（`temp`、`freq`）：与用户词同一套——开始时先折回、没有文件按空表新建、暂停写回；编辑期间照常学习（进日志与 delta），结束时同步、新学到的按键合并进用户改过的文件，删掉的行不复活。编辑期间界面的删除 / 清空 / 转正 / 导入拒绝；引擎层对暂停中的目标拒绝整体替换与带策略的整写。
 - **字符分类**（`charsets`）：按 key 开始；默认与用户层都没有的 key 拒绝；用户层还没有这个类的文件就先写一份只带 key 的（说明行 + 头部）。结束时随字符分类重建按默认校验：解析不了或 key 与文件名不一致 ⇒ 整份不生效；默认类改 `ranges`、写 `replace: true` ⇒ 去掉这两项、其余照用。两种都登记为 `{kind: "invalid", file, message}`，`data.endEdit` 在重建之后取问题带回，修好后消失。

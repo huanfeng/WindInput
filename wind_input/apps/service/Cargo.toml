@@ -25,6 +25,7 @@ wind-webdata = { path = "../../crates/wind-webdata" }
 wind-bridge = { path = "../../crates/wind-bridge" }
 wind-config = { path = "../../crates/wind-config" }
 wind-store = { path = "../../crates/wind-store" }
+wind-phrase = { path = "../../crates/wind-phrase" }
 wind-dict = { path = "../../crates/wind-dict" }
 wind-engine = { path = "../../crates/wind-engine" }
 wind-ui = { path = "../../crates/wind-ui" }

@@ -551,8 +551,10 @@ impl Store {
                 TextPath::UserDicts(s) => Some(format!("{USER_DICTS_CHANGED}{s}")),
                 // 通用词库同理：交调用方失效派生缓存
                 TextPath::Universal => Some(UNIVERSAL_CHANGED.to_string()),
-                // 短语组：交调用方重新加载短语组
-                TextPath::PhraseGroups => Some(PHRASE_GROUPS_CHANGED.to_string()),
+                // 短语组与用户短语分库：交调用方重新加载
+                TextPath::PhraseGroups | TextPath::PhraseLibs => {
+                    Some(PHRASE_GROUPS_CHANGED.to_string())
+                }
             };
             if let Some(n) = name
                 && !changed.contains(&n)
@@ -644,6 +646,8 @@ pub(crate) enum TextPath {
     Universal,
     /// 用户层短语组 `phrases/<id>.phrases.toml` 与登记 `phrases/index.toml`。
     PhraseGroups,
+    /// 用户短语分库 `phrases/<名>.phrases.dict.yaml` 与登记 `phrases/libs.toml`。
+    PhraseLibs,
     /// 用户误读表 [`crate::MISREAD_FILE`]：引擎随配置重载读它，store 不管内容。
     Misread,
 }
@@ -651,7 +655,7 @@ pub(crate) enum TextPath {
 /// 重载 / 结束编辑的返回里，通用词库（源文件或登记）变了记作此项。
 pub const UNIVERSAL_CHANGED: &str = "universal";
 
-/// 重载 / 结束编辑的返回里，短语组（用户层文件或登记）变了记作此项。
+/// 重载 / 结束编辑的返回里，短语组或用户短语分库（文件或登记）变了记作此项。
 pub const PHRASE_GROUPS_CHANGED: &str = "phrase_groups";
 
 /// 重载 / 结束编辑的返回里，用户分库变了记作 `dicts:<数据方案>`。
@@ -716,6 +720,13 @@ pub(crate) fn classify_text_path(
                         .is_some_and(|n| crate::user_dicts::validate_name(n).is_ok())) =>
         {
             Ok(TextPath::PhraseGroups)
+        }
+        [d, f]
+            if is(d, crate::phrase_groups::DIR)
+                && (is(f, crate::phrase_libs::META)
+                    || crate::phrase_libs::lib_name(f, fold_case).is_some()) =>
+        {
+            Ok(TextPath::PhraseLibs)
         }
         [d, l, f]
             if is(l, crate::user_dicts::LIBS_DIR)

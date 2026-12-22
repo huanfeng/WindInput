@@ -8,8 +8,10 @@
 
 mod theme_render;
 pub use theme_render::set_preview_build_id;
+pub use wind_transfer::backup::SECTIONS as BACKUP_SECTIONS;
 mod emoji_table;
 mod phrase_groups;
+mod phrase_libs;
 mod universal;
 mod user_dicts;
 
@@ -666,6 +668,19 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "phraseGroups.import" => phrase_groups::import(h, params),
         "phraseGroups.update" => phrase_groups::update(h, params),
         "phraseGroups.delete" => phrase_groups::delete(h, params),
+        "phraseLibs.list" => phrase_libs::list(h, params),
+        "phraseLibs.defaults" => phrase_libs::defaults(h, params),
+        "phraseLibs.create" => phrase_libs::create(h, params),
+        "phraseLibs.rename" => phrase_libs::rename(h, params),
+        "phraseLibs.delete" => phrase_libs::delete(h, params),
+        "phraseLibs.setEnabled" => phrase_libs::set_enabled(h, params),
+        "phraseLibs.setScope" => phrase_libs::set_scope(h, params),
+        "phraseLibs.entries" => phrase_libs::entries(h, params),
+        "phraseLibs.add" => phrase_libs::add(h, params),
+        "phraseLibs.update" => phrase_libs::update(h, params),
+        "phraseLibs.remove" => phrase_libs::remove(h, params),
+        "phraseLibs.setEntryEnabled" => phrase_libs::set_entry_enabled(h, params),
+        "phraseLibs.clear" => phrase_libs::clear(h, params),
         // 删除一个方案的全部用户数据（数据方案目录、它的备份、方案覆盖）；共用数据的拒绝。
         "userdata.purgeSchema" => h.web_userdata_purge_schema(params),
 
@@ -992,6 +1007,9 @@ pub trait WebDataRpc: WebDataHost {
                     "hidden": self.engine_mgr().schema_is_hidden(id),
                     // 方案角色（空 / "aux"）：aux = 辅助码专用码表方案，默认不进方案管理常规区。
                     "role": info.map(|i| i.role.clone()).unwrap_or_default(),
+                    // 方案是否加载短语（`[phrases] enabled`，含 override）：设置页短语的「生效方案」
+                    // 据此把不加载短语的方案（英文）置灰。
+                    "phrasesEnabled": merged.as_ref().is_none_or(|s| s.phrases.enabled),
                     // 是否为 overlay 方案（带 `[overlay]` 段，可由引导键/直达热键临时叠加进入）：
                     // 设置页据此枚举 `special:<id>` 的可选项、决定是否显示 overlay 配置。
                     // 与 `hidden` 正交不可互推：隐藏的码表方案可能只是 mix 成员，overlay 方案也可不隐藏。
@@ -1280,7 +1298,8 @@ pub trait WebDataRpc: WebDataHost {
 
     /// 外部编辑的目标文件：`{path}`，或 `{schemaId, kind: words|shadow|temp|freq|user_dicts}`、
     /// `{schemaId, kind: user_dict, name}`（按数据方案换算，拼音族折叠到 "pinyin"），或
-    /// `{kind: phrases|quick_format|common_chars}`、`{kind: charsets, key}`。
+    /// `{kind: phrases|quick_format|common_chars|phrase_libs}`、`{kind: phrase_lib, name}`、
+    /// `{kind: charsets, key}`。
     fn edit_target_param(
         &self,
         store: &wind_store::Store,
@@ -1306,6 +1325,10 @@ pub trait WebDataRpc: WebDataHost {
                 str_param(params, "name")?,
             ),
             "user_dicts" => wind_store::user_dicts::meta_path(store.user_text_dir(), &schema()?),
+            "phrase_lib" => {
+                wind_store::phrase_libs::lib_path(store.user_text_dir(), str_param(params, "name")?)
+            }
+            "phrase_libs" => wind_store::phrase_libs::meta_path(store.user_text_dir()),
             "charsets" => store.charset_path(str_param(params, "key")?)?,
             "temp" => store.user_text_dir().join(schema()?).join("temp.dict.yaml"),
             "freq" => store
@@ -2174,6 +2197,12 @@ pub trait WebDataRpc: WebDataHost {
         let schema_overrides_dir = user_dir.as_ref().map(|d| d.join("schema_overrides"));
         let themes_dir = user_dir.as_ref().map(|d| d.join("themes"));
         let state_file = wind_config::Config::state_dir().map(|d| d.join("state.toml"));
+        let exe = std::env::current_exe().ok();
+        let skip_dirs: Vec<std::path::PathBuf> = exe
+            .iter()
+            .filter_map(|e| e.parent().map(|d| d.to_path_buf()))
+            .chain(wind_config::Config::local_dir())
+            .collect();
         let src = BackupSources {
             user_config_file: cfg_file.as_deref(),
             compat_file: compat_file.as_deref(),
@@ -2181,6 +2210,8 @@ pub trait WebDataRpc: WebDataHost {
             user_schema_overrides_dir: schema_overrides_dir.as_deref(),
             user_themes_dir: themes_dir.as_deref(),
             state_file: state_file.as_deref(),
+            user_dir: user_dir.as_deref(),
+            skip_dirs: &skip_dirs,
         };
         let r = create_backup(
             store,
@@ -2204,7 +2235,10 @@ pub trait WebDataRpc: WebDataHost {
     fn web_backup_inspect(&self, params: &Value) -> anyhow::Result<Value> {
         let path = str_param(params, "path")?;
         let manifest = wind_transfer::bundle::read_manifest(std::path::Path::new(path))?;
-        Ok(json!({ "manifest": serde_json::to_value(&manifest)? }))
+        Ok(json!({
+            "sections": wind_transfer::backup::section_counts(&manifest),
+            "manifest": serde_json::to_value(&manifest)?,
+        }))
     }
 
     fn web_backup_restore(&self, params: &Value) -> anyhow::Result<Value> {
@@ -2241,6 +2275,7 @@ pub trait WebDataRpc: WebDataHost {
             user_schema_overrides_dir: schema_overrides_dir.as_deref(),
             user_themes_dir: themes_dir.as_deref(),
             state_file: state_file.as_deref(),
+            user_dir: user_dir.as_deref(),
         };
         // 还原期间挂起统计收集器：后台 flush 若落在「还原写完、resume 之前」，会把还原前的
         // 今天与总计写回去。还原失败也要解除挂起。
@@ -2264,7 +2299,12 @@ pub trait WebDataRpc: WebDataHost {
             }
         };
         // 刷新:config 域生效、短语重建、涉及方案失效缓存(未加载时安全 no-op)。
-        let touched_config = r.restored.iter().any(|p| p.starts_with("config/"));
+        // 原样还原的文件里，emoji、注释词库、误读表等随配置重载一并重读。
+        let touched_config = r.restored.iter().any(|p| {
+            p.starts_with("config/")
+                || (p.starts_with("user/") && !p.starts_with("user/extensions/"))
+                || p.strip_prefix("data/") == Some(wind_store::MISREAD_FILE)
+        });
         let touched_phrase = r.restored.iter().any(|p| p == "userdata/phrases.wdict");
         // 字符类用户层进了库，运行时 registry 还是旧的——不重装就是「还原成功、判定没变」。
         let touched_charsets = r.restored.iter().any(|p| p.starts_with("charsets/"));
@@ -2316,16 +2356,27 @@ pub trait WebDataRpc: WebDataHost {
         if touched("userdata/quick_format.yaml") {
             changed.push("quick_format".to_string());
         }
-        // 用户分库（`data/<数据方案>/…`）写回了：失效用到该数据方案的方案
-        for p in &r.restored {
-            if let Some((ds, _)) = p.strip_prefix("data/").and_then(|r| r.split_once('/')) {
-                let k = format!("{}{ds}", wind_store::user_words::USER_DICTS_CHANGED);
-                if !changed.contains(&k) {
-                    changed.push(k);
-                }
-            }
+        // 原样写回的 `data/` 文件：要刷新什么由 store 按路径给出，与手工改文件后重载同一口径
+        let files: Vec<String> = r
+            .restored
+            .iter()
+            .filter_map(|p| p.strip_prefix("data/"))
+            .map(|rel| {
+                store
+                    .user_text_dir()
+                    .join(rel)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        match store.reload_user_text_paths(&files) {
+            Ok(v) => changed.extend(v),
+            Err(e) => tracing::warn!("备份还原：重载数据文件失败：{e:#}"),
         }
         self.apply_user_text_changes(&changed);
+        if touched("user/system.softkeyboard.toml") {
+            self.softkeyboard_reload();
+        }
         if let Some(c) = collector {
             if touched("userdata/stats.jsonl") || touched("userdata/stats_meta.json") {
                 c.resume();
@@ -5236,3 +5287,6 @@ mod theme_list_tests;
 // 声明在文件头会把整个生产代码截没。
 #[cfg(test)]
 mod batch_tests;
+
+#[cfg(test)]
+mod phrase_libs_tests;

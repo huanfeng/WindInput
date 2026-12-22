@@ -3636,6 +3636,7 @@ dependencies = [
  "wind-dict",
  "wind-store",
  "wind-theme",
+ "wind-utils",
  "zip",
 ]
 
@@ -3793,6 +3794,7 @@ dependencies = [
  "wind-engine",
  "wind-hook",
  "wind-ipc",
+ "wind-phrase",
  "wind-rpc",
  "wind-store",
  "wind-supervise",

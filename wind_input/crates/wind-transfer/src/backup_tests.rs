@@ -10,6 +10,8 @@ fn empty_sources() -> BackupSources<'static> {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     }
 }
 
@@ -21,6 +23,7 @@ fn empty_targets() -> RestoreTargets<'static> {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
     }
 }
 
@@ -279,6 +282,8 @@ fn create_backup_covers_all_sections() {
         user_schema_overrides_dir: Some(&overrides),
         user_themes_dir: Some(&themes),
         state_file: Some(&state),
+        user_dir: None,
+        skip_dirs: &[],
     };
     let r = create_backup(
         &s,
@@ -355,6 +360,8 @@ fn restore_roundtrip_full() {
         user_schema_overrides_dir: Some(&overrides),
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     };
     create_backup(
         &s,
@@ -383,6 +390,7 @@ fn restore_roundtrip_full() {
         user_schema_overrides_dir: Some(&overrides2),
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
     };
     let r = restore_backup(&out, &s2, &targets, crate::merge::Strategy::Merge, None).unwrap();
     assert!(r.conflicts.is_empty());
@@ -421,6 +429,8 @@ fn restore_sections_filter_and_merge_conflict() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     };
     create_backup(
         &s,
@@ -447,6 +457,7 @@ fn restore_sections_filter_and_merge_conflict() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
     };
     // 只还原 config；Merge 下本地已存在 → conflict，内容不变
     let sections = vec!["config".to_string()];
@@ -492,6 +503,8 @@ fn assoc_history_roundtrips_under_freq_section() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     };
     let opts = BackupOptions {
         include_stats: false,
@@ -509,6 +522,7 @@ fn assoc_history_roundtrips_under_freq_section() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
     };
     let sections = vec!["freq".to_string()];
     restore_backup(
@@ -537,6 +551,8 @@ fn freq_replace_clears_assoc_history_even_without_entry() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     };
     let opts = BackupOptions {
         include_stats: false,
@@ -554,6 +570,7 @@ fn freq_replace_clears_assoc_history_even_without_entry() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
     };
     let sections = vec!["freq".to_string()];
     restore_backup(
@@ -581,6 +598,8 @@ fn restore_replace_clears_data_domain() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     };
     create_backup(
         &s,
@@ -606,6 +625,7 @@ fn restore_replace_clears_data_domain() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
     };
     let sections = vec!["dict".to_string()];
     restore_backup(
@@ -633,6 +653,8 @@ fn create_backup_options_exclude() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     };
     create_backup(
         &s,
@@ -660,8 +682,11 @@ fn create_backup_options_exclude() {
 fn section_of_maps_compat_and_schema_override_under_existing_sections() {
     // compat/schema_override_file 不是独立的还原范围勾选项，而是并入既有的
     // 「配置」「用户方案」段——否则设置页勾了「配置」却漏还原 compat.toml。
-    assert_eq!(section_of("compat"), "config");
-    assert_eq!(section_of("schema_override_file"), "schemas");
+    assert_eq!(section_of("compat", "config/compat.toml"), "config");
+    assert_eq!(
+        section_of("schema_override_file", "schema_overrides/a.toml"),
+        "schemas"
+    );
 }
 
 /// 字符类的用户层进备份包、还原回库：换机器之后用户调过的类不能静默丢失。
@@ -724,6 +749,8 @@ fn charsets_are_backed_up_and_restored() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
     };
     let r = create_backup(
         &store,
@@ -756,6 +783,7 @@ fn charsets_are_backed_up_and_restored() {
         user_schema_overrides_dir: None,
         user_themes_dir: None,
         state_file: None,
+        user_dir: None,
     };
     restore_backup(
         &out,
@@ -811,22 +839,14 @@ fn user_dict_libs_roundtrip_as_files() {
     let m = crate::bundle::read_manifest(&pkg).unwrap();
     let entry = |p: &str| m.contents.iter().find(|e| e.path == p).cloned();
     let e = entry("data/pinyin/dicts/成语.dict.yaml").expect("分库进包");
-    assert_eq!(e.r#type, "user_dict_file");
-    assert_eq!(
-        e.meta.get("schema").and_then(|v| v.as_str()),
-        Some("pinyin")
-    );
-    assert_eq!(
-        entry("data/pinyin/dicts.toml").unwrap().r#type,
-        "user_dicts_meta"
-    );
+    assert_eq!(e.r#type, RAW_FILE);
+    assert_eq!(entry("data/pinyin/dicts.toml").unwrap().r#type, RAW_FILE);
     assert!(
         m.contents.iter().all(|e| !e.path.contains(".backup")),
         "{:?}",
         m.contents.iter().map(|e| &e.path).collect::<Vec<_>>()
     );
-    assert_eq!(section_of("user_dict_file"), "dict");
-    assert_eq!(section_of("user_dicts_meta"), "dict");
+    assert_eq!(section_of(&e.r#type, &e.path), "dict");
 
     // 只还原 temp 段：分库不动
     let t2 = tempfile::tempdir().unwrap();
@@ -894,20 +914,6 @@ fn user_dict_libs_roundtrip_as_files() {
         fs::read(root2.join("pinyin/dicts/成语.dict.yaml")).unwrap(),
         lib_bytes
     );
-}
-
-/// 分库条目的数据方案段也要是合法方案 id。
-#[test]
-fn user_dict_rel_checks_schema_segment() {
-    assert!(is_user_dict_rel("pinyin/dicts.toml", "user_dicts_meta"));
-    assert!(is_user_dict_rel(
-        "wb/dicts/我的.dict.yaml",
-        "user_dict_file"
-    ));
-    for bad in [".x/dicts.toml", "x /dicts.toml", "x./dicts.toml"] {
-        assert!(!is_user_dict_rel(bad, "user_dicts_meta"), "{bad}");
-    }
-    assert!(!is_user_dict_rel(".x/dicts/a.dict.yaml", "user_dict_file"));
 }
 
 /// 还原遇到正在外部编辑的文件：记为冲突跳过、不整写（编辑器还开着），其余照常还原。
@@ -990,5 +996,253 @@ fn restore_skips_files_under_external_edit() {
             .any(|p| p == "userdata/temp_words/wb.wdict"),
         "其余照常还原：{:?}",
         r.restored
+    );
+}
+
+fn plain_opts() -> BackupOptions {
+    BackupOptions {
+        include_stats: false,
+        include_state: false,
+    }
+}
+
+fn put(root: &std::path::Path, rel: &str, body: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+/// 按给定条目拼一个备份包。
+fn pack(path: &std::path::Path, entries: &[(&str, &str, &str)]) {
+    let m = Manifest::new(BundleKind::Backup, "0", "test", "t");
+    let mut w = BundleWriter::new(path, m).unwrap();
+    for (name, ty, body) in entries {
+        w.add_bytes_with(name, body.as_bytes(), ty, serde_json::Value::Null)
+            .unwrap();
+    }
+    w.finish().unwrap();
+}
+
+/// 用户目录里除本机项外的文件都进包，还原到空目录后逐字节一致。
+#[test]
+fn raw_files_cover_user_dir_and_roundtrip() {
+    let t = tempfile::tempdir().unwrap();
+    let user = t.path().join("user");
+    let data = [
+        "phrases/工作.phrases.dict.yaml",
+        "phrases/libs.toml",
+        "phrases/market.phrases.toml",
+        "phrases/index.toml",
+        "universal/人名.dict.yaml",
+        "universal/index.toml",
+        "pinyin_misread.yaml",
+    ];
+    let files = [
+        "system.softkeyboard.toml",
+        "wind_setting.toml",
+        "emoji/我的.txt",
+        "我的注释.txt",
+        "extensions/k/extension.toml",
+        "mobile/skins/a/skin.toml",
+    ];
+    let excluded = [
+        "meta.toml",
+        "state.toml",
+        "config.toml.bak-1",
+        "screenshots/a.png",
+        "logs/service.log",
+        "app/wind_input.exe",
+        ".hidden/a",
+        "windinput-backup-1.zip",
+    ];
+    let s = open_store(&user, "userdata");
+    let root = s.user_text_dir().to_path_buf();
+    for f in data {
+        put(&root, f, &format!("# {f}\n"));
+    }
+    put(&root, "phrases.sys_hash", "x");
+    for f in files.iter().chain(&excluded) {
+        put(&user, f, &format!("# {f}\n"));
+    }
+    put(&user, "config.toml", "a = 1\n");
+    let skip = [user.join("app")];
+    let src = BackupSources {
+        user_dir: Some(&user),
+        skip_dirs: &skip,
+        ..empty_sources()
+    };
+    // 包就放在用户目录里：不能把自己也收进去
+    let pkg = user.join("out.pkg");
+    create_backup(&s, &src, &pkg, "0", "test", "t", &plain_opts()).unwrap();
+    let m = crate::bundle::read_manifest(&pkg).unwrap();
+    let mut raw: Vec<&str> = m
+        .contents
+        .iter()
+        .filter(|e| e.r#type == RAW_FILE)
+        .map(|e| e.path.as_str())
+        .collect();
+    raw.sort();
+    let mut want: Vec<String> = data
+        .iter()
+        .map(|f| format!("data/{f}"))
+        .chain(files.iter().map(|f| format!("user/{f}")))
+        .collect();
+    want.sort();
+    assert_eq!(raw, want);
+    for (sec, n) in section_counts(&m) {
+        assert!(SECTIONS.contains(&sec.as_str()), "{sec} 没列进 SECTIONS");
+        assert!(n > 0);
+    }
+
+    let user2 = t.path().join("user2");
+    let s2 = open_store(&user2, "userdata");
+    let targets = RestoreTargets {
+        user_dir: Some(&user2),
+        ..empty_targets()
+    };
+    let r = restore_backup(&pkg, &s2, &targets, crate::merge::Strategy::Merge, None).unwrap();
+    assert!(r.conflicts.is_empty(), "{:?}", r.conflicts);
+    for f in data {
+        assert_eq!(
+            fs::read_to_string(s2.user_text_dir().join(f)).unwrap(),
+            format!("# {f}\n")
+        );
+    }
+    for f in files {
+        assert_eq!(
+            fs::read_to_string(user2.join(f)).unwrap(),
+            format!("# {f}\n")
+        );
+    }
+}
+
+/// 只勾「短语」段：短语分库与短语组还原，别的原样文件不动。
+#[test]
+fn raw_files_follow_their_own_section() {
+    let t = tempfile::tempdir().unwrap();
+    let pkg = t.path().join("b.zip");
+    pack(
+        &pkg,
+        &[
+            ("data/phrases/工作.phrases.dict.yaml", RAW_FILE, "a"),
+            ("data/universal/人名.dict.yaml", RAW_FILE, "b"),
+            ("user/extensions/k/extension.toml", RAW_FILE, "c"),
+            ("user/wind_setting.toml", RAW_FILE, "d"),
+        ],
+    );
+    let s = open_store(t.path(), "dst");
+    let targets = RestoreTargets {
+        user_dir: Some(t.path()),
+        ..empty_targets()
+    };
+    let only = |sec: &str| {
+        restore_backup(
+            &pkg,
+            &s,
+            &targets,
+            crate::merge::Strategy::Replace,
+            Some(&[sec.to_string()]),
+        )
+        .unwrap()
+        .restored
+    };
+    assert_eq!(only("phrase"), ["data/phrases/工作.phrases.dict.yaml"]);
+    assert_eq!(only("dict"), ["data/universal/人名.dict.yaml"]);
+    assert_eq!(only("extensions"), ["user/extensions/k/extension.toml"]);
+    assert_eq!(only("config"), ["user/wind_setting.toml"]);
+}
+
+/// 合并还原：已有登记时，新还原的分库把自己的开关带过来，本机已有的不动。
+#[test]
+fn merge_restore_keeps_switches_of_new_phrase_libs() {
+    let t = tempfile::tempdir().unwrap();
+    let pkg = t.path().join("b.zip");
+    pack(
+        &pkg,
+        &[
+            // 登记排在源文件之前也要处理对
+            (
+                "data/phrases/libs.toml",
+                RAW_FILE,
+                "[[lib]]\nid = \"甲\"\nenabled = false\n[[lib]]\nid = \"乙\"\nenabled = false\n",
+            ),
+            ("data/phrases/甲.phrases.dict.yaml", RAW_FILE, "包里的"),
+            ("data/phrases/乙.phrases.dict.yaml", RAW_FILE, "包里的"),
+        ],
+    );
+    let s = open_store(t.path(), "dst");
+    let root = s.user_text_dir().to_path_buf();
+    put(&root, "phrases/甲.phrases.dict.yaml", "本机的");
+    put(&root, "phrases/libs.toml", "[[lib]]\nid = \"丙\"\n");
+    let r = restore_backup(
+        &pkg,
+        &s,
+        &empty_targets(),
+        crate::merge::Strategy::Merge,
+        None,
+    )
+    .unwrap();
+    assert_eq!(r.conflicts, ["data/phrases/甲.phrases.dict.yaml"]);
+    let reg = fs::read_to_string(root.join("phrases/libs.toml")).unwrap();
+    assert!(reg.contains("丙") && reg.contains("乙"), "{reg}");
+    assert!(!reg.contains("甲"), "没还原的分库不带登记：{reg}");
+}
+
+/// 原样条目只能落在创建时会收的位置：不能借它改写配置、数据版本号或跳出目录。
+#[test]
+fn raw_entries_outside_their_places_are_rejected() {
+    let t = tempfile::tempdir().unwrap();
+    let pkg = t.path().join("b.zip");
+    let bad = [
+        "user/meta.toml",
+        "user/config.toml",
+        "user/data/phrases.dict.yaml",
+        "user/../evil.txt",
+        "user/.hidden",
+        "data/phrases.dict.yaml",
+        "data/../evil.txt",
+        "data/.x/dicts.toml",
+        "elsewhere/a.txt",
+    ];
+    let entries: Vec<_> = bad.iter().map(|p| (*p, RAW_FILE, "x")).collect();
+    pack(&pkg, &entries);
+    let user = t.path().join("user");
+    let s = open_store(&user, "userdata");
+    let targets = RestoreTargets {
+        user_dir: Some(&user),
+        ..empty_targets()
+    };
+    let r = restore_backup(&pkg, &s, &targets, crate::merge::Strategy::Replace, None).unwrap();
+    assert!(r.restored.is_empty(), "{:?}", r.restored);
+    assert_eq!(r.conflicts.len(), bad.len());
+    assert!(!t.path().join("evil.txt").exists());
+}
+
+/// 0.127 起的旧包：用户分库用 `user_dict_file` / `user_dicts_meta` 两种条目。
+#[test]
+fn old_user_dict_entries_still_restore() {
+    let t = tempfile::tempdir().unwrap();
+    let pkg = t.path().join("b.zip");
+    pack(
+        &pkg,
+        &[
+            ("data/pinyin/dicts/成语.dict.yaml", "user_dict_file", "a"),
+            ("data/pinyin/dicts.toml", "user_dicts_meta", "b"),
+        ],
+    );
+    let s = open_store(t.path(), "dst");
+    let r = restore_backup(
+        &pkg,
+        &s,
+        &empty_targets(),
+        crate::merge::Strategy::Merge,
+        Some(&["dict".to_string()]),
+    )
+    .unwrap();
+    assert_eq!(r.restored.len(), 2, "{:?}", r.conflicts);
+    assert!(
+        s.user_text_dir()
+            .join("pinyin/dicts/成语.dict.yaml")
+            .is_file()
     );
 }

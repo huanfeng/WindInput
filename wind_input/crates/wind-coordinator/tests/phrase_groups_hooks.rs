@@ -306,3 +306,74 @@ fn entry_disable_hides_group_entry() {
     WebDataHost::rebuild_phrases(&*f.c);
     assert_eq!(f.texts("zzsy"), ["符号"]);
 }
+
+/// 用户短语分库：条目当用户短语进短语层；整库关、条目停用、按方案关闭都生效；
+/// 手改分库文件后全量重载能发现；分库不出现在系统短语组里。
+#[test]
+fn user_phrase_libs_reach_phrase_layer() {
+    let f = fixture("libs", |_| {});
+    let st = f.store();
+    st.create_phrase_lib("工作").unwrap();
+    st.add_phrase_lib_entry("工作", "zzlib", "分库短语", 0, 1800)
+        .unwrap();
+    st.add_phrase_lib_entry("工作", "zzlib", "停用的", 0, 1700)
+        .unwrap();
+    st.set_phrase_lib_entries_enabled("工作", &[("zzlib".into(), "停用的".into())], false)
+        .unwrap();
+    f.changed();
+    assert_eq!(f.texts("zzlib"), ["分库短语"], "启用的条目进层，停用的不进");
+
+    // 整库关
+    st.set_phrase_lib_enabled("工作", false).unwrap();
+    f.changed();
+    assert!(!f.c.debug_phrase_owns_code("zzlib"));
+    st.set_phrase_lib_enabled("工作", true).unwrap();
+    f.changed();
+    assert!(f.c.debug_phrase_owns_code("zzlib"));
+
+    // 按方案关闭
+    let active = f.c.engine_mgr().active_schema_id();
+    st.set_phrase_lib_scope("工作", vec![active]).unwrap();
+    f.changed();
+    assert!(!f.c.debug_phrase_owns_code("zzlib"));
+    st.set_phrase_lib_scope("工作", vec!["no-such-schema".into()])
+        .unwrap();
+    f.changed();
+    assert!(f.c.debug_phrase_owns_code("zzlib"));
+
+    // 手改文件（追加一行）→ 全量重载发现
+    let p = st.user_text_dir().join("phrases/工作.phrases.dict.yaml");
+    let mut body = std::fs::read_to_string(&p).unwrap();
+    body.push_str("zzhand\t手写\t1500\t0\t1\n");
+    std::fs::write(&p, body).unwrap();
+    reload_dict_files(&*f.c, None).unwrap();
+    assert_eq!(f.texts("zzhand"), ["手写"]);
+
+    // 删分库：条目随之消失
+    st.delete_phrase_lib("工作").unwrap();
+    f.changed();
+    assert!(!f.c.debug_phrase_owns_code("zzlib"));
+}
+
+/// 主用户短语是「默认」库：同样有整体开关与按方案关闭。
+#[test]
+fn default_user_phrases_follow_the_default_lib_switch() {
+    let f = fixture("libdefault", |_| {});
+    let st = f.store();
+    st.add_phrase("zzdef", "默认短语", 0, 1800).unwrap();
+    f.changed();
+    assert_eq!(f.texts("zzdef"), ["默认短语"]);
+
+    st.set_phrase_lib_enabled("", false).unwrap();
+    f.changed();
+    assert!(!f.c.debug_phrase_owns_code("zzdef"), "默认库关闭后不出");
+    st.set_phrase_lib_enabled("", true).unwrap();
+    f.changed();
+    assert!(f.c.debug_phrase_owns_code("zzdef"));
+
+    let active = f.c.engine_mgr().active_schema_id();
+    st.set_phrase_lib_scope("", vec![active]).unwrap();
+    f.changed();
+    assert!(!f.c.debug_phrase_owns_code("zzdef"), "按方案关闭");
+    assert!(!st.phrase_default_scope().1.is_empty());
+}

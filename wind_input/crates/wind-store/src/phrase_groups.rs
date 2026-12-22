@@ -119,6 +119,8 @@ pub fn fingerprint(text_dir: &Path) -> String {
             crate::user_dicts::file_fingerprint(&source_path(text_dir, &id))
         ));
     }
+    // 用户短语分库也算：手改分库文件后，全量重载据此重建短语层
+    s.push_str(&crate::phrase_libs::fingerprint(text_dir));
     s
 }
 

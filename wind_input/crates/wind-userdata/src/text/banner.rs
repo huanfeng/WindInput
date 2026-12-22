@@ -17,6 +17,9 @@ pub const FREQ: &str = "# 清风输入法 · 词频：候选被选用的次数�
 pub const ASSOC: &str = "# 清风输入法 · 联想历史。由程序自动维护，请勿手动修改。";
 pub const PHRASES: &str =
     "# 清风输入法 · 短语：用户短语与对系统短语的修改。可手动编辑；文件头（--- 到 ...）请勿修改。";
+pub const PHRASE_LIB: &str = "# 清风输入法 · 用户短语分库：自己整理的一组短语，可整库开关。可手动编辑；文件头（--- 到 ...）请勿修改。";
+pub const PHRASE_LIBS_META: &str =
+    "# 清风输入法 · 用户短语分库的开关（含按方案关闭）。可手动编辑。";
 pub const COMPLETION: &str =
     "# 清风输入法 · 输入补全历史（邮箱后缀、网址等）。由程序自动维护，请勿手动修改。";
 pub const QUICK_FORMAT: &str =
@@ -33,6 +36,7 @@ pub fn for_kind(kind: &str) -> Option<&'static str> {
         "words" => USER_DICT,
         "shadow" => SHADOW,
         "phrases" => PHRASES,
+        "phrase_lib" => PHRASE_LIB,
         "temp" => TEMP,
         "draft" => DRAFT,
         "freq" => FREQ,

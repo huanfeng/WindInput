@@ -150,7 +150,14 @@ userdata/stats_meta.json               type="stats_meta" (include_stats)
 schemas/<schemas根相对路径>             type="schema_file"(用户方案目录整树)
 themes/<themes根相对路径>              type="theme_file" (用户主题目录整树)
 state/state.toml                       type="state"      (include_state)
+data/<数据目录相对路径>                 type="user_file"  (分库、短语组、通用词库及各自登记、误读表,原样)
+user/<用户目录相对路径>                 type="user_file"  (用户目录其余文件,原样)
 ```
+
+- **原样文件默认全收**:`data/` 下由 `wind_store::raw_files::raw_section` 对 `TextPath` 穷尽匹配,逐表导出与原样进包二选一,新增文件种类不选边编译不过;用户目录其余位置只排除本机项(`wind_utils::user_files::is_local_only`,与同步共用)和另有专门条目的文件。还原时按同一套划分校验落点,越界的记为冲突。
+- **还原段**由 `section_of(type, path)` 给出,`backup.inspect` 的 `sections` 返回各段条目数,设置端据此显示,不自行按 type 归类。
+- **扩展**(`user/extensions/`)自成一段;服务进程在还原前暂停涉及的扩展,写完再恢复。
+- 旧包里用户分库的 `user_dict_file` / `user_dicts_meta` 照常可还原。
 
 - **排除**:`cache/`、`logs/`(可重建/无价值);`state.toml`(本机相关,默认排除,`includeState` 可选包含)。
 - 用户方案与主题按整目录树打包(`schemas/`、`themes/` 前缀;与方案包 v2 的零前缀布局无关)。
@@ -184,7 +191,7 @@ state/state.toml                       type="state"      (include_state)
 | | `theme.importPackage` | `{path, slug?, force?}` | `{ok, slug, display_name, files, reloaded}` 或 `{conflict:true, ...}` |
 | | `theme.exportPackage` | `{slug, path}` | `{ok, path, display_name, asset_count, has_preview}` |
 | 备份 | `backup.create` | `{path, includeStats?, includeState?}` | `{path, manifest}` |
-| | `backup.inspect` | `{path}` | `{manifest}` |
+| | `backup.inspect` | `{path}` | `{manifest, sections}` |
 | | `backup.restore` | `{path, strategy, sections?}` | `{restored, conflicts}` |
 
 - `strategy`: `"merge"`(默认)| `"replace"`。

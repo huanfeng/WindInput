@@ -9921,11 +9921,15 @@ impl Coordinator {
     /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效），组规则沿用最近一次加载的。
     pub(crate) fn rebuild_phrases(&self) {
         let recs = self.store.as_deref().map(phrase_seeds).unwrap_or_default();
-        let rules = self
+        let mut rules = self
             .phrase_group_rules
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        // 用户短语分库：开关与不生效的方案是它的组规则（条目见 `phrase_seeds`）
+        if let Some(store) = self.store.as_deref() {
+            rules.extend(store.phrase_lib_rules());
+        }
         let mut g = self.phrases.write().unwrap_or_else(|e| {
             warn!("phrases 写锁中毒，恢复后重建");
             e.into_inner()
@@ -10844,8 +10848,21 @@ pub(crate) fn pick_index_label(
     wind_ui_types::theme_index_label(theme_labels, i)
 }
 
-/// 短语层的输入：store 里启用的短语（系统条目带组 id，组规则建层时再判）。
+/// 短语层的输入：store 里启用的短语（系统条目带组 id，组规则建层时再判）与用户短语分库里启用的
+/// 条目（用户短语，组 id 是 `wind_store::phrase_libs::group_id`）。
 pub(crate) fn phrase_seeds(store: &wind_store::Store) -> Vec<wind_phrase::PhraseSeed> {
+    let libs = store
+        .phrase_lib_input_entries()
+        .into_iter()
+        .map(|(name, e)| wind_phrase::PhraseSeed {
+            code: e.code,
+            text: e.text,
+            weight: e.weight,
+            position: e.position,
+            is_system: false,
+            category: String::new(),
+            group: wind_store::phrase_libs::group_id(&name),
+        });
     store
         .enabled_phrases_for_input()
         .unwrap_or_default()
@@ -10857,7 +10874,13 @@ pub(crate) fn phrase_seeds(store: &wind_store::Store) -> Vec<wind_phrase::Phrase
             position: p.position,
             is_system: p.is_system,
             category: p.category,
-            group: p.group,
+            // 主用户短语是「默认」库：并进库的组规则，才有整体开关与按方案关闭
+            group: if p.is_system || !p.group.is_empty() {
+                p.group
+            } else {
+                wind_store::phrase_libs::group_id("")
+            },
         })
+        .chain(libs)
         .collect()
 }

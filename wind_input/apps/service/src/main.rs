@@ -720,6 +720,40 @@ struct RpcCore {
     sync: Arc<sync::SyncHost>,
 }
 
+impl RpcCore {
+    /// 备份还原要替换扩展的文件：先停掉包里带的扩展，还原完（无论成败）再恢复。
+    fn restore_backup(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        let info = self.coord.web_data_rpc("backup.inspect", params)?;
+        let ids = backup_extension_ids(&info, params);
+        if ids.is_empty() {
+            return self.coord.web_data_rpc("backup.restore", params);
+        }
+        self.extensions.suspend(&ids);
+        let r = self.coord.web_data_rpc("backup.restore", params);
+        self.extensions.resume(&ids);
+        r
+    }
+}
+
+/// 本次还原涉及的扩展 id（没勾「扩展」段则为空）。
+fn backup_extension_ids(info: &serde_json::Value, params: &serde_json::Value) -> Vec<String> {
+    let wanted = params
+        .get("sections")
+        .and_then(serde_json::Value::as_array)
+        .is_none_or(|a| a.iter().any(|s| s == "extensions"));
+    if !wanted {
+        return Vec::new();
+    }
+    let ids: std::collections::BTreeSet<String> = info["manifest"]["contents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["path"].as_str()?.strip_prefix("user/extensions/"))
+        .filter_map(|p| p.split_once('/').map(|(id, _)| id.to_string()))
+        .collect();
+    ids.into_iter().collect()
+}
+
 impl wind_rpc::CoreRpc for RpcCore {
     fn is_chinese_mode(&self) -> bool {
         self.coord.is_chinese_mode()
@@ -737,6 +771,7 @@ impl wind_rpc::CoreRpc for RpcCore {
     ) -> anyhow::Result<serde_json::Value> {
         match method {
             "extensions.inventory" => Ok(self.extensions.inventory()),
+            "backup.restore" => self.restore_backup(params),
             m if m.starts_with("sync.") => self.sync.rpc(m, params),
             _ => self.coord.web_data_rpc(method, params),
         }
@@ -1272,7 +1307,7 @@ fn set_dpi_awareness() {
 
 #[cfg(test)]
 mod ext_ids_tests {
-    use super::parse_ext_ids;
+    use super::{backup_extension_ids, parse_ext_ids};
     use serde_json::json;
 
     #[test]
@@ -1284,6 +1319,22 @@ mod ext_ids_tests {
         assert!(parse_ext_ids(&json!({})).is_err());
         assert!(parse_ext_ids(&json!({ "ids": "a" })).is_err());
         assert!(parse_ext_ids(&json!({ "ids": ["a", 1] })).is_err());
+    }
+
+    #[test]
+    fn backup_extension_ids_follow_sections() {
+        let info = json!({ "manifest": { "contents": [
+            { "path": "user/extensions/k/extension.toml" },
+            { "path": "user/extensions/k/bin/k.exe" },
+            { "path": "user/extensions/loose.txt" },
+            { "path": "user/wind_setting.toml" },
+        ] } });
+        assert_eq!(backup_extension_ids(&info, &json!({})), ["k"]);
+        assert_eq!(
+            backup_extension_ids(&info, &json!({ "sections": ["extensions"] })),
+            ["k"]
+        );
+        assert!(backup_extension_ids(&info, &json!({ "sections": ["dict"] })).is_empty());
     }
 }
 

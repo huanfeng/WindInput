@@ -1051,6 +1051,16 @@ fn phrase_group_paths_classify_and_reload() {
             "{rel}"
         );
     }
+    for rel in ["phrases/工作.phrases.dict.yaml", "phrases/libs.toml"] {
+        assert!(
+            matches!(
+                classify_text_path(base, &p(rel), false).unwrap(),
+                TextPath::PhraseLibs
+            ),
+            "{rel}"
+        );
+    }
+    assert!(classify_text_path(base, &p("phrases/.x.phrases.dict.yaml"), false).is_err());
     assert!(classify_text_path(base, &p("phrases/a.txt"), false).is_err());
     assert!(matches!(
         classify_text_path(base, &p("phrases.dict.yaml"), false).unwrap(),

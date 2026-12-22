@@ -192,6 +192,10 @@ pub struct Store {
         std::sync::RwLock<Vec<crate::phrase_groups::BuiltinGroupFile>>,
     /// 系统短语（各短语组的并集，协调器交进来；P3 起不落库）。
     pub(crate) phrase_sys: std::sync::RwLock<std::sync::Arc<Vec<crate::phrases::SystemPhrase>>>,
+    /// 用户短语分库的文件表（按分库名，首次访问时载入）。
+    pub(crate) phrase_lib_tables: Mutex<
+        std::collections::HashMap<String, std::sync::Arc<wind_userdata::text::table::TextTable>>,
+    >,
     /// 用户短语文件表（首次访问时载入）。
     pub(crate) phrase_table:
         std::sync::OnceLock<std::sync::Arc<wind_userdata::text::table::TextTable>>,
@@ -349,6 +353,7 @@ impl Store {
             phrase_groups_fp: Mutex::new(None),
             phrase_builtin_groups: Default::default(),
             phrase_table: std::sync::OnceLock::new(),
+            phrase_lib_tables: Mutex::new(Default::default()),
             edit_sessions: Mutex::new(Default::default()),
             edit_expired_hook: Mutex::new(None),
             db: Mutex::new(db),

@@ -584,8 +584,7 @@ impl Store {
 
     /// 导出**全部** kind 为 jsonl（每行 `{"kind","text","count","last_used"}`）。
     ///
-    /// 不按 kind 分文件：备份包里多一个文件就多一处要在 `create_backup` /
-    /// `restore_backup` / `RESTORE_SECTIONS` 三处同步登记的地方。
+    /// 不按 kind 分文件：备份包里多一种条目就要在 `create_backup` / `restore_backup` 各登记一处。
     pub fn export_completions_jsonl(&self) -> anyhow::Result<String> {
         let mut out = String::new();
         for kind in CompletionKind::ALL {

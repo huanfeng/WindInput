@@ -66,11 +66,11 @@
 
 用户短语、用户词、词频、shadow 置顶/删词全部存用户数据目录 `<userdata>/data/` 下的文本
 （2026-10 起取代 `userdata.redb`，见 `docs/design/user-data-storage-redesign.md`），**没有**另一层
-文件覆盖入口。`data/system.phrases.toml` 是系统短语的**种子**：每次启动交给存储层，文件只记
+文件覆盖入口。`data/phrases/<id>.phrases.toml` 是系统短语的**种子**：每次启动交给存储层，文件只记
 用户行与对系统短语的修改行。
 
-注意区分：`system.phrases.toml` 这个文件本身**支持模型 A 覆盖**（用户可以整份替换掉自带的
-系统短语种子），但用户对单条短语的增删改仍然只走数据库，不回写任何 TOML。
+旧版的单文件 `system.phrases.toml` 不再随包，仍作兼容：任一层有它时，它整体替代全部随包短语组
+（规则见 `docs/design/phrase-groups.md`）。用户对单条系统短语的修改不回写任何 TOML。
 
 ---
 
@@ -88,7 +88,7 @@
 | 英文词频名次表 | `schemas/english/en_freq.txt` | A | `dict` | `EngineManager::load_table_dict` → `resolve_dict_file` |
 | 双拼布局 | `schemas/shuangpin/{layout}.toml` | A | `shuangpin` | `EngineManager::scan_shuangpin_layouts` |
 | 主题 | `themes/{id}/theme.toml` | A | `theme` | `wind_theme::theme::find_theme_dir` |
-| 系统短语种子 | `system.phrases.toml` | A | `data` | `coordinator.rs` → `resolve_data_file` |
+| 系统短语种子 | `phrases/{id}.phrases.toml`（旧：`system.phrases.toml`） | A | `data` | `wind_phrase::groups::builtin_group_files` |
 | 快捷输入格式表 | `system.quick.toml` | A | `data` | `coordinator.rs` → `resolve_data_file` |
 | 拼音读音表 | `pinyin_map.txt` | A | `data` | `coordinator.rs` → `resolve_data_file` |
 | 主配置 | `config.toml` | B | — | `Config::load` |
@@ -107,7 +107,7 @@
 `Config::log_user_override(kind, rel, path, shadowed)`：
 
 ```
-用户覆盖生效[data]: system.phrases.toml → C:\Users\x\AppData\Roaming\WindInput\system.phrases.toml
+用户覆盖生效[data]: system.quick.toml → C:\Users\x\AppData\Roaming\WindInput\system.quick.toml
 ```
 
 一条 `grep 用户覆盖生效` 即可列出当前生效的全部覆盖。
@@ -129,8 +129,8 @@
 **没有文件监视器。** 手工放置覆盖文件后需要：
 
 - 方案/词库/双拼布局/主题：重启服务，或从设置页触发 `schema.invalidate` / `schema.rebuildCache`；
-- `system.phrases.toml` / `pinyin_map.txt` / `common_chars.txt`：**必须重启服务**。
-  这三处的路径在 `Coordinator::new` 时一次解析定死，后续（如系统短语的重读）沿用同一路径。
+- `pinyin_map.txt` / `common_chars.txt`：**必须重启服务**。
+  这两处的路径在 `Coordinator::new` 时一次解析定死，后续沿用同一路径。
   即启动时若用户目录没有覆盖文件，运行期间新放一份不会被发现。
 
 词库缓存（`.wdat`）按**源文件内容指纹**校验（`wind-dict/src/cache_fp.rs`），指纹含内容不含

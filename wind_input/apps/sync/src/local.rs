@@ -109,6 +109,7 @@ fn edit_target(path: &str) -> Option<&str> {
         | ["common_chars.yaml"]
         | ["completion.table.yaml"] => true,
         ["charsets", f] => f.ends_with(".yaml"),
+        ["phrases", f] => *f == "libs.toml" || f.ends_with(".phrases.dict.yaml"),
         [s, "user.dict.yaml"]
         | [s, "shadow.dict.yaml"]
         | [s, "dicts.toml"]

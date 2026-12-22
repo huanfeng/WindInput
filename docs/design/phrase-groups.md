@@ -61,7 +61,7 @@ off_schemas = ["wubi98"]   # 缺省 = 用文件头的默认；写了就整体替
 
 **查询**（按键路径，零读盘）：短语层持有组规则表（`enabled`、`off_schemas`），条目带组下标。
 `PhraseScope` 增加当前方案 id；`admits` 在原有分类过滤之外再判「所在组启用且当前方案不在
-`off_schemas`」。用户短语不属于任何组，不受组规则影响。六个查询点已经强制带 scope，不会漏接。
+`off_schemas`」。用户短语的组归属见 §8（主用户短语是「默认」库，也受组规则约束）。六个查询点已经强制带 scope，不会漏接。
 
 **单条调整**：不变。store 的修改行按 `(code, text)` 叠加在所属组的条目上；组关掉时这些条目不出现，
 修改行保留。
@@ -101,3 +101,24 @@ off_schemas = ["wubi98"]   # 缺省 = 用文件头的默认；写了就整体替
 2. webdata：`phraseGroups.*`，短语列表带 `group`。
 3. 设置端：中栏两级折叠、短语组信息卡、市场协议 `phrases` 改接 `phraseGroups.*`。
 4. 通用词库中栏分组（另行）。
+
+## 8. 用户短语分库
+
+用户短语也可以分库，每库一个文件、整库开关、按方案关闭，与系统短语组对等，区别只是可编辑。
+
+- 文件：`<用户文本目录>/phrases/<名>.phrases.dict.yaml`（列 `code,text,weight,position,enabled`，
+  YAML 为默认格式；与系统组同目录，靠后缀 `.phrases.dict.yaml` 区分）。登记在 `phrases/libs.toml` 的
+  `[[lib]]`（`id`、`enabled`、`off_schemas`，缺省 = 启用、不排除）。
+- 「默认」库 = 原来的主用户短语 `phrases.dict.yaml`，文件不动；它的开关与范围记在 `libs.toml` 里
+  `id = ""` 的一项。进短语层时组 id 为 `lib:`（分库为 `lib:<名>`），条目仍是用户短语（`is_system = false`）。
+- 只在用户层：随包与定制层不提供分库，也不受 `data_custom/` 影响；系统组枚举只认 `.phrases.toml`，
+  不会把分库当系统组。分库文件 / 登记并进短语组指纹，手改、同步到达后的全量重载能发现。
+- RPC：`phraseLibs.*`（`list / defaults / create / rename / delete / setEnabled / setScope`，条目
+  `entries / add / update / remove / setEntryEnabled / clear`）。`name` 传空串 = 默认库。
+- 方案自己关了短语（`[phrases] enabled = false`，如英文）：`schema.list` 带 `phrasesEnabled = false`，
+  设置端「生效方案」里该方案置灰并说明。
+- 外部编辑：分库文件与 `libs.toml` 都走编辑会话（`user-dict-libraries-and-external-edit.md` §4），目标为
+  `{kind: phrase_lib, name}` / `{kind: phrase_libs}`。同步进程写这两种文件前也开会话，用户正在编辑时整批
+  稍后重试。写坏的行（缺编码 / 内容，权重或次序不是整数）计数后由 `data.endEdit` 带回。
+- 整机备份原样带上分库、用户层的系统短语组与两份登记（还原归「短语」段）；合并还原遇到已有登记时，只补进本次新还原的那些条目。
+- 不支持：编辑 TOML 分库（已有 `.phrases.toml` 仍按系统组只读）、分库的单文件导入导出。

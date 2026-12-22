@@ -213,7 +213,7 @@ impl Extensions {
         self.reapply();
         if let Some(f) = self.notify.get() {
             for name in arrived {
-                f(format!("扩展 {name} 已从同组设备同步并启用"));
+                f(format!("扩展 {name} 已就位并启用"));
             }
         }
     }
@@ -592,7 +592,7 @@ mod tests {
         ext.suspend(&ids);
         manifest(&t.path().join("a"), "按键音");
         ext.resume(&ids);
-        assert_eq!(*lock(&got), ["扩展 按键音 已从同组设备同步并启用"]);
+        assert_eq!(*lock(&got), ["扩展 按键音 已就位并启用"]);
         ext.suspend(&ids);
         ext.resume(&ids);
         assert_eq!(lock(&got).len(), 1, "再次暂停恢复不重复提示");
@@ -626,6 +626,6 @@ mod tests {
         std::fs::create_dir_all(t.path().join("a")).unwrap();
         std::fs::write(t.path().join("a/extension.toml"), "坏的 = [").unwrap();
         ext.resume(&ids);
-        assert_eq!(*lock(&got), ["扩展 a 已从同组设备同步并启用"]);
+        assert_eq!(*lock(&got), ["扩展 a 已就位并启用"]);
     }
 }

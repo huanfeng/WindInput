@@ -53,6 +53,34 @@ fn universal_writes_are_rejected_in_readonly_mode() {
         ),
         ("phraseGroups.reset", json!({"id": "a"})),
         ("phraseGroups.delete", json!({"id": "a"})),
+        ("phraseLibs.create", json!({"name": "a"})),
+        ("phraseLibs.rename", json!({"name": "a", "newName": "b"})),
+        ("phraseLibs.delete", json!({"name": "a"})),
+        (
+            "phraseLibs.setEnabled",
+            json!({"name": "a", "enabled": true}),
+        ),
+        (
+            "phraseLibs.setScope",
+            json!({"name": "a", "offSchemas": []}),
+        ),
+        (
+            "phraseLibs.add",
+            json!({"name": "a", "code": "x", "text": "y"}),
+        ),
+        (
+            "phraseLibs.update",
+            json!({"name": "a", "code": "x", "text": "y"}),
+        ),
+        (
+            "phraseLibs.remove",
+            json!({"name": "a", "code": "x", "text": "y"}),
+        ),
+        (
+            "phraseLibs.setEntryEnabled",
+            json!({"name": "a", "code": "x", "text": "y", "enabled": true}),
+        ),
+        ("phraseLibs.clear", json!({"name": "a"})),
     ] {
         let e = c.web_data_rpc(m, &p).unwrap_err().to_string();
         assert!(e.contains("99"), "{m}: {e}");

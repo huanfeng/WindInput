@@ -4476,6 +4476,10 @@ fn english_schema_listed_with_its_own_engine_type() {
     assert_eq!(hid["hidden"], true, "隐藏方案应带 hidden = true");
     let vis = arr2.iter().find(|s| s["id"] == "en_test").unwrap();
     assert_eq!(vis["hidden"], false, "非隐藏方案的 hidden 应为 false");
+    assert_eq!(
+        vis["phrasesEnabled"], true,
+        "没写 [phrases] 的方案默认加载短语，设置页据此决定生效方案项是否置灰"
+    );
 }
 
 /// 设置页「辅助码来源」的可选项：码表方案（不含请求方自己、不含非码表方案）+ aux_code/*.txt。
@@ -5276,6 +5280,7 @@ fn backup_rpc_contract() {
             .and_then(|v| v.as_str()),
         Some("backup")
     );
+    assert!(ins["sections"]["dict"].as_u64().unwrap_or(0) > 0, "{ins}");
     // inspect 不存在的包 → 错误
     assert!(
         c.web_data_rpc(

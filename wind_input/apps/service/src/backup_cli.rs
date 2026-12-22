@@ -9,31 +9,7 @@
 use serde_json::{Value, json};
 
 use crate::cli_util::{resolve_path, rpc_online};
-
-/// 还原可选的域名。backup.rs 的 `section_of` 只重映射 schema_file/theme_file/
-/// stats_meta 三类，其余条目 type（config/state/dict/temp/freq/shadow/phrase/
-/// common_chars/charset/completion/stats）原样即域名——白名单须覆盖备份包实际写入的
-/// 全部 type，否则对应域无法单独还原（`--sections` 里写了也会被静默丢弃）。
-///
-/// ⚠️ 这张表与 `backup.rs::create_backup` 实际写入的 type 集合**没有编译期约束**，
-/// 漏一个不报错、只是那个域从此单独还原不了。`common_chars` 与 `charset` 曾这样漏了
-/// 一段时间，本次补齐并连同新增的 `completion` 一起登记。
-const RESTORE_SECTIONS: &[&str] = &[
-    "config",
-    "dict",
-    "temp",
-    "freq",
-    "shadow",
-    "phrase",
-    "common_chars",
-    "quick_format",
-    "charset",
-    "completion",
-    "schemas",
-    "themes",
-    "state",
-    "stats",
-];
+use wind_webdata::BACKUP_SECTIONS;
 
 /// 子命令入口。`args` 为 `backup` 之后的参数。返回进程退出码。
 pub fn run(args: &[String]) -> i32 {
@@ -80,7 +56,7 @@ fn print_usage() {
          还原（缺省合并；--replace 覆盖）\n\
          \n\
          还原域: {}",
-        RESTORE_SECTIONS.join(" / ")
+        BACKUP_SECTIONS.join(" / ")
     );
 }
 
@@ -160,8 +136,8 @@ fn cmd_restore(file: &str, rest: &[String]) -> anyhow::Result<i32> {
                     .map(String::from)
                     .collect();
                 for k in &keys {
-                    if !RESTORE_SECTIONS.contains(&k.as_str()) {
-                        anyhow::bail!("未知还原域: {k}（可选: {}）", RESTORE_SECTIONS.join(" / "));
+                    if !BACKUP_SECTIONS.contains(&k.as_str()) {
+                        anyhow::bail!("未知还原域: {k}（可选: {}）", BACKUP_SECTIONS.join(" / "));
                     }
                 }
                 if keys.is_empty() {
