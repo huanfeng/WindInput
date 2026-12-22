@@ -76,6 +76,8 @@ rustPlatform.buildRustPackage {
   src = srcTree;
   cargoLock.lockFile = "${windSettingSrc}/Cargo.lock";
   preBuild = "cd wind-setting";
+  # 互传任意文件：须与服务同开同关，规则见 `service.nix`。
+  buildFeatures = lib.optional (lib.hasInfix "-" version) "any-file";
 
   # 与服务同一套文字栈：`windui` 运行期 `dlopen("libfontconfig.so.1")` 选字，ELF 里没有
   # NEEDED。不注入 LD_LIBRARY_PATH 的话 NixOS 上（无 ldconfig 缓存）只能退回扫描字体目录，

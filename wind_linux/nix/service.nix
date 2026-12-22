@@ -68,7 +68,8 @@ rustPlatform.buildRustPackage {
 
   # 只构建服务二进制；linux-host 关掉桌面渲染路径（外部宿主 = Fcitx5 addon）。
   cargoBuildFlags = [ "-p" "wind_service" "-p" "wind_sync_host" ];
-  buildFeatures = [ "linux-host" ];
+  # any-file（互传任意文件）：测试版（版本号带预发布后缀）开，正式版不开；`setting.nix` 同规则，须同开同关。
+  buildFeatures = [ "linux-host" ] ++ lib.optional (lib.hasInfix "-" version) "any-file";
 
   # 单元测试需要词库数据与宿主环境，打包阶段不跑（CI 已有专门的测试门）。
   doCheck = false;

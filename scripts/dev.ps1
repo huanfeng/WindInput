@@ -237,6 +237,10 @@ function Get-CargoTargetDir ([string]$projDir) {
     return $d
 }
 
+# 是否编进「互传任意文件」(feature any-file): dev 变体, 或版本号带预发布后缀 (x.y.z-beta.N)。
+# 服务、同步进程与设置程序须同开同关。规则同 dev.sh 的 any_file_on。
+function Test-AnyFile ([string]$profile) { return ($profile -eq "dev") -or $Version.Contains("-") }
+
 # ---------- 构建: 核心 exe ----------
 # dev 变体 = dev-variant profile（继承 dev + 关断言）:
 #   ① debug_assertions 关闭 → windows_subsystem="windows" 生效, 无控制台窗口;
@@ -249,8 +253,8 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
     Say "`n[core] 构建 wind_input ($prof)..."
     Push-Location $ProjectRoot
     try {
-        # dev 变体开互传任意文件的开发期开关，发布版不开（feature any-file，默认关）
-        $feat = @(); if ($profile -eq "dev") { $feat = @("--features", "wind_service/any-file,wind_sync_host/any-file") }
+        # 互传任意文件（feature any-file）：dev 变体与测试版开，正式版不开
+        $feat = @(); if (Test-AnyFile $profile) { $feat = @("--features", "wind_service/any-file,wind_sync_host/any-file") }
         cargo build @CargoTargetArgs --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host @feat
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_input 构建失败!"; return $false }
     } finally { Pop-Location }
@@ -406,7 +410,8 @@ function Build-Setting ([string]$profile = "release", [string]$outdir = $null) {
     $env:WIND_APP_VERSION = $Version   # 版本注入: docs/VERSION → wind-setting (与主仓统一)
     Push-Location $SettingDir
     try {
-        if ($profile -eq "dev") { cargo build @CargoTargetArgs --features any-file } else { cargo build @CargoTargetArgs --release }
+        $feat = @(); if (Test-AnyFile $profile) { $feat = @("--features", "any-file") }   # 须与服务一致
+        if ($profile -eq "dev") { cargo build @CargoTargetArgs @feat } else { cargo build @CargoTargetArgs --release @feat }
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_setting 构建失败!"; return $false }
     } finally { Pop-Location }
     $exe = Join-Path (Get-CargoTargetDir $SettingDir) "$TargetSub$targetDir\wind_setting.exe"

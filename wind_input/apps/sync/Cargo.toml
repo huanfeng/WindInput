@@ -72,5 +72,5 @@ workspace = true
 tracing = { workspace = true }
 
 [features]
-# 互传任意文件的开发期开关（默认关），转发给 wind-sync-ipc。
+# 互传任意文件的开关（特性默认关，桌面测试版由构建脚本打开），转发给 wind-sync-ipc。
 any-file = ["wind-sync-ipc/any-file"]

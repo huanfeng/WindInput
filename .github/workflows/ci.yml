@@ -71,6 +71,11 @@ jobs:
           df -h /
           ./scripts/dev.sh ci
 
+      # 测试版与 dev 变体带 any-file（互传任意文件），上一步的默认特性跑不到这些测试。
+      - name: 互传任意文件（feature any-file）的测试
+        working-directory: wind_input
+        run: cargo test -p wind_service -p wind_sync_host --features any-file --no-fail-fast
+
       # headless/Android 防走样三道闸:
       # ① check 对象是 **wind-mobile 全包**(移动端门面,闭包含 coordinator headless):
       #    同时锁三件事——headless 可编译、依赖闭包过 Android、wind-ui-types 没长出
