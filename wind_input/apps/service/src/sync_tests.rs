@@ -2999,3 +2999,81 @@ fn detach_for_reset_clears_only_configured_sync() {
     assert!(call.join().unwrap().is_err());
     assert_eq!(lock(&r.host.inner).settings, webdav(true));
 }
+
+/// 备份带同步配置：配置文本按口令取，其余设置不留存储地址；还原时先导入再补回其余设置。
+#[test]
+fn backup_carries_sync_config_and_restores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    assert!(host.export_for_backup(None).is_err(), "没配过同步");
+
+    let mine = SyncSettings {
+        interval_min: 77,
+        device_name: "书房".into(),
+        ..webdav(false)
+    };
+    host.rpc("sync.setSettings", &json!({ "settings": mine }))
+        .unwrap();
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.export_for_backup(Some("12345678")));
+    wait_for(|| lock(&host.inner).sup.wanted());
+    let mut stub = attach_stub(&host);
+    assert!(matches!(stub.next(), ToSync::Hello { .. }));
+    let ToSync::Command { id, op, args } = stub.next() else {
+        panic!("应收到命令");
+    };
+    assert_eq!(
+        (op, &args["passphrase"]),
+        (Op::ExportLink, &json!("12345678"))
+    );
+    stub.send(FromSync::command_reply(
+        id,
+        Ok(json!({ "link": "windinput-sync#e1.x", "encrypted": true })),
+    ));
+    let saved = call.join().unwrap().unwrap();
+    assert_eq!(saved["encrypted"], true);
+    assert!(!saved.to_string().contains("dav.example.com"), "{saved}");
+
+    // 换一台没配过的
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let (h, c) = (host.clone(), saved.clone());
+    let call = std::thread::spawn(move || h.import_from_backup(&c, Some("bad")));
+    let (mut stub, id) = expect_link_command(&host, Op::ImportLink);
+    stub.send(FromSync::command_reply(id, Err("口令不对".into())));
+    assert_eq!(call.join().unwrap().unwrap_err(), "口令不对");
+    assert_eq!(lock(&host.inner).settings, SyncSettings::default());
+    assert!(matches!(stub.next(), ToSync::Shutdown));
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let h = host.clone();
+    let call = std::thread::spawn(move || h.import_from_backup(&saved, Some("12345678")));
+    let (mut stub, id) = expect_link_command(&host, Op::ImportLink);
+    save_settings(&settings_path(&dir), &webdav(true)).unwrap();
+    stub.send(FromSync::command_reply(id, Ok(json!({ "ok": true }))));
+    assert_eq!(call.join().unwrap().unwrap(), None);
+    assert_eq!(lock(&host.inner).settings, mine);
+}
+
+/// 只开过剪贴板、没有存储：不碰同步进程，还原时不动本机已有的存储。
+#[test]
+fn backup_without_storage_keeps_local_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    let mut clip = SyncSettings::default();
+    clip.clip.enabled = true;
+    host.rpc("sync.setSettings", &json!({ "settings": clip }))
+        .unwrap();
+    let saved = host.export_for_backup(None).unwrap();
+    assert!(saved.get("link").is_none());
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_in(dir.path(), true, COMMAND_TIMEOUT);
+    host.rpc("sync.setSettings", &json!({ "settings": webdav(true) }))
+        .unwrap();
+    assert_eq!(host.import_from_backup(&saved, None).unwrap(), None);
+    let now = lock(&host.inner).settings.clone();
+    assert!(now.enabled && now.clip.enabled);
+    assert_eq!(now.backend, webdav(true).backend);
+}

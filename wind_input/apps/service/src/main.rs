@@ -721,8 +721,51 @@ struct RpcCore {
 }
 
 impl RpcCore {
-    /// 备份还原要替换扩展的文件：先停掉包里带的扩展，还原完（无论成败）再恢复。
+    /// 创建备份；`includeSync` 时先向同步进程取同步配置（`syncPassphrase` 非空则加密其中的机密）。
+    fn create_backup(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        use anyhow::Context as _;
+        let mut p = params.clone();
+        if let Some(o) = p.as_object_mut() {
+            o.remove("syncConfig"); // 只由下面放入
+            o.remove("syncPassphrase");
+        }
+        if include_sync(params)? {
+            p["syncConfig"] = self
+                .sync
+                .export_for_backup(sync_passphrase(params))
+                .map_err(anyhow::Error::msg)
+                .context("同步配置没能加入备份，未创建备份")?;
+        }
+        self.coord.web_data_rpc("backup.create", &p)
+    }
+
+    /// 还原备份。`includeSync` 时先导入包里的同步配置：那一步要口令、要联网，最容易失败，失败就什么都不动。
+    /// 导入后须由用户确认本机身份才会同步，随后还原的数据不会抢先传出去。
     fn restore_backup(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        use anyhow::Context as _;
+        let sync = if include_sync(params)? {
+            let path = params["path"].as_str().unwrap_or_default();
+            let raw = wind_webdata::read_sync_config(std::path::Path::new(path))?
+                .ok_or_else(|| anyhow::anyhow!("这份备份里没有同步配置"))?;
+            Some(serde_json::from_slice(&raw).context("备份里的同步配置已损坏")?)
+        } else {
+            None
+        };
+        run_restore(
+            sync.as_ref(),
+            |c| self.sync.import_from_backup(c, sync_passphrase(params)),
+            || self.restore_files(params),
+        )
+    }
+
+    /// 备份还原要替换扩展的文件：先停掉包里带的扩展，还原完（无论成败）再恢复。
+    fn restore_files(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        // 只要同步配置，不还原数据
+        if params["sections"].as_array().is_some_and(Vec::is_empty) {
+            return Ok(serde_json::json!({
+                "restored": [], "conflicts": [], "schemasTouched": [],
+            }));
+        }
         let info = self.coord.web_data_rpc("backup.inspect", params)?;
         let ids = backup_extension_ids(&info, params);
         if ids.is_empty() {
@@ -738,7 +781,7 @@ impl RpcCore {
         run_reset(
             params,
             wind_config::Config::user_config_dir().as_deref(),
-            |p| self.coord.web_data_rpc("backup.create", p),
+            |p| self.create_backup(p),
             || self.sync.detach_for_reset(),
             |p, made| {
                 let ids = backup_extension_ids(made, p);
@@ -749,6 +792,40 @@ impl RpcCore {
             },
         )
     }
+}
+
+/// 参数 `includeSync`；类型不对即错，不当作没勾。
+fn include_sync(params: &serde_json::Value) -> anyhow::Result<bool> {
+    match params.get("includeSync") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| anyhow::anyhow!("includeSync 须为 true / false")),
+    }
+}
+
+/// 参数 `syncPassphrase`；空串视为没设。
+fn sync_passphrase(params: &serde_json::Value) -> Option<&str> {
+    params["syncPassphrase"].as_str().filter(|p| !p.is_empty())
+}
+
+/// 先导入同步配置、再还原数据；导入失败时不动数据。
+fn run_restore(
+    sync: Option<&serde_json::Value>,
+    import: impl FnOnce(&serde_json::Value) -> Result<Option<String>, String>,
+    files: impl FnOnce() -> anyhow::Result<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::Context as _;
+    let Some(config) = sync else {
+        return files();
+    };
+    let warning = import(config)
+        .map_err(anyhow::Error::msg)
+        .context("同步配置没能还原，其他内容也未还原")?;
+    let mut r = files().context("同步配置已还原，但其他内容还原失败")?;
+    r["syncRestored"] = serde_json::json!(true);
+    r["syncWarning"] = serde_json::json!(warning);
+    Ok(r)
 }
 
 /// 重置为默认设置：完整备份到 `path` 并校验 → 清除本机同步配置 → 按 `sections` 清本机数据。
@@ -787,11 +864,16 @@ fn run_reset(
             }
         }
     }
-    // 备份总是完整的，与重置范围无关
-    let made = backup(&serde_json::json!({
+    // 备份总是完整的，与重置范围无关；同步配置含机密，带不带由用户定
+    let mut full = serde_json::json!({
         "path": path, "includeStats": true, "includeState": true, "verify": true,
-    }))
-    .context("备份失败，未重置任何内容")?;
+    });
+    for k in ["includeSync", "syncPassphrase"] {
+        if let Some(v) = params.get(k) {
+            full[k] = v.clone();
+        }
+    }
+    let made = backup(&full).context("备份失败，未重置任何内容")?;
     let sync_cleared = detach_sync()
         .map_err(anyhow::Error::msg)
         .context("未能断开本机的数据同步，未重置任何内容（备份已保存）")?;
@@ -844,6 +926,7 @@ impl wind_rpc::CoreRpc for RpcCore {
     ) -> anyhow::Result<serde_json::Value> {
         match method {
             "extensions.inventory" => Ok(self.extensions.inventory()),
+            "backup.create" => self.create_backup(params),
             "backup.restore" => self.restore_backup(params),
             "backup.reset" => self.reset_to_defaults(params),
             // 内部步骤：不先备份、不断开同步，不放给外部

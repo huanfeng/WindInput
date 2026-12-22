@@ -12,6 +12,10 @@ use wind_store::store::Store;
 pub const RAW_FILE: &str = "user_file";
 /// 对系统短语的修改（启停、位置、权重）。
 const SYSTEM_PHRASE_EDITS: &str = "phrase_system";
+/// 同步配置（可能含存储密码与同步密钥）。本 crate 只负责带进带出，导出与导入由持有同步进程的一方做，
+/// 故不在 [`SECTIONS`] 里，还原与恢复默认都略过它。
+const SYNC_CONFIG: &str = "sync";
+const SYNC_CONFIG_PATH: &str = "sync/config.json";
 const DATA_PREFIX: &str = "data/";
 const USER_PREFIX: &str = "user/";
 
@@ -34,9 +38,18 @@ pub const SECTIONS: &[&str] = &[
     "stats",
 ];
 
-pub struct BackupOptions {
+pub struct BackupOptions<'a> {
     pub include_stats: bool,
     pub include_state: bool,
+    pub sync: Option<SyncConfig<'a>>,
+}
+
+/// 随备份带上的同步配置，内容对本 crate 不透明。
+#[derive(Clone, Copy)]
+pub struct SyncConfig<'a> {
+    pub data: &'a [u8],
+    /// 机密是否用口令加密过（写进清单，还原前据此问口令）。
+    pub encrypted: bool,
 }
 
 pub struct BackupSources<'a> {
@@ -156,6 +169,17 @@ fn set_executable(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn restrict_to_owner(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_to_owner(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// 创建整机备份。schema 清单取 `store.list_data_schemas()`（覆盖有数据但未启用的方案）。
 /// 先写旁边的临时文件、成功后再换名：中途失败不留半个包，也不毁掉同名的旧备份。
 pub fn create_backup(
@@ -171,13 +195,13 @@ pub fn create_backup(
     name.push(".tmp");
     let tmp = out_path.with_file_name(name);
     let manifest = Manifest::new(BundleKind::Backup, app_version, platform, created_at);
-    let r = write_backup(
-        store,
-        src,
-        &[out_path, &tmp],
-        BundleWriter::new(&tmp, manifest)?,
-        opts,
-    )
+    let w = BundleWriter::new(&tmp, manifest)?;
+    let r = match opts.sync {
+        // 包里有机密：写内容之前先收紧到只有本人可读
+        Some(_) => restrict_to_owner(&tmp).map_err(anyhow::Error::from),
+        None => Ok(()),
+    }
+    .and_then(|()| write_backup(store, src, &[out_path, &tmp], w, opts))
     .and_then(|entries| {
         std::fs::rename(&tmp, out_path)?;
         Ok(BackupResult {
@@ -247,6 +271,16 @@ fn write_backup(
             &std::fs::read(st)?,
             "state",
             serde_json::Value::Null,
+        )?;
+    }
+
+    if let Some(sync) = &opts.sync {
+        add(
+            &mut w,
+            SYNC_CONFIG_PATH.into(),
+            sync.data,
+            SYNC_CONFIG,
+            serde_json::json!({ "encrypted": sync.encrypted }),
         )?;
     }
 
@@ -498,6 +532,17 @@ pub fn section_of<'a>(ty: &'a str, path: &str) -> &'a str {
         }
         other => other,
     }
+}
+
+/// 备份包里的同步配置；没带则为 `None`。
+pub fn read_sync_config(package: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    let m = crate::bundle::read_manifest(package)?;
+    if !m.contents.iter().any(|e| e.r#type == SYNC_CONFIG) {
+        return Ok(None);
+    }
+    crate::bundle::BundleReader::open(package)?
+        .entry(SYNC_CONFIG_PATH)
+        .map(Some)
 }
 
 /// 各还原段的条目数。
@@ -865,6 +910,9 @@ pub fn reset_to_defaults(
     // 字符类整段只清一次，各条目共用结果
     let mut charsets: Option<bool> = None;
     for e in &manifest.contents {
+        if e.r#type == SYNC_CONFIG {
+            continue;
+        }
         if sections.is_some_and(|ss| !ss.iter().any(|s| s == section_of(&e.r#type, &e.path))) {
             continue;
         }

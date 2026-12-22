@@ -1,4 +1,4 @@
-use super::{is_inside, run_reset};
+use super::{include_sync, is_inside, run_reset, run_restore};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -47,7 +47,7 @@ fn reset_backs_up_and_detaches_sync_before_touching_data() {
     for k in ["includeStats", "includeState", "verify"] {
         assert_eq!(backup[k], json!(true), "备份须完整且校验过：{k}");
     }
-    assert!(backup.get("sections").is_none());
+    assert!(backup.get("sections").is_none() && backup.get("includeSync").is_none());
     assert_eq!(log[1], "sync null");
     let apply: Value = serde_json::from_str(log[2].strip_prefix("apply ").unwrap()).unwrap();
     assert_eq!(apply, p);
@@ -102,4 +102,37 @@ fn is_inside_compares_real_directories() {
     assert!(is_inside(&user.join("x/y.zip"), &user));
     assert!(is_inside(&t.path().join("user/../user/y.zip"), &user));
     assert!(!is_inside(&t.path().join("user2/y.zip"), &user));
+}
+
+/// 同步配置带不带由用户定，选项与口令只交给备份那一步。
+#[test]
+fn reset_passes_sync_choice_to_the_backup_only() {
+    let t = tempfile::tempdir().unwrap();
+    let p = json!({
+        "path": t.path().join("b.zip"), "includeSync": true, "syncPassphrase": "12345678",
+    });
+    let (log, r) = run(p, &t.path().join("user"), "");
+    assert!(log[0].contains("includeSync") && log[0].contains("12345678"));
+    assert!(!log[2].contains("12345678"));
+    assert!(!r.unwrap().to_string().contains("12345678"));
+}
+
+/// 还原：先导入同步配置，失败就不动数据；没选则根本不碰同步。
+#[test]
+fn restore_imports_sync_before_touching_data() {
+    let files = || Ok(json!({ "restored": ["a"] }));
+    let c = json!({});
+    let r = run_restore(None, |_| panic!("没选"), files).unwrap();
+    assert!(r.get("syncRestored").is_none());
+    let r = run_restore(Some(&c), |_| Ok(Some("w".into())), files).unwrap();
+    assert_eq!(
+        (&r["syncRestored"], &r["syncWarning"]),
+        (&json!(true), &json!("w"))
+    );
+    let e = run_restore(Some(&c), |_| Err("口令不对".into()), || panic!("不该还原")).unwrap_err();
+    assert!(format!("{e:#}").contains("口令不对"));
+
+    assert!(!include_sync(&json!({})).unwrap());
+    assert!(include_sync(&json!({ "includeSync": true })).unwrap());
+    assert!(include_sync(&json!({ "includeSync": "true" })).is_err());
 }

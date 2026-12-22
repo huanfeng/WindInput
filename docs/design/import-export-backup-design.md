@@ -190,11 +190,14 @@ user/<用户目录相对路径>                 type="user_file"  (用户目录�
 | 主题 | `theme.previewPackage` | `{path}` | `{display_name, author, version, asset_count, has_preview}` |
 | | `theme.importPackage` | `{path, slug?, force?}` | `{ok, slug, display_name, files, reloaded}` 或 `{conflict:true, ...}` |
 | | `theme.exportPackage` | `{slug, path}` | `{ok, path, display_name, asset_count, has_preview}` |
-| 备份 | `backup.create` | `{path, includeStats?, includeState?}` | `{path, manifest}` |
+| 备份 | `backup.create` | `{path, includeStats?, includeState?, includeSync?, syncPassphrase?}` | `{path, manifest}` |
 | | `backup.inspect` | `{path}` | `{manifest, sections}` |
-| | `backup.restore` | `{path, strategy, sections?}` | `{restored, conflicts}` |
+| | `backup.restore` | `{path, strategy, sections?, includeSync?, syncPassphrase?}` | `{restored, conflicts, syncRestored?, syncWarning?}` |
 
 - `strategy`: `"merge"`(默认)| `"replace"`。
+- `includeSync`:同步配置含机密,默认不带、不还原,须明确要求且只对可信调用方开放。包内为 `sync/config.json`(type="sync",meta.encrypted),
+  内容是配置文本(存储 + 密码 + 密钥,`syncPassphrase` 非空则加密)加其余同步设置。它不是 `sections` 的一段:`wind-transfer` 只带进带出,
+  导出与导入由服务进程经同步进程完成。还原时先导入同步配置(要口令、要联网),失败则其他内容也不动。
 - `backup.restore` 的 `sections`(可选):限定只还原部分域,如 `["dict", "config"]`,缺省还原全部。
 - 现有 `phrase.export/import`、`theme.importFromText/Url` **签名不变**,内部逐步统一到 `wind-transfer` 的 codec/merge。
 - 主题包的三条走 `wind-transfer::theme`,与方案包的 `scheme` 平行但不共用条目判据(一个认

@@ -93,8 +93,11 @@ pub const DENY_UNTRUSTED: &str = "拒绝：调用方权限不足";
 
 /// 需要「可信调用方」才能调用的方法：同步（含导出密钥、改后端），以及只有同步进程经进程内
 /// 可信通道才调用的整表替换统计。用户对照表的读取和编辑也仅开放给可信调用方。
-fn requires_trusted(method: &str) -> bool {
+fn requires_trusted(method: &str, params: &Value) -> bool {
     method.starts_with("sync.")
+        // 会把同步机密写进备份，或拿备份里的替换本机的同步存储
+        || (matches!(method, "backup.create" | "backup.restore")
+            && !matches!(params.get("includeSync"), None | Some(Value::Bool(false))))
         || matches!(
             method,
             // 会断开同步、删掉本机密钥
@@ -112,7 +115,7 @@ fn requires_trusted(method: &str) -> bool {
 /// 带调用方可信度的分发。`trusted=false` 来自传输层对连接对端的核验（见各 transport）；
 /// 进程内调用（同步进程的受限请求通道）本身可信，走 [`dispatch`]。
 pub fn dispatch_as(state: &DispatchState, req: Request, trusted: bool) -> Response {
-    if !trusted && requires_trusted(&req.method) {
+    if !trusted && requires_trusted(&req.method, &req.params) {
         return Response::error(req.id, DENY_UNTRUSTED.to_string());
     }
     match handle(state, &req.method, &req.params) {

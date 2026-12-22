@@ -1458,6 +1458,67 @@ impl SyncHost {
         Ok(true)
     }
 
+    /// 供备份带上的同步配置：`{encrypted, settings, link?}`。`link` 是配置文本（存储、密码、密钥），
+    /// 设了口令就加密；`settings` 是其余设置，存储那几项去掉，免得口令之外还留一份地址与账号。
+    pub fn export_for_backup(&self, passphrase: Option<&str>) -> Result<Value, String> {
+        let mut settings = {
+            let inner = lock(&self.inner);
+            if !self.is_configured(&inner) {
+                return Err("本机没有配置数据同步".into());
+            }
+            inner.settings.clone()
+        };
+        let mut out = json!({ "encrypted": false });
+        if settings.backend.take().is_some() {
+            let mut args = json!({});
+            if let Some(p) = passphrase {
+                args["passphrase"] = p.into();
+            }
+            let mut r = self.command(Op::ExportLink, args)?;
+            out["link"] = r["link"].take();
+            out["encrypted"] = r["encrypted"].take();
+        }
+        settings.skip_cert_verify = false;
+        out["settings"] = json!(settings);
+        Ok(out)
+    }
+
+    /// 还原 [`Self::export_for_backup`] 的结果：先导入配置文本（要联网核对），再补回其余设置。
+    /// 前者失败即错、本机不变；后者失败只回一句说明。
+    pub fn import_from_backup(
+        &self,
+        config: &Value,
+        passphrase: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let saved: SyncSettings = serde_json::from_value(config["settings"].clone())
+            .map_err(|e| format!("备份里的同步配置读不懂: {e}"))?;
+        let link = config["link"].as_str();
+        if let Some(link) = link {
+            let mut args = json!({ "link": link });
+            if let Some(p) = passphrase {
+                args["passphrase"] = p.into();
+            }
+            self.command(Op::ImportLink, args)?;
+        }
+        let now = lock(&self.inner).settings.clone();
+        let merged = SyncSettings {
+            // 备份里没有存储时，本机的存储与开关不动
+            enabled: if link.is_some() {
+                saved.enabled
+            } else {
+                now.enabled
+            },
+            backend: now.backend,
+            skip_cert_verify: now.skip_cert_verify,
+            ..saved
+        };
+        match self.rpc("sync.setSettings", &json!({ "settings": merged })) {
+            Ok(_) => Ok(None),
+            Err(e) if link.is_some() => Ok(Some(format!("{e:#}"))),
+            Err(e) => Err(format!("{e:#}")),
+        }
+    }
+
     /// 清除结束（成败或同步进程退出）后采用结果：成功或设置文件已被删掉按已清除处理，否则以磁盘上的设置为准。
     fn settle_clear(&self, ok: bool) {
         let gone = self

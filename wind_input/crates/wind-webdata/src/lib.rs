@@ -8,7 +8,7 @@
 
 mod theme_render;
 pub use theme_render::set_preview_build_id;
-pub use wind_transfer::backup::SECTIONS as BACKUP_SECTIONS;
+pub use wind_transfer::backup::{SECTIONS as BACKUP_SECTIONS, read_sync_config};
 mod emoji_table;
 mod phrase_groups;
 mod phrase_libs;
@@ -2228,7 +2228,7 @@ pub trait WebDataRpc: WebDataHost {
     }
 
     fn web_backup_create(&self, params: &Value) -> anyhow::Result<Value> {
-        use wind_transfer::backup::{BackupOptions, BackupSources, create_backup};
+        use wind_transfer::backup::{BackupOptions, BackupSources, SyncConfig, create_backup};
         let out = str_param(params, "path")?;
         let include_stats = params
             .get("includeStats")
@@ -2238,6 +2238,8 @@ pub trait WebDataRpc: WebDataHost {
             .get("includeState")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // 同步配置由服务进程备好放进来（见 service 的 `RpcCore::create_backup`）
+        let sync = params.get("syncConfig").map(Value::to_string);
         let store = self
             .user_store()
             .ok_or_else(|| anyhow::anyhow!("无持久化存储"))?;
@@ -2268,6 +2270,10 @@ pub trait WebDataRpc: WebDataHost {
             &BackupOptions {
                 include_stats,
                 include_state,
+                sync: sync.as_deref().map(|s| SyncConfig {
+                    data: s.as_bytes(),
+                    encrypted: params["syncConfig"]["encrypted"] == true,
+                }),
             },
         )?;
         let manifest = if params.get("verify").and_then(|v| v.as_bool()) == Some(true) {

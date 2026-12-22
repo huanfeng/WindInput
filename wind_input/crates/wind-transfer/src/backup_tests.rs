@@ -58,6 +58,7 @@ fn backup_roundtrip_carries_completion_learning_data() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -115,6 +116,7 @@ fn completion_is_selectable_as_its_own_restore_section() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -299,6 +301,7 @@ fn create_backup_covers_all_sections() {
         &BackupOptions {
             include_stats: true,
             include_state: true,
+            sync: None,
         },
     )
     .unwrap();
@@ -377,6 +380,7 @@ fn restore_roundtrip_full() {
         &BackupOptions {
             include_stats: true,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -446,6 +450,7 @@ fn restore_sections_filter_and_merge_conflict() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -513,6 +518,7 @@ fn assoc_history_roundtrips_under_freq_section() {
     let opts = BackupOptions {
         include_stats: false,
         include_state: false,
+        sync: None,
     };
     create_backup(&s, &src, &out, "1.0.0", "windows", "t", &opts).unwrap();
 
@@ -561,6 +567,7 @@ fn freq_replace_clears_assoc_history_even_without_entry() {
     let opts = BackupOptions {
         include_stats: false,
         include_state: false,
+        sync: None,
     };
     create_backup(&s, &src, &out, "1.0.0", "windows", "t", &opts).unwrap();
 
@@ -615,6 +622,7 @@ fn restore_replace_clears_data_domain() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -670,6 +678,7 @@ fn create_backup_options_exclude() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -712,6 +721,7 @@ fn quick_format_is_backed_up_and_restored() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -766,6 +776,7 @@ fn charsets_are_backed_up_and_restored() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -837,6 +848,7 @@ fn user_dict_libs_roundtrip_as_files() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -939,6 +951,7 @@ fn restore_skips_files_under_external_edit() {
         &BackupOptions {
             include_stats: false,
             include_state: false,
+            sync: None,
         },
     )
     .unwrap();
@@ -1003,10 +1016,11 @@ fn restore_skips_files_under_external_edit() {
     );
 }
 
-fn plain_opts() -> BackupOptions {
+fn plain_opts() -> BackupOptions<'static> {
     BackupOptions {
         include_stats: false,
         include_state: false,
+        sync: None,
     }
 }
 
@@ -1315,6 +1329,7 @@ fn full_backup(s: &Store, user: &std::path::Path, out: &std::path::Path) -> Mani
         &BackupOptions {
             include_stats: true,
             include_state: true,
+            sync: None,
         },
     )
     .unwrap();
@@ -1510,4 +1525,60 @@ fn verify_bundle_detects_damage() {
     b[60] ^= 0xff; // 第一个条目的压缩数据
     fs::write(&pkg, &b).unwrap();
     assert!(crate::bundle::verify_bundle(&pkg).is_err());
+}
+
+/// 同步配置只带进带出：清单标明是否加密，还原与恢复默认都不碰它。
+#[test]
+fn sync_config_rides_along_untouched() {
+    let t = tempfile::tempdir().unwrap();
+    let (s, user) = full_user(t.path());
+    let pkg = t.path().join("a.zip");
+    let src = BackupSources {
+        user_config_file: Some(&user.join("config.toml")),
+        compat_file: None,
+        user_schemas_dir: None,
+        user_schema_overrides_dir: None,
+        user_themes_dir: None,
+        state_file: None,
+        user_dir: None,
+        skip_dirs: &[],
+    };
+    let make = |sync| {
+        let opts = BackupOptions {
+            include_stats: false,
+            include_state: false,
+            sync,
+        };
+        create_backup(&s, &src, &pkg, "1.0.0", "windows", "t", &opts).unwrap();
+        crate::bundle::read_manifest(&pkg).unwrap()
+    };
+    make(None);
+    assert!(read_sync_config(&pkg).unwrap().is_none());
+
+    let m = make(Some(SyncConfig {
+        data: b"{\"link\":\"x\"}",
+        encrypted: true,
+    }));
+    assert_eq!(
+        read_sync_config(&pkg).unwrap().unwrap(),
+        b"{\"link\":\"x\"}"
+    );
+    let e = m.contents.iter().find(|e| e.r#type == SYNC_CONFIG).unwrap();
+    assert_eq!(e.meta["encrypted"], true);
+    assert_eq!(section_counts(&m)["sync"], 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&pkg).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "带机密的包只有本人可读");
+    }
+
+    let r = with_targets(&user, |x| {
+        restore_backup(&pkg, &s, x, crate::merge::Strategy::Replace, None)
+    })
+    .unwrap();
+    let all = [&r.restored, &r.conflicts];
+    assert!(all.iter().all(|v| !v.contains(&e.path)));
+    let r = with_targets(&user, |x| reset_to_defaults(&m, &s, x, None));
+    assert!(r.skipped.is_empty() && !r.removed.contains(&e.path));
 }

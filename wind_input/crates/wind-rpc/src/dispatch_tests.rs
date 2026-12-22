@@ -170,6 +170,16 @@ fn untrusted_caller_cannot_reach_sync_methods() {
         let r = dispatch_as(&state(), req(m, json!({})), false);
         assert_eq!(r.error.as_deref(), Some(DENY_UNTRUSTED), "{m}");
     }
+    for m in ["backup.create", "backup.restore"] {
+        for v in [json!(true), json!(1), Value::Null] {
+            let r = dispatch_as(&state(), req(m, json!({ "includeSync": v })), false);
+            assert_eq!(r.error.as_deref(), Some(DENY_UNTRUSTED), "{m}");
+        }
+        for p in [json!({}), json!({ "includeSync": false })] {
+            let r = dispatch_as(&state(), req(m, p), false);
+            assert_ne!(r.error.as_deref(), Some(DENY_UNTRUSTED), "{m}");
+        }
+    }
     // 对照：可信调用方放行（假 core 对未知方法报 unknown method，说明确实转发了）。
     let r = dispatch_as(&state(), req("sync.status", json!({})), true);
     assert!(r.error.unwrap().contains("unknown method"));
