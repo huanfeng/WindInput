@@ -1,19 +1,19 @@
-//! 用户 Emoji/OpenCC 表的原生词库编辑。只接受清单中的用户表，按词更新，
-//! 注释、无关词条和换行格式都留在原处。不会写入模块开关。
+//! Emoji/OpenCC 词表的清单、浏览与用户表编辑。系统词表只读；编辑只接受清单中的用户表，
+//! 按词更新，注释、无关词条和换行格式都留在原处。不会写入模块开关。
 use super::str_param;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use siphasher::sip128::{Hasher128, SipHasher13};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     hash::Hasher,
     path::PathBuf,
     sync::Mutex,
 };
-use wind_config::Config;
+use wind_config::{Config, EmojiModuleEntry};
 use wind_coordinator::web_host::WebDataHost;
-use wind_dict::emojidict::parse_opencc;
+use wind_dict::emojidict::{parse_opencc, select_sections};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 static WRITE: Mutex<()> = Mutex::new(());
@@ -161,13 +161,128 @@ fn version(text: &str) -> String {
     format!("{:032x}", h.finish128().as_u128())
 }
 
+/// rime-emoji 的两张表：不在附加模块清单里，各由一个独立的配置键开关。
+const EMOJI_WORD: &str = "emoji_word";
+const EMOJI_CATEGORY: &str = "emoji_category";
+
+type Rows = Vec<(String, Vec<String>)>;
+
+/// 一张可浏览的词表。
+enum Table {
+    /// rime-emoji 的表（键是繁体，由宿主归一成简体）。
+    Rime(&'static str),
+    Module(EmojiModuleEntry),
+}
+
+impl Table {
+    fn find(id: &str) -> Result<Self> {
+        match id {
+            EMOJI_WORD => Ok(Self::Rime(EMOJI_WORD)),
+            EMOJI_CATEGORY => Ok(Self::Rime(EMOJI_CATEGORY)),
+            _ => Config::emoji_modules(Config::data_dir().as_deref())
+                .into_iter()
+                .find(|m| m.id == id)
+                .map(Self::Module)
+                .context("没有找到这张词表，请刷新列表"),
+        }
+    }
+
+    fn file(&self) -> String {
+        match self {
+            Self::Rime(id) => format!("{}/{id}.txt", wind_config::EMOJI_USER_DIR),
+            Self::Module(m) => m.file.clone(),
+        }
+    }
+
+    fn read_text(&self) -> Result<String> {
+        let path = Config::resolve_data_file(Config::data_dir().as_deref(), &self.file())
+            .context("词表文件不存在")?;
+        fs::read_to_string(path).context("无法读取词表（须为 UTF-8 文本）")
+    }
+
+    fn parse(&self, h: &(impl WebDataHost + ?Sized), text: &str) -> Rows {
+        match self {
+            Self::Rime(_) => h.parse_rime_emoji(text),
+            Self::Module(m) => parse_opencc(&select_sections(text, &m.sections)),
+        }
+    }
+
+    fn enabled(&self, cfg: &wind_config::config::EmojiConfig) -> bool {
+        match self {
+            Self::Rime(EMOJI_WORD) => true,
+            Self::Rime(_) => cfg.categories,
+            Self::Module(m) => cfg.module_enabled(&m.id),
+        }
+    }
+}
+
+/// 全部词表（含 rime-emoji 的两张）及开关、条数，供词库窗列出。
+///
+/// `editable` 为真的是用户词表，其余只能开关和浏览；`fixed` 的随总开关走，不能单独开关。
+pub(super) fn tables(h: &(impl WebDataHost + ?Sized)) -> Result<Value> {
+    let cfg = h.emoji_config();
+    let rime = [
+        (EMOJI_WORD, "基础 Emoji", "如「开心」→ 😄"),
+        (EMOJI_CATEGORY, "Emoji 分类词", "如「动物」→ 整组动物 emoji"),
+    ];
+    let all = rime
+        .into_iter()
+        .map(|(id, label, desc)| {
+            (
+                Table::Rime(id),
+                id.to_string(),
+                label.to_string(),
+                desc.to_string(),
+            )
+        })
+        .chain(
+            Config::emoji_modules(Config::data_dir().as_deref())
+                .into_iter()
+                .map(|m| {
+                    let (id, label, desc) = (m.id.clone(), m.label.clone(), m.description.clone());
+                    (Table::Module(m), id, label, desc)
+                }),
+        );
+    // 白霜的多个模块取自同一份文件的不同分组，只读一次。
+    let mut texts: HashMap<String, Option<String>> = HashMap::new();
+    let items: Vec<Value> = all
+        .map(|(t, id, label, description)| {
+            let file = t.file();
+            let text = texts
+                .entry(file.clone())
+                .or_insert_with(|| t.read_text().ok());
+            let count = text.as_ref().map(|s| {
+                let rows = t.parse(h, s);
+                rows.iter().map(|(k, _)| k).collect::<HashSet<_>>().len()
+            });
+            let editable =
+                matches!(&t, Table::Module(m) if wind_config::emoji_table::user_path(m).is_some());
+            json!({
+                "id": id, "label": label, "description": description, "file": file,
+                "editable": editable, "fixed": id == EMOJI_WORD, "enabled": t.enabled(&cfg),
+                "count": count.unwrap_or(0), "broken": count.is_none(),
+            })
+        })
+        .collect();
+    Ok(json!({"enabled": cfg.enabled, "tables": items}))
+}
+
+/// 读一张词表。用户表带 `revision`，供编辑时核对；其余 `readonly` 为真，没有版本。
 pub(super) fn read(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value> {
     let id = str_param(p, "id")?;
-    let (_, text) = load(id)?;
+    let table = Table::find(id)?;
+    let editable =
+        matches!(&table, Table::Module(m) if wind_config::emoji_table::user_path(m).is_some());
+    let text = if editable {
+        load(id)?.1
+    } else {
+        table.read_text()?
+    };
     let cfg = h.emoji_config();
+    let on = table.enabled(&cfg);
     let mut merged: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut seen = HashSet::new();
-    for (word, symbols) in parse_opencc(&text) {
+    for (word, symbols) in table.parse(h, &text) {
         let out = merged.entry(word.clone()).or_default();
         for symbol in symbols {
             if seen.insert((word.clone(), symbol.clone())) {
@@ -179,10 +294,36 @@ pub(super) fn read(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value> 
         .into_iter()
         .map(|(word, values)| json!({"word":word,"symbols":values.join(" ")}))
         .collect();
-    Ok(
-        json!({"revision":version(&text),"items":items,"enabled":cfg.enabled && cfg.module_enabled(id), "moduleEnabled":cfg.module_enabled(id),
-        "minChars":cfg.min_word_chars,"maxPerWord":cfg.max_per_word,"maxHosts":cfg.max_hosts,"scope":cfg.scope,"showAs":cfg.show_as}),
-    )
+    let mut out = json!({"items":items,"readonly":!editable,"enabled":cfg.enabled && on, "moduleEnabled":on,
+        "minChars":cfg.min_word_chars,"maxPerWord":cfg.max_per_word,"maxHosts":cfg.max_hosts,"scope":cfg.scope,"showAs":cfg.show_as});
+    if editable {
+        out["revision"] = json!(version(&text));
+    }
+    Ok(out)
+}
+
+/// 删除用户词表文件。读得出内容时须与打开时的版本一致；文件已损坏、读不出版本的，
+/// 不带 `revision` 才删。开关留在配置里，重建同名表时沿用。
+pub(super) fn delete_table(h: &(impl WebDataHost + ?Sized), p: &Value) -> Result<Value> {
+    if let Some(reason) = h.storage_readonly_reason() {
+        anyhow::bail!("{reason}")
+    }
+    let id = str_param(p, "id")?;
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = user_table(id)?;
+    let expected = p.get("revision").and_then(Value::as_str);
+    let current = load(id).ok().map(|(_, text)| version(&text));
+    ensure!(
+        current.as_deref() == expected,
+        "词表已被其他程序修改，请先刷新再删除"
+    );
+    fs::remove_file(&path).context("无法删除词表文件")?;
+    let cfg = h.emoji_config();
+    if cfg.enabled && cfg.module_enabled(id) {
+        // 表已不在清单里，刷新即卸下旧索引
+        h.reload_user_emoji(id);
+    }
+    Ok(json!({"id":id,"deleted":true}))
 }
 
 // 按原始行切分，保留每条记录自己的行结束符。包括旧工具写出的孤立 CR。

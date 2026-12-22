@@ -55,8 +55,43 @@ fn import_and_export_user_table() -> anyhow::Result<()> {
         let item = module(id)?;
         assert_eq!(item["user"], true);
         assert_eq!(item["editable"], false);
-        assert!(call("emoji.readTable", json!({"id":id})).is_err());
+        let t = call("emoji.readTable", json!({"id":id}))?;
+        assert_eq!(t["readonly"], true);
+        assert!(t.get("revision").is_none(), "只读表不给版本");
+        assert_eq!(t["items"].as_array().unwrap().len(), 1);
+        let del = json!({"id":id});
+        assert!(call("emoji.deleteTable", del).is_err(), "只能删用户表");
     }
+    // 系统词表：同一份文件按分组拆开；rime-emoji 的两张也列出。
+    fs::write(
+        root.join("data/emoji/frost_others.txt"),
+        "----------偏旁部首\t----------\n提手旁\t扌\n----------希腊字母\t----------\n阿尔法\tα Α\n贝塔\tβ\n",
+    )?;
+    fs::write(root.join("data/emoji/emoji_word.txt"), "开心\t开心 😄\n")?;
+    let table = |id: &str| -> anyhow::Result<serde_json::Value> {
+        let all = call("emoji.tables", json!({}))?;
+        assert_eq!(all["enabled"], true);
+        let hit = all["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id);
+        Ok(hit.unwrap_or_else(|| panic!("missing {id}")).clone())
+    };
+    assert_eq!(table("frost_radicals")?["count"], 1);
+    assert_eq!(table("frost_greek")?["count"], 2);
+    assert_eq!(table("frost_greek")?["editable"], false);
+    assert_eq!(table("frost_greek")?["enabled"], false);
+    let word = table("emoji_word")?;
+    assert_eq!((&word["count"], &word["fixed"]), (&json!(1), &json!(true)));
+    assert_eq!(table("emoji_category")?["broken"], true, "文件缺失");
+    let greek = call("emoji.readTable", json!({"id":"frost_greek"}))?;
+    assert_eq!(greek["items"].as_array().unwrap().len(), 2);
+    assert_eq!(greek["readonly"], true);
+    assert_eq!(
+        call("emoji.readTable", json!({"id":"emoji_word"}))?["items"][0]["symbols"],
+        "😄"
+    );
     fs::create_dir_all(root.join("userdata/emoji"))?;
     fs::write(root.join("userdata/emoji/定制.txt"), "测试\tC\n")?;
     assert_eq!(module("定制")?["editable"], true);
@@ -188,6 +223,25 @@ fn import_and_export_user_table() -> anyhow::Result<()> {
     assert_eq!(remaining["reloaded"], true);
     assert!(coord.debug_emoji_lookup("甲词").is_none());
     assert_eq!(coord.debug_emoji_lookup("乙词").as_deref(), Some("⭐"));
+
+    // 删除整张表：版本要对得上；删掉后索引立即卸下，开关留着供重建沿用。
+    let gone = |id: &str, rev: serde_json::Value| {
+        call("emoji.deleteTable", json!({"id":id,"revision":rev}))
+    };
+    let path = root.join("userdata/emoji/激活表.txt");
+    assert!(gone(active, json!("旧版本")).is_err());
+    assert!(gone(active, json!(null)).is_err());
+    assert!(path.exists());
+    gone(active, remaining["revision"].clone())?;
+    assert!(!path.exists());
+    assert!(coord.debug_emoji_lookup("乙词").is_none());
+    assert!(call("emoji.readTable", json!({"id":active})).is_err());
+    // 读不出内容的坏文件拿不到版本，也要删得掉。
+    let bad = root.join("userdata/emoji/坏表.txt");
+    fs::write(&bad, [0xff, 0xfe, 0x00])?;
+    assert_eq!(table("坏表")?["broken"], true);
+    gone("坏表", json!(null))?;
+    assert!(!bad.exists());
 
     // 外部合并产生多行同键时，整份拒写，原文保持不变。
     let path = root.join("userdata/emoji/备用.txt");

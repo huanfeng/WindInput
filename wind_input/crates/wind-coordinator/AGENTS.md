@@ -94,4 +94,4 @@
 
 ### 候选符号编辑
 
-WebDataHost::emoji_config 返回当前 EmojiConfig 快照。reload_user_emoji 仅对已启用的用户表执行，走 refresh_emoji_tables，指定表强制重建索引并返回是否实际挂载。普通配置重载沿用原指纹快路径。emoji_spec 串行化配置重载与词表保存的索引发布，按键路径不取该锁。
+WebDataHost::emoji_config 返回当前 EmojiConfig 快照。parse_rime_emoji 供浏览 rime-emoji 词表，键归一同加载路径。reload_user_emoji 仅对已启用的用户表执行，走 refresh_emoji_tables，指定表强制重建索引并返回是否实际挂载。普通配置重载沿用原指纹快路径。emoji_spec 串行化配置重载与词表保存的索引发布，按键路径不取该锁。

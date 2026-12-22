@@ -108,6 +108,8 @@ fn requires_trusted(method: &str, params: &Value) -> bool {
                 | "emoji.deleteEntry"
                 | "emoji.createTable"
                 | "emoji.exportTable"
+                | "emoji.tables"
+                | "emoji.deleteTable"
                 | "config.setEmojiModule"
         )
 }
@@ -329,27 +331,40 @@ fn set_emoji_module(state: &DispatchState, params: &Value) -> anyhow::Result<Val
     };
     let guard = config_write_lock();
     let data = Config::data_dir();
+    // rime-emoji 分类表不在模块清单里，有自己的开关键
+    let category = id == "emoji_category";
     anyhow::ensure!(
-        Config::emoji_modules(data.as_deref())
-            .iter()
-            .any(|m| m.id == id && wind_config::emoji_table::user_path(m).is_some()),
-        "没有找到此用户表，请刷新列表"
+        category
+            || Config::emoji_modules(data.as_deref())
+                .iter()
+                .any(|m| m.id == id),
+        "没有找到此词表，请刷新列表"
     );
     let cfg = Config::load(data.as_deref())?;
-    const KEY: &str = "input.emoji.modules";
+    let key = if category {
+        "input.emoji.categories"
+    } else {
+        "input.emoji.modules"
+    };
     anyhow::ensure!(
-        !cfg.degradation.taints(KEY),
+        !cfg.degradation.taints(key),
         "配置解析失败，请先修复配置再更改开关"
     );
-    anyhow::ensure!(
-        cfg.input.emoji.module_enabled(id) == expected,
-        "开关状态有变化，请重新确认。"
-    );
-    let mut modules = cfg.input.emoji.modules;
-    modules.insert(id.to_owned(), enabled);
-    let value = toml::Value::try_from(modules)?;
-    wind_config::config_schema::validate(KEY, &value)?;
-    let needs_restart = apply_writes(state, vec![(KEY.into(), value)], "setEmojiModule", guard)?;
+    let current = if category {
+        cfg.input.emoji.categories
+    } else {
+        cfg.input.emoji.module_enabled(id)
+    };
+    anyhow::ensure!(current == expected, "开关状态有变化，请重新确认。");
+    let value = if category {
+        toml::Value::Boolean(enabled)
+    } else {
+        let mut modules = cfg.input.emoji.modules;
+        modules.insert(id.to_owned(), enabled);
+        toml::Value::try_from(modules)?
+    };
+    wind_config::config_schema::validate(key, &value)?;
+    let needs_restart = apply_writes(state, vec![(key.into(), value)], "setEmojiModule", guard)?;
     Ok(json!({"id":id, "enabled":enabled, "needsRestart":needs_restart}))
 }
 

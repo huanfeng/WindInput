@@ -611,6 +611,8 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         // 带 `comment`（未保存的 `[ui.comment]` 草稿）时按草稿算。
         "comment.library" => h.web_comment_library(params),
         "emoji.modules" => h.web_emoji_modules(),
+        "emoji.tables" => emoji_table::tables(h),
+        "emoji.deleteTable" => emoji_table::delete_table(h, params),
         "emoji.createTable" => emoji_table::create(h, params),
         "emoji.exportTable" => emoji_table::export(params),
         "emoji.readTable" => emoji_table::read(h, params),

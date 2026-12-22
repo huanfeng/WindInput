@@ -197,6 +197,8 @@ fn user_emoji_table_requires_trusted_caller() {
         "emoji.deleteEntry",
         "emoji.createTable",
         "emoji.exportTable",
+        "emoji.tables",
+        "emoji.deleteTable",
     ] {
         let denied = dispatch_as(&state(), req(method, json!({})), false);
         assert_eq!(denied.error.as_deref(), Some(DENY_UNTRUSTED));

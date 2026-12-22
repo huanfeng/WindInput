@@ -4686,6 +4686,15 @@ impl Coordinator {
         Some((norm, norm_path))
     }
 
+    /// 解析 rime-emoji 词表供浏览：键按加载时的同一张表归一；归一表缺失时原样返回繁体键。
+    pub(crate) fn parse_rime_emoji(text: &str) -> Vec<(String, Vec<String>)> {
+        let norm = Self::load_emoji_norm(Config::data_dir().as_deref());
+        wind_dict::emojidict::parse_upstream(text, |s| match &norm {
+            Some((d, _)) => d.convert_once(s),
+            None => s.to_string(),
+        })
+    }
+
     /// 辅助码来源缓存失效：方案切换后置 `None`，下次进入辅助码时按新方案的 `[engine.aux_code]`
     /// 重建（顺带重读磁盘上改过的码表）。缓存全局共享一份、不区分方案，切方案不清会让双拼
     /// 仍在用拼音那份表。
@@ -6800,7 +6809,7 @@ impl Coordinator {
                 .find(|m| m.id == id)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "没有 id 为 {id:?} 的 emoji 模块（见设置 → Emoji/OpenCC → 附加模块）"
+                        "没有 id 为 {id:?} 的 emoji 模块（见设置 → Emoji/OpenCC → 附加词表）"
                     )
                 })?;
             let cur = self.rt().config.input.emoji.module_enabled(id);

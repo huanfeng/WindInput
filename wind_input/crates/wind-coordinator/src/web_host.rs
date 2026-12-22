@@ -56,6 +56,8 @@ pub trait WebDataHost {
     fn note_global_schema_set(&self, schema_id: &str);
     fn emoji_config(&self) -> wind_config::config::EmojiConfig;
     fn reload_user_emoji(&self, id: &str) -> bool;
+    /// 解析 rime-emoji 词表，键归一成简体（与实际查表一致）。
+    fn parse_rime_emoji(&self, text: &str) -> Vec<(String, Vec<String>)>;
     fn reload_user_config(&self) -> bool;
     /// 方案 override 落盘后重建跨方案派生集合并下发 DLL（吃键集等），见
     /// `Coordinator::refresh_schema_derived_config`。
@@ -363,6 +365,9 @@ impl WebDataHost for Coordinator {
     }
     fn reload_user_emoji(&self, id: &str) -> bool {
         self.refresh_emoji_tables(Some(id))
+    }
+    fn parse_rime_emoji(&self, text: &str) -> Vec<(String, Vec<String>)> {
+        Coordinator::parse_rime_emoji(text)
     }
     fn reload_user_config(&self) -> bool {
         Coordinator::reload_user_config(self)

@@ -119,8 +119,19 @@ fn emoji_module_updates_preserve_other_windows() {
     assert!(enable("不存在").is_err());
     std::fs::create_dir_all(root.join("data/emoji")).unwrap();
     std::fs::write(root.join("data/emoji/非用户表.txt"), "测试\tA\n").unwrap();
-    assert!(enable("非用户表").is_err());
     assert_eq!(std::fs::read(&file).unwrap(), before);
+    // 系统词表与随附的表也能开关；分类表写自己的键，不进模块表。
+    let get =
+        |key: &str| call(&state, "config.getItem", json!({ "key": key })).unwrap()["value"].clone();
+    enable("非用户表").unwrap();
+    enable("frost_greek").unwrap();
+    enable("emoji_category").unwrap();
+    assert!(enable("emoji_word").is_err(), "主表随总开关，不能单独开关");
+    let modules = get("input.emoji.modules");
+    assert_eq!(modules["非用户表"], true);
+    assert_eq!(modules["frost_greek"], true);
+    assert!(modules.get("emoji_category").is_none());
+    assert_eq!(get("input.emoji.categories"), true);
     call(
         &state,
         "config.setEmojiModule",
