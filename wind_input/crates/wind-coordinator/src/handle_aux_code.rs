@@ -256,7 +256,8 @@ impl Coordinator {
                 | ModeKind::RareChar
                 | ModeKind::Reverse
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => &state.input_buffer,
         }
     }
@@ -453,7 +454,8 @@ impl Coordinator {
                 | ModeKind::RareChar
                 | ModeKind::Reverse
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => self.commit_selected(state, &cand, offset),
         };
         // 部分消费（来源缓冲还有剩余）→ 重建会话、留在辅助码模式。

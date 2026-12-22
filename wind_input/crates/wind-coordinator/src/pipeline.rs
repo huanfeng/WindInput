@@ -52,6 +52,11 @@ pub enum ModeKind {
     /// 列表只保留命中者——被滤候选直接丢弃，候选窗只显示匹配词（还原不靠残留
     /// 标记，退出/退格都从会话快照恢复）。
     AuxCode,
+    /// 小键盘直入临时英文：中文组词时按小键盘数字或 `+ - * /` 进入，保留当前编码并追加字符。
+    ///
+    /// 与 [`Self::TempEnglish`] 无关：无候选、恒半角、空格/回车无条件上屏整串；旧临英配置与
+    /// Shift+字母入口都不作用于本模式。进入与退出由小键盘触发链负责。
+    NumpadTempEnglish,
 }
 
 /// 统一夺取回退登记（对齐 Go decider 的 armRewind/canRewind/rewindHijack）。

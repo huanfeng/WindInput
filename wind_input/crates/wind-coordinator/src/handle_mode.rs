@@ -205,7 +205,8 @@ impl Coordinator {
                 | ModeKind::Email
                 | ModeKind::Unicode
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => None,
         }
     }
@@ -1663,6 +1664,7 @@ impl Coordinator {
                     Some((name, short))
                 }
             }
+            ModeKind::NumpadTempEnglish => None,
         }
     }
 

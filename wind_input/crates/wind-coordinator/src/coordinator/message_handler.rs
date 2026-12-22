@@ -1514,7 +1514,7 @@ impl MessageHandler for Coordinator {
             }
             Some(ModeKind::Mix(_)) => return self.handle_mix_key(&mut state, data),
             Some(ModeKind::AuxCode) => return self.handle_aux_code_key(&mut state, data),
-            None => {}
+            None | Some(ModeKind::NumpadTempEnglish) => {}
         }
 
         // 〔K17 方案级锁外状态切换〕

@@ -2702,6 +2702,8 @@ impl Coordinator {
             Some(ModeKind::Url) | Some(ModeKind::Email) => return None,
             // Unicode 模式同理：数字键全是十六进制位。上屏走空格/回车（`handle_unicode_key`）。
             Some(ModeKind::Unicode) => return None,
+            // 小键盘临英无候选，不存在按序号选中的语义。
+            Some(ModeKind::NumpadTempEnglish) => return None,
             // 走 `aux_code_committed` 而不是 `commit_selected`：部分消费时辅助码要留在模式内重建会话
             // 继续筛，与轻敲 Shift 选同一候选的行为保持一致。
             Some(ModeKind::AuxCode) => {
@@ -2760,6 +2762,7 @@ impl Coordinator {
             Some(ModeKind::Url) => self.commit_url(state, true),
             Some(ModeKind::Email) => self.commit_email(state, true),
             Some(ModeKind::Unicode) => self.commit_unicode(state),
+            Some(ModeKind::NumpadTempEnglish) => return None,
         })
     }
 
@@ -3010,6 +3013,8 @@ impl Coordinator {
             }
             // 辅助码缓冲纯追加（尾增尾删，无光标编辑），不走 BufEdit。
             ModeKind::AuxCode => return None,
+            // 小键盘临英缓冲同样纯追加，无光标编辑。
+            ModeKind::NumpadTempEnglish => return None,
         })
     }
 
@@ -3070,6 +3075,8 @@ impl Coordinator {
                 let buf = overlay.session.buffer();
                 (overlay.preedit_prefix.clone(), buf, buf, buf.len())
             }
+            // 小键盘临英没有 overlay 光标形态，走非 overlay 兜底。
+            ModeKind::NumpadTempEnglish => return None,
         })
     }
 
@@ -3115,7 +3122,8 @@ impl Coordinator {
             | ModeKind::Special(_)
             | ModeKind::RareChar
             | ModeKind::Reverse
-            | ModeKind::AuxCode => return None,
+            | ModeKind::AuxCode
+            | ModeKind::NumpadTempEnglish => return None,
         };
         state
             .overlay_body
@@ -3268,7 +3276,8 @@ impl Coordinator {
                 | ModeKind::Special(_)
                 | ModeKind::RareChar
                 | ModeKind::Reverse
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => return,
         };
         // 空缓冲时组合区只剩前缀，由各自的刷新函数写好，不在这里动。
@@ -3302,7 +3311,8 @@ impl Coordinator {
                 | ModeKind::Unicode
                 | ModeKind::Special(_)
                 | ModeKind::RareChar
-                | ModeKind::Reverse,
+                | ModeKind::Reverse
+                | ModeKind::NumpadTempEnglish,
             ) => return,
         }
         let body = self.effective_preedit_body(state).to_string();
@@ -3346,9 +3356,13 @@ impl Coordinator {
                     .is_none_or(|ch| !self.temp_english_char_allowed(ch))
             }
             None
-            | Some(ModeKind::Url | ModeKind::Email | ModeKind::Unicode | ModeKind::AuxCode) => {
-                false
-            }
+            | Some(
+                ModeKind::Url
+                | ModeKind::Email
+                | ModeKind::Unicode
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
+            ) => false,
         };
         self.apply_session_action(state, data, include_printable)
     }
@@ -3413,7 +3427,8 @@ impl Coordinator {
                 | ModeKind::RareChar
                 | ModeKind::Reverse
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => None,
         }
     }
@@ -3476,7 +3491,8 @@ impl Coordinator {
                 | ModeKind::Email
                 | ModeKind::Unicode
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => return None,
         };
         // 空码只在特殊模式（浏览态）合法；主输入路空码无候选。
@@ -5260,6 +5276,7 @@ impl Coordinator {
     /// 键盘选与鼠标点拿到的输入不同（overlay 下主路 `input_buffer` 恒空）。
     pub(crate) fn command_input_code<'a>(&self, state: &'a State) -> &'a str {
         match state.active {
+            Some(ModeKind::NumpadTempEnglish) => &state.numpad_temp_english_buffer,
             Some(ModeKind::TempEnglish) => &state.temp_english_buffer,
             Some(ModeKind::TempPinyin) => &state.temp_pinyin_buffer,
             Some(ModeKind::Mix(_)) => &state.mix_buffer,
@@ -5365,6 +5382,7 @@ impl Coordinator {
         let page_local_pos = page_local as i32;
         let act = match state.active {
             Some(ModeKind::TempEnglish) => self.commit_temp_english_selected(&mut state, idx),
+            Some(ModeKind::NumpadTempEnglish) => return None,
             Some(ModeKind::TempPinyin) => {
                 let cand = state.candidates[idx].clone();
                 self.commit_temp_pinyin_selected(&mut state, &cand, page_local_pos)

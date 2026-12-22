@@ -651,6 +651,8 @@ pub(crate) struct State {
     pub(crate) temp_english_cursor: usize,
     /// 临时英文前缀字符（触发键符号，如 "/"；触发键进入时非空，Shift+字母进入时为空）
     pub(crate) temp_english_prefix: String,
+    /// 小键盘直入临时英文的追加缓冲：触发字符起、后续按键逐个追加，退格删到空即退出。
+    pub(crate) numpad_temp_english_buffer: String,
     /// 网址模式输入缓冲（原样累积的 URL 文本）
     pub(crate) url_buffer: String,
     /// 网址模式编码区光标（`url_buffer` 内字节偏移）
@@ -2684,6 +2686,7 @@ impl Coordinator {
                 temp_english_buffer: String::new(),
                 temp_english_cursor: 0,
                 temp_english_prefix: String::new(),
+                numpad_temp_english_buffer: String::new(),
                 url_buffer: String::new(),
                 email_buffer: String::new(),
                 email_cursor: 0,
@@ -5886,7 +5889,8 @@ impl Coordinator {
                 | ModeKind::Special(_)
                 | ModeKind::RareChar
                 | ModeKind::Reverse
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => false,
         };
         if follows {
@@ -5977,6 +5981,7 @@ impl Coordinator {
                 self.exit_special_mode(state)
             }
             Some(ModeKind::Mix(_)) => self.exit_mix_mode(state),
+            Some(ModeKind::NumpadTempEnglish) => self.reset_exclusive_modes(state),
             // 辅助码要两步：`exit_aux_code` 是唯一「退出后主组合仍存活」的退出函数（Esc = 放弃筛选、
             // 继续拼音），而本函数末尾无条件 `ClearComposition`，两者拼在一起协调器与宿主就对不上
             // （下一键会冒出旧码）。故取消键在辅助码态连主组合一起放弃；「只退筛选」由 Esc 那一臂与
@@ -5998,7 +6003,8 @@ impl Coordinator {
                         | ModeKind::RareChar
                         | ModeKind::Reverse
                         | ModeKind::Mix(_)
-                        | ModeKind::AuxCode,
+                        | ModeKind::AuxCode
+                        | ModeKind::NumpadTempEnglish,
                     ) => self.reset_pinyin_composition(state),
                 }
             }
@@ -9686,7 +9692,8 @@ impl Coordinator {
                             | ModeKind::RareChar
                             | ModeKind::Reverse
                             | ModeKind::Mix(_)
-                            | ModeKind::AuxCode,
+                            | ModeKind::AuxCode
+                            | ModeKind::NumpadTempEnglish,
                         ) => (
                             preedit_cursor::cased_or_buffer(
                                 &state.input_buffer,
@@ -9705,7 +9712,8 @@ impl Coordinator {
                     | ModeKind::Unicode
                     | ModeKind::Special(_)
                     | ModeKind::RareChar
-                    | ModeKind::Reverse,
+                    | ModeKind::Reverse
+                    | ModeKind::NumpadTempEnglish,
                 ) => None,
             } {
                 // 临拼 / mix：镜像普通组合的 commit_on_switch，且对齐各自的回车上屏语义。
