@@ -83,3 +83,22 @@ fn sh_s_plus_an_ang_recalls_shanghai() {
         &cands[..cands.len().min(10)]
     );
 }
+
+/// 大字表的权重 0 异读不得挡住常用读音的模糊命中：「数」除了 `shu` 还有一条 `su 0`，
+/// 开 `sh/s` 打 `su` 时同字去重若留下精确那条，「数」就沉到候选池底，首批取不到。
+#[test]
+fn sh_s_zero_weight_alias_does_not_bury_common_reading() {
+    let Some(cands) = candidates("su", |cfg| {
+        cfg.input.fuzzy.enabled = true;
+        cfg.input.fuzzy.sh_s = true;
+    }) else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let pos = cands.iter().position(|t| t == "数");
+    assert!(
+        pos.is_some_and(|p| p < 20),
+        "开启 sh/s 后 su 的前 20 项须有「数」，实际位置 {pos:?}，前 20 项: {:?}",
+        &cands[..cands.len().min(20)]
+    );
+}

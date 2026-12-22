@@ -334,7 +334,7 @@ impl EvalContext for CmdbarCtx<'_> {
 }
 
 /// IME 控制器：ime.toggle / ime.schema 接通；setting.* / theme_cycle 待平台能力补齐。
-struct CoordIme(Weak<Coordinator>);
+pub(crate) struct CoordIme(pub(crate) Weak<Coordinator>);
 
 impl ImeController for CoordIme {
     fn toggle(&self, target: &str) -> anyhow::Result<()> {
@@ -415,8 +415,9 @@ impl ImeController for CoordIme {
         Ok(())
     }
     fn reload_config(&self) -> anyhow::Result<()> {
+        // `reload_user_config` 返回的是「是否失败」：true = 读盘或解析失败。
         if let Some(c) = self.0.upgrade()
-            && !c.reload_user_config()
+            && c.reload_user_config()
         {
             anyhow::bail!("配置读取失败，沿用当前配置（详见日志）");
         }

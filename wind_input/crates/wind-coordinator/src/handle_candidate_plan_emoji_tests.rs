@@ -54,6 +54,15 @@ fn truncates_to_max_per_word() {
     assert_eq!(got[0].1, vec!["😄".to_string(), "😊".to_string()]);
 }
 
+// 全角空格也分隔候选；重复候选不占限额。须与设置端的单表预览一致。
+#[test]
+fn unicode_spaces_split_before_deduplication_and_limit() {
+    let got = plan_emoji_insertions(&[c("测试")], true, 1, 2, 2, |_| {
+        Some("甲　甲　乙 丙".into())
+    });
+    assert_eq!(got[0].1, ["甲", "乙"]);
+}
+
 #[test]
 fn skips_short_words() {
     let v = [c("开心")];

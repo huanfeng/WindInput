@@ -93,15 +93,6 @@ pub(super) fn derive_id(name: &str) -> anyhow::Result<String> {
     Ok(cleaned)
 }
 
-/// 首个非空、非注释行是 `---` 即通用词库格式，否则按纯词表。
-fn is_universal_format(content: &str) -> bool {
-    content
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .is_some_and(|l| l == "---")
-}
-
 /// `universal.import {id?, name, content, format?: "auto"|"universal"|"wordlist", enable?: bool}`
 /// → `{id, entries, badLines}`。解析后一条都没有报错。
 pub(super) fn import<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::Result<Value> {
@@ -113,7 +104,7 @@ pub(super) fn import<H: WebDataRpc + ?Sized>(h: &H, params: &Value) -> anyhow::R
         None => derive_id(name)?,
     };
     let universal = match params.get("format").and_then(|v| v.as_str()) {
-        None | Some("auto") => is_universal_format(content),
+        None | Some("auto") => wind_store::universal::is_universal_format(content),
         Some("universal") => true,
         Some("wordlist") => false,
         Some(f) => anyhow::bail!("未知格式：{f}"),

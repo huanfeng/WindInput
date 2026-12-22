@@ -28,4 +28,16 @@ final class SecureInputOwnershipTests: XCTestCase {
         XCTAssertTrue(SecureInputOwnership.isPasswordContext(
             secureEnabled: true, ownerPid: 200, clientPids: []))
     }
+
+    func testOwnerPidComesFromOwnSession() {
+        let users: [[String: Any]] = [
+            ["kCGSSessionUserIDKey": 502, "kCGSSessionSecureInputPID": 900],
+            ["kCGSSessionUserIDKey": 501, "kCGSSessionSecureInputPID": 200],
+        ]
+        XCTAssertEqual(SecureInputOwnership.ownerPid(consoleUsers: users, uid: 501), 200)
+        // 只有别的用户的会话开着：不能拿它的进程来比对。
+        XCTAssertNil(SecureInputOwnership.ownerPid(
+            consoleUsers: [users[0], ["kCGSSessionUserIDKey": 501]], uid: 501))
+        XCTAssertNil(SecureInputOwnership.ownerPid(consoleUsers: [], uid: 501))
+    }
 }

@@ -151,3 +151,24 @@ fn ensure_writes_every_size_once_and_prune_keeps_only_wanted() {
     assert!(tmp.join(format!("16x16/apps/{name}.png")).is_file());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// 字体数据是与排字共用的只读映射：落到同一款字体的标签共用一份，不各读一份进私有内存
+/// （CJK 字体动辄 20MB，每个标签一份就是几十 MB）。
+#[test]
+fn labels_on_same_font_share_one_mapping() {
+    let Some((path, ..)) = crate::text::linux::font_file_covering("A", 700) else {
+        eprintln!("跳过：没有 fontconfig 或系统字体");
+        return;
+    };
+    let mut t = TrayIcons::new(std::env::temp_dir().join("wi-tray-share"), false);
+    let (a, ..) = t.font_for("A").unwrap();
+    let shared = crate::text::linux::mapped_font_file(&path).unwrap();
+    assert!(
+        std::ptr::eq(a.as_ptr(), shared.as_ptr()),
+        "与排字共用同一份映射"
+    );
+    if crate::text::linux::font_file_covering("B", 700).map(|c| c.0) == Some(path) {
+        let (b, ..) = t.font_for("B").unwrap();
+        assert!(std::ptr::eq(a.as_ptr(), b.as_ptr()), "同一款字体只映射一次");
+    }
+}

@@ -98,6 +98,26 @@ fn wordlist_uses_given_name() {
     );
 }
 
+/// 经典 Mac 行尾（孤立 `\r`）：不归一的话整份算一行，带 `#` 注释头的文件会被整个当成注释。
+#[test]
+fn lone_cr_line_endings_parse_like_lf() {
+    let text = "# 注释\r---\rname: x\r...\r词一\t100\r词二\tci er\r";
+    assert!(is_universal_format(text));
+    let d = parse(text);
+    assert_eq!(d.name, "x");
+    assert_eq!(
+        d.entries,
+        [ue("词一", None, Some(100)), ue("词二", Some("ci er"), None)]
+    );
+
+    let w = parse_wordlist("\u{feff}甲\r乙\tyi\t7\r", "词表");
+    assert!(!is_universal_format("\u{feff}甲\r乙\tyi\t7\r"));
+    assert_eq!(
+        w.entries,
+        [ue("甲", None, None), ue("乙", Some("yi"), Some(7))]
+    );
+}
+
 #[test]
 fn render_parse_round_trip() {
     let d = UDict {

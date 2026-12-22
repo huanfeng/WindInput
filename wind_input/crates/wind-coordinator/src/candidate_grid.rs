@@ -569,6 +569,15 @@ impl Coordinator {
         if tabs.len() < 2 { Vec::new() } else { tabs }
     }
 
+    /// 会话动词 `grid_category_next` / `grid_category_prev`：与展开态 Tab / Shift+Tab 同一个循环。
+    /// 没展开或没有标签栏时返回 `None`，键落回它在收起态的语义；否则 `Some(是否切换了)`。
+    pub(crate) fn grid_category_key(&self, state: &mut State, forward: bool) -> Option<bool> {
+        if !Self::grid_active(state) || self.grid_tabs(state).len() < 2 {
+            return None;
+        }
+        Some(self.grid_cycle_tab(state, forward))
+    }
+
     /// Tab / Shift+Tab：切到下一个 / 上一个分类，跳过筛出来是空的（补加载到上限也没有）。
     fn grid_cycle_tab(&self, state: &mut State, forward: bool) -> bool {
         let tabs = self.grid_tabs(state);

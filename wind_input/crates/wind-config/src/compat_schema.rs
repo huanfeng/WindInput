@@ -79,7 +79,7 @@ pub const GROUPS: &[(&str, &str)] = &[
 const FIRST_SHOW_MODES: &[&str] = &["wait", "fast", "instant"];
 const INITIAL_MODES: &[&str] = &["english", "chinese"];
 const SMART_METHODS: &[&str] = &["delete_replace", "hold_composition"];
-const CANDIDATE_POSITION_MODES: &[&str] = &["follow_caret", "fixed"];
+const CANDIDATE_POSITION_MODES: &[&str] = &["follow_caret", "fixed", "follow_toolbar"];
 const NEWLINE_STYLES: &[&str] = &["keep", "cr", "lf", "crlf"];
 const PLACEHOLDER_CHARS: &[&str] = &["space", "zwsp", "blank"];
 const ASSOC_PLACEHOLDERS: &[&str] = &["space", "zwsp", "blank", "none"];
@@ -111,7 +111,7 @@ pub static COMPAT_FIELDS: &[FieldMeta] = &[
         kind: Kind::Enum,
         group: "position",
         label: "候选窗定位",
-        summary: "跟随光标，或固定在屏幕上你指定的位置。",
+        summary: "跟随光标、固定在屏幕上你指定的位置，或贴在工具栏旁边。",
         problem: "有些软件报不出可靠的光标位置，候选窗会乱跑。固定到一个你拖好的位置就不再受影响。\
                   不设置则跟随全局设置。",
         hosts: &[],
@@ -629,6 +629,7 @@ pub const OPTION_LABELS: &[(&str, &str)] = &[
     ("instant", "立即显示（最快，可能抖动）"),
     ("follow_caret", "跟随光标"),
     ("fixed", "固定位置"),
+    ("follow_toolbar", "跟随工具栏"),
     ("screen_center", "屏幕中央"),
     ("screen_top_left", "屏幕左上角"),
     ("screen_top_right", "屏幕右上角"),

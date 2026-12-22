@@ -8,6 +8,7 @@
 
 mod theme_render;
 pub use theme_render::set_preview_build_id;
+mod emoji_table;
 mod phrase_groups;
 mod universal;
 mod user_dicts;
@@ -557,6 +558,11 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         // 带 `comment`（未保存的 `[ui.comment]` 草稿）时按草稿算。
         "comment.library" => h.web_comment_library(params),
         "emoji.modules" => h.web_emoji_modules(),
+        "emoji.createTable" => emoji_table::create(h, params),
+        "emoji.exportTable" => emoji_table::export(params),
+        "emoji.readTable" => emoji_table::read(h, params),
+        "emoji.saveEntry" => emoji_table::save(h, params),
+        "emoji.deleteEntry" => emoji_table::delete(h, params),
         "dict.listPaged" => h.web_dict_list_paged(params),
         "dict.search" => h.web_dict_search(params),
         "dict.add" => h.web_dict_add(params),
@@ -1122,7 +1128,7 @@ pub trait WebDataRpc: WebDataHost {
 
     /// emoji 附加模块清单（内置 + 用户放进 `emoji/` 的 OpenCC 表），供设置页对话框列出。
     ///
-    /// 只给清单与默认值，不给开关状态：设置端按 `input.emoji.modules ?? defaultOn` 自己算，
+    /// editable 表示用户目录中可供词表编辑器打开的文件。不给开关状态：设置端按 `input.emoji.modules ?? defaultOn` 自己算，
     /// 否则未保存的勾选会被这里的旧值盖掉。
     fn web_emoji_modules(&self) -> anyhow::Result<Value> {
         let items: Vec<Value> =
@@ -1135,6 +1141,7 @@ pub trait WebDataRpc: WebDataHost {
                         "description": m.description,
                         "file": m.file,
                         "user": m.user,
+                        "editable": wind_config::emoji_table::user_path(&m).is_some(),
                         "defaultOn": m.default_on,
                     })
                 })

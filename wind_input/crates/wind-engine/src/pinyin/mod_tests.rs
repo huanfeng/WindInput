@@ -268,6 +268,108 @@ fn correction_spelling_is_cuttable() {
     assert!(r.candidates.iter().any(|c| c.text == "工"), "{r:?}");
 }
 
+/// 纠错音节嵌在句中（`bu` + `chogn` + `tu`）：整串不是词条，「冲突」要从句中起查、再与「不」组句。
+/// 词图不收纠错边时只出得了「补充」「不」，「不冲突」出不来。
+#[test]
+fn correction_syllable_joins_sentence() {
+    let words = [
+        ("bu", "不"),
+        ("buchong", "补充"),
+        ("chongtu", "冲突"),
+        ("tu", "图"),
+    ];
+    let eng = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    let r = eng.convert("buchogntu", 20).unwrap();
+    let c = r.candidates.iter().find(|c| c.text == "不冲突");
+    let c = c.unwrap_or_else(|| panic!("{:?}", r.candidates));
+    assert!(c.is_corrected, "纠错整句须标纠错：{c:?}");
+    assert_eq!(c.consumed_length, "buchogntu".len());
+    // 造词码是正确拼写，选中后按 `buchongtu` 学。
+    assert_eq!(
+        c.meta.learn_code.as_ref().map(|(code, _)| code.as_str()),
+        Some("buchongtu")
+    );
+}
+
+/// 打对了的输入不经纠错整句：`buchongtu` 的整句仍出自主路径、不带纠错标记，候选与关纠错时相同。
+#[test]
+fn correct_input_has_no_correction_sentence() {
+    let words = [
+        ("bu", "不"),
+        ("buchong", "补充"),
+        ("chongtu", "冲突"),
+        ("tu", "图"),
+    ];
+    let on = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    let off = engine_with_words(&words);
+    let a = on.convert("buchongtu", 20).unwrap();
+    let b = off.convert("buchongtu", 20).unwrap();
+    assert!(a.candidates.iter().all(|c| !c.is_corrected), "{a:?}");
+    let texts = |r: &ConvertResult| {
+        r.candidates
+            .iter()
+            .map(|c| c.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&a), texts(&b));
+}
+
+/// 手动分隔符下纠错照常召回：`bu'chogn'tu` 等几种分法都组出「不冲突」，消费到原始输入末尾。
+/// 纠错召回曾整步跳过带 `'` 的输入，手动分隔就丢了全部纠错候选。
+#[test]
+fn separator_input_keeps_correction() {
+    let words = [
+        ("bu", "不"),
+        ("buchong", "补充"),
+        ("chongtu", "冲突"),
+        ("tu", "图"),
+    ];
+    let eng = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    for input in ["bu'chogn'tu", "bu'chogntu", "buchogn'tu"] {
+        let r = eng.convert(input, 20).unwrap();
+        let c = r.candidates.iter().find(|c| c.text == "不冲突");
+        let c = c.unwrap_or_else(|| panic!("{input}: {:?}", r.candidates));
+        assert!(c.is_corrected, "{input}: {c:?}");
+        assert_eq!(c.consumed_length, input.len(), "{input}");
+        assert_eq!(
+            c.meta.learn_code.as_ref().map(|(code, _)| code.as_str()),
+            Some("buchongtu"),
+            "{input}"
+        );
+        // 编码栏保持用户原文与原分隔符。
+        assert!(
+            r.preedit_display.starts_with("bu'chogn"),
+            "{input}: {}",
+            r.preedit_display
+        );
+    }
+}
+
+/// 分隔符是纠错的硬边界：纠错拼写只在 `'` 划定的段内认，`go'gn` / `gog'n` 不拼回 `gogn` 出「公」；
+/// 段内纠错的前缀词只消费到它那一段（连同紧跟的 `'`），选「公」后留下 `ping` 续打。
+#[test]
+fn separator_bounds_correction() {
+    let words = [("gong", "公"), ("gongping", "公平"), ("ping", "平")];
+    let eng = engine_with_words(&words).with_fuzzy(correction_fuzzy());
+    for input in ["go'gnping", "gog'nping"] {
+        let r = eng.convert(input, 20).unwrap();
+        assert!(
+            r.candidates
+                .iter()
+                .all(|c| !c.is_corrected && c.text != "公平"),
+            "{input}: {:?}",
+            r.candidates
+        );
+    }
+    let r = eng.convert("gogn'ping", 20).unwrap();
+    let find = |t: &str| r.candidates.iter().find(|c| c.text == t);
+    let whole = find("公平").unwrap_or_else(|| panic!("{:?}", r.candidates));
+    assert!(whole.is_corrected);
+    assert_eq!(whole.consumed_length, "gogn'ping".len());
+    let head = find("公").unwrap_or_else(|| panic!("{:?}", r.candidates));
+    assert_eq!(head.consumed_length, "gogn'".len());
+}
+
 /// 双拼不启用换位纠错：两个 builder 谁先调都把纠错置空。
 #[test]
 fn shuangpin_drops_correction() {
@@ -4282,6 +4384,43 @@ fn fuzzy_lookup_multi_syllable() {
         "fuzzy en_eng 开启时，\"shenri\" 应模糊命中「生日」(shengri)，实际: {:?}",
         r.candidates.iter().map(|c| &c.text).collect::<Vec<_>>()
     );
+}
+
+/// 同字既精确命中又模糊命中时取较高的那条：大字表里「数」有一条权重 0 的异读 `su`，
+/// 打 `su`（s=sh）时它不得挡住常用读音 `shu` 的模糊命中，否则「数」沉到池底、首批取不到。
+#[test]
+fn fuzzy_hit_outweighs_zero_weight_exact_alias_of_same_char() {
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("su".to_string(), "数".to_string(), 0, 0);
+    raw.merge_single("su".to_string(), "苏".to_string(), 3000, 1);
+    raw.merge_single("shu".to_string(), "数".to_string(), 11916, 2);
+    let fz = FuzzyConfig {
+        sh_s: true,
+        ..Default::default()
+    };
+    let eng = PinyinEngine::new(Config::default(), CachedDict::Memory(raw)).with_fuzzy(fz);
+
+    let r = eng.convert("su", 10).unwrap();
+    let texts: Vec<&String> = r.candidates.iter().map(|c| &c.text).collect();
+    let shu: Vec<_> = r.candidates.iter().filter(|c| c.text == "数").collect();
+    assert_eq!(shu.len(), 1, "同字只留一条，实际: {texts:?}");
+    assert_eq!(shu[0].weight, 5958, "取模糊命中折扣后的较高权重");
+    assert!(shu[0].is_fuzzy, "留下的是模糊命中那条");
+    assert_eq!(r.candidates[0].text, "数", "实际: {texts:?}");
+
+    // 反过来：精确命中权重更高时仍留精确那条。
+    let mut raw = CodetableDict::empty();
+    raw.merge_single("su".to_string(), "数".to_string(), 9000, 0);
+    raw.merge_single("shu".to_string(), "数".to_string(), 11916, 1);
+    let fz = FuzzyConfig {
+        sh_s: true,
+        ..Default::default()
+    };
+    let eng = PinyinEngine::new(Config::default(), CachedDict::Memory(raw)).with_fuzzy(fz);
+    let r = eng.convert("su", 10).unwrap();
+    let c = r.candidates.iter().find(|c| c.text == "数").unwrap();
+    assert_eq!(c.weight, 9000);
+    assert!(!c.is_fuzzy);
 }
 
 /// Fix B TDD：fuzzy 全 false 时 lookup_with_fuzzy 退化为纯精确查找（不引入多余候选）。

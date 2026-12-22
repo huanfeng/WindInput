@@ -72,7 +72,7 @@ struct 定义处的完整注释**，多数字段的「为什么是这个形态�
 | `last_key_at` | `Mutex<Option<Instant>>` | 上次按键时刻（仅为算出下项） |
 | `last_key_interval_ms` | `Mutex<Option<u64>>` | **相邻按键**间隔（fast 档连续输入判据；⚠ 不能用 elapsed） |
 
-### 2.4 候选视图（6）
+### 2.4 候选视图（7）
 
 | 字段 | 形态 | 语义 |
 |---|---|---|
@@ -81,6 +81,7 @@ struct 定义处的完整注释**，多数字段的「为什么是这个形态�
 | `candidate_vertical` | `Mutex<bool>` | 布局方向**基线**真相源（持久化） |
 | `candidate_layout_sent` | `Mutex<bool>` | 实际下发方向的去重缓存（叠加模式意图后） |
 | `hide_candidate_window` | `Mutex<bool>` | 候选窗隐藏开关（cmdbar 切换） |
+| `inline_preview` | `Mutex<InlinePreviewMemo>` | 嵌入高亮候选的出口记账：最近发给宿主的组合串与所带预览；只在按键出口读写，组合结束（非组合类应答）即清，见 `inline_preview.rs` |
 | `preedit_display` | `Mutex<PreeditDisplay>` | 编码显示方式运行时态（统一权威） |
 
 ### 2.5 标点 / 符号（3）

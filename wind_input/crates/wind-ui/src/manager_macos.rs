@@ -381,6 +381,7 @@ impl Forwarder {
                 | UiCommand::SetCandidateFlipWhenAbove(_)
                 | UiCommand::SetCandidateSwapWhenAbove(_)
                 | UiCommand::SetPagerInPreedit(_)
+                | UiCommand::SetCandidateTruncateKeepTail(_)
                 | UiCommand::SetCandidateOffset { .. }
                 | UiCommand::SetCandidateShadow(_)
                 | UiCommand::SetPagerDisplay { .. }
@@ -395,6 +396,17 @@ impl Forwarder {
         if repaint && self.visible {
             self.push_current_frame();
         }
+    }
+
+    /// 跟随工具栏的锚点：Linux 取悬浮工具栏此刻的落位（判据见 `Toolbar::anchor_rect`）；macOS 没有
+    /// 悬浮工具栏，恒为 `None`，候选窗回退跟随光标。
+    fn toolbar_anchor(&self, follow: bool) -> Option<(i32, i32, i32, i32)> {
+        #[cfg(all(target_os = "linux", ext_presenter))]
+        if follow {
+            return self.panels.toolbar.as_ref().and_then(|t| t.anchor_rect());
+        }
+        let _ = follow;
+        None
     }
 
     fn handle_inner(&mut self, cmd: UiCommand) {
@@ -418,6 +430,7 @@ impl Forwarder {
                 fixed,
                 fixed_x,
                 fixed_y,
+                follow_toolbar,
             } => {
                 tracing::debug!(
                     "forwarder UpdateCandidates: n={} preedit={:?} caret=({},{},{}) valid={}",
@@ -452,6 +465,8 @@ impl Forwarder {
                 // 帧里带 FLAG_ABSOLUTE_POS 告诉 `.app` 照搬、别再按光标翻转。
                 self.win
                     .set_fixed_position(fixed.then_some((fixed_x, fixed_y)));
+                self.win
+                    .set_toolbar_anchor(self.toolbar_anchor(follow_toolbar));
                 self.push_current_frame();
             }
             UiCommand::HideCandidates => self.hide_frame(),
@@ -632,6 +647,7 @@ impl Forwarder {
             UiCommand::SetThemeAnimation(on) => self.win.set_theme_animation(on),
             UiCommand::SkinSignal(sig) => self.win.skin_signal(sig),
             UiCommand::SetPagerInPreedit(v) => self.win.set_pager_in_preedit(v),
+            UiCommand::SetCandidateTruncateKeepTail(n) => self.win.set_truncate_keep_tail(n),
             UiCommand::SetPagerDisplay { h, v } => self.win.set_pager_display(h, v),
             UiCommand::SetPageNumberDisplay { h, v } => self.win.set_page_number_display(h, v),
             UiCommand::SetTooltipChaiziFont { path, family } => {
@@ -1393,6 +1409,7 @@ mod tests {
             fixed: false,
             fixed_x: 0,
             fixed_y: 0,
+            follow_toolbar: false,
         });
         let v = cap.lock().unwrap();
         assert!(
@@ -1441,6 +1458,7 @@ mod tests {
             fixed,
             fixed_x: fx,
             fixed_y: fy,
+            follow_toolbar: false,
         });
     }
 
@@ -1545,6 +1563,7 @@ mod tests {
             fixed: false,
             fixed_x: 0,
             fixed_y: 0,
+            follow_toolbar: false,
         });
     }
 
@@ -2270,6 +2289,7 @@ mod tests {
             fixed: false,
             fixed_x: 0,
             fixed_y: 0,
+            follow_toolbar: false,
         });
         cap.lock().unwrap().clear();
         f.handle(UiCommand::HideCandidates);
@@ -3099,6 +3119,7 @@ mod tests {
                 fixed: false,
                 fixed_x: 0,
                 fixed_y: 0,
+                follow_toolbar: false,
             })
         }
 

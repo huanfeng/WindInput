@@ -85,6 +85,23 @@ fn trim_and_truncate_keep_styles() {
     assert_eq!(trimmed.truncate_chars(3, "…"), trimmed, "没超出不动");
 }
 
+/// 中间省略：尾段的区间跟着平移，`…` 继承头部末字的样式，被省掉的那段区间整个丢掉。
+#[test]
+fn elide_keeps_tail_styles() {
+    let mut t = StyledText::new();
+    t.push("苹", &role("a"));
+    t.push("果平", &SpanStyle::default());
+    t.push("过", &role("b"));
+    let e = t.elide_with_mark(3, 9, "…");
+    assert_eq!(e.as_str(), "苹…过");
+    assert_eq!(ranges(&e), vec![(0, 6, Some("a")), (6, 9, Some("b"))]);
+    assert_eq!(
+        t.elide_with_mark(6, t.as_str().len(), "…"),
+        t.cut_with_mark(6, "…"),
+        "end == len 与末尾截断一致"
+    );
+}
+
 #[test]
 fn slice_and_style_at() {
     let mut t = StyledText::new();

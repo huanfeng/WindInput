@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [features]
+# 只有桌面核心新建或导入用户表才需要临时文件。
+emoji-table-io = ["dep:tempfile"]
 
 [dependencies]
+tempfile = { version = "3", optional = true }
 wind-utils = { path = "../wind-utils" }
 serde = { workspace = true }
 toml = { workspace = true }

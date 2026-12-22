@@ -8,7 +8,7 @@ import Foundation
 public enum SecureInputOwnership {
     /// - Parameters:
     ///   - secureEnabled: `IsSecureEventInputEnabled()` 的值。
-    ///   - ownerPid: 开着安全输入的进程（`kCGSSessionSecureInputPID`）；取不到为 `nil`。
+    ///   - ownerPid: 开着安全输入的进程（见 `ownerPid`）；取不到为 `nil`。
     ///   - clientPids: 当前宿主 bundleID 对应的进程；取不到为空。
     /// 归属核对不了（拿不到 owner 或宿主进程）时按密码框处理，与只看全局开关时一致。
     public static func isPasswordContext(secureEnabled: Bool,
@@ -17,5 +17,15 @@ public enum SecureInputOwnership {
         guard secureEnabled else { return false }
         guard let owner = ownerPid, owner > 0, !clientPids.isEmpty else { return true }
         return clientPids.contains(owner)
+    }
+
+    /// 从 IORegistry 的 `IOConsoleUsers` 取本用户会话里开着安全输入的进程；没有则为 `nil`。
+    /// 按 uid 选会话：快速用户切换时表里有多个会话，不能取到别的用户的。键名未公开文档。
+    public static func ownerPid(consoleUsers: [[String: Any]], uid: UInt32) -> Int32? {
+        for session in consoleUsers
+        where (session["kCGSSessionUserIDKey"] as? NSNumber)?.uint32Value == uid {
+            if let pid = session["kCGSSessionSecureInputPID"] as? NSNumber { return pid.int32Value }
+        }
+        return nil
     }
 }

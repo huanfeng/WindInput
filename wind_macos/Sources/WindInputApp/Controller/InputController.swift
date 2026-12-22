@@ -2,6 +2,7 @@ import Cocoa
 import InputMethodKit
 import WindInputKit
 import Carbon.HIToolbox // IsSecureEventInputEnabled (密码框/安全输入检测)
+import IOKit // IORegistry (安全输入归属)
 import ApplicationServices // AXUIElement (前台窗口标题, 命令直通车 title())
 import os
 
@@ -345,11 +346,16 @@ public class InputController: IMKInputController {
         return clientPids
     }
 
-    /// 开着安全输入的进程; 取不到返回 nil。键名未公开文档, 但多年稳定, 系统 ioreg 也这样报。
+    /// 开着安全输入的进程; 取不到返回 nil。必须读 IORegistry: macOS 27 上
+    /// CGSessionCopyCurrentDictionary 的同名键返回当前前台进程, 与宿主比对恒为真。
     private static func secureInputOwnerPid() -> Int32? {
-        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any],
-              let pid = dict["kCGSSessionSecureInputPID"] as? NSNumber else { return nil }
-        return pid.int32Value
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        guard root != 0 else { return nil }
+        defer { IOObjectRelease(root) }
+        guard let users = IORegistryEntryCreateCFProperty(
+            root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? [[String: Any]] else { return nil }
+        return SecureInputOwnership.ownerPid(consoleUsers: users, uid: getuid())
     }
 
     /// 发一个无 payload 的上行帧 (focusLost/toggleMode 等), 读掉 ack。失败仅 log。

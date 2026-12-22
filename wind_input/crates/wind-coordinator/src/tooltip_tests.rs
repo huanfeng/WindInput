@@ -863,6 +863,20 @@ fn real_truncate_display_output_yields_no_mark_row() {
     assert!(!out.contains("U+2026"));
 }
 
+/// 中间省略的显示文本：逐字段只走头尾两段，夹在中间的 … 不出行。
+#[test]
+fn middle_truncation_yields_no_mark_row() {
+    let mut cfg = wind_config::Config::default().ui.candidate;
+    cfg.max_chars = 2;
+    cfg.truncate_keep_tail = 1;
+    let full = "好人们";
+    let disp = cfg.truncate_display(full);
+    assert_eq!(disp, "好…们");
+    let s = [section("Unicode", "char", "${char}：${unicode}")];
+    let out = render_new(&ReverseLookup::default(), &s, &truncated(&disp, full));
+    assert_eq!(out, "[Unicode]\n好：U+597D\n们：U+4EEC");
+}
+
 /// 「是否截断」判据（`disp != full`）跟着 `truncate_display` 的字素簇口径走：
 /// 恰好 max_chars 簇（含 ZWJ 序列）不算截断，`${full_text}` 段不出；多一簇才出。
 #[test]

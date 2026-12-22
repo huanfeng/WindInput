@@ -560,6 +560,7 @@ pub(crate) fn dispatch_command(
                     token,
                     wind_ipc::codec::decode_focus_gained_window_class(payload),
                     wind_ipc::codec::decode_focus_gained_window_title(payload),
+                    wind_ipc::codec::decode_focus_gained_bundle_id(payload),
                 );
                 Some(encode_mode_push(chinese_mode, full_width, chinese_punct))
             }

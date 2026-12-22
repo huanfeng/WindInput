@@ -66,6 +66,7 @@
 //! F / G 两类为换位纠错而设，用 A 池常用词按规则分组构造（与本轮开哪几条规则无关，各档样本集
 //! 相同）：F = 打对了的击键串里恰含某条规则的错误拼写（`xign` 是「习惯」类简拼，也是 `gn_ng`
 //! 的错拼），门禁要求它与关纠错时逐位相同；G = 换位错拼（`gognping` → 公平），看纠错命中率。
+//! H、I 同为纠错命中率：H = 错拼音节后接简拼尾，I = 错拼词前后再接一个常用词（整串不是词条）。
 //!
 //! ## 两套位次：引擎序与界面序
 //!
@@ -293,6 +294,7 @@ enum Class {
     F,
     G,
     H,
+    I,
 }
 
 impl Class {
@@ -306,6 +308,7 @@ impl Class {
             Class::F => "F_abbrev_correction_conflict",
             Class::G => "G_transposition_typo",
             Class::H => "H_typo_abbrev_tail",
+            Class::I => "I_mid_sentence_typo",
         }
     }
 
@@ -319,6 +322,7 @@ impl Class {
             Class::F => "F 简拼/混合简拼撞纠错拼写 (xign / dnu)",
             Class::G => "G 换位错拼 (gognping / dignyue)",
             Class::H => "H 错拼音节后接简拼尾 (yogny / gognp)",
+            Class::I => "I 句中错拼 (zhege+gognping / gognping+zhege)",
         }
     }
 
@@ -329,7 +333,7 @@ impl Class {
     fn col4_meaning(self) -> &'static str {
         match self {
             Class::D => "首词命中",
-            Class::E | Class::F | Class::G | Class::H => "无（击键不是音节）",
+            Class::E | Class::F | Class::G | Class::H | Class::I => "无（击键不是音节）",
             _ => "切分正确",
         }
     }
@@ -819,6 +823,56 @@ fn build_typo_abbrev_samples(pool: &[Sample], rule: &'static str) -> Vec<Sample>
     out
 }
 
+/// I 类样本：**句中错拼**，期望 = 两个常用词拼成的短句。G 类的错拼词与一个常用双音节词相接，
+/// 偶数位接在前面、奇数位接在后面（`zhege` + `gognping` → 这个公平），伙伴词按序轮换取词频
+/// 最高的 200 个。整串不是词条，纠错词只能靠整句组出来。
+fn build_mid_typo_samples(pool: &[Sample], rule: &'static str) -> Vec<Sample> {
+    let partners: Vec<&Sample> = common_words(pool)
+        .into_iter()
+        .filter(|s| s.true_syls.len() == 2)
+        .take(200)
+        .collect();
+    if partners.is_empty() {
+        return Vec::new();
+    }
+    let mut by_input: HashMap<String, Sample> = HashMap::new();
+    for (i, typo) in build_transposition_samples(pool, rule)
+        .into_iter()
+        .enumerate()
+    {
+        let p = partners[i % partners.len()];
+        let (input, text, true_syls) = if i % 2 == 0 {
+            let syls = p.true_syls.iter().chain(&typo.true_syls).cloned();
+            (
+                p.input.clone() + &typo.input,
+                p.text.clone() + &typo.text,
+                syls.collect(),
+            )
+        } else {
+            let syls = typo.true_syls.iter().chain(&p.true_syls).cloned();
+            (
+                typo.input.clone() + &p.input,
+                typo.text.clone() + &p.text,
+                syls.collect(),
+            )
+        };
+        by_input.entry(input.clone()).or_insert_with(|| Sample {
+            text,
+            input,
+            true_syls,
+            mm: Vec::new(),
+            weight: typo.weight,
+            unigram: typo.unigram,
+            class: Class::I,
+            parts: Vec::new(),
+            form: rule,
+        });
+    }
+    let mut out: Vec<Sample> = by_input.into_values().collect();
+    out.sort_by(|a, b| a.input.cmp(&b.input));
+    out
+}
+
 // ---------------------------------------------------------------- 抽样
 
 /// 按词频分三层等量抽样，保证不全是低频词。
@@ -1083,7 +1137,7 @@ fn pinyin_eval_report() {
     *class_totals.entry(Class::E.key()).or_default() += e_pool.len();
     pools.insert(Class::E.key(), e_pool);
     // F/G 按规则分组构造，构造用的规则表与本轮引擎开哪几条无关——各档样本集相同才能逐条比。
-    let (f_by_rule, g_by_rule, h_by_rule) = {
+    let (f_by_rule, g_by_rule, h_by_rule, i_by_rule) = {
         let a_pool = pools
             .get(Class::A.key())
             .map(|v| v.as_slice())
@@ -1099,12 +1153,14 @@ fn pinyin_eval_report() {
             by_rule(build_abbrev_conflict_samples),
             by_rule(build_transposition_samples),
             by_rule(build_typo_abbrev_samples),
+            by_rule(build_mid_typo_samples),
         )
     };
     for (c, groups) in [
         (Class::F, &f_by_rule),
         (Class::G, &g_by_rule),
         (Class::H, &h_by_rule),
+        (Class::I, &i_by_rule),
     ] {
         let pop: Vec<String> = groups
             .iter()
@@ -1172,6 +1228,13 @@ fn pinyin_eval_report() {
             .flat_map(|(_, v)| stratified_sample(v, per_rule, seed))
             .collect(),
     ));
+    samples.push((
+        Class::I,
+        i_by_rule
+            .into_iter()
+            .flat_map(|(_, v)| stratified_sample(v, per_rule, seed))
+            .collect(),
+    ));
     for (c, set) in &samples {
         println!("  抽样 {:<44} {:>6}", c.label(), set.len());
     }
@@ -1213,7 +1276,7 @@ fn pinyin_eval_report() {
                 }
                 sc.ui_mrr_sum += 1.0 / (r as f64 + 1.0);
             }
-            if misread_eval() && !matches!(*class, Class::G | Class::H) {
+            if misread_eval() && !matches!(*class, Class::G | Class::H | Class::I) {
                 mr[0] += 1;
                 let marked: Vec<(String, bool)> = ui
                     .iter()
@@ -1299,7 +1362,10 @@ fn pinyin_eval_report() {
             }
             // E/F/G 类击键不是音节（`zhge` 的 `zh` 是声母），切分判据无从成立，不计。
             match cands.first() {
-                _ if matches!(s.class, Class::E | Class::F | Class::G | Class::H) => {}
+                _ if matches!(
+                    s.class,
+                    Class::E | Class::F | Class::G | Class::H | Class::I
+                ) => {}
                 Some(top) if top.code == s.input && top.boundary != 0 && top.boundary == tm => {
                     sc.seg_ok += 1;
                 }
@@ -1375,7 +1441,7 @@ fn pinyin_eval_report() {
         let mut tot = [0usize; 4];
         for (class, m) in misread_stats
             .iter()
-            .filter(|(c, _)| !matches!(c, Class::G | Class::H))
+            .filter(|(c, _)| !matches!(c, Class::G | Class::H | Class::I))
         {
             println!("{}\t{}\t{}\t{}\t{}", class.key(), m[0], m[1], m[2], m[3]);
             for i in 0..4 {
@@ -1603,7 +1669,7 @@ fn pinyin_eval_report() {
     }
 
     for (c, sc, _) in &scores {
-        if !matches!(c, Class::E | Class::F | Class::G | Class::H) {
+        if !matches!(c, Class::E | Class::F | Class::G | Class::H | Class::I) {
             continue;
         }
         println!("\n--- {} 界面序非首选明细（前 {}）---", c.label(), dump);
@@ -2175,7 +2241,7 @@ fn pinyin_eval_t9() {
     }
 }
 
-const ALL_CLASSES: [Class; 8] = [
+const ALL_CLASSES: [Class; 9] = [
     Class::A,
     Class::B,
     Class::C,
@@ -2184,6 +2250,7 @@ const ALL_CLASSES: [Class; 8] = [
     Class::F,
     Class::G,
     Class::H,
+    Class::I,
 ];
 
 /// 只跑分类统计，不加载引擎（秒级）。用于核对 B 类总量是否与设计文档的 1110 条吻合。

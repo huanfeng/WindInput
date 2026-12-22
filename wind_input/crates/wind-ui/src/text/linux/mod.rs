@@ -81,6 +81,12 @@ pub(crate) fn font_file_covering(
         .map(|c| (c.path.clone(), c.index, c.instance))
 }
 
+/// 字体文件的只读映射，与候选窗排字共用同一份（进程内每个文件只映射一次、永不卸载）。
+/// 映射页是文件后备的共享页，不占私有内存；读不了时为 `None`。
+pub(crate) fn mapped_font_file(path: &std::path::Path) -> Option<&'static [u8]> {
+    store::with(|st| st.map(path))
+}
+
 pub(crate) use variation::apply_named_instance;
 
 /// 文本渲染器（Linux：fontconfig + ttf-parser + ab_glyph_rasterizer）。

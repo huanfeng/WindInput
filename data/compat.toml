@@ -22,7 +22,7 @@
 #   composition_start_pair_guard 把组合起点与插入点交替上报的两帧视作同一次采样（逐宿主开启）
 #   pin_anchor_when_start_drifts 组合起点随插入点漂移时，把锚点钉在首帧起点（逐宿主开启）
 #   first_show_mode              候选框首显策略："fast" | "wait" | "instant"
-#   candidate_position_mode      "follow_caret" | "fixed"；candidate_x / _y 为 fixed 时的屏幕物理像素位置
+#   candidate_position_mode      "follow_caret" | "fixed" | "follow_toolbar"；candidate_x / _y 为 fixed 时的屏幕物理像素位置
 #   status_position_mode / status_x / status_y / status_fallback_position   状态气泡定位
 #   initial_mode / initial_punct 进入本应用时的初始中英状态 / 标点："english" | "chinese"
 #   password_force_english       密码框是否强制英文

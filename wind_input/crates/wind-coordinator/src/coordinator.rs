@@ -946,8 +946,8 @@ pub(crate) struct ActiveLookups {
     pub(crate) assoc_placeholder: wind_config::app_compat::AssocPlaceholder,
     /// 拼音音节分隔符的应用级覆盖（`syllable_separator`）；`None` = 跟随全局。
     pub(crate) syllable_separator: Option<wind_config::app_compat::SyllableSeparator>,
-    /// per-app 候选窗定位 `(fixed, x, y)`；`None` = 规则没配定位方式，跟随全局。
-    pub(crate) candidate_pos: Option<(bool, i32, i32)>,
+    /// per-app 候选窗定位 `(方式, x, y)`；`None` = 规则没配定位方式，跟随全局。
+    pub(crate) candidate_pos: Option<(wind_config::app_compat::CandidatePositionMode, i32, i32)>,
     /// `host_drawn_candidates`（UIElement 推断收窗的 opt-in）。进程名未知时取 `"*"` 那条，
     /// 与 `uielement_host_draws_by_inference` 的口径一致。
     pub(crate) host_drawn_candidates: Option<bool>,
@@ -1787,6 +1787,8 @@ pub struct Coordinator {
     pub(crate) eff_candidate_cache: Mutex<Option<crate::schema_ui::EffCandidateCache>>,
     /// 候选窗隐藏开关（命令栏 ime.toggle("candwin") 切换；隐藏时 notify_ui_update 不显示候选）。
     hide_candidate_window: Mutex<bool>,
+    /// 嵌入高亮候选的出口记账：最近一次发给宿主的组合串，见 `inline_preview.rs`。
+    pub(crate) inline_preview: crate::inline_preview::InlinePreviewCell,
     /// 候选布局方向运行时态（命令栏 ime.toggle("layout") 切换；true=竖排，初值随配置，持久化）。
     ///
     /// 这是布局方向的基线真相源，模式级覆盖（`layout.rs`）在它之上叠加，不改写它。
@@ -2881,6 +2883,7 @@ impl Coordinator {
             preedit_display: Mutex::new(preedit_display_init),
             eff_candidate_cache: Mutex::new(None),
             hide_candidate_window: Mutex::new(hide_candidate_window_init),
+            inline_preview: Default::default(),
             candidate_orientation: Mutex::new(candidate_orientation_init),
             candidate_layout_sent: Mutex::new(candidate_orientation_init),
             candidate_font_sent: Mutex::new(String::new()),
@@ -3490,7 +3493,7 @@ impl Coordinator {
                     .unwrap_or_else(|| comp.into()),
                 rule.and_then(|r| {
                     let mode = r.candidate_position_mode?;
-                    Some((mode.is_fixed(), r.candidate_x, r.candidate_y))
+                    Some((mode, r.candidate_x, r.candidate_y))
                 }),
                 rule.and_then(|r| r.host_drawn_candidates),
                 rule.and_then(|r| r.syllable_separator),
@@ -3557,6 +3560,29 @@ impl Coordinator {
 
     /// 按 client_token 高 32 位的 PID 查已缓存的进程名（小写）。未缓存返回空串。
     /// 仅 HashMap 查询，可用于 DLL 同步阻塞路径。
+    /// 把宿主随焦点载荷告知的程序名（macOS bundle id / Linux Fcitx5 program）落进进程名缓存。
+    ///
+    /// 这类平台服务进程反查不到宿主名（`process_name` 恒空），名字只能靠载荷带来；不落缓存
+    /// compat 规则匹配不上、按应用记忆查不到，整条按应用链路静默退化成全局行为。
+    /// FocusGained 同步段与重型段都调本方法：同步段要靠它在首次切入时就查到名字。
+    /// 只做锁 + 表操作，满足同步段约束。名字为空（Windows）或 pid 为 0 时什么都不做。
+    pub(crate) fn note_host_proc_name(&self, pid: u32, name: &str) {
+        if name.is_empty() || pid == 0 {
+            return;
+        }
+        let name = name.to_lowercase();
+        let prev = self
+            .pid_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pid, name.clone());
+        // 名字变了（含首次落缓存）：按键路径预提取的值按新名字重算。重型段的
+        // update_active_compat 在同 pid 同窗口时会早退，不会替它刷。
+        if prev.as_deref() != Some(name.as_str()) {
+            self.refresh_active_compat_lookups();
+        }
+    }
+
     pub(crate) fn cached_proc_name(&self, client_token: u64) -> String {
         let pid = (client_token >> 32) as u32;
         if pid == 0 {
@@ -4448,6 +4474,14 @@ impl Coordinator {
     /// 三种结局分开处置：功能关（记录，置 None）、加载成功（记录）、加载失败（不记录）。失败不记录
     /// 让下次 sync 重试，用户补跑 `gen-data` 后不必改配置就能生效。
     pub(crate) fn sync_emoji_dict(&self) {
+        self.refresh_emoji_tables(None);
+    }
+
+    /// 保存后只强制重建指定用户表，其余表仍复用索引。返回该表是否实际挂载。
+    pub(crate) fn refresh_emoji_tables(&self, target: Option<&str>) -> bool {
+        // 编辑表和重载配置都可能刷新索引。先串行化再取配置，避免旧索引最后发布。
+        // 按键路径只读 emoji_dict，不需要等待这把锁。
+        let mut current = self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner());
         let (enabled, categories, modules) = {
             let rt = self.rt();
             let e = &rt.config.input.emoji;
@@ -4491,18 +4525,15 @@ impl Coordinator {
             modules.iter().map(|m| m.id.clone()).collect(),
             files,
         );
-        {
-            let cur = self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner());
-            if cur.as_ref() == Some(&spec) {
-                return;
-            }
+        if target.is_none() && current.as_ref() == Some(&spec) {
+            return false;
         }
         // 关闭：连数据文件都不打开。
         if !enabled {
             *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = None;
-            *self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
+            *current = Some(spec);
             info!("emoji 扩展已关闭");
-            return;
+            return false;
         }
         // 一表一缓存之前是主表 + 分类表合建的一份 `emoji.wemj`，现已无人读它
         if let Some(dir) = Config::cache_dir() {
@@ -4515,12 +4546,12 @@ impl Coordinator {
         // 回来，像是偶发）。池里只存 Weak（见 `reader_pool`），本字段是唯一强引用；写锁会等正在
         // `apply_emoji_suggestions` 里的读者退出，之后旧映射即释放。
         *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = None;
-        let loaded = Self::load_emoji_dict(categories, &modules);
-        let ok = loaded.is_some();
+        let mut mounted = false;
+        let loaded = Self::load_emoji_dict(categories, &modules, target, &mut mounted);
+        let ok = loaded.is_some() && (target.is_none() || mounted);
         *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = loaded;
-        if ok {
-            *self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
-        }
+        *current = ok.then_some(spec);
+        mounted
     }
 
     /// 本次会加载的各 emoji 源文件的 `(相对路径, 修改时间+大小)`（缺失为 None）。
@@ -4556,6 +4587,8 @@ impl Coordinator {
     fn load_emoji_dict(
         categories: bool,
         modules: &[wind_config::EmojiModuleEntry],
+        target: Option<&str>,
+        mounted: &mut bool,
     ) -> Option<EmojiTables> {
         let data_dir = Config::data_dir();
         let dd = data_dir.as_deref();
@@ -4609,13 +4642,15 @@ impl Coordinator {
             } else {
                 m.id.clone()
             };
-            if let Some(r) = wind_dict::emojidict::load_or_build(
-                &[src],
-                &[],
-                &cache_of(&cache_id),
-                &m.sections,
-                None,
-            ) {
+            let cache = cache_of(&cache_id);
+            let selected = m.user && target == Some(m.id.as_str());
+            let reader = if selected {
+                wind_dict::emojidict::rebuild_user_table(&src, &cache)
+            } else {
+                wind_dict::emojidict::load_or_build(&[src], &[], &cache, &m.sections, None)
+            };
+            if let Some(r) = reader {
+                *mounted |= selected;
                 readers.push(r);
             }
         }
@@ -4664,28 +4699,37 @@ impl Coordinator {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// 候选窗定位参数 `(fixed, fixed_x, fixed_y)`，随每次 `UpdateCandidates` 下发。
+    /// 生效中的候选窗定位 `(方式, x, y)`，随每次 `UpdateCandidates` 下发。
     ///
-    /// fixed 时 UI 侧忽略光标坐标，改用 `custom_x/custom_y`；`(0,0)` 表示「已开启固定但还没拖过」，
-    /// 由 UI 落到屏幕默认锚点。快捷加词面板复用同一个候选窗实例，也走这里，否则同一个窗口会在
-    /// 加词时跟随、打字时固定之间来回跳。
+    /// fixed 时 UI 侧忽略光标坐标，改用 `x/y`；`(0,0)` 表示「已开启固定但还没拖过」，由 UI 落到
+    /// 屏幕默认锚点。follow_toolbar 时坐标无意义，工具栏位置由 UI 侧现取。快捷加词面板复用同一个
+    /// 候选窗实例，也走这里，否则同一个窗口会在加词时跟随、打字时固定之间来回跳。
     ///
     /// per-app 规则整条压过全局：坐标必须与定位方式同层取，不能「模式取 per-app、坐标回落全局」，
     /// 否则还没为这个应用拖过的固定窗会用上别的应用摆的坐标。per-app 层读
     /// [`ActiveCompat::lookups`] 预提取的值，与 [`Self::rule_candidate_fixed_pos`] 现查同值。
-    pub(crate) fn candidate_fixed_pos(&self) -> (bool, i32, i32) {
+    pub(crate) fn candidate_position(
+        &self,
+    ) -> (wind_config::app_compat::CandidatePositionMode, i32, i32) {
         let rule = self
             .active_compat
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .lookups
             .candidate_pos;
-        if let Some((fixed, x, y)) = rule {
-            return (fixed, x, y);
+        if let Some(pos) = rule {
+            return pos;
         }
         let rt = self.rt();
         let c = &rt.config.ui.candidate;
-        (c.is_fixed_position(), c.custom_x, c.custom_y)
+        (c.position(), c.custom_x, c.custom_y)
+    }
+
+    /// [`Self::candidate_position`] 折成 `(是否固定, x, y)`，测试断言用。
+    #[cfg(test)]
+    pub(crate) fn candidate_fixed_pos(&self) -> (bool, i32, i32) {
+        let (mode, x, y) = self.candidate_position();
+        (mode.is_fixed(), x, y)
     }
 
     /// 查 `compat.toml` 中该进程（该窗口）的候选窗定位规则；`None` = 未配置（跟随全局）。
@@ -5347,6 +5391,10 @@ impl Coordinator {
         let _ = self
             .ui_tx
             .send(UiCommand::SetPagerInPreedit(cand.pager_in_preedit));
+        // 候选文字按宽度截断的省略位置（字数截断在下发前已按同一项做过）
+        let _ = self.ui_tx.send(UiCommand::SetCandidateTruncateKeepTail(
+            u32::try_from(cand.truncate_keep_tail).unwrap_or(u32::MAX),
+        ));
         // 用户偏移 / 主题阴影覆盖（ui.candidate.offset_x/y、shadow）
         let _ = self.ui_tx.send(UiCommand::SetCandidateOffset {
             x: cand.offset_x,
@@ -5591,6 +5639,16 @@ impl Coordinator {
                 // 绑定的取消键（Tab = "cancel" / "clear" 等）展开态下也直接放弃输入，
                 // 不像 Esc 先收起：两段式只属于 Esc（见 `grid_key`），清码键各司其职。
                 return Some(self.cancel_session(state));
+            }
+            // 展开候选切分类：与展开态 Tab 臂同一个出口（`grid_key_action`），收起态放行。
+            wind_config::SessionAction::GridCategoryPrev
+            | wind_config::SessionAction::GridCategoryNext => {
+                let forward = action == wind_config::SessionAction::GridCategoryNext;
+                let changed = self.grid_category_key(state, forward)?;
+                if changed && let Some(act) = self.after_nav_changed(state) {
+                    return Some(act);
+                }
+                return Some(KeyAction::Consumed);
             }
             // 选词 / 以词定字刻意不在这里执行，返回 None 让键落到各自的既有消费点
             // （`select_char_index` 在本函数之前、`select_key_offset` 在数字选词臂之后）：它们带
@@ -7184,6 +7242,10 @@ impl Coordinator {
         self.sync_candidate_layout(state);
         // 方案级候选字体：归属是数据方案，随临英/快符叠加逐次按键变化，故与布局同处重算。
         self.sync_candidate_font(state);
+        // 应用窗口被拖到另一块屏而焦点没变时，没有焦点事件触发工具栏换屏，打字是第一个时机。
+        // 同屏时按显示器 key 去重、零下发；必须先于 UpdateCandidates，跟随工具栏的候选窗才在
+        // 同一轮里拿到换屏后的工具栏位置。
+        self.sync_toolbar_monitor();
         // 延迟首次显示：新组合首帧若非经授权（reflow 后权威坐标 / 兜底 timer）则不立即显示，改 arm
         // 兜底 timer，避免先在 reflow 前的陈旧坐标处显示再跳。
         // 例外①：仅显示模式标记（无候选/无编码）时跳过延迟，此时没有 reflow 跳动风险。
@@ -7511,7 +7573,8 @@ impl Coordinator {
         // 编码区恒下发，谁来画由 `preedit_host_owned` 表达：in_app 就发空串等于把渲染策略焊进数据
         // 通道，自绘编码栏的宿主拿不到数据。
         let (preedit, preedit_caret) = self.display_preedit(state);
-        let (cand_fixed, cand_fixed_x, cand_fixed_y) = self.candidate_fixed_pos();
+        let (cand_mode, cand_fixed_x, cand_fixed_y) = self.candidate_position();
+        let cand_fixed = cand_mode.is_fixed();
         // mode_label 已在顶部计算（纳入空则隐藏守卫）：作为候选窗内联标记随候选窗一并显示。
         let _ = self.ui_tx.send(UiCommand::UpdateCandidates {
             preedit,
@@ -7532,6 +7595,7 @@ impl Coordinator {
             fixed: cand_fixed,
             fixed_x: cand_fixed_x,
             fixed_y: cand_fixed_y,
+            follow_toolbar: cand_mode.follows_toolbar(),
         });
         self.push_overlay_frame((caret_x, caret_y), anchor_source);
         // 记下候选窗实际用的位置基准，供后续非坐标重绘复用（见上面 `hold_anchor`）。只在首显和坐标

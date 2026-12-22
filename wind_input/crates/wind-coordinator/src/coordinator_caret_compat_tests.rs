@@ -4364,6 +4364,43 @@ fn per_app_candidate_position_overrides_global_wholesale() {
     assert!(!c.candidate_fixed_pos().0);
 }
 
+/// 跟随工具栏：全局与 per-app 两层都认，且它不算「固定」——UI 侧据 `follow_toolbar` 现取工具栏
+/// 位置，若被折成 fixed 就会把窗口钉到 `custom_x/y`。per-app 写 follow_toolbar 同样整条压过全局。
+#[test]
+fn follow_toolbar_mode_resolves_on_both_layers() {
+    use wind_config::app_compat::CandidatePositionMode as M;
+    let c = coord();
+    let pid = 96033u32;
+    c.pid_names
+        .lock()
+        .unwrap()
+        .insert(pid, "notepad.exe".to_string());
+    c.active_compat.lock().unwrap().pid = pid;
+    c.refresh_config_in_memory(|cfg| {
+        cfg.ui.candidate.position_mode = "follow_toolbar".into();
+        cfg.ui.candidate.custom_x = 1000;
+        cfg.ui.candidate.custom_y = 1000;
+    });
+    let (mode, _, _) = c.candidate_position();
+    assert_eq!(mode, M::FollowToolbar, "全局");
+    assert!(!c.candidate_fixed_pos().0, "跟随工具栏不是固定位置");
+
+    // per-app 固定压过全局的跟随工具栏，反过来也一样。
+    let mut rule = wind_config::app_compat::AppCompatRule {
+        process: "notepad.exe".into(),
+        candidate_position_mode: Some(M::Fixed),
+        ..Default::default()
+    };
+    c.test_set_app_compat(wind_config::app_compat::AppCompat::from_rules(vec![
+        rule.clone(),
+    ]));
+    assert_eq!(c.candidate_position(), (M::Fixed, 0, 0));
+    c.refresh_config_in_memory(|cfg| cfg.ui.candidate.position_mode = "fixed".into());
+    rule.candidate_position_mode = Some(M::FollowToolbar);
+    c.test_set_app_compat(wind_config::app_compat::AppCompat::from_rules(vec![rule]));
+    assert_eq!(c.candidate_position().0, M::FollowToolbar, "per-app");
+}
+
 /// 连接建立不是真实的 `FOCUS_GAINED`：新进程的管道连接必然先于它第一条 `FOCUS_GAINED`。
 /// `apply_connected_pid_compat` 若整体覆写 `active_compat.pid`，随后真正的 `FOCUS_GAINED`
 /// 会被 `crossed` 判据误判成「未跨进程」，吞掉 `initial_mode`/`initial_punct` 与首键竞态

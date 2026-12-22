@@ -110,8 +110,9 @@ wind-punct,wind-transform}` 与 `../wind-ui-rust`。`wind_linux/nix/setting.nix`
 `target/` 下改值也会重新执行 build script。动了这两处先跑
 `nix build --rebuild path:.#windinput-service` 确认仍然可复现。
 
-Nix 包不参与 `release.yml` / `linux-build.yml` 的产物链（那两个只出 Windows 安装包与 deb），
-也还没有 CI 构建：用户从 flake input 或源码树自建。发版时只需确认 `docs/VERSION` 已改。
+Nix 包不参与 `release.yml` / `linux-build.yml` 的产物链（那两个只出 Windows 安装包与 deb）：
+用户从 flake input 或源码树自建。但它的**进口**（邻仓 commit、上游词库 commit、词库固定输出
+哈希）由 CI 跟着发版同步，见下节「CI 同步」。
 
 两条打包链共用同一份版本真源：deb 侧 `scripts/linux/build-deb.sh` 同样传
 `-DWIND_ADDON_VERSION="$APP_VERSION"`（并经 `WIND_APP_VERSION` 给设置程序），因此 fcitx5
@@ -156,21 +157,33 @@ Fcitx5 的 `FCITX_ADDON_DIRS` / `FCITX_DATA_DIRS`，或自行包一层 `fcitx5-w
 - **升级产品版本**：只改 `docs/VERSION`；flake 直接读该文件。Nix 包要可复现，词库源与邻仓都
   钉死在 commit 上，因此**每次发版（`docs/VERSION` 变动）时还要跟下面两条**，否则会发出一个
   「词库 / 设置端与同版本 deb、Windows 包不一致」的包。
-- **升级上游词库源**：`wind_linux/nix/data.nix` 的 8 个 `*Rev`（frost / pinyin / opencc / wubi /
-  aux / stroke / emoji / hanzi）钉死上游 commit；发版时把它们跟进到当时的上游 HEAD，构建会报
-  hash mismatch，把对应 `outputHash` 换成报错里的 `got:` 值即可。平时不追 master——`dev.sh`
-  取 master 是开发链，两者口径不同是刻意的。
-- **升级邻仓**：`flake.lock` 里的 `wind-setting` / `wind-ui-rust` 同样钉死；每次发版都要
-  `nix flake update wind-setting wind-ui-rust`（服务与设置端常配套改协议 / 配置，lock 不跟就会
-  发出两者对不上的包）。
+- **升级上游词库源与邻仓**：`data.nix` 的 8 个 `*Rev`（frost / pinyin / opencc / wubi / aux /
+  stroke / emoji / hanzi）与 `flake.lock` 的 `wind-setting` 都钉死 commit。
+  **正式版发版后这件事已由 `nix-sync.yml` 自动开 PR 完成**，正常情况下不用手改。
+  手动做一遍的话：`python3 scripts/linux/build-inputs.py emit/resolve-*/apply` 按当次发布改写，
+  再 `hash-upstream` + `set-hash` 补哈希（详见下节）。
 - **裁剪规则与细胞词库清单**：`scripts/lib/strip-*.awk` 与 `scripts/lib/frost-cells.sh`
   （`FROST_CELLS` / `FROST_OTHERS_EXCLUDE`）由 `scripts/dev.sh` 与 `wind_linux/nix/data.nix`
   **共用同一份**，改一处两边同时生效（`dev.ps1` 的 PowerShell 版与 `mac/dev.sh` 仍是各自实现，
   改规则要同步）。
-- **CI 只做求值检查**：`.github/workflows/nix-check.yml` 在上述打包文件变动时跑
+- **CI 同步（`nix-sync.yml`）**：每次正式版 Release 发布后，从该 Release 的
+  `linux-build-inputs.json` 取「这次 Linux 包实际用到的」邻仓与词库 commit，改写 `flake.lock`
+  的 `wind-setting` 节点与 `data.nix` 的 8 个 `*Rev`，按新 rev 重算 `outputHash`，跑
+  `nix flake check --all-systems` 与 `nix build .#windinput`，全过之后开 PR（`nix/sync-<版本>`）。
+  人只需 review 合并，不必再手动 `nix flake update` 与抄哈希。预发布（`x.y.z-beta.N`）跳过。
+  手动补跑：`gh workflow run nix-sync.yml -f tag=v0.135.0`（该 tag 的 Release 必须带清单）。
+- **清单怎么来的**：`linux-build.yml` 的 `manifest` job 在构建前生成
+  `linux-build-inputs.json`（`scripts/linux/build-inputs.py`）：`emit` 记核心版本与 tag，
+  `resolve-repos` 解析 `wind-setting` 默认分支 HEAD，`resolve-dicts` 按 `dev.sh` 里写的分支名解析
+  8 个词库仓。`data` job 先 `stamp-downloads` 把这些 commit 钉进 `dev.sh` 的下载地址再跑
+  `gd`，`build` job 按清单检出邻仓——两个架构、以及日后补跑，拿到的都是同一组输入。
+  清单随 `dist/*` 一起挂进 Release（`release.yml` 的 `files: dist/*`、
+  `release-linux.yml` 的 `gh release upload dist/*` 都覆盖）。
+- **CI 求值门禁**：`.github/workflows/nix-check.yml` 在打包文件变动时跑
   `nix flake check --no-build --all-systems`（x86_64 / aarch64 两套求值），挡语法、引用与漏传参数；
-  不构建（wind-setting 的 GUI 栈太重），也不进 Release。构建与运行仍须手动
-  `nix build .#windinput` 验。Nix 包由社区维护，不在官方发布范围内。
+  不构建（wind-setting 的 GUI 栈太重）。真构建在 `nix-sync.yml` 开 PR 之前跑一次
+  （`nix build .#windinput` 覆盖服务 + addon + 设置程序 + 词库四个派生）。
+  本地改动仍应自己跑一遍 `nix build .#windinput`。Nix 包由社区维护，不在官方发布范围内。
 - 改动打包文件前先读 `wind_linux/nix/AGENTS.md`：文件职责、立约级不变量、需要同步的位置都在那里。
 - **fcitx5 ABI**：addon 用 nixpkgs 的 fcitx5 头文件构建，`CMakeLists.txt` 会自动探测 C++20
   （新头文件需要），无需人工干预。

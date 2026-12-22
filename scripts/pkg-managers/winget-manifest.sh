@@ -151,6 +151,7 @@ PublisherSupportUrl: https://github.com/$REPO/issues
 Author: huanfeng
 PackageName: 清风输入法
 PackageUrl: https://windinput.com
+PrivacyUrl: https://windinput.com/privacy
 License: GPL-3.0-or-later
 LicenseUrl: https://github.com/$REPO/blob/HEAD/LICENSE
 Copyright: Copyright (c) 2026 WindInput Contributors
@@ -166,6 +167,9 @@ Tags:
 - 五笔
 - 拼音
 ReleaseNotesUrl: https://github.com/$REPO/releases/tag/v$VERSION
+Agreements:
+- AgreementLabel: 用户服务协议
+  AgreementUrl: https://windinput.com/terms
 Documentations:
 - DocumentLabel: 使用文档
   DocumentUrl: https://windinput.com/docs
@@ -185,6 +189,7 @@ PublisherSupportUrl: https://github.com/$REPO/issues
 Author: huanfeng
 PackageName: WindInput
 PackageUrl: https://windinput.com
+PrivacyUrl: https://windinput.com/privacy
 License: GPL-3.0-or-later
 LicenseUrl: https://github.com/$REPO/blob/HEAD/LICENSE
 ShortDescription: A lightweight, fast and customizable open-source Chinese input method
@@ -196,6 +201,9 @@ Tags:
 - wubi
 - chinese
 ReleaseNotesUrl: https://github.com/$REPO/releases/tag/v$VERSION
+Agreements:
+- AgreementLabel: User Service Agreement
+  AgreementUrl: https://windinput.com/terms
 ManifestType: locale
 ManifestVersion: $MANIFEST_VERSION
 YAML

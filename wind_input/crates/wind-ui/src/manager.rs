@@ -432,6 +432,7 @@ impl UiManager {
                         fixed,
                         fixed_x,
                         fixed_y,
+                        follow_toolbar,
                     } => {
                         debug!(
                             "UI: UpdateCandidates ({} items, selected={}, hover={}, page={}/{}, pos={},{})",
@@ -470,6 +471,13 @@ impl UiManager {
                         );
                         candidate_window.set_position(caret_x, caret_y, caret_height, caret_valid);
                         candidate_window.set_fixed_position(fixed.then_some((fixed_x, fixed_y)));
+                        // 工具栏与候选窗同在本线程：按此刻工具栏的落位现取，它没显示就回退跟随光标。
+                        candidate_window.set_toolbar_anchor(
+                            toolbar
+                                .as_ref()
+                                .filter(|_| follow_toolbar)
+                                .and_then(|t| t.anchor_rect()),
+                        );
                         // host-render 分流：有活跃目标时渲染到 SHM，本地窗口互斥隐藏。
                         // 无目标或 host-render 未注入时落本地 LayeredWindow 路径（零改动）。
                         #[cfg(windows)]
@@ -1125,6 +1133,9 @@ impl UiManager {
                     UiCommand::RenderCandidatePreview(req) => previews.push(req),
                     UiCommand::SetPagerInPreedit(on) => {
                         candidate_window.set_pager_in_preedit(on);
+                    }
+                    UiCommand::SetCandidateTruncateKeepTail(n) => {
+                        candidate_window.set_truncate_keep_tail(n);
                     }
                     UiCommand::SetPagerDisplay { h, v } => {
                         candidate_window.set_pager_display(h, v);

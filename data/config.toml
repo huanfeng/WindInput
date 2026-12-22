@@ -1170,6 +1170,7 @@ toggle_s2t = "ctrl+shift+j"
 # 繁入简出的开关键，none 表示不绑。
 toggle_t2s = "none"
 # 激活清风输入法（切换到本输入法）的快捷键，通过系统的输入法直接切换热键注册表生效。
+# 在 Windows「输入语言热键」里另配的热键会保留，两个都能用；清空表示只用 Windows 里配的。
 activate_ime = "ctrl+shift+["
 # 截屏的快捷键。
 take_screenshot = "ctrl+shift+f11"
@@ -1227,6 +1228,9 @@ key_actions = {}
 #                           上一屏 / 下一屏：候选展开后翻整屏，未展开时与翻页相同
 #   highlight_up / highlight_down
 #                           移动高亮候选
+#   grid_category_prev / grid_category_next
+#                           候选展开后切到上一个 / 下一个分类标签（全部、单字、词组…），同展开时的
+#                           Shift+Tab / Tab；未展开时这个键照常。Tab 另有绑定时可换个键用这两个
 #   cancel                  放弃当前输入，等同 Esc（别名 clear）
 #   none                    在会话态禁用该键
 #   select_candidate:N      选中当前页第 N 个候选，N 从 1 起，2 即次选键
@@ -1267,9 +1271,10 @@ session_actions = {}
 # 否则 Ctrl+A 的那一下 Ctrl 就会选走候选。与 toggle_mode_keys 撞键时：有候选选词，
 # 无候选切中英文（候选不足以命中该位次则吞键，不切换）。
 select_key_groups = ["semicolon_quote"]
-# 翻页键组。取值：pageupdown | minus_equal | comma_period | brackets | shift_tab，可多选，空数组为禁用。
+# 翻页键组。取值：pageupdown | minus_equal | comma_period | brackets | shift_tab | arrows（↑↓）。
+# 可多选，空数组为禁用。highlight_keys 默认含 arrows，这里再加 arrows 时 ↑↓ 改为翻页（翻页优先）。
 page_keys = ["pageupdown", "minus_equal"]
-# 移动高亮候选的键组。取值：arrows | tab，可多选，空数组为禁用。
+# 移动高亮候选的键组。取值：arrows（↑↓） | left_right（←→） | tab，可多选，空数组为禁用。
 highlight_keys = ["arrows", "tab"]
 # 以词定字：用成对标点键从当前高亮候选词中逐字上屏（第 1 键取第 1 字、第 2 键取第 2 字）。
 # 取值：comma_period（, .） | minus_equal（- =） | brackets（[ ]），空数组为禁用。
@@ -1317,6 +1322,9 @@ per_page = 7
 per_page_extended = 0
 # 单个候选最多显示的字数，超出截断。
 max_chars = 16
+# 候选被截断时保留末尾几个字、省略号移到中间（如「中华人民…务院」），便于区分同前缀的长短语。
+# 0 表示省略号在末尾。超出字数与超出窗口宽度两种截断都适用。
+truncate_keep_tail = 0
 
 # 候选窗最小尺寸，单位 dp（逻辑像素），0 表示不限制、跟随内容。横排、竖排各一套。
 # 下限针对整个窗口：候选仍按内容紧凑、左对齐排列，凑不满的部分留空；翻页栏、编码栏与内边距一并计入。
@@ -1406,9 +1414,10 @@ hide_window = false
 # 双击候选窗空白处（编码栏、内边距）把候选窗画面截图到剪贴板。候选项上单击即选词，故只认空白处。
 double_click_screenshot = false
 
-# 定位方式。取值：follow_caret | fixed
-#   follow_caret 跟随光标
-#   fixed        固定屏幕位置，不再随光标移动，也不再上翻
+# 定位方式。取值：follow_caret | fixed | follow_toolbar
+#   follow_caret   跟随光标
+#   fixed          固定屏幕位置，不再随光标移动，也不再上翻
+#   follow_toolbar 贴在工具栏右侧（放不下换左侧），底边对齐、向上展开；工具栏没显示时跟随光标
 position_mode = "follow_caret"
 # 跟随光标时的位置微调（dp），与主题自带偏移相加。X 正为向右，Y 正为远离光标（下方定位向下、上翻向上）。0 表示不偏移。
 offset_x = 0
@@ -1420,6 +1429,22 @@ shadow = "follow"
 # 固定模式下内容左上角的屏幕坐标，由拖动候选窗落盘。(0,0) 表示尚未设定，首显落到屏幕默认锚点。
 custom_x = 0
 custom_y = 0
+
+# 嵌入高亮候选在光标处：把当前高亮候选放进应用光标处的组合串里预览，只是预览，空格照常上屏。
+# 不改编码显示方式（preedit_display）。见 docs/design/inline-first-candidate.md。
+[ui.candidate.inline_highlight]
+enabled = false
+# 显示内容。取值：candidate | code_candidate
+#   candidate      只显示高亮候选
+#   code_candidate 编码 + 高亮候选
+content = "candidate"
+# 显示时机。取值：always | hidden | code_in_window
+#   always         总是
+#   hidden         仅候选窗隐藏时
+#   code_in_window 非嵌入编码模式：编码显示在候选窗里（candidate_top / candidate_inline）且候选窗看得见时
+timing = "always"
+# 联想态也嵌入高亮的联想候选。
+association = true
 
 # 候选注释：总开关、切换方式与模板语法。模板与分配写在 [[ui.comment.templates]] / [ui.comment.assign.*]，内置的见 system.comments.toml。
 [ui.comment]

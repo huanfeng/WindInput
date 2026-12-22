@@ -279,8 +279,17 @@ private:
     // 主 surface 左上在位图里的位置（位图像素）：裁切时指针坐标要加回它。
     int32_t mainOriginX_ = 0, mainOriginY_ = 0;
     WaylandSkinMode lastMode_ = WaylandSkinMode::Whole; // 只在贴法变了时记日志
-    // 指针此刻所在 surface 的原点在位图里的位置（逻辑坐标）：pointerX_/Y_ = 局部坐标 + 它。
+    // 候选窗左上在合成位图里的位置（位图像素）：悬停提示摆到候选上方时非 0。命中、菜单、输入区
+    // 都按候选窗坐标系（候选窗左上为原点）做，与合成位图之间差这么多。
+    int32_t candOffX_ = 0, candOffY_ = 0;
+    // 指针此刻所在 surface 的原点在候选窗坐标系里的位置（逻辑坐标）：pointerX_/Y_ = 局部坐标 + 它。
     double ptrOffX_ = 0, ptrOffY_ = 0;
+    bool ptrOnChild_ = false; // 指针在子 surface 上（贴新帧时按新的原点重算 ptrOff）
+    void updatePtrOffset();
+    // 合成器把 popup 翻到了光标上方（据 text_input_rectangle，v2 才有）：悬停提示改放候选上方。
+    bool popupFlipped_ = false;
+    int32_t mainLogicalH_ = 0; // 主 surface 最近一次提交的逻辑高
+    void onPopupTextRect(int32_t y, int32_t h);
     zwp_input_method_v2* im_ = nullptr;      // 当前 popup 挂在哪个输入法对象上
     zwp_input_popup_surface_v2* popup_ = nullptr;
     // surface 拿过哪种角色（角色一经指定终身不变，换另一种只能换 surface）。

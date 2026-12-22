@@ -57,6 +57,9 @@ pub enum UiCommand {
         /// 固定位置的内容左上屏幕坐标；(0,0) 表示尚未设定，由 UI 侧落到屏幕默认锚点。
         fixed_x: i32,
         fixed_y: i32,
+        /// 跟随工具栏模式（position_mode=follow_toolbar，与 `fixed` 互斥）：贴在工具栏旁边。
+        /// 工具栏在哪只有 UI 侧知道；它没显示（或该平台没有工具栏）时 UI 回退跟随光标。
+        follow_toolbar: bool,
     },
     /// 隐藏候选窗口
     HideCandidates,
@@ -208,6 +211,9 @@ pub enum UiCommand {
     SkinSignal(SkinSignal),
     /// 翻页栏并入编码所在行右对齐显示（独立编码栏 / 内联编码两种落点）。来自 ui.candidate.pager_in_preedit。
     SetPagerInPreedit(bool),
+    /// 候选文字按宽度截断时保留末尾几个字、省略号移到中间（0=省略号在末尾）。
+    /// 来自 ui.candidate.truncate_keep_tail。
+    SetCandidateTruncateKeepTail(u32),
     /// 翻页栏显示覆盖（""跟随主题/"hide"/"auto"/"always"）。来自 ui.candidate.pager_bar_display。
     ///
     /// 横竖各下发一份，由渲染端按自己的排布取：排布是渲染端的状态，协调器下发时不知道

@@ -626,6 +626,16 @@ static REGISTRY: &[ConfigField] = &[
     ),
     f("ui.candidate.syllable_separator", Str),
     f("ui.candidate.hide_window", Bool),
+    f("ui.candidate.inline_highlight.enabled", Bool),
+    f(
+        "ui.candidate.inline_highlight.content",
+        Enum(&["candidate", "code_candidate"]),
+    ),
+    f(
+        "ui.candidate.inline_highlight.timing",
+        Enum(&["always", "hidden", "code_in_window"]),
+    ),
+    f("ui.candidate.inline_highlight.association", Bool),
     // 候选窗首显策略的全局默认档。per-app 覆盖走 compat.toml（右键菜单管理），
     // 那里的「跟随全局」一档就是回到本键。
     f(
@@ -650,6 +660,7 @@ static REGISTRY: &[ConfigField] = &[
         LayoutEnum(&["", "show", "hide"]),
     ),
     f("ui.candidate.max_chars", Int),
+    f("ui.candidate.truncate_keep_tail", Int),
     f("ui.candidate.min_window_width_horizontal", Int),
     f("ui.candidate.min_window_width_vertical", Int),
     f("ui.candidate.min_window_height_horizontal", Int),
@@ -688,7 +699,7 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.candidate.double_click_screenshot", Bool),
     f(
         "ui.candidate.position_mode",
-        Enum(&["follow_caret", "fixed"]),
+        Enum(&["follow_caret", "fixed", "follow_toolbar"]),
     ),
     f("ui.candidate.offset_x", Int),
     f("ui.candidate.offset_y", Int),

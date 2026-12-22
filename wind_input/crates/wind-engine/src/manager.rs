@@ -411,6 +411,15 @@ pub struct LegacyMigration {
     pub complete: bool,
 }
 
+/// 析构时打 [`EngineManager::take_heap_dirty`] 的记号。
+struct HeapDirtyOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for HeapDirtyOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// 引擎管理器（懒加载：仅在需要时构建对应方案引擎，降低启动内存）。
 pub struct EngineManager {
     /// schema_id -> 引擎实例（懒加载，Arc 便于无锁 convert）+ 最后使用时刻
@@ -523,6 +532,10 @@ pub struct EngineManager {
     /// 已建引擎所用用户分库的指纹（方案 id → [(数据方案, 指纹)]），建引擎前记下。不带路径的
     /// `dict.reload` 据此判断分库变没变（[`Self::user_dicts_changed`]）。
     user_dicts_seen: Mutex<HashMap<String, Vec<(String, String)>>>,
+    /// 自上次 [`Self::take_heap_dirty`] 以来建过引擎或反查索引。构建期的临时分配是几百 MB 级
+    /// （按源解析词库、归并、序列化），在哪个线程建就落在哪个线程的 malloc arena 里，释放后
+    /// 分配器不归还；协调器的闲置清扫据此整理一次堆。
+    heap_dirty: std::sync::atomic::AtomicBool,
     /// 通用词库各数据方案的派生状态（`refresh_universal` 写）。
     universal_status: Mutex<universal::StatusMap>,
     /// 上次复核时通用词库目录的指纹（`universal_changed` 比对）。
@@ -946,6 +959,7 @@ impl EngineManager {
             dict_stats_cache: Mutex::new(HashMap::new()),
             dict_stats_gates: Mutex::new(HashMap::new()),
             user_dicts_seen: Mutex::new(HashMap::new()),
+            heap_dirty: std::sync::atomic::AtomicBool::new(false),
             universal_status: Mutex::new(HashMap::new()),
             universal_seen: Mutex::new(None),
             universal_work: (Mutex::new(false), std::sync::Condvar::new()),
@@ -2059,6 +2073,9 @@ impl EngineManager {
     /// 返回 `None` 仅当构建被 build_guard 跳过（同一份输入已连续死在构建中）：
     /// 这不是「查无此词」，调用方不得把它当空表缓存或使用。
     fn build_reverse_index_for(&self, schema_id: &str) -> Option<ReverseIndex> {
+        // 第一个声明、最后一个析构：记号打在构建的临时分配（词库集合、索引字节）都已释放之后，
+        // 否则清扫拍子可能恰好落在中间，整理完堆才放掉的那部分又没人管。
+        let _dirty = HeapDirtyOnDrop(&self.heap_dirty);
         #[cfg(test)]
         self.reverse_index_build_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2175,6 +2192,19 @@ impl EngineManager {
             built
         );
         Some(idx)
+    }
+
+    fn mark_heap_dirty(&self) {
+        // 引擎在 `build_engine` 内建完，构建的临时分配在它返回前已释放，返回后打记号即可。
+        self.heap_dirty
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 自上次调用以来是否建过引擎或反查索引（读后清零）。为真时调用方宜在空闲时把空闲堆
+    /// 还给系统（见字段 `heap_dirty`）。
+    pub fn take_heap_dirty(&self) -> bool {
+        self.heap_dirty
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// 取 `schema_id` 的单字全码表，缺则构建并缓存（只留一份，见字段注释）。
@@ -3095,6 +3125,7 @@ impl EngineManager {
                         );
                     }
                     info!("Loaded engine: {} (type={:?})", schema_id, engine_type);
+                    self.mark_heap_dirty();
                     self.on_engine_loaded_universal();
                     // 活跃方案的引擎（重）建好了：影子层后台预热。非活跃方案等切过去时再热
                     // （`on_active_changed`），不为用户未必会用的方案读盘。

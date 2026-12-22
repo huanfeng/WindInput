@@ -26,6 +26,7 @@ mod dict_cli;
 mod extensions;
 mod ime_cli;
 mod log_rotate;
+mod path_cli;
 mod phrase_cli;
 mod restart_cli;
 mod schema_cli;
@@ -57,6 +58,7 @@ fn print_root_usage() {
          ui        桌面提示：ui toast <文案>（需 core 在线）\n  \
          ime       输入状态：中英/全半角/简繁/工具栏的查看与切换（需 core 在线）\n  \
          sync      数据同步：sync now 立即同步、sync status 查看状态（需 core 在线）\n  \
+         path      目录变量 APP_DIR / USER_DATA / LOCAL_DATA 的实际路径（纯本地）\n  \
          system    系统集成：Dota 2 兼容等（写 HKLM，需管理员权限）\n  \
          help      显示本帮助；--version 显示版本\n\
          \n\
@@ -68,6 +70,7 @@ fn print_root_usage() {
 /// GUI 子系统（release profile，`windows_subsystem="windows"`）下进程不附着控制台，
 /// 故 CLI 子命令的 `println!` 无处可写。此函数把进程附着到**父控制台**（调用它的 cmd/PowerShell），
 /// 并把 `CONOUT$/CONIN$` 设回标准句柄，让 stdout/stderr/stdin 直达该终端。
+/// 已被调用方重定向到文件或管道的标准句柄原样保留（`> out.txt`、`for /f`、外部程序接管道取输出）。
 ///
 /// 注意：GUI 子系统进程不会让 shell 等待——提示符会先返回、输出随后插入（交错）。
 /// 需"等它跑完"时请重定向（`> out.txt 2>&1`）或 `start /wait`。
@@ -75,43 +78,66 @@ fn print_root_usage() {
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+        FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING,
     };
     use windows::Win32::System::Console::{
-        ATTACH_PARENT_PROCESS, AttachConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-        STD_OUTPUT_HANDLE, SetStdHandle,
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
     use windows::core::w;
 
     // GENERIC_READ | GENERIC_WRITE（用裸常量避免跨版本导入路径差异）。
     const GENERIC_RW: u32 = 0xC000_0000;
 
+    // 只认文件与管道：控制台句柄（FILE_TYPE_CHAR）与空句柄照旧改指 CONOUT$/CONIN$。
+    let redirected = |which: STD_HANDLE| unsafe {
+        GetStdHandle(which)
+            .ok()
+            .filter(|h| !h.is_invalid() && !h.0.is_null())
+            .is_some_and(|h| matches!(GetFileType(h), FILE_TYPE_DISK | FILE_TYPE_PIPE))
+    };
+    let keep_out = redirected(STD_OUTPUT_HANDLE);
+    let keep_err = redirected(STD_ERROR_HANDLE);
+    let keep_in = redirected(STD_INPUT_HANDLE);
+    if keep_out && keep_err && keep_in {
+        return;
+    }
+
     unsafe {
         if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
             return; // 没有父控制台
         }
         // 重新打开控制台读写设备并设为进程标准句柄；否则 GUI 子系统启动时标准句柄为空。
-        if let Ok(out) = CreateFileW(
-            w!("CONOUT$"),
-            GENERIC_RW,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        ) {
-            let _ = SetStdHandle(STD_OUTPUT_HANDLE, out);
-            let _ = SetStdHandle(STD_ERROR_HANDLE, out);
+        if !(keep_out && keep_err)
+            && let Ok(out) = CreateFileW(
+                w!("CONOUT$"),
+                GENERIC_RW,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        {
+            if !keep_out {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, out);
+            }
+            if !keep_err {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, out);
+            }
         }
-        if let Ok(inp) = CreateFileW(
-            w!("CONIN$"),
-            GENERIC_RW,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        ) {
+        if !keep_in
+            && let Ok(inp) = CreateFileW(
+                w!("CONIN$"),
+                GENERIC_RW,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        {
             let _ = SetStdHandle(STD_INPUT_HANDLE, inp);
         }
     }
@@ -141,6 +167,7 @@ fn main() {
                 | "ui"
                 | "ime"
                 | "sync"
+                | "path"
                 | "help"
                 | "--help"
                 | "-h"
@@ -166,6 +193,7 @@ fn main() {
             Some("ui") => ui_cli::run(&cli_args[2..]),
             Some("ime") => ime_cli::run(&cli_args[2..]),
             Some("sync") => sync_cli::run(&cli_args[2..]),
+            Some("path") => path_cli::run(&cli_args[2..]),
             #[cfg(windows)]
             Some("system") => system_cli::run(&cli_args[2..]),
             Some("help" | "--help" | "-h") => {
@@ -1258,3 +1286,7 @@ mod ext_ids_tests {
         assert!(parse_ext_ids(&json!({ "ids": ["a", 1] })).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "wind_cli_bat_tests.rs"]
+mod wind_cli_bat_tests;

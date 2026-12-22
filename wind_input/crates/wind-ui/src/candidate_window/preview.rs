@@ -180,6 +180,7 @@ impl CandidateWindow {
             min_window_height_horizontal: a.min_size[2],
             min_window_height_vertical: a.min_size[3],
             min_rows: a.min_size[4],
+            truncate_keep_tail: self.scene_opts.truncate_keep_tail,
         });
         let mut inp = CandidateSceneInput {
             candidates: &req.candidates,

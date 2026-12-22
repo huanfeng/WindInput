@@ -177,6 +177,33 @@ fn untrusted_caller_cannot_reach_sync_methods() {
     assert!(r.error.is_none());
 }
 
+// 未授权连接不能读写用户词表，授权调用交由数据层处理。
+#[test]
+fn user_emoji_table_requires_trusted_caller() {
+    for method in [
+        "emoji.readTable",
+        "emoji.saveEntry",
+        "emoji.deleteEntry",
+        "emoji.createTable",
+        "emoji.exportTable",
+    ] {
+        let denied = dispatch_as(&state(), req(method, json!({})), false);
+        assert_eq!(denied.error.as_deref(), Some(DENY_UNTRUSTED));
+        let forwarded = dispatch_as(&state(), req(method, json!({})), true);
+        assert!(forwarded.error.unwrap().contains("unknown method"));
+    }
+}
+
+// 开关写入先验调用方和请求字段，缺失参数不可触碰磁盘。
+#[test]
+fn emoji_module_config_is_trusted_and_validated_before_disk_access() {
+    let request = || req("config.setEmojiModule", json!({}));
+    let denied = dispatch_as(&state(), request(), false);
+    assert_eq!(denied.error.as_deref(), Some(DENY_UNTRUSTED));
+    let invalid = dispatch_as(&state(), request(), true);
+    assert!(invalid.error.unwrap().contains("需要词表名"));
+}
+
 #[test]
 fn data_rpc_forwarded() {
     let resp = dispatch(&state(), req("dict.stats", json!({})));
