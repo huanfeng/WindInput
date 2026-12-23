@@ -916,6 +916,9 @@ impl wind_rpc::CoreRpc for RpcCore {
     fn active_schema_id(&self) -> String {
         self.coord.active_schema_id()
     }
+    fn width_and_punct(&self) -> (bool, bool) {
+        self.coord.width_and_punct()
+    }
     fn apply_config(&self) -> bool {
         self.coord.reload_user_config()
     }

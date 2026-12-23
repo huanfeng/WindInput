@@ -281,3 +281,167 @@ fn modifiers_are_named() {
     assert_eq!(mod_names(MOD_SHIFT | MOD_CTRL), ["shift", "ctrl"]);
     assert!(mod_names(0).is_empty());
 }
+
+// ── 编码与候选 ──
+
+fn views(rx: &Receiver<Msg>) -> Vec<Msg> {
+    drain(rx)
+        .into_iter()
+        .filter(|m| matches!(m, Msg::Composition(_) | Msg::Candidates(_) | Msg::Commit(_)))
+        .collect()
+}
+
+fn set_candidates(c: &Coordinator, code: &str, items: &[&str]) {
+    let mut s = c.state.lock().unwrap();
+    s.input_buffer = code.into();
+    s.candidates = items
+        .iter()
+        .map(|t| wind_candidate::Candidate {
+            text: t.to_string(),
+            ..Default::default()
+        })
+        .collect();
+    s.current_page = 0;
+    s.selected_index = 0;
+    c.notify_ui_update(&s);
+}
+
+#[test]
+fn candidates_follow_page_and_selection_without_repeats() {
+    let c = coord("cand_page");
+    let rx = connect(&c, &["candidates"]);
+    let all: Vec<String> = (0..12).map(|i| format!("词{i}")).collect();
+    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+    set_candidates(&c, "ab", &refs);
+    let per_page = {
+        let s = c.state.lock().unwrap();
+        c.notify_ui_update(&s);
+        c.page_size(&s)
+    };
+    let got = views(&rx);
+    assert!(
+        matches!(got.as_slice(), [Msg::Candidates(e)]
+            if e.page == 0 && e.selected == 0 && e.items == all[..per_page]),
+        "只有当前页，内容没变不重发，没授权的编码不发: {got:?}"
+    );
+    {
+        let mut s = c.state.lock().unwrap();
+        s.current_page = 1;
+        s.selected_index = 1;
+        c.notify_ui_update(&s);
+    }
+    let got = views(&rx);
+    assert!(
+        matches!(got.as_slice(), [Msg::Candidates(e)]
+            if e.page == 1 && e.selected == 1 && e.items[0] == all[per_page]),
+        "{got:?}"
+    );
+    c.notify_ui_hide();
+    c.notify_ui_hide();
+    let got = views(&rx);
+    assert!(
+        matches!(got.as_slice(), [Msg::Candidates(e)] if e.items.is_empty()),
+        "收起只报一次: {got:?}"
+    );
+}
+
+/// 用户隐藏了候选窗时候选仍在变化，照样要发。
+#[test]
+fn candidates_are_sent_even_when_the_window_is_hidden() {
+    let mut cfg = wind_config::Config::default();
+    cfg.ui.candidate.hide_window = true;
+    let c = Coordinator::new_headless(cfg, None);
+    let rx = connect(&c, &["candidates"]);
+    set_candidates(&c, "a", &["甲"]);
+    assert!(matches!(views(&rx).as_slice(), [Msg::Candidates(e)] if e.items == ["甲"]));
+}
+
+#[test]
+fn password_field_hides_composition_and_candidates() {
+    let c = coord("cand_password");
+    let rx = connect(&c, &["composition", "candidates"]);
+    c.apply_input_diag(1, false, 2, 1 << 31);
+    set_candidates(&c, "a", &["甲"]);
+    assert!(views(&rx).is_empty());
+}
+
+#[test]
+fn hook_changed_resets_view_dedup() {
+    let c = coord("cand_replay");
+    let rx = connect(&c, &["candidates"]);
+    set_candidates(&c, "a", &["甲"]);
+    c.hook_changed();
+    set_candidates(&c, "a", &["甲"]);
+    assert_eq!(views(&rx).len(), 2, "新连上的扩展要能收到当前候选");
+}
+
+/// 真实拼音词库走按键：编码、候选与上屏同属一个会话，顺序是上屏在前、收起在后。
+#[test]
+fn typing_with_real_data_reports_code_candidates_then_commit() {
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data");
+    if !data.join("schemas").exists() {
+        return;
+    }
+    let mut cfg = wind_config::Config::default();
+    cfg.schema.available = vec!["pinyin".into()];
+    cfg.schema.active = "pinyin".into();
+    cfg.input.default.chinese_mode = true;
+    let c = Coordinator::new_headless(cfg, Some(&data));
+    let rx = connect(&c, &["composition", "candidates", "commit"]);
+    for ch in b"NIHAO" {
+        press(&c, u32::from(*ch));
+    }
+    let got = views(&rx);
+    let codes: Vec<&str> = got
+        .iter()
+        .filter_map(|m| match m {
+            Msg::Composition(e) => Some(e.code.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(codes, ["n", "ni", "nih", "niha", "nihao"]);
+    let last = got
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Msg::Candidates(e) => Some(e.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(last.items[0], "你好");
+    let sids: std::collections::BTreeSet<u64> = got
+        .iter()
+        .map(|m| match m {
+            Msg::Composition(e) => e.sid,
+            Msg::Candidates(e) => e.sid,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(sids.len(), 1, "一次输入共用一个会话");
+    assert!(!sids.contains(&0));
+
+    press(&c, wind_keys::keymap::VK_SPACE);
+    let got = views(&rx);
+    assert!(
+        matches!(got.as_slice(), [Msg::Commit(t), Msg::Composition(k), Msg::Candidates(p)]
+            if t.text == "你好" && k.code.is_empty() && p.items.is_empty()
+                && t.sid == last.sid && k.sid == last.sid && p.sid == last.sid),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn mode_event_reports_punct_changes() {
+    let c = coord("mode_punct");
+    let rx = connect(&c, &["mode"]);
+    c.build_status();
+    c.dispatch_hotkey("toggle_punct");
+    let got: Vec<bool> = drain(&rx)
+        .into_iter()
+        .filter_map(|m| match m {
+            Msg::Mode(e) => Some(e.chinese_punct),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(got, [true, false]);
+}

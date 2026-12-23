@@ -32,6 +32,10 @@ pub fn set_build_id(id: impl Into<String>) {
 pub trait CoreRpc: Send + Sync {
     fn is_chinese_mode(&self) -> bool;
     fn active_schema_id(&self) -> String;
+    /// (全角, 中文标点)。默认实现供测试桩使用。
+    fn width_and_punct(&self) -> (bool, bool) {
+        (false, true)
+    }
     /// config.setItems 落盘后重新加载并即时应用用户配置；返回是否仍需重启才能完全生效。
     /// 持配置写锁调用，宿主不得在此同步重入写配置或重载 RPC。
     /// 默认实现保守返回 true（未接入热重载的宿主，如测试 stub）。
@@ -128,10 +132,16 @@ pub fn dispatch_as(state: &DispatchState, req: Request, trusted: bool) -> Respon
 
 fn handle(state: &DispatchState, method: &str, params: &Value) -> anyhow::Result<Value> {
     match method {
-        "system.status" => Ok(json!({
-            "running": true,
-            "mode": if state.core.is_chinese_mode() { "chinese" } else { "english" },
-        })),
+        "system.status" => {
+            let (full_width, chinese_punct) = state.core.width_and_punct();
+            Ok(json!({
+                "running": true,
+                "mode": if state.core.is_chinese_mode() { "chinese" } else { "english" },
+                "fullWidth": full_width,
+                "chinesePunct": chinese_punct,
+                "schema": state.core.active_schema_id(),
+            }))
+        }
         // 字段对齐 web 的 SystemInfo {version, platform, dataDir, running}；其余为附带字段（web 忽略）。
         "system.info" => Ok(json!({
             "version": APP_VERSION,

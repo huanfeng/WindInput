@@ -5519,6 +5519,12 @@ impl Coordinator {
             .chinese_punct
     }
 
+    /// (全角, 中文标点)。
+    pub fn width_and_punct(&self) -> (bool, bool) {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (s.full_width, s.chinese_punct)
+    }
+
     /// 当前是否中文模式（测试/诊断用）
     pub fn is_chinese_mode(&self) -> bool {
         self.state
@@ -7244,6 +7250,8 @@ impl Coordinator {
         // CapsLock 钩子闸门：本函数是候选/编码状态变化后的必经出口，挂在这里覆盖面最大。
         // 放在最前面，使下方的 early return（无候选无编码 → 隐藏）也走得到。
         self.sync_capslock_gate(state);
+        // 扩展事件同理挂在最前：候选窗被隐藏、被宿主压住时，候选状态照样在变。
+        self.hook_view(state);
         // 模式指示标记（拼/双/快/英/符）：仅在候选为空时显示，一旦有候选即隐藏。必须纳入下方「空则
         // 隐藏」守卫，否则进入模式时缓冲为空会直接隐藏、标记发不出。联想候选就住在 `candidates`
         // 里，这条原样适用，不必为联想加判据（加了会让联想态候选窗被直接收掉）。
@@ -7698,6 +7706,7 @@ impl Coordinator {
         // 悬停归零同理。UI 侧 `CandidateMouse::reset_hover` 清的只是防抖闸门，高亮与 tooltip 读的是
         // 本值，不清则窗口再次弹出时带着上次的悬停高亮。
         self.clear_hover();
+        self.hook_view_closed();
         self.emit_hide();
         self.reset_first_show();
         // Linux：候选收起 ⇒ 候选右键菜单失去操作对象，一并收掉（主菜单可以在没有候选时打开，不收）。
@@ -8330,7 +8339,7 @@ impl Coordinator {
         // Linux：托盘图标按主字运行时渲染，文件必须先于带这个标签的状态帧落盘（见子模块头）。
         #[cfg(all(target_os = "linux", ext_presenter, not(test)))]
         self.ensure_tray_icons((chinese_mode && !caps_lock).then_some(icon_label.as_str()));
-        self.hook_mode(chinese_mode, full_width);
+        self.hook_mode(chinese_mode, full_width, chinese_punct);
         StatusUpdateData {
             chinese_mode,
             full_width,

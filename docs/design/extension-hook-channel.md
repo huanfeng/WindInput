@@ -151,7 +151,7 @@ key 事件带具体按键，敏感度等同键盘记录器。以下全部是**�
 
 ```jsonc
 {"t":"key","seq":1,"ts":123,"sid":7,"key":"a","mods":["shift"],"class":"letter","handled":true,"observed":false}
-{"t":"mode","seq":2,"ts":124,"chinese":true,"full_width":false,"schema":"wubi86"}
+{"t":"mode","seq":2,"ts":124,"chinese":true,"full_width":false,"chinese_punct":true,"schema":"wubi86"}
 {"t":"composition","seq":3,"ts":125,"sid":7,"code":"wq"}
 {"t":"candidates","seq":4,"ts":125,"sid":7,"page":0,"selected":0,"items":["你","们"]}
 {"t":"commit","seq":5,"ts":130,"sid":7,"text":"你们","source":"candidate","rect":[x,y,w,h]}
@@ -178,6 +178,10 @@ key 事件带具体按键，敏感度等同键盘记录器。以下全部是**�
     队列关闭时会写完已入队消息，扩展有宽限期收尾。崩溃或被强杀时发不出。
   - `lifecycle.config_reloaded`：配置变化后发，与 `[extensions]` 是否变化无关。覆盖三条路径：`reload_user_config`（设置端应用、`config set`/`applyPatch`、`config.reload`）、`refresh_config_in_memory`（托盘 / 右键菜单 / 命令栏改配置）。扩展选项变了另有 `options` 消息。手改 `config.toml` 需调 `config.reload` 才会触发（core 不监听文件）。
   - 不加新档位：位图已用 7/8 位，且这些事件不含输入内容。代价是用户无法单独关掉它们，可接受。
+- `composition` / `candidates`：核心记住最近一次的编码与候选页，只在变化时发；空编码、空列表表示结束。
+  按键处理期间产生的变化先缓存，等按键与上屏事件发出后再发，因此同一次按键的顺序固定为
+  `key` → `commit` → `composition` → `candidates`。没有扩展订阅时只有一次原子读。
+  隐藏候选窗不影响 `candidates`；密码框里两者都不发。
 - `key` 只表示**按下**，没有抬起事件（理由见 §8.2）。
 - `key.handled`：输入法是否吃掉了这个键。
 - `key.observed`：该键输入法本不处理，是前端为扩展额外上报的旁路通知（见 §8.1）。
@@ -357,6 +361,7 @@ step = 0.05
 | P3 | 设置端扩展页 | 完成（并入 P5） |
 | P4 | §8.1 的 DLL 旁路上报 | 完成 |
 | P5 | §6.4 扩展选项：清单声明、宿主校验下发、`extensions.inventory`；设置端「高级 → 扩展程序」卡 | 完成 |
+| P6 | 事件 `composition`/`candidates`，`mode` 增加 `chinese_punct` | 完成 |
 
 **v1 只支持 Windows**：设置端在其他平台不显示「扩展程序」卡。
 
@@ -371,7 +376,6 @@ step = 0.05
 
 ## 11. 以后再做
 
-- 事件 `composition`/`candidates`：协议与档位已定义，核心尚未产出；设置端相应档位标「暂不提供」。
 - `commit.rect`：字段已预留，核心尚未填充。
 - macOS：宿主用 kqueue 盯核心 pid、宿主随包分发。
 - Linux：deb 打包带上宿主，`app` 字段取进程名。

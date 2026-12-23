@@ -118,6 +118,9 @@ fn system_status_shape() {
     let r = resp.result.unwrap();
     assert_eq!(r["running"], json!(true));
     assert_eq!(r["mode"], json!("chinese"));
+    assert_eq!(r["fullWidth"], json!(false));
+    assert_eq!(r["chinesePunct"], json!(true));
+    assert_eq!(r["schema"], json!("wubi86"));
 }
 
 #[test]

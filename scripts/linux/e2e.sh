@@ -5,6 +5,7 @@
 #   SKIP_BUILD=1 scripts/linux/e2e.sh # 直接用现成产物
 #   KEEP=1 scripts/linux/e2e.sh       # 跑完保留临时目录（看日志）
 #   WIND_E2E_ONLY=skin scripts/linux/e2e.sh  # 只跑异形皮肤那组（不需要设置程序）
+#   WIND_E2E_ONLY=extension scripts/linux/e2e.sh  # 只跑扩展程序通道那组（不需要设置程序）
 #
 # 前置：scripts/linux/bootstrap-sdk.sh 搭好的用户前缀 SDK（fcitx5 / cmake / dbus-next）。
 # 输出每条用例的 PASS/FAIL，末行「E2E PASS」或「E2E FAIL」，退出码随之。
@@ -153,14 +154,14 @@ enabled = true
 
 [[extensions.list]]
 id = "echo"
-granted = ["key.detail", "commit", "mode"]
+granted = ["key.detail", "commit", "mode", "composition", "candidates"]
 EOF
 # 假扩展装进用户目录的 extensions/echo/，记录写到 $W/extension-echo.out。
 mkdir -p "$W/xdg/config/WindInput/extensions/echo"
 cp "$FAKE_EXTENSION_BIN" "$W/xdg/config/WindInput/extensions/echo/fake"
 cat >"$W/xdg/config/WindInput/extensions/echo/extension.toml" <<EOF
 exe = "fake"
-args = ["echo", "$W/extension-echo.out", "key.detail", "commit", "mode"]
+args = ["echo", "$W/extension-echo.out", "key.detail", "commit", "mode", "composition", "candidates"]
 EOF
 export WIND_E2E_EXTENSION_OUT="$W/extension-echo.out"
 # 假剪贴板：服务写剪贴板走外部命令（X11 下 xclip），e2e 环境没有、也不该碰本机剪贴板。
