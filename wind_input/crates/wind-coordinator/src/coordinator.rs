@@ -17,6 +17,7 @@ use crate::pipeline::{ModeKind, Rewind};
 // 不需要的放平级模块。
 mod app_schema;
 mod ctrl_space;
+mod entry_state;
 mod first_show;
 pub(crate) mod fullscreen_watch;
 mod langbar_icon;
@@ -1908,6 +1909,8 @@ pub struct Coordinator {
     /// 按应用方案（compat.toml `schema`）的运行时态：全局方案、`@remember` 记忆表等，
     /// 见 `coordinator/app_schema.rs`。
     pub(crate) app_schema: app_schema::AppSchemaState,
+    /// 应用规则初始状态的记忆，见 `coordinator/entry_state.rs`。
+    pub(crate) entry_state: entry_state::EntryState,
 }
 
 /// 拆字资产当前生效状态：库的解析后绝对路径 + 已下发的字根字体（路径, DWrite 家族名）。
@@ -2927,6 +2930,7 @@ impl Coordinator {
             input_diag_frozen: std::sync::atomic::AtomicBool::new(false),
             input_diag_topmost: std::sync::atomic::AtomicBool::new(true),
             app_schema: app_schema::AppSchemaState::new(global_schema_init, app_schemas_init),
+            entry_state: Default::default(),
         });
         // CapsLock 钩子的动作消费线程。钩子回调只做非阻塞投递（它超时会被系统静默移除且
         // 无从察觉），真正的动作在这里执行，可安全加锁。未装钩子时它一直阻塞在 channel 上。
@@ -3864,6 +3868,7 @@ impl Coordinator {
     /// 规则表排在记忆表之前：Everything / Listary 这类常驻隐藏式窗口进程不退出，「首次进入」
     /// 只有一次，放在记忆表后面从第二次唤出起规则就不生效。配合 `apply_initial_mode` 的跨进程
     /// 守卫，语义是「每次从别的应用切进来都套用，停留期间尊重手切」——是初始值不是锁定。
+    /// `initial_timing = "first_entry"` 的应用第二次起不走这里，见 `coordinator/entry_state.rs`。
     ///
     /// 规则按 (进程, 窗口) 解析；per-app 记忆表仍按进程名（记忆是「这个应用」的，不分窗口）。
     fn initial_chinese_mode_for(&self, proc_name: &str, win: &FocusWindow) -> bool {
@@ -3903,6 +3908,7 @@ impl Coordinator {
             (s.chinese_mode, s.full_width, s.chinese_punct)
         };
         *self.runtime_last.lock().unwrap_or_else(|e| e.into_inner()) = (c, f, p);
+        self.note_entry_toggle((c, p));
         if self.rt().config.input.default.remember_last_state {
             self.state_writer.schedule("last_state", move |rs| {
                 rs.last_chinese_mode = c;
@@ -4060,7 +4066,17 @@ impl Coordinator {
         let bundle = self.rt();
         let d = &bundle.config.input.default;
         let proc = self.cached_proc_name(client_token);
-        let chinese = self.initial_chinese_mode_for(&proc, win);
+        let resolved = self.resolve_compat(&proc, win);
+        let rule = resolved.rule.as_ref();
+        let pid = (client_token >> 32) as u32;
+        // `initial_timing = "first_entry"`：这个进程已经套用过规则，恢复它离开前的状态。
+        let saved = self
+            .entry_state
+            .get(pid, &entry_window_key(&resolved), rule);
+        let chinese = match saved {
+            Some(s) if rule.is_some_and(|r| r.initial_mode.is_some()) => s.chinese_mode,
+            _ => self.initial_chinese_mode_for(&proc, win),
+        };
         // per-app：首次进入就把这个进程的中英态记进表。只在手动切换时记的话，没切过的进程下次
         // 回来会退回全局「前次状态」，被别的应用里的切换带走。有应用规则的进程不记（规则压过记忆表）。
         if d.per_app_scope() && !proc.is_empty() && self.rule_initial_mode(&proc, win).is_none() {
@@ -4070,9 +4086,20 @@ impl Coordinator {
                 .entry(proc.clone())
                 .or_insert(chinese);
         }
-        let rule_punct = self.rule_initial_punct(&proc, win);
+        let rule_punct = rule
+            .and_then(|r| r.initial_punct)
+            .map(|p| saved.map_or(p.is_chinese(), |s| s.chinese_punct));
         let follow = bundle.config.input.punct.follow_mode;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if rule_punct.is_some() {
+            // 方案覆盖着标点时记它底下的那个值，否则还原出来的是方案的意图。
+            self.entry_state
+                .enter_punct_rule(s.punct_before_schema.unwrap_or(s.chinese_punct));
+        } else if let Some(before) = self.entry_state.leave_punct_rule() {
+            // 离开标点规则应用：规则值不留给下一个应用。下面的激活重置与跟随仍可再改写。
+            let v = if follow { chinese } else { before };
+            self.set_punct_below_schema_intent(&mut s, v);
+        }
         if reset_aux && !d.remember_last_state {
             s.full_width = d.full_width;
             self.set_punct_below_schema_intent(&mut s, d.chinese_punct);
@@ -4096,7 +4123,14 @@ impl Coordinator {
         // per-app 标点规则最后落地，压过 follow_mode 的推导与 reset_aux 的重置；顺序反了，
         // 配了 initial_punct 又开着 follow_mode 时规则会被静默覆盖。
         if let Some(p) = rule_punct {
-            s.chinese_punct = p.is_chinese();
+            s.chinese_punct = p;
+        }
+        let now = (s.chinese_mode, s.chinese_punct);
+        drop(s);
+        // 已有记忆时此刻的状态就是它，不必重写。
+        if saved.is_none() {
+            self.entry_state
+                .put(pid, entry_window_key(&resolved), rule, now);
         }
     }
 

@@ -726,6 +726,33 @@ where
     de_opt_str_enum(d, "status_fallback_position", StatusFallback::from_config)
 }
 
+/// 初始状态规则何时套用（`initial_timing`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialTiming {
+    /// 每次从别的应用切入都套用。不写即此行为。
+    EveryEntry,
+    /// 软件启动后第一次切入时套用，之后切回来沿用离开前的状态，软件重启后重新开始。
+    FirstEntry,
+}
+
+impl InitialTiming {
+    pub fn from_config(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "every_entry" => Some(Self::EveryEntry),
+            "first_entry" => Some(Self::FirstEntry),
+            _ => None,
+        }
+    }
+}
+
+fn de_initial_timing<'de, D>(d: D) -> Result<Option<InitialTiming>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_opt_str_enum(d, "initial_timing", InitialTiming::from_config)
+}
+
 /// 容错反序列化 `Option<InitialMode>`：无法识别的值退化为 `None`（＝不干预）。
 ///
 /// 不能直接 `#[derive(Deserialize)]`：一个字段认不出会让整条规则反序列化失败而被跳过。
@@ -941,6 +968,13 @@ pub struct AppCompatRule {
         skip_serializing_if = "Option::is_none"
     )]
     pub initial_punct: Option<InitialMode>,
+    /// 上面两项何时套用；`None` = 每次切入。
+    #[serde(
+        default,
+        deserialize_with = "de_initial_timing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub initial_timing: Option<InitialTiming>,
     /// 该进程加入 HostRender 白名单（受限宿主如 Win11 开始菜单 SearchHost.exe，候选窗由
     /// 服务进程渲染后经共享内存转交宿主进程内的 DLL 上屏，绕开普通窗口盖不过的 Band 层级）。
     ///

@@ -193,6 +193,7 @@ fn app_compat_seed() -> toml::Value {
         first_show_mode: Some(FirstShowMode::default()),
         initial_mode: Some(InitialMode::Chinese),
         initial_punct: Some(InitialMode::Chinese),
+        initial_timing: Some(crate::app_compat::InitialTiming::FirstEntry),
         smart_method: Some(SmartMethod::default()),
         auto_pair: Some(true),
         pair_via_comp: Some(false),

@@ -408,6 +408,8 @@ impl MessageHandler for Coordinator {
             // 必须先校正名字再刷规则：下一步是缓存优先的，缓存错了它照抄。新进程必连一次，
             // 这是 pid_names 唯一的自愈时机（见 revalidate_pid_name）。
             self.revalidate_pid_name(pid, &crate::coordinator::process_name(pid));
+            self.entry_state
+                .note_process_start(pid, wind_dict::build_guard::process_start_time(pid));
             self.apply_connected_pid_compat(pid, crate::foreground_pid());
         }
         // 新连接 = 新的 DLL 实例，它会在首次 BeginUIElement 时重报接管状态；
@@ -915,6 +917,7 @@ impl MessageHandler for Coordinator {
     /// 再做 preedit 占位后处理。集中在此避免修改 40+ 个 commit 返回点（对齐旧 Go
     /// HandleKeyEvent 末尾的 recordCommitFallback 思路）。
     fn handle_key_event_policed(&self, data: &KeyEventData) -> KeyAction {
+        self.hook_before_key();
         // 上一按之后、这一按之前有键被透传给宿主 ⇒ 智能符号武装态失效。英文半角下 TSF 只吃
         // 标点键，中间的字母数字不产生按键事件，出口的「非同键解除武装」与 `smart_symbol_press2`
         // 的「缓冲非空」都看不见，只有 DLL 知道，经 `TOGGLE_PASSTHROUGH_KEY` 上报

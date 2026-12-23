@@ -1323,6 +1323,7 @@ impl Coordinator {
                 s.chinese_punct = p;
             }
         }
+        self.restart_entry_memory(&name, &win);
         tracing::info!(
             "应用独立初始状态 for process={name}: {}={}",
             if is_punct {
