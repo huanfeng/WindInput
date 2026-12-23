@@ -9652,7 +9652,8 @@ impl Coordinator {
         //   切英文且有待输入且开关开时上屏「已转换前缀 committed_text + 剩余原码缓冲」，否则
         //   清空；触发键前缀（`/;）不输出，与各自回车上屏一致。
         // - 其余独占模式（网址）：丢弃。
-        // 独占模式下 input_buffer 必为空，与下方普通组合分支互斥，故在此提前返回。
+        // 独占模式下主路不再接管（辅助码、小键盘临英虽留着 input_buffer，也在此按各自语义处置），
+        // 与下方普通组合分支互斥，故在此提前返回。
         if state.active.is_some() {
             let text = if state.active == Some(ModeKind::TempEnglish)
                 && !state.temp_english_buffer.is_empty()

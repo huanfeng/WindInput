@@ -637,8 +637,7 @@ impl Coordinator {
     ///
     /// # 调用契约
     ///
-    /// 调用前编码缓冲与常规候选必须已清空（互斥不变式，见
-    /// [`State::debug_assert_assoc_invariant`]）。上屏路径上这件事由
+    /// 调用前编码缓冲与常规候选必须已清空（互斥不变式）。上屏路径上这件事由
     /// `reset_pinyin_composition` 完成，故本函数只该在它之后调用。
     pub(crate) fn maybe_enter_assoc(&self, state: &mut State, text: &str, on_screen: &str) -> bool {
         let cfg = self.assoc_config();

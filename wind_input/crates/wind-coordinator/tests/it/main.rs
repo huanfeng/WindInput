@@ -89,6 +89,7 @@ mod mixed_pinyin_block_word;
 mod mixed_pinyin_code_hint;
 mod mode_layout;
 mod numpad_temp_english;
+mod numpad_temp_english_pinyin;
 mod numpad_temp_english_unreachable;
 mod output_seam;
 mod overflow_number_empty_code;

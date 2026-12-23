@@ -9,10 +9,11 @@ use wind_bridge::handler::{KeyAction, KeyEventData, MessageHandler};
 use wind_config::Config;
 use wind_coordinator::Coordinator;
 use wind_ipc::protocol::{
-    EVENT_KEY_DOWN, EVENT_KEY_UP, MOD_CTRL, MOD_LSHIFT, MOD_SHIFT, TOGGLE_NUMLOCK,
+    EVENT_KEY_DOWN, EVENT_KEY_UP, MOD_ALT, MOD_CTRL, MOD_LSHIFT, MOD_SHIFT, MOD_WIN, TOGGLE_NUMLOCK,
 };
 use wind_keys::keymap::{
-    VK_1, VK_ADD, VK_BACK, VK_DECIMAL, VK_ESCAPE, VK_LSHIFT, VK_MINUS, VK_NUMPAD0, VK_RSHIFT,
+    VK_1, VK_ADD, VK_BACK, VK_DECIMAL, VK_ESCAPE, VK_LEFT, VK_LSHIFT, VK_MINUS, VK_NUMPAD0,
+    VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_SPACE, VK_UP,
 };
 
 const NUMPAD_TEMP_ENGLISH: &str = "numpad_temp_english";
@@ -128,6 +129,45 @@ fn committed(act: &KeyAction) -> Option<&str> {
         KeyAction::CommitThenDeferComposition { commit_text, .. } => Some(commit_text),
         _ => None,
     }
+}
+
+/// 整串上屏后的空闲态：动作是带上屏文本的 InsertText、模式与组合区都清空、仍中文。
+fn assert_committed_idle(c: &Ctx, act: &KeyAction, text: &str, behavior: &str) {
+    assert_eq!(
+        format!("{act:?}"),
+        format!(
+            "{:?}",
+            KeyAction::InsertText {
+                text: text.into(),
+                new_composition: None,
+                mode_changed: false,
+                chinese_mode: true,
+                has_new_composition: false
+            }
+        ),
+        "应整串上屏 {text:?}（{behavior}）"
+    );
+    assert_eq!(
+        c.coord.debug_active_mode(),
+        None,
+        "上屏后应回中文空闲（{behavior}）"
+    );
+    assert_eq!(
+        c.coord.debug_preedit(),
+        "",
+        "上屏后组合区应清空（{behavior}）"
+    );
+    assert_eq!(
+        c.coord.debug_input_buffer(),
+        "",
+        "上屏后原编码应清空（{behavior}）"
+    );
+    assert_eq!(
+        c.coord.debug_candidate_count(),
+        0,
+        "上屏后候选应为 0（{behavior}）"
+    );
+    assert!(c.coord.is_chinese_mode(), "上屏后仍应是中文（{behavior}）");
 }
 
 /// 打 `ni` 两键（无修饰键），夹具里 `你好` 的编码，候选就绪。
@@ -469,79 +509,177 @@ fn i_main_row_digit_still_selects() {
     }
 }
 
-/// 模式内 Shift keyup 被截为无操作：不落到中英切换，组合与模式原样保留。
+/// 左 Shift 松开整串上屏：C++ 只在干净单击时转发切换键的 keyup，收到即提交，与空格同一出口。
 #[test]
-fn j_shift_keyup_keeps_mode_and_chinese() {
+fn j_lshift_keyup_commits_and_stays_chinese() {
     for behavior in ["direct", "follow_main"] {
-        let c = ctx(&format!("j_{behavior}"), behavior, true);
+        let c = ctx(&format!("j_l_{behavior}"), behavior, true);
         type_ni(&c.coord);
         press(&c.coord, key(numpad_digit(1), 0));
-        for vk in [VK_LSHIFT, VK_RSHIFT] {
-            let act = press(&c.coord, key_up(vk));
-            assert_eq!(
-                act,
-                format!("{:?}", KeyAction::Consumed),
-                "模式内 Shift keyup 应截为无操作（vk=0x{vk:02X}，{behavior}）"
-            );
-            assert_eq!(
-                c.coord.debug_active_mode(),
-                Some(NUMPAD_TEMP_ENGLISH),
-                "Shift keyup 后模式应保持（vk=0x{vk:02X}，{behavior}）"
-            );
-            assert_eq!(
-                c.coord.debug_preedit(),
-                "ni1",
-                "Shift keyup 后组合区应原样（vk=0x{vk:02X}，{behavior}）"
-            );
-            assert!(
-                c.coord.is_chinese_mode(),
-                "Shift keyup 不得切到英文（vk=0x{vk:02X}，{behavior}）"
-            );
-        }
+        c.coord.debug_capture_stat_events();
+        let act = press_typed(&c.coord, key_up(VK_LSHIFT));
+        assert_committed_idle(&c, &act, "ni1", behavior);
+        assert!(
+            c.coord.debug_take_stat_events().is_empty(),
+            "本模式上屏不进统计（{behavior}）"
+        );
     }
 }
 
-/// 小数点不纳入：按小键盘 `.` 退出模式并交回主路径，触发字符不追加、已追加内容不保留。
-/// 放行后两档结局不同：direct 出 `.` 并结束组合、原编码丢弃；follow_main 走主路径标点臂，内置默认配置
-/// （`schema.codetable.punct_commit = false`）下无候选时吞键、保留原编码。
+/// 右 Shift 松开与左 Shift 同一出口：整串上屏、回中文空闲。
+#[test]
+fn j_rshift_keyup_commits_and_stays_chinese() {
+    for behavior in ["direct", "follow_main"] {
+        let c = ctx(&format!("j_r_{behavior}"), behavior, true);
+        type_ni(&c.coord);
+        press(&c.coord, key(numpad_digit(1), 0));
+        let act = press_typed(&c.coord, key_up(VK_RSHIFT));
+        assert_committed_idle(&c, &act, "ni1", behavior);
+    }
+}
+
+/// 小数点不纳入：模式内按它不接管、被吃掉，模式与组合区原样，随后空格照常上屏。两档逐字相同。
 #[test]
 fn k_numpad_decimal_is_not_appended() {
     for behavior in ["direct", "follow_main"] {
         let c = ctx(&format!("k_{behavior}"), behavior, true);
         type_ni(&c.coord);
         press(&c.coord, key(numpad_digit(1), 0));
-        let act = press_typed(&c.coord, key(VK_DECIMAL, 0));
+        let act = press(&c.coord, key(VK_DECIMAL, 0));
+        assert_eq!(
+            act,
+            format!("{:?}", KeyAction::Consumed),
+            "小数点应被吃掉（{behavior}）"
+        );
         assert_eq!(
             c.coord.debug_active_mode(),
-            None,
-            "小数点应退出模式（{behavior}）"
+            Some(NUMPAD_TEMP_ENGLISH),
+            "小数点后模式应保持（{behavior}）"
         );
+        assert_eq!(c.coord.debug_preedit(), "ni1", "组合区应原样（{behavior}）");
+        assert_eq!(
+            c.coord.debug_input_buffer(),
+            "ni",
+            "原编码应保留（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_candidate_count(),
+            0,
+            "候选应为 0（{behavior}）"
+        );
+        let act = press_typed(&c.coord, key(VK_SPACE, 0));
+        assert_committed_idle(&c, &act, "ni1", behavior);
+    }
+}
+
+/// 空格整串上屏：字母、运算符、Shift 大写追加的内容一并出串，回中文空闲。
+#[test]
+fn m_space_commits_whole_string() {
+    for behavior in ["direct", "follow_main"] {
+        let c = ctx(&format!("m_{behavior}"), behavior, true);
+        type_ni(&c.coord);
+        press(&c.coord, key(numpad_digit(1), 0));
+        press(&c.coord, key(VK_ADD, 0));
+        press(&c.coord, key(letter('G'), 0));
+        press(&c.coord, key(letter('G'), MOD_SHIFT));
+        c.coord.debug_capture_stat_events();
+        let act = press_typed(&c.coord, key(VK_SPACE, 0));
+        assert_committed_idle(&c, &act, "ni1+gG", behavior);
         assert!(
-            !c.coord.debug_preedit().contains('1'),
-            "触发字符不得进追加缓冲，preedit={:?}（{behavior}）",
-            c.coord.debug_preedit()
+            c.coord.debug_take_stat_events().is_empty(),
+            "本模式上屏不进统计（{behavior}）"
         );
-        if behavior == "direct" {
+    }
+}
+
+/// 回车整串上屏：主键盘回车与小键盘回车（扩展键扫描码 0x11C）经 C++ 都报 VK_RETURN，
+/// Rust 不区分，行为一致。
+#[test]
+fn n_enter_commits_whole_string() {
+    for behavior in ["direct", "follow_main"] {
+        let mut numpad_ev = key_ev(VK_RETURN, 0, TOGGLE_NUMLOCK, EVENT_KEY_DOWN);
+        numpad_ev.scan_code = 0x11C;
+        for (tag, ev) in [("main", key(VK_RETURN, 0)), ("numpad", numpad_ev)] {
+            let c = ctx(&format!("n_{tag}_{behavior}"), behavior, true);
+            type_ni(&c.coord);
+            press(&c.coord, key(numpad_digit(1), 0));
+            let act = press_typed(&c.coord, ev);
+            assert_committed_idle(&c, &act, "ni1", behavior);
+        }
+    }
+}
+
+/// 不接管的键吃掉、模式不变——C++ 在会话中已吃掉这些键，回 PassThrough 在严格宿主上会丢键。
+#[test]
+fn o_unhandled_key_keeps_mode() {
+    for behavior in ["direct", "follow_main"] {
+        let c = ctx(&format!("o_{behavior}"), behavior, true);
+        type_ni(&c.coord);
+        press(&c.coord, key(numpad_digit(1), 0));
+        press(&c.coord, key(VK_DECIMAL, 0));
+        for vk in [VK_UP, VK_RIGHT] {
+            let act = press(&c.coord, key(vk, 0));
             assert_eq!(
-                committed(&act),
-                Some("."),
-                "direct 下小数点放行应直接出字，实际 {act:?}（{behavior}）"
+                act,
+                format!("{:?}", KeyAction::Consumed),
+                "不接管的键应吃掉（vk=0x{vk:02X}，{behavior}）"
+            );
+            assert_eq!(
+                c.coord.debug_active_mode(),
+                Some(NUMPAD_TEMP_ENGLISH),
+                "模式应保持（vk=0x{vk:02X}，{behavior}）"
+            );
+            assert_eq!(c.coord.debug_preedit(), "ni1", "组合区应原样（{behavior}）");
+            assert_eq!(
+                c.coord.debug_input_buffer(),
+                "ni",
+                "原编码应保留（{behavior}）"
+            );
+            assert_eq!(
+                c.coord.debug_candidate_count(),
+                0,
+                "候选应为 0（{behavior}）"
+            );
+        }
+        let act = press_typed(&c.coord, key(VK_SPACE, 0));
+        assert_committed_idle(&c, &act, "ni1", behavior);
+    }
+}
+
+/// Ctrl/Alt/Win 组合是例外——结束本次输入并把键交还宿主，已追加内容不保留；
+/// 吞掉会让快捷键静默失效。含 Ctrl+←/→：不得被音节跳截走留下半截组合。
+#[test]
+fn p_ctrl_combo_ends_composition_and_returns_key() {
+    for (mods, vk, tag) in [
+        (MOD_CTRL, letter('A'), "ctrl_a"),
+        (MOD_ALT, letter('A'), "alt_a"),
+        (MOD_WIN, letter('D'), "win_d"),
+        (MOD_CTRL, VK_LEFT, "ctrl_left"),
+        (MOD_CTRL, VK_RIGHT, "ctrl_right"),
+    ] {
+        for behavior in ["direct", "follow_main"] {
+            let c = ctx(&format!("p_{tag}_{behavior}"), behavior, true);
+            type_ni(&c.coord);
+            press(&c.coord, key(numpad_digit(1), 0));
+            let act = press(&c.coord, key(vk, mods));
+            assert_eq!(
+                act, "ClearCompositionThenPassThrough",
+                "组合键应结束本次输入并把键交还宿主（{tag}，{behavior}）"
+            );
+            assert_eq!(
+                c.coord.debug_active_mode(),
+                None,
+                "组合键后应无模式（{tag}，{behavior}）"
+            );
+            assert_eq!(
+                c.coord.debug_preedit(),
+                "",
+                "组合区应清空（{tag}，{behavior}）"
             );
             assert_eq!(
                 c.coord.debug_input_buffer(),
                 "",
-                "direct 放行后原编码随顶屏结束（{behavior}）"
-            );
-        } else {
-            assert_eq!(
-                format!("{act:?}"),
-                format!("{:?}", KeyAction::Consumed),
-                "follow_main 下小数点放行应吞键，实际 {act:?}（{behavior}）"
-            );
-            assert_eq!(
-                c.coord.debug_input_buffer(),
-                "ni",
-                "follow_main 放行后原编码保留（{behavior}）"
+                "原编码应清空（{tag}，{behavior}）"
             );
         }
     }
@@ -594,5 +732,7 @@ fn l_uppercase_code_is_kept() {
             Some(NUMPAD_TEMP_ENGLISH),
             "应进入小键盘临英模式（{behavior}）"
         );
+        let act = press_typed(&c.coord, key(VK_SPACE, 0));
+        assert_committed_idle(&c, &act, "Ni5", behavior);
     }
 }

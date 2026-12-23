@@ -1263,13 +1263,14 @@ impl MessageHandler for Coordinator {
             {
                 return act;
             }
-            // 小键盘临英模式里的 Shift keyup 截为无操作（TODO(slice-4) 改为提交整串）：放行会落到下面的
-            // 中英切换，把整个组合连同追加缓冲丢弃。排在选词 / 会话动作 / 方案级修饰键绑定之后，撞键时它们优先。
-            if matches!(data.key_code, keymap::VK_LSHIFT | keymap::VK_RSHIFT) && {
-                let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                s.active == Some(ModeKind::NumpadTempEnglish)
-            } {
-                return KeyAction::Consumed;
+            // 小键盘临英模式里的 Shift 松开：整串上屏并回中文空闲（与空格同一出口）。C++ 只在干净单击时
+            // 才转发切换键的 keyup，中途按过别的键（如 Shift+字母）那次松开不会到这儿。排在选词 / 会话动作 /
+            // 方案级修饰键绑定之后，撞键时它们优先；不截会落到下面的中英切换，把整个组合连同追加缓冲丢弃。
+            if matches!(data.key_code, keymap::VK_LSHIFT | keymap::VK_RSHIFT) {
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if s.active == Some(ModeKind::NumpadTempEnglish) {
+                    return self.commit_numpad_temp_english(&mut s);
+                }
             }
             if self.is_toggle_mode_keycode(data.key_code) {
                 debug!("toggle_mode key_up: code=0x{:02X}", data.key_code);
@@ -1535,9 +1536,19 @@ impl MessageHandler for Coordinator {
                 ) {
                     return act;
                 }
-                // 处理器不接管的键：先退出本模式再放行，组合保留、组合区显示交还主路径。
-                // 不退则组合经主链路结束后 active 与追加缓冲残留，之后的退格 / Esc 会被本模式吃掉。
-                self.exit_numpad_temp_english_keep_composition(&mut state);
+                // Ctrl/Alt/Win 组合：结束本次输入，把键重放给宿主（吞掉会让 Ctrl+S 这类快捷键静默失效）。
+                // 就地收尾而不落回主链路：主链路在 Ctrl/Alt 分支之前有「Ctrl+←/→ 整音节跳」，会截走这两个键，
+                // 留下没有候选的半截组合。
+                if data.modifiers & MOD_SHORTCUT != 0 {
+                    state.active = None;
+                    state.numpad_temp_english_buffer.clear();
+                    self.reset_pinyin_composition(&mut state);
+                    self.notify_ui_hide();
+                    return KeyAction::ClearCompositionThenPassThrough;
+                }
+                // 其余不接管的键：吃掉，模式、缓冲、组合区原样不变。C++ 在会话中已吃下并转发这类键，
+                // 回 PassThrough 在严格宿主上就是丢键。
+                return KeyAction::Consumed;
             }
             None => {}
         }

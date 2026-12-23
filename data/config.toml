@@ -587,7 +587,7 @@ numpad_behavior = "direct"
 # 与 numpad_behavior 正交，仅覆盖单键直接上屏的路径，临时英文、网址、快捷输入等先入缓冲的模式不受影响。
 numpad_half_width = false
 # 小键盘直入临时英文：中文组词时按小键盘数字或 + - * / 不选词也不顶屏，而是保留当前编码进入
-# 临时英文缓冲，后续按键逐个追加；退格删空或 Esc 回到中文空闲。
+# 临时英文缓冲，后续按键逐个追加；空格 / 回车 / Shift 松开上屏后回到中文空闲，退格删空或 Esc 也回到中文空闲。
 # 仅 NumLock 开启且无修饰键时生效，始终半角，小数点不纳入，macOS 不触发；与 numpad_behavior 两档兼容，与 temp_english 段无关。
 numpad_temp_english = false
 
