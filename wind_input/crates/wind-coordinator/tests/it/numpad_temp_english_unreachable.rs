@@ -1,7 +1,4 @@
-//! `NumpadTempEnglish` 当前没有进入路径：任何配置与按键都不得进入该模式。
-//!
-//! 同时对照开关 `input.numpad_temp_english` 关闭/开启两份配置，逐键断言动作、模式、缓冲、
-//! 组合区与候选数完全一致。接入触发逻辑时同步改写本测试。
+//! 开关 `input.numpad_temp_english` 关闭时，任何配置与按键都不得进入 `NumpadTempEnglish`。
 
 use std::path::PathBuf;
 use wind_bridge::handler::{KeyEventData, MessageHandler};
@@ -125,56 +122,23 @@ fn sequence() -> Vec<KeyEventData> {
     steps
 }
 
-fn snapshot(coord: &Coordinator) -> String {
-    format!(
-        "mode={:?} input={:?} preedit={:?} cands={}",
-        coord.debug_active_mode(),
-        coord.debug_input_buffer(),
-        coord.debug_preedit(),
-        coord.debug_candidate_count(),
-    )
-}
-
 #[test]
-fn numpad_temp_english_never_entered_and_switch_changes_nothing() {
+fn switch_off_never_enters() {
     let data = data_dir();
     let datadir = data.as_deref();
     let steps = sequence();
     for base in base_configs() {
-        let mut off = base.clone();
+        let mut off = base;
         off.input.numpad_temp_english = false;
-        let mut on = base;
-        on.input.numpad_temp_english = true;
         let off_coord = Coordinator::new_headless(off, datadir);
-        let on_coord = Coordinator::new_headless(on, datadir);
         assert_ne!(off_coord.debug_active_mode(), Some(NUMPAD_TEMP_ENGLISH));
-        assert_ne!(on_coord.debug_active_mode(), Some(NUMPAD_TEMP_ENGLISH));
 
         for (i, step) in steps.iter().enumerate() {
-            let act_off = format!("{:?}", off_coord.handle_key_event(step));
-            let act_on = format!("{:?}", on_coord.handle_key_event(step));
-            let snap_off = snapshot(&off_coord);
-            let snap_on = snapshot(&on_coord);
+            off_coord.handle_key_event(step);
             assert_ne!(
                 off_coord.debug_active_mode(),
                 Some(NUMPAD_TEMP_ENGLISH),
                 "step {i} vk=0x{:02X} 不得进入 NumpadTempEnglish（numpad_temp_english=false）",
-                step.key_code
-            );
-            assert_ne!(
-                on_coord.debug_active_mode(),
-                Some(NUMPAD_TEMP_ENGLISH),
-                "step {i} vk=0x{:02X} 不得进入 NumpadTempEnglish（numpad_temp_english=true）",
-                step.key_code
-            );
-            assert_eq!(
-                act_on, act_off,
-                "step {i} vk=0x{:02X}: 开关不得改变动作（on={act_on} off={act_off}）",
-                step.key_code
-            );
-            assert_eq!(
-                snap_on, snap_off,
-                "step {i} vk=0x{:02X}: 开关不得改变状态（on={snap_on} off={snap_off}）",
                 step.key_code
             );
         }

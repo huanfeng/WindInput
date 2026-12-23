@@ -136,6 +136,9 @@
 
 K8 那五个 `if let Some` 已经是一张有序表，不再抽成函数指针数组——调用点只有一个，改了也不减少分支。
 
+K5 内还有一条截胡：小键盘临英模式里的 Shift keyup 返回 `Consumed`，排在修饰键选词 / 会话动作 /
+方案级修饰键绑定之后、`is_toggle_mode_keycode` 之前——不截会落到中英切换，把整个组合连同追加缓冲丢弃。
+
 ### 4.2 候选后处理的平行路径（现状）
 
 规范顺序：**过滤 `apply_filter` → 单字 `apply_single_char` → 调频 `apply_freq_rerank*` → shadow

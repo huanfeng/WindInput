@@ -27,6 +27,26 @@
 
 ---
 
+## 2026-12-23 · 新增「小键盘直入临时英文」（默认关）（0.137）
+
+- 合入：待合并；范围：全方案的中文组词态；开关 `input.numpad_temp_english`（默认 `false`）
+- 变化：开着开关时，中文组词中按小键盘数字或 `+ - * /`，前：按 `input.numpad_behavior` 选词或顶屏出字
+  （组词 `ni` 时按小键盘 1：follow_main 选第 1 个候选，direct 顶屏出字）→ 后：不选词也不顶屏，保留当前
+  编码进入临时英文缓冲，组合区显示 `ni1`；接着按 `+`、`g`、Shift+G 得 `ni1+gG`。字母（Shift 取大写）、
+  数字、标点、小键盘字符逐个追加；退格删到最后一个字符，删到空或按 Esc 回到中文空闲，原编码不恢复。
+  开关关着时一切照旧。
+- 触发条件：需开 `input.numpad_temp_english`，且 NumLock 开、不带修饰键、正在组词（有编码或已转换前缀）；
+  联想态与其它独占模式内不触发
+- 限制：小数点 `.` 不纳入——按它会退出模式并交回主路径，已追加内容不保留（原编码由主路径的标点行为处置）；macOS 宿主不上报 NumLock 状态，
+  本功能在 macOS 上不触发（旧版 TSF DLL 同理）；空格 / 回车 / Shift 上屏尚未实现，将在后续版本补上——
+  在此之前空格 / 回车会退出模式并只上屏原编码（已追加内容丢弃），Shift 松开暂无动作
+- 回退旧行为：`input.numpad_temp_english = false`（默认）
+- 钉住的测试：`wind-coordinator` 的 `numpad_temp_english::{b_enter_keeps_code_and_clears_candidates,
+  c_appends_chars_with_caret_at_end, d_backspace_to_empty_returns_to_chinese_idle,
+  e_esc_clears_and_returns_to_idle, k_numpad_decimal_is_not_appended}` 与
+  `numpad_temp_english_unreachable::switch_off_never_enters`
+- 来源：内部
+
 ## 2026-12-17 · 手动分隔符下拼写纠错照常生效（0.137）
 
 - 合入：待合并；范围：全拼带手动分隔符 `'` 的输入（含混输的拼音侧），双拼不涉及
