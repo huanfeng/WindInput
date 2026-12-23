@@ -98,6 +98,7 @@ fn phrase_add_list_toggle_remove() {
             enabled: true,
             is_system: false,
             preview: "北京市朝阳区".into(),
+            group: String::new(),
         }],
         "编码与内容去掉首尾空白、默认启用、归属用户"
     );
@@ -106,6 +107,133 @@ fn phrase_add_list_toggle_remove() {
     m.phrase_remove("dz", "北京市朝阳区").unwrap();
     assert!(mine(&m).is_empty());
     assert!(m.phrase_add("dz", "  ").is_err(), "空内容拒收");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 带随包短语组的核心：`builtin` 是组文件（id, 正文），放进临时数据目录。
+fn core_with_groups(tag: &str, builtin: &[(&str, &str)]) -> (MobileCore, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("wind_mobile_pg_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (data, user) = (root.join("data"), root.join("user"));
+    std::fs::create_dir_all(data.join("phrases")).unwrap();
+    std::fs::create_dir_all(&user).unwrap();
+    for (id, body) in builtin {
+        std::fs::write(data.join(format!("phrases/{id}.phrases.toml")), body).unwrap();
+    }
+    let (coord, _rx) = Coordinator::new_session(
+        Config::default(),
+        Some(&data),
+        Some(&user),
+        InputProfile::mobile(),
+    );
+    let core = MobileCore {
+        coord,
+        warming: Arc::new(AtomicBool::new(false)),
+        data_dir: data,
+        auto_spaced: AtomicBool::new(false),
+        auto_space: AtomicBool::new(true),
+        touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
+    };
+    (core, root)
+}
+
+/// 打一串码，返回候选文本，再 Esc 清掉。
+fn typed(m: &MobileCore, code: &str) -> Vec<String> {
+    for ch in code.chars() {
+        dispatch_key(&m.coord, ch.to_ascii_uppercase() as u32, 0);
+    }
+    let items = m.candidates(0, 50).items;
+    dispatch_key(&m.coord, 0x1B, 0);
+    items
+}
+
+const ADDR: &str =
+    "name = \"地址\"\n[[phrases]]\ncode = 'dzgs'\ntext = '公司地址'\nweight = 1000\n";
+const DESKTOP_ONLY: &str = "name = \"桌面\"\n[[phrases]]\ncode = 'dkdk'\ntext = '桌面项'\nweight = 1000\nplatform = 'windows'\n";
+
+/// 系统短语组：列表、条目归属、整组开关真的落到输入、恢复默认把随包组开回来。
+#[test]
+fn phrase_group_toggle_reaches_input_and_restore_reopens() {
+    let (m, dir) = core_with_groups("group", &[("addr", ADDR), ("desk", DESKTOP_ONLY)]);
+    let groups = m.phrase_groups();
+    assert_eq!(
+        groups,
+        [PhraseGroup {
+            id: "addr".into(),
+            label: "地址".into(),
+            builtin: true,
+            enabled: true,
+            entries: 1,
+            off_schemas: vec![],
+            broken: false,
+        }],
+        "本平台一条都没有的随包组不列"
+    );
+    let p = m.phrases().into_iter().find(|p| p.code == "dzgs").unwrap();
+    assert_eq!((p.is_system, p.group.as_str()), (true, "addr"));
+    assert!(typed(&m, "dzgs").contains(&"公司地址".to_string()));
+
+    m.phrase_group_set_enabled("addr", false).unwrap();
+    assert!(!m.phrase_groups()[0].enabled);
+    assert!(!typed(&m, "dzgs").contains(&"公司地址".to_string()));
+    assert!(m.phrase_group_set_enabled("nope", true).is_err());
+
+    m.phrases_restore_defaults().unwrap();
+    assert!(m.phrase_groups()[0].enabled);
+    assert!(typed(&m, "dzgs").contains(&"公司地址".to_string()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 用户短语分库：默认库恒在最前；分库条目增删开关与整库开关都立即作用于输入。
+#[test]
+fn phrase_lib_entries_and_toggle_reach_input() {
+    let (m, dir) = core("libs", None);
+    assert_eq!(m.phrase_libs().len(), 1, "没有分库时只有默认库");
+    {
+        use wind_coordinator::web_host::WebDataHost;
+        let store = m.coord.user_store().unwrap();
+        store.create_phrase_lib("工作").unwrap();
+    }
+
+    m.phrase_lib_add("工作", " gsdh ", " 公司电话 ").unwrap();
+    assert!(m.phrase_lib_add("工作", "gsdh", " ").is_err());
+    assert!(m.phrase_lib_add("没有", "a", "b").is_err());
+    let hit = |m: &MobileCore| typed(m, "gsdh").contains(&"公司电话".to_string());
+    assert!(hit(&m));
+    let e = m.phrase_lib_entries("工作").unwrap();
+    assert_eq!(
+        (e.len(), e[0].code.as_str(), e[0].enabled),
+        (1, "gsdh", true)
+    );
+    assert!(
+        m.phrases().iter().all(|p| p.code != "gsdh"),
+        "分库条目不混进默认库列表"
+    );
+    let libs = m.phrase_libs();
+    assert_eq!((libs[0].name.as_str(), libs[0].entries), ("", 0));
+    assert_eq!((libs[1].name.as_str(), libs[1].entries), ("工作", 1));
+
+    m.phrase_lib_set_enabled("工作", false).unwrap();
+    assert!(!m.phrase_libs()[1].enabled);
+    assert!(!hit(&m));
+    m.phrase_lib_set_enabled("工作", true).unwrap();
+    assert!(hit(&m));
+
+    m.phrase_lib_entry_set_enabled("工作", "gsdh", "公司电话", false)
+        .unwrap();
+    assert!(!hit(&m));
+    m.phrase_lib_entry_set_enabled("工作", "gsdh", "公司电话", true)
+        .unwrap();
+    m.phrase_lib_remove("工作", "gsdh", "公司电话").unwrap();
+    assert!(m.phrase_lib_entries("工作").unwrap().is_empty());
+
+    // 默认库也能整库关
+    m.phrase_add("dz", "北京市朝阳区").unwrap();
+    assert!(typed(&m, "dz").contains(&"北京市朝阳区".to_string()));
+    m.phrase_lib_set_enabled("", false).unwrap();
+    assert!(!m.phrase_libs()[0].enabled);
+    assert!(!typed(&m, "dz").contains(&"北京市朝阳区".to_string()));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -132,5 +260,7 @@ fn readonly_rejects_writes_with_reason() {
     assert!(m.user_words_clear("pinyin").is_err());
     assert_eq!(m.user_words("pinyin", "", 0, 50), UserWordPage::default());
     assert!(m.phrase_add("dz", "地址").is_err(), "短语写入同样受只读闸");
+    assert!(m.phrase_lib_set_enabled("", false).is_err());
+    assert!(m.phrase_group_set_enabled("datetime", false).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
