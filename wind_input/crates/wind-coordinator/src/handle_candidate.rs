@@ -491,7 +491,7 @@ impl Coordinator {
 
     /// 历史文本在屏幕上实际呈现的形态：按当前简繁方向转换一次（与上屏出口同一转换器）。
     /// 一对多变体由调用方经 `shown` 显式给出，不走这里。
-    fn history_shown_form(&self, text: &str) -> String {
+    pub(crate) fn history_shown_form(&self, text: &str) -> String {
         let conv = match self
             .conv_dir_mirror
             .load(std::sync::atomic::Ordering::Relaxed)

@@ -877,7 +877,7 @@ impl ReverseLookup {
     ///
     /// 全都没命中且词含 ASCII 字母时，再按大小写变形重试一遍（见 [`case_fallbacks`]）。
     pub fn comment_of(&self, text: &str, code: Option<&str>, schema: &str) -> String {
-        self.comment_in(None, text, code, schema, CaseFallback::Both)
+        self.comment_in(None, text, code, &[schema], CaseFallback::Both)
     }
 
     /// [`Self::comment_of`] / [`Self::comment_of_id`]（`id` 为 `Some`）的通用形：可指定大小写
@@ -887,10 +887,10 @@ impl ReverseLookup {
         id: Option<&str>,
         text: &str,
         code: Option<&str>,
-        schema: &str,
+        schemas: &[&str],
         fallback: CaseFallback,
     ) -> String {
-        self.comment_in(id, text, code, schema, fallback)
+        self.comment_in(id, text, code, schemas, fallback)
     }
 
     /// 只在 id 为 `id` 的那个注释库里查（`${dict:id}`）；其余同 [`Self::comment_of`]，
@@ -900,7 +900,7 @@ impl ReverseLookup {
     /// `${dict:en} ${dict:chaifen}`。
     /// 不存在的 id 得空串（与查不到同档）。
     pub fn comment_of_id(&self, id: &str, text: &str, code: Option<&str>, schema: &str) -> String {
-        self.comment_in(Some(id), text, code, schema, CaseFallback::Both)
+        self.comment_in(Some(id), text, code, &[schema], CaseFallback::Both)
     }
 
     /// 写入各库对应的 `[[ui.comment_dicts]].id`（`(源文件路径, ids)`，路径同 `reload_comments`）。
@@ -929,7 +929,7 @@ impl ReverseLookup {
     /// 不变量：[`Self::comment_of`] 的结果总在本函数的结果里——它取的是某个库的那一条，
     /// 而那个库在这里出的正是同一条（逐库「先同码后首条」与跨库两遍扫描对单个库等价）。
     pub fn comments_of(&self, text: &str, code: Option<&str>, schema: &str) -> Vec<String> {
-        self.comments_of_with(text, code, schema, CaseFallback::Both)
+        self.comments_of_with(text, code, &[schema], CaseFallback::Both)
     }
 
     /// [`Self::comments_of`] 的通用形：可指定大小写回退的方向（见 [`CaseFallback`]）。
@@ -937,7 +937,7 @@ impl ReverseLookup {
         &self,
         text: &str,
         code: Option<&str>,
-        schema: &str,
+        schemas: &[&str],
         fallback: CaseFallback,
     ) -> Vec<String> {
         let code = code.filter(|c| !c.is_empty());
@@ -948,7 +948,7 @@ impl ReverseLookup {
             }
         };
         let mut exact = false;
-        for src in self.applicable_comments(None, schema) {
+        for src in self.applicable_comments(None, schemas) {
             let one = code
                 .and_then(|c| src.lookup_by_code(text, c))
                 .or_else(|| src.lookup_first(text));
@@ -960,7 +960,7 @@ impl ReverseLookup {
         if !exact {
             let variants = fallback.variants(text);
             if !variants.is_empty() {
-                for src in self.applicable_comments(None, schema) {
+                for src in self.applicable_comments(None, schemas) {
                     if let Some(s) = variants.iter().find_map(|v| src.lookup_first(v)) {
                         push(s);
                     }
@@ -977,10 +977,10 @@ impl ReverseLookup {
     fn applicable_comments<'a>(
         &'a self,
         id: Option<&'a str>,
-        schema: &'a str,
+        schemas: &'a [&'a str],
     ) -> impl Iterator<Item = &'a CommentSource> + 'a {
         self.comments.iter().filter(move |s| {
-            s.applies_to(schema)
+            schemas.iter().any(|x| s.applies_to(x))
                 && match id {
                     Some(id) => s.ids.iter().any(|i| i == id),
                     None => !s.named_only,
@@ -993,10 +993,10 @@ impl ReverseLookup {
         id: Option<&str>,
         text: &str,
         code: Option<&str>,
-        schema: &str,
+        schemas: &[&str],
         fallback: CaseFallback,
     ) -> String {
-        let applicable = || self.applicable_comments(id, schema);
+        let applicable = || self.applicable_comments(id, schemas);
         if let Some(c) = code.filter(|c| !c.is_empty())
             && let Some(hit) = applicable().find_map(|s| s.lookup_by_code(text, c))
         {

@@ -931,8 +931,8 @@ fn lower_only_fallback_never_raises_case() {
         ]],
     );
     for (name, rl) in &both {
-        let one = |t: &str| rl.comment_of_with(None, t, None, "", CaseFallback::LowerOnly);
-        let all = |t: &str| rl.comments_of_with(t, None, "", CaseFallback::LowerOnly);
+        let one = |t: &str| rl.comment_of_with(None, t, None, &[""], CaseFallback::LowerOnly);
+        let all = |t: &str| rl.comments_of_with(t, None, &[""], CaseFallback::LowerOnly);
         assert_eq!(one("asp"), "", "{name}：小写词不得升格去命中大写缩写");
         assert!(all("asp").is_empty(), "{name}");
         assert_eq!(one("Asp"), "", "{name}：首字母大写同样不得升到全大写");
@@ -956,12 +956,12 @@ fn lower_only_fallback_never_raises_case() {
     );
     for (name, rl) in &both {
         assert_eq!(
-            rl.comment_of_with(None, "asp", None, "", CaseFallback::LowerOnly),
+            rl.comment_of_with(None, "asp", None, &[""], CaseFallback::LowerOnly),
             "n.毒蛇",
             "{name}"
         );
         assert_eq!(
-            rl.comments_of_with("asp", None, "", CaseFallback::LowerOnly),
+            rl.comments_of_with("asp", None, &[""], CaseFallback::LowerOnly),
             ["n.毒蛇"],
             "{name}"
         );

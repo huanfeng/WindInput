@@ -33,6 +33,7 @@ pub const TEXT_ROLES: &[&str] = &[
     "chaizi_all",
     "chaizi_code_all",
     "dict",
+    "orig",
     // 气泡候选上下文
     "word_code",
     "code_source",
