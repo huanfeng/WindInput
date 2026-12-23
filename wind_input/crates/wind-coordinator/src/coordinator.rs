@@ -4931,7 +4931,8 @@ impl Coordinator {
                 // 否则当前这屏候选要等下一次按键才更新）。
                 if filter_changed {
                     let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if !s.input_buffer.is_empty() {
+                    if !s.input_buffer.is_empty() && Self::candidates_rebuild_from_input_buffer(&s)
+                    {
                         self.update_candidates(&mut s);
                         self.notify_ui_update(&s);
                     }
@@ -7203,7 +7204,13 @@ impl Coordinator {
         } else {
             String::new()
         };
-        if state.candidates.is_empty() && state.input_buffer.is_empty() && mode_label.is_empty() {
+        // 小键盘临英的显示主体是「已转换前缀 + 原编码 + 追加缓冲」，已转换前缀非空时原编码缓冲可以为空，
+        // 只看 `input_buffer` 会把它当成空会话隐藏。
+        if state.candidates.is_empty()
+            && state.input_buffer.is_empty()
+            && mode_label.is_empty()
+            && !matches!(state.active, Some(ModeKind::NumpadTempEnglish))
+        {
             self.clear_hover(); // 组合结束的最常见隐藏出口（不经 notify_ui_hide），须自行归零
             self.emit_hide();
             self.reset_first_show();
@@ -7760,7 +7767,7 @@ impl Coordinator {
         self.refresh_config_in_memory(|c| c.input.filter_mode = mode.as_config().to_string());
         // 组合中：以新范围重建候选并刷新
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !s.input_buffer.is_empty() {
+        if !s.input_buffer.is_empty() && Self::candidates_rebuild_from_input_buffer(&s) {
             self.update_candidates(&mut s);
             self.notify_ui_update(&s);
         }
@@ -7810,7 +7817,7 @@ impl Coordinator {
             return None; // 清临时态后恰好回到同一状态：什么都没变，不弹泡
         }
         // 组合中：以新状态重建候选并刷新（与 `set_filter_mode` 同）。
-        if !state.input_buffer.is_empty() {
+        if !state.input_buffer.is_empty() && Self::candidates_rebuild_from_input_buffer(state) {
             self.update_candidates(state);
             self.notify_ui_update(state);
         }

@@ -1495,7 +1495,7 @@ impl Coordinator {
     /// `raw_key_code` / `raw_modifiers` 必须是 K4 小键盘归一化之前的值：follow_main 会把键码改写成
     /// 主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了「无修饰键」。小数点 `.` 不纳入。
     ///
-    /// 进入后原编码原样留在组合区（组合区显示不变），候选清空并隐藏，触发字符进追加缓冲。
+    /// 进入后原编码留在缓冲，候选清空，组合区显示为 `committed_text + input_buffer + 追加缓冲`（见 `refresh_numpad_temp_english`）。
     pub(crate) fn try_enter_numpad_temp_english(
         &self,
         state: &mut State,
@@ -1527,24 +1527,79 @@ impl Coordinator {
         // 先清再装：上一次会话若经未收口的路径退出，残留的追加串不得拼进这一次。
         state.numpad_temp_english_buffer.clear();
         state.numpad_temp_english_buffer.push(ch);
-        self.notify_ui_hide();
-        Some(KeyAction::Consumed)
+        Some(self.refresh_numpad_temp_english(state))
+    }
+
+    /// 小键盘临英的组合区显示：`committed_text + 原编码 + 追加缓冲`，光标恒在串尾。
+    /// 与 `overlay_caret_parts` 的本模式臂同源（那里以同样的拼法作只读前缀与主体），改一处必改另一处。
+    fn sync_numpad_temp_english_preedit(state: &mut State) {
+        // 原编码取用户所打的大小写形态（与主路径的 `project_case` 同义）：缓冲恒小写，大写只在影子串里。
+        state.preedit = format!(
+            "{}{}{}",
+            state.committed_text,
+            preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased),
+            state.numpad_temp_english_buffer
+        );
+    }
+
+    /// 小键盘临英的统一刷新：同步组合区显示 → 下发候选帧 → 返回组合区动作。
+    /// 本模式恒无候选，这里不重建候选。候选帧照发：编码归宿主画时 UI 侧按零候选隐藏，
+    /// 编码归候选窗画的显示方式下它是唯一的编码来源。
+    fn refresh_numpad_temp_english(&self, state: &mut State) -> KeyAction {
+        Self::sync_numpad_temp_english_preedit(state);
+        let text = state.preedit.clone();
+        let caret_pos = self.overlay_caret(state);
+        self.notify_ui_update(state);
+        KeyAction::UpdateComposition { text, caret_pos }
+    }
+
+    /// 往追加缓冲尾增一个字符并刷新组合区显示。
+    fn append_numpad_temp_english(&self, state: &mut State, ch: char) -> KeyAction {
+        state.numpad_temp_english_buffer.push(ch);
+        self.refresh_numpad_temp_english(state)
+    }
+
+    /// 处理器不接管的键放行之前的退出：清模式标志与追加缓冲，组合保留，组合区显示交还主路径。
+    pub(crate) fn exit_numpad_temp_english_keep_composition(&self, state: &mut State) {
+        state.active = None;
+        state.numpad_temp_english_buffer.clear();
+        self.sync_preedit_to_highlight(state);
+    }
+
+    /// 「组合中就按 `input_buffer` 重建候选」那类刷新点的闸门。小键盘临英虽然保留着 `input_buffer`，
+    /// 但恒无候选、组合区另有拼法，按主路重建会把中文候选带回来；辅助码叠在主路缓冲上，照旧重建。
+    pub(crate) fn candidates_rebuild_from_input_buffer(state: &State) -> bool {
+        !matches!(state.active, Some(ModeKind::NumpadTempEnglish))
     }
 
     /// 小键盘直入临时英文模式的按键处理。返回 `None` = 本模式不接管该键，调用方（K16 臂）会先退出本模式再放行。
     ///
-    /// key_up 事件不进本处理器（K5 已处理）。Shift keyup 目前照旧走 K5 的中英切换，切换会经
-    /// `take_input_on_mode_switch_raw` 把整个组合连同追加缓冲一并丢弃。
-    /// TODO(slice-4): 在 K5 `is_toggle_mode_keycode` 之前把 Shift keyup 截胡为提交。
+    /// key_up 事件不进本处理器（K5 已处理）；Shift keyup 在 K5 截为无操作，TODO(slice-4) 改为提交整串。
+    /// `raw_key_code` / `raw_modifiers` 是 K4 小键盘归一化之前的值，理由同 `try_enter_numpad_temp_english`。
     pub(crate) fn handle_numpad_temp_english_key(
         &self,
         state: &mut State,
         data: &KeyEventData,
+        raw_key_code: u32,
+        raw_modifiers: u32,
     ) -> Option<KeyAction> {
         // Ctrl/Alt/Win 组合一律不接管（同各处理器的 overlay_ctrl_alt_guard）：交主链路清组合并把键还给宿主。
         if data.modifiers & MOD_SHORTCUT != 0 {
             return None;
         }
+        // 字符推导与临英同一套：`printable_char`（字母按 Shift 取大小写、主键盘数字、可打印 ASCII 标点）。
+        // 小键盘按原始键码取，与触发字符同一取法：小数点不纳入，NumLock 关时不认（数字键此时是导航键，
+        // 运算符同样不追加）。
+        let shift = raw_modifiers & MOD_SHIFT != 0;
+        let typed = if raw_key_code == keymap::VK_DECIMAL {
+            None
+        } else if numpad_char(raw_key_code).is_some() {
+            (data.toggles & TOGGLE_NUMLOCK != 0)
+                .then(|| numpad_char(raw_key_code))
+                .flatten()
+        } else {
+            printable_char(data.key_code, shift)
+        };
         match data.key_code {
             // Esc：放弃整个组合并回中文空闲，原编码不恢复。实现收口在 `cancel_session`。
             keymap::VK_ESCAPE => Some(self.cancel_session(state)),
@@ -1554,17 +1609,17 @@ impl Coordinator {
                     // 删到空：与 Esc 同一出口，回中文空闲、原编码不恢复。
                     Some(self.cancel_session(state))
                 } else {
-                    Some(KeyAction::Consumed)
+                    Some(self.refresh_numpad_temp_english(state))
                 }
             }
             // TODO(slice-4): 上屏 committed_text + input_buffer + 追加缓冲，回中文空闲。
             keymap::VK_SPACE | keymap::VK_RETURN => None,
-            // TODO(slice-4): 追加一个字符，Shift 按住时取大写。
-            keymap::VK_A..=keymap::VK_Z => None,
-            // TODO(slice-4): 追加一个字符。
-            keymap::VK_0..=keymap::VK_9 => None,
-            // TODO(slice-4): 可打印 ASCII 标点与小键盘原始字符各追加一个字符。其余功能键原样透传。
-            _ => None,
+            // 字母（Shift 按住取大写）与主键盘数字：追加一个字符。
+            keymap::VK_A..=keymap::VK_Z | keymap::VK_0..=keymap::VK_9 => {
+                typed.map(|ch| self.append_numpad_temp_english(state, ch))
+            }
+            // 小键盘原始字符与可打印 ASCII 标点：追加一个字符；其余功能键不接管，原样透传。
+            _ => typed.map(|ch| self.append_numpad_temp_english(state, ch)),
         }
     }
 

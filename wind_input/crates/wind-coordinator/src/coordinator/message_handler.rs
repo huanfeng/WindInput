@@ -1263,6 +1263,14 @@ impl MessageHandler for Coordinator {
             {
                 return act;
             }
+            // 小键盘临英模式里的 Shift keyup 截为无操作（TODO(slice-4) 改为提交整串）：放行会落到下面的
+            // 中英切换，把整个组合连同追加缓冲丢弃。排在选词 / 会话动作 / 方案级修饰键绑定之后，撞键时它们优先。
+            if matches!(data.key_code, keymap::VK_LSHIFT | keymap::VK_RSHIFT) && {
+                let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                s.active == Some(ModeKind::NumpadTempEnglish)
+            } {
+                return KeyAction::Consumed;
+            }
             if self.is_toggle_mode_keycode(data.key_code) {
                 debug!("toggle_mode key_up: code=0x{:02X}", data.key_code);
                 // 切换前是否有未上屏的编码/候选（决定是否需要结束应用 composition）。
@@ -1519,13 +1527,17 @@ impl MessageHandler for Coordinator {
             Some(ModeKind::Mix(_)) => return self.handle_mix_key(&mut state, data),
             Some(ModeKind::AuxCode) => return self.handle_aux_code_key(&mut state, data),
             Some(ModeKind::NumpadTempEnglish) => {
-                if let Some(act) = self.handle_numpad_temp_english_key(&mut state, data) {
+                if let Some(act) = self.handle_numpad_temp_english_key(
+                    &mut state,
+                    data,
+                    raw_key_code,
+                    raw_modifiers,
+                ) {
                     return act;
                 }
-                // 处理器不接管的键：先退出本模式再放行，组合保留。
+                // 处理器不接管的键：先退出本模式再放行，组合保留、组合区显示交还主路径。
                 // 不退则组合经主链路结束后 active 与追加缓冲残留，之后的退格 / Esc 会被本模式吃掉。
-                state.active = None;
-                state.numpad_temp_english_buffer.clear();
+                self.exit_numpad_temp_english_keep_composition(&mut state);
             }
             None => {}
         }
@@ -1609,7 +1621,7 @@ impl MessageHandler for Coordinator {
 
         // 〔K19a 小键盘直入临时英文〕
         // 中文组词中按不带修饰键的小键盘数字或 `+ - * /`（NumLock 开）→ 进入小键盘临时英文模式：
-        // 原编码留在组合区，候选清空并隐藏，触发字符进追加缓冲。
+        // 原编码留在缓冲，候选清空，组合区显示为「原编码 + 追加缓冲」，触发字符进追加缓冲。
         //
         // 位置：K19 前缀夺取之后（`u+` 一类前缀照旧先判），K20 码元闸门之前——开关开着时小键盘键
         // 恒进本模式，码元闸门 / 符号缓冲闸门 / 会话动作绑定 / 数字选词 / 小键盘 direct 一律让位。

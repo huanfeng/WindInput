@@ -3022,7 +3022,7 @@ impl Coordinator {
     /// `update_*_candidates` 的 `state.preedit` 组装同源（preedit = 前缀 + 主体）。
     ///
     /// 临拼 / mix 的主体是引擎 `preedit_display`（含插入的音节分隔符，与缓冲不同形），取自
-    /// `overlay_body`；临英 / 特殊 / URL 的主体恒等于自身缓冲，直接用缓冲。
+    /// `overlay_body`；临英 / 特殊 / URL / 小键盘临英的主体恒等于自身缓冲，直接用缓冲。
     fn overlay_caret_parts(state: &State) -> Option<(String, &str, &str, usize)> {
         Some(match state.active? {
             ModeKind::TempPinyin => (
@@ -3075,8 +3075,18 @@ impl Coordinator {
                 let buf = overlay.session.buffer();
                 (overlay.preedit_prefix.clone(), buf, buf, buf.len())
             }
-            // 小键盘临英没有 overlay 光标形态，走非 overlay 兜底。
-            ModeKind::NumpadTempEnglish => return None,
+            // 小键盘临英：只读前缀 = 已转换前缀 + 原编码（用户所打的大小写），主体 = 追加缓冲，光标恒在串尾。
+            // 与 `sync_numpad_temp_english_preedit` 的 preedit 拼法同源。
+            ModeKind::NumpadTempEnglish => (
+                format!(
+                    "{}{}",
+                    state.committed_text,
+                    preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased)
+                ),
+                &state.numpad_temp_english_buffer,
+                &state.numpad_temp_english_buffer,
+                state.numpad_temp_english_buffer.len(),
+            ),
         })
     }
 
@@ -4790,6 +4800,8 @@ impl Coordinator {
         } else if state.active == Some(ModeKind::TempEnglish) {
             // 临英的码在 `temp_english_buffer`，主路径读空的 `input_buffer` 会把候选窗当场清空。
             self.update_temp_english_candidates(state);
+        } else if state.active == Some(ModeKind::NumpadTempEnglish) {
+            // 本模式恒无候选：主路径会按非空的 `input_buffer` 把中文候选重建出来，组合区显示也被改写。
         } else {
             self.update_candidates(state);
         }
