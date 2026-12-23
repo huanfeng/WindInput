@@ -10,7 +10,11 @@ fn coord(tag: &str, compat: &str, f: impl FnOnce(&mut Config)) -> Arc<Coordinato
     std::fs::write(dir.join("compat.toml"), compat).unwrap();
     let mut cfg = Config::default();
     f(&mut cfg);
-    Coordinator::new_headless_with_ui_at(cfg, None, Some(&dir)).0
+    // 不带持久化：开着「记住上次状态」的用例否则会把切换写进本机真实的状态目录，下次再读回来。
+    let c = Coordinator::new_headless_with_ui(cfg, None).0;
+    *c.app_compat.lock().unwrap() = wind_config::app_compat::AppCompat::load(None, Some(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+    c
 }
 
 fn focus_win(c: &Coordinator, pid: u32, name: &str, class: &str) {

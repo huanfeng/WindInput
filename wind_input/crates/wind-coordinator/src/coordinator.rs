@@ -2551,13 +2551,16 @@ impl Coordinator {
 
         // Shadow 规则已迁至 redb（self.store 的 SHADOW 表，事务持久），不再用 shadow.json。
         // 从 state.toml 加载工具栏位置（按显示器 key 独立存储）。
+        // 不写盘的实例（无 `store`）也不读：`state_dir()` 是进程外的全局路径，测试夹具读到的是本机
+        // 真实的「上次状态」。
+        // 在 `store` 被 move 进结构体之前取：字段字面量按书写顺序求值，`state_writer` 排在 `store` 之后。
+        let persists_state = store.is_some();
         let runtime_state = Config::state_dir()
+            .filter(|_| persists_state)
             .map(|d| wind_config::RuntimeState::load(&d))
             .unwrap_or_default();
         let toolbar_anchors_init = runtime_state.toolbar_anchors.clone();
         let softkeyboard_anchors_init = runtime_state.softkeyboard_anchors.clone();
-        // 在 `store` 被 move 进结构体之前取：字段字面量按书写顺序求值，`state_writer` 排在 `store` 之后。
-        let persists_state = store.is_some();
         // 全局方案初值取引擎解析后的活跃方案（含定制版隐藏降级），而不是 `schema.active` 原值。
         let global_schema_init = engine_mgr.active_schema_id();
         let app_schemas_init = runtime_state.app_schemas.clone();
