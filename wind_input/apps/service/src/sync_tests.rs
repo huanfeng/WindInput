@@ -199,6 +199,8 @@ fn status_is_cached_and_broadcast_without_secrets() {
     assert_eq!(st["conflict_paths"][0], "config.conflict-a-1.toml");
     assert_eq!(st["last_ok"], 100);
     assert_eq!(st["running"], true);
+    // 状态先于广播可见，等这一帧处理完再看广播。
+    flush(&mut r);
     let ev = lock(&r.events).clone();
     assert_eq!(ev.last().unwrap()["phase"], "idle", "状态变化应广播");
 
@@ -211,7 +213,7 @@ fn status_is_cached_and_broadcast_without_secrets() {
     // 同样的状态再发一次不重复广播。
     let n = lock(&r.events).len();
     r.stub.send(FromSync::Status(status));
-    std::thread::sleep(Duration::from_millis(100));
+    flush(&mut r);
     assert_eq!(lock(&r.events).len(), n);
 }
 
@@ -234,6 +236,8 @@ fn status_carries_removed_devices_with_data() {
     wait_for(|| {
         r.host.rpc("sync.status", &Value::Null).unwrap()["removed_with_data"] == json!(["old-pc"])
     });
+    // 状态先于广播可见，等这一帧处理完再看广播。
+    flush(&mut r);
     let ev = lock(&r.events).clone();
     assert_eq!(ev.last().unwrap()["removed_with_data"], json!(["old-pc"]));
 }
@@ -282,6 +286,8 @@ fn status_carries_usage() {
     let st = r.host.rpc("sync.status", &Value::Null).unwrap();
     assert_eq!(st["usage"], serde_json::to_value(&usage).unwrap());
     assert_eq!(st["usage_error"], "超时");
+    // 状态先于广播可见，等这一帧处理完再看广播。
+    flush(&mut r);
     let ev = lock(&r.events).clone();
     assert_eq!(ev.last().unwrap()["usage"]["total"], 3000);
 }
@@ -736,9 +742,9 @@ fn run_active(r: &mut Rig, reply: Result<Value, String>) -> Value {
 
 fn send_status(r: &mut Rig, s: Status) {
     r.stub.send(FromSync::Status(s.clone()));
-    wait_for(|| lock(&r.host.inner).status == s);
-    // 通知在状态写入之后才发，再等一拍让 pump 跑完。
-    std::thread::sleep(Duration::from_millis(30));
+    // 通知在状态写入之后才发，等这一帧处理完。
+    flush(r);
+    assert_eq!(lock(&r.host.inner).status, s);
 }
 
 #[test]
