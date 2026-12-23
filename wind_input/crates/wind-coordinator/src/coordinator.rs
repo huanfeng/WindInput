@@ -5430,6 +5430,7 @@ impl Coordinator {
         let _ = self.ui_tx.send(UiCommand::SetPagerDisplay {
             h: pager_h.to_string(),
             v: pager_v.to_string(),
+            grid: cand.grid_pager_display.clone(),
         });
         let (num_h, num_v) = cand.page_number_display.both_str();
         let _ = self.ui_tx.send(UiCommand::SetPageNumberDisplay {

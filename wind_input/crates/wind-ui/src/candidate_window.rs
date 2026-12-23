@@ -1092,9 +1092,11 @@ impl CandidateWindow {
         self.scene_opts.truncate_keep_tail = n;
     }
 
-    /// 设置翻页栏显示覆盖（横排档、竖排档）。来自 ui.candidate.pager_bar_display。
-    pub fn set_pager_display(&mut self, h: String, v: String) {
+    /// 设置翻页栏显示覆盖（横排档、竖排档、展开态）。来自 ui.candidate.pager_bar_display /
+    /// grid_pager_display。
+    pub fn set_pager_display(&mut self, h: String, v: String, grid: String) {
         self.scene_opts.pager_display = (h, v);
+        self.scene_opts.grid_pager_display = grid;
     }
 
     /// 设置页码文字显示覆盖（横排档、竖排档）。来自 ui.candidate.page_number_display。

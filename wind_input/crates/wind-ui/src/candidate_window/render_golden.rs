@@ -1126,7 +1126,7 @@ fn render_misc_default() -> String {
 
     for (label, vertical) in [("隐藏翻页 横排", false), ("隐藏翻页 竖排", true)] {
         let mut w = mk(vertical);
-        w.set_pager_display("hide".into(), "hide".into());
+        w.set_pager_display("hide".into(), "hide".into(), String::new());
         w.update("nihao", 3, "拼", candidates(), 0, 1, 1, 3);
         both(label, &mut w);
     }

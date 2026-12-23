@@ -174,6 +174,8 @@ impl CandidateWindow {
             swap_preedit_when_above: self.scene_opts.swap_preedit_when_above,
             pager_in_preedit: a.pager_in_preedit,
             pager_display: a.pager_display.clone(),
+            // 预览只画未展开的候选窗
+            grid_pager_display: String::new(),
             page_number_display: a.page_number_display.clone(),
             min_window_width_horizontal: a.min_size[0],
             min_window_width_vertical: a.min_size[1],

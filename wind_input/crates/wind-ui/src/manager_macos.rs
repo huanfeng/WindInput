@@ -648,7 +648,7 @@ impl Forwarder {
             UiCommand::SkinSignal(sig) => self.win.skin_signal(sig),
             UiCommand::SetPagerInPreedit(v) => self.win.set_pager_in_preedit(v),
             UiCommand::SetCandidateTruncateKeepTail(n) => self.win.set_truncate_keep_tail(n),
-            UiCommand::SetPagerDisplay { h, v } => self.win.set_pager_display(h, v),
+            UiCommand::SetPagerDisplay { h, v, grid } => self.win.set_pager_display(h, v, grid),
             UiCommand::SetPageNumberDisplay { h, v } => self.win.set_page_number_display(h, v),
             UiCommand::SetTooltipChaiziFont { path, family } => {
                 self.win.set_chaizi_font(&path, &family)

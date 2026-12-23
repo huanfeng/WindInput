@@ -1137,8 +1137,8 @@ impl UiManager {
                     UiCommand::SetCandidateTruncateKeepTail(n) => {
                         candidate_window.set_truncate_keep_tail(n);
                     }
-                    UiCommand::SetPagerDisplay { h, v } => {
-                        candidate_window.set_pager_display(h, v);
+                    UiCommand::SetPagerDisplay { h, v, grid } => {
+                        candidate_window.set_pager_display(h, v, grid);
                     }
                     UiCommand::SetPageNumberDisplay { h, v } => {
                         candidate_window.set_page_number_display(h, v);

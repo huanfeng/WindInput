@@ -223,6 +223,9 @@ pub struct CandidateSceneOptions {
     /// 横竖各一份（`.0`＝横排、`.1`＝竖排），按 `vertical` 取。旋转态的 `vertical` 是 false，
     /// 落横排那份，与候选注释模板的分档口径一致（见 `wind-config` 的 `comment_max_chars`）。
     pub pager_display: (String, String),
+    /// 展开态的翻页栏（"" 沿用 [`Self::pager_display`] / "hide" / "auto" / "always"）。
+    /// 来自 ui.candidate.grid_pager_display。
+    pub grid_pager_display: String,
     /// 页码文字显示覆盖（""跟随主题/"show"/"hide"）。来自 ui.candidate.page_number_display。
     /// 横竖各一份，口径同 [`Self::pager_display`]。
     pub page_number_display: (String, String),
@@ -566,6 +569,12 @@ impl CandidateSceneInput<'_> {
         }
     }
 
+    /// 展开态单独设的翻页栏档；没展开、或沿用未展开时的设置 ⇒ `None`。
+    fn grid_pager_override(&self) -> Option<&str> {
+        let d = self.opts.grid_pager_display.as_str();
+        (self.grid.is_some() && !d.is_empty()).then_some(d)
+    }
+
     /// 当前排布该用的页码覆盖档。
     pub fn page_number_display_now(&self) -> &str {
         if self.vertical {
@@ -591,6 +600,11 @@ impl CandidateSceneInput<'_> {
 
     /// 是否显示翻页栏（覆盖优先；""跟随主题 behavior）。
     pub fn pager_visible(&self) -> bool {
+        match self.grid_pager_override() {
+            Some("auto") => return self.page_number_pair().1 > 1,
+            Some(d) => return d == "always",
+            None => {}
+        }
         match self.pager_display_now() {
             "hide" => false,
             "always" => true,
@@ -611,6 +625,9 @@ impl CandidateSceneInput<'_> {
 
     /// 翻页栏可见时是否显示页码文字（覆盖优先；""跟随主题 behavior.show_page_number）。
     pub fn page_number_visible(&self) -> bool {
+        if self.grid_pager_override().is_some() {
+            return true;
+        }
         match self.page_number_display_now() {
             "show" => true,
             "hide" => false,

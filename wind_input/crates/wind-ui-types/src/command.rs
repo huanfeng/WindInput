@@ -217,8 +217,8 @@ pub enum UiCommand {
     /// 翻页栏显示覆盖（""跟随主题/"hide"/"auto"/"always"）。来自 ui.candidate.pager_bar_display。
     ///
     /// 横竖各下发一份，由渲染端按自己的排布取：排布是渲染端的状态，协调器下发时不知道
-    /// 稍后用哪一档。
-    SetPagerDisplay { h: String, v: String },
+    /// 稍后用哪一档。`grid` = 展开态（ui.candidate.grid_pager_display，"" 沿用 h / v）。
+    SetPagerDisplay { h: String, v: String, grid: String },
     /// 页码文字显示覆盖（""跟随主题/"show"/"hide"）。来自 ui.candidate.page_number_display。
     /// 同样横竖各一份，理由见上。
     SetPageNumberDisplay { h: String, v: String },

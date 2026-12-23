@@ -6200,6 +6200,12 @@ pub struct UiCandidateConfig {
     /// 只作用于向下的逐行翻页键；整屏翻页、↑↓、滚轮不变。
     #[serde(default)]
     pub grid_page_skip_numbered: bool,
+    /// 展开态的翻页栏："" 同未展开时 / "hide" / "auto"(多于一屏) / "always"。
+    ///
+    /// 展开态翻页栏在分类标签那一行、不占候选的地方，常需与横排不同的取值。显示时页码一并显示，
+    /// 不看 [`Self::page_number_display`]。
+    #[serde(default)]
+    pub grid_pager_display: String,
     /// 展开态的分类标签：`all` 全部 / `single` 单字 / `phrase` 词组 / `rare` 生僻 / `symbol` 符号。
     /// 只决定有哪些，顺序固定按上面这个次序（「全部」恒在首位）。少于两个时不显示标签栏。
     /// 未知名字忽略。
@@ -6479,6 +6485,7 @@ impl Default for UiCandidateConfig {
             grid_pageupdown_screen: true,
             grid_expand_advance: true,
             grid_page_skip_numbered: false,
+            grid_pager_display: String::new(),
             grid_categories: default_grid_categories(),
             comment_above: false,
             auto_comment_dicts: true,
