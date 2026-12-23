@@ -10,6 +10,8 @@ fn followed_behavior_reads_global_values() {
     cfg.schema.pinyin.aux_code.max_phrase_len = 3;
     cfg.schema.pinyin.aux_code.direct = true;
     cfg.schema.pinyin.aux_code.continuous = false;
+    cfg.schema.pinyin.aux_code.direct_max_len = 1;
+    cfg.schema.pinyin.aux_code.any_position = true;
     let v = followed_behavior_of(&cfg, Some("主题字体".into()));
     assert_eq!(
         v,
@@ -21,6 +23,8 @@ fn followed_behavior_reads_global_values() {
             "auxMaxPhraseLen": 3,
             "auxDirect": true,
             "auxContinuous": false,
+            "auxDirectMaxLen": 1,
+            "auxAnyPosition": true,
         })
     );
 }

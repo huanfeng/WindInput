@@ -35,8 +35,8 @@ pub(crate) struct AuxCodeOverlay {
     pub(crate) session: wind_aux_code::AuxCodeSession,
     pub(crate) preedit_base: String,
     pub(crate) preedit_prefix: String,
-    /// 本次会话的筛选选项：进入时按方案 `[engine.aux_code].max_phrase_len` 固化
-    /// （`AuxCodeFilterOptions` 其余取默认：逐字首码匹配固定语义），期间方案切换不可见。
+    /// 本次会话的筛选选项：进入时按方案 `[engine.aux_code]` 的 `max_phrase_len` /
+    /// `any_position` 固化，期间方案切换不可见。
     pub(crate) filter_options: wind_aux_code::AuxCodeFilterOptions,
     /// 从哪个模式进来的：`None` = 主输入路，`Some(TempPinyin)` = 临拼。
     ///
@@ -164,6 +164,7 @@ impl Coordinator {
         // 筛选选项按进入时的生效设置固化。
         let filter_options = wind_aux_code::AuxCodeFilterOptions {
             max_phrase_len: settings.max_phrase_len,
+            any_position: settings.any_position,
         };
         state.aux_code = Some(AuxCodeOverlay {
             session,

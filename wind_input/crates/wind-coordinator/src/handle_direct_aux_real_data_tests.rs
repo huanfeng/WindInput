@@ -327,7 +327,7 @@ fn inventory_tail_vs_continuous() {
             &active,
             input,
             50,
-            super::continuous_opts(&lk, None),
+            super::continuous_opts(&lk, None, 2),
         );
         let eng: Vec<String> = r
             .candidates
@@ -414,5 +414,39 @@ fn global_continuous_off_means_tail_style() {
     assert_eq!(
         top5(&after(&cont, "uzpl")).first().map(String::as_str),
         Some("手")
+    );
+}
+
+/// 引导键筛选任意位置：`uima` 后只敲第二字的辅码（吗 = `km`），「是吗」留在首位；默认从首字对起则筛掉。
+#[test]
+fn guide_key_any_position_real_data() {
+    if !has_data() {
+        return;
+    }
+    let screened = |any_position: bool, aux: &str| -> Vec<String> {
+        let mut cfg = Config::default();
+        cfg.schema.available = vec!["shuangpin".into()];
+        cfg.schema.active = "shuangpin".into();
+        cfg.input.default.chinese_mode = true;
+        cfg.schema.pinyin.aux_code.enabled = true;
+        cfg.schema.pinyin.aux_code.any_position = any_position;
+        let c = Coordinator::new_headless(cfg, Some(&data_dir()));
+        type_each(&c, "uima", |_| {});
+        press(&c, keymap::VK_BACKTICK);
+        for ch in aux.bytes() {
+            press(&c, u32::from(ch.to_ascii_uppercase()));
+        }
+        let st = c.state.lock().unwrap();
+        st.candidates.iter().map(|x| x.text.clone()).collect()
+    };
+    for aux in ["k", "km", "ok"] {
+        let t = screened(true, aux);
+        println!("{aux}: {:?}", &t[..t.len().min(8)]);
+        assert_eq!(t.first().map(String::as_str), Some("是吗"), "{aux}");
+    }
+    assert!(!screened(false, "k").iter().any(|x| x == "是吗"));
+    assert_eq!(
+        screened(false, "ok").first().map(String::as_str),
+        Some("是吗")
     );
 }

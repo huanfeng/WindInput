@@ -417,6 +417,7 @@ impl MixedEngine {
             keypad: None,
             aux_continuous: None,
             aux_preedit_separator: None,
+            aux_max_len: None,
             no_correction_tail: false,
             keep_ue: 0,
         }
@@ -438,6 +439,7 @@ impl MixedEngine {
             keypad: None,
             aux_continuous: None,
             aux_preedit_separator: None,
+            aux_max_len: None,
             no_correction_tail: false,
             keep_ue: 0,
         }

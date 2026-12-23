@@ -274,6 +274,10 @@ pub struct AuxCodeSettings {
     pub enabled: bool,
     /// 词组长度上限（0 = 不限）。
     pub max_phrase_len: usize,
+    /// 引导键筛选时词组的匹配方式：`true` = 任意位置，`false` = 从首字起逐字对位。
+    pub any_position: bool,
+    /// 直接辅助码每个字最多几位（1 或 2，已收敛到有效范围）。
+    pub direct_max_len: usize,
     /// 直接辅助码最终是否生效：`enabled` 生效、`direct` 经方案 tri-state 折叠为真，且方案
     /// 是双拼（`[engine] type = "pinyin"` + `[engine.pinyin] scheme = "shuangpin"`）。
     /// 全拼写了 `direct = true` 这里为 false 并告警一次（设计 §7）。
@@ -6432,6 +6436,8 @@ impl EngineManager {
         AuxCodeSettings {
             enabled: resolved.enabled,
             max_phrase_len: resolved.max_phrase_len,
+            any_position: resolved.any_position,
+            direct_max_len: resolved.direct_max_len.clamp(1, crate::engine::AUX_MAX_LEN),
             direct,
             continuous,
             preedit_separator,

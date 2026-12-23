@@ -4,7 +4,8 @@
 //! 不重排，被保留候选的相对顺序与原列表一致。
 //!
 //! - 单字：任一码以 `aux_input` 开头即保留。不做字集判断，非汉字在表里有码同样可命中。
-//! - 词组：逐字首码对齐（见 `phrase_matches_per_char_prefix`），先受
+//! - 词组：默认逐字首码对齐（见 `phrase_matches_per_char_prefix`），`any_position` 开时任意位置
+//!   匹配（见 `phrase_matches_any_position`）；两者都先受
 //!   `max_phrase_len` 约束。
 //! - `aux_input` 为空或 `table` 为空：原样放行（防御态，否则会把候选窗整个滤光）。
 
@@ -20,6 +21,9 @@ pub struct AuxCodeFilterOptions {
     /// 长词组（如 `meishijian` 下的「没时间看」）是整词补全，首字前缀匹配会让它们大量
     /// 残留、污染筛选结果。只作用于词组，单字恒参与匹配。
     pub max_phrase_len: usize,
+    /// 词组匹配方式：`false`（默认）= 从首字起逐字对首码；`true` = 任意位置
+    /// （见 [`phrase_matches_any_position`]）。单字不受影响。
+    pub any_position: bool,
 }
 
 /// 判断候选文本是否为「单字符」（非词组）。
@@ -64,6 +68,39 @@ fn phrase_matches_per_char_prefix(text: &str, table: &dyn AuxCodeLookup, aux_inp
     input_chars.next().is_none()
 }
 
+/// 词组任意位置匹配：把 `aux_input` 切成若干非空段，按顺序各对上一个字（字的位置严格递增、
+/// 可跳字），每段是那个字某个码的开头。
+///
+/// - 「是吗」（吗 = `km`）打 `k` 或 `km` 命中；「是」= `oz` 时 `ok`、`okm`、`ozkm` 也命中；
+/// - 是逐字对位的超集：那边每个字恰好占一位；
+/// - 段必须是码的**开头**，与单字、直接辅助码同一口径。万象允许码内跳字母（`m` 也中 `km`），
+///   那样 1 位辅码几乎不排除什么，不取。
+///
+/// `reach` 的第 k 位 = 前 k 个字母已能被前面的字按序对完。热路径，零分配。
+fn phrase_matches_any_position(text: &str, table: &dyn AuxCodeLookup, aux_input: &str) -> bool {
+    let n = aux_input.len();
+    if !aux_input.is_ascii() || n >= u64::BITS as usize {
+        return false;
+    }
+    let mut reach = 1u64;
+    for ch in text.chars() {
+        // 取本字之前的状态：一个字只能占一段，不能接在自己刚对完的位置上。
+        let before = reach;
+        for start in (0..n).filter(|&s| before & (1 << s) != 0) {
+            for end in start + 1..=n {
+                if !table.any_code_starts_with(ch, &aux_input[start..end]) {
+                    break; // 前缀单调：短的不中，长的必不中
+                }
+                reach |= 1 << end;
+            }
+        }
+        if reach & (1 << n) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// 判断单个候选是否匹配辅助码条件（谓词）。
 ///
 /// 可与 [`CandidateStore::set_filter`] 等通用筛选容器组合使用——调用方只需传入此谓词，
@@ -71,7 +108,7 @@ fn phrase_matches_per_char_prefix(text: &str, table: &dyn AuxCodeLookup, aux_inp
 ///
 /// 规则：
 /// - 单字符：任一码前缀匹配 `aux_input` → `true`
-/// - 词组：先检查 `max_phrase_len` 长度上限，再逐字首码匹配
+/// - 词组：先检查 `max_phrase_len` 长度上限，再按 `any_position` 逐字首码或任意位置匹配
 /// - 辅助码输入为空或码表为空时返回 `true`（passthrough 语义）
 pub fn aux_code_matches(
     c: &Candidate,
@@ -89,6 +126,9 @@ pub fn aux_code_matches(
     // 词组：长度上限排除
     if options.max_phrase_len > 0 && c.text.chars().count() > options.max_phrase_len {
         return false;
+    }
+    if options.any_position {
+        return phrase_matches_any_position(&c.text, table, aux_input);
     }
     // 词组：逐字首码匹配
     phrase_matches_per_char_prefix(&c.text, table, aux_input)

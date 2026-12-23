@@ -1169,7 +1169,8 @@ impl PinyinGlobalConfig {
 ///
 /// 与方案段 `[engine.aux_code]`（[`crate::schema::AuxCodeSpec`]）的分工同码表那套
 /// （schema-config-layering.md §4）：那里放 `files`（方案属性），本段放行为基线，方案可用 tri-state
-/// `Option` 逐字段覆盖。默认值必须是「什么都不发生」（`continuous` 只在 `direct` 开后才起作用，故例外取 `true`）。
+/// `Option` 逐字段覆盖。默认值必须是「什么都不发生」（`continuous` / `direct_max_len`
+/// 只在 `direct` 开后才起作用，故例外取连续、2 位）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AuxCodeGlobal {
     /// 总开关，默认 `false`。辅助码会改变已有按键的语义（双拼下反引号从标点变成进入筛选），并把
@@ -1194,16 +1195,30 @@ pub struct AuxCodeGlobal {
     /// 见 `docs/design/aux-code-continuous.md` §5.4。
     #[serde(default = "default_true")]
     pub continuous: bool,
+    /// 直接辅助码每个字最多敲几位：`1` = 只认 1 位，`2`（默认）= 1 位或 2 位。串尾与连续两种风格都认；
+    /// 引导键筛选的位数不受限。越界值由 `EngineManager::aux_code_settings_of` 收敛。
+    #[serde(default = "default_aux_direct_max_len")]
+    pub direct_max_len: usize,
+    /// 引导键筛选时词组怎么对：`false`（默认）= 从首字起逐字对首码；`true` = 辅码可从任一字对起、
+    /// 可跳字、一个字可占多位。逐字对得上的词组在 `true` 下必然也对得上。
+    #[serde(default)]
+    pub any_position: bool,
+}
+
+fn default_aux_direct_max_len() -> usize {
+    2
 }
 
 impl Default for AuxCodeGlobal {
-    /// 除 `continuous` 外全是「什么都不发生」的零值；`continuous` 只在 `direct` 开后才起作用，默认取连续。
+    /// 除 `continuous` / `direct_max_len` 外全是「什么都不发生」的零值；这两项只在 `direct` 开后才起作用。
     fn default() -> Self {
         Self {
             enabled: false,
             max_phrase_len: 0,
             direct: false,
             continuous: true,
+            direct_max_len: default_aux_direct_max_len(),
+            any_position: false,
         }
     }
 }
@@ -1227,6 +1242,12 @@ impl AuxCodeGlobal {
         }
         if let Some(v) = o.continuous {
             out.continuous = v;
+        }
+        if let Some(v) = o.direct_max_len {
+            out.direct_max_len = v;
+        }
+        if let Some(v) = o.any_position {
+            out.any_position = v;
         }
         out
     }

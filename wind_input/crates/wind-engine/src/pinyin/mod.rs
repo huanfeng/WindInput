@@ -2714,6 +2714,7 @@ impl PinyinEngine {
                 tail_partial: sp_result
                     .as_ref()
                     .and_then(|r| r.partial_initial.as_deref()),
+                max_len: opts.aux_max_len.unwrap_or(crate::engine::AUX_MAX_LEN),
             });
         // 辅码整句沿解码路径读出的形态（辅码位置、编码栏）；没用辅码时 `None`。
         let aux_sep: &str = opts

@@ -27,6 +27,16 @@
 
 ---
 
+## 2026-12-23 · 辅助码可限定 1 位、引导键筛选可任意位置匹配（0.137）
+- 合入：（待填）；范围：拼音 / 双拼方案的辅助码
+- 变化：`any_position = true` 时，`uima` 按引导键后敲 `k` 前：筛掉「是吗」→ 后：保留「是吗」（吗 = `km`）；
+  `direct_max_len = 1` 时，双拼 `xlrn` 前：末两位 `rn` 当辅码 → 后：只按拼音解
+- 触发条件：需改配置，出厂行为不变
+- 回退旧行为：`[schema.pinyin.aux_code]` 的 `any_position = false`、`direct_max_len = 2`（默认）
+- 钉住的测试：`handle_direct_aux_tests.rs::{guide_key_any_position_hits_later_char, direct_max_len_one_only_takes_single_letter}`、
+  `wind-aux-code/src/filter_tests.rs::any_position_*`
+- 来源：GH#505、GH#507
+
 ## 2026-12-17 · 手动分隔符下拼写纠错照常生效（0.137）
 
 - 合入：待合并；范围：全拼带手动分隔符 `'` 的输入（含混输的拼音侧），双拼不涉及

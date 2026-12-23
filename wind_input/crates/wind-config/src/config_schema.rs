@@ -351,6 +351,9 @@ static REGISTRY: &[ConfigField] = &[
     // 直接辅助码的风格：连续（长句，默认）/ 串尾（单次打词组）。只在 direct 生效时起作用。
     // 方案段另有一个内部项不登记在此（不进设置页、无全局键）：编码栏分隔符 `preedit_separator`，见 `AuxCodeSpec`。
     f("schema.pinyin.aux_code.continuous", Bool),
+    // 直接辅助码每个字最多几位（1 / 2）；引导键筛选时词组是否任意位置匹配（全拼、双拼都认）。
+    f("schema.pinyin.aux_code.direct_max_len", Int),
+    f("schema.pinyin.aux_code.any_position", Bool),
     // 全局混输（融合策略）
     f("schema.mix.show_source_hint", Bool),
     f("schema.mix.enable_english", Bool),

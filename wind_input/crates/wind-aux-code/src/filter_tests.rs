@@ -366,7 +366,10 @@ fn long_phrase_filtered_by_normal_logic_when_no_limit() {
 #[test]
 fn max_phrase_len_zero_disables_limit() {
     let t = xiaohe_like_table();
-    let opts = AuxCodeFilterOptions { max_phrase_len: 0 };
+    let opts = AuxCodeFilterOptions {
+        max_phrase_len: 0,
+        ..Default::default()
+    };
     let cands = vec![cand("魔法少女团"), cand("李")];
     // 魔法少女团：首字魔=gg 不中 m → 常规滤（0 不限时不因长度直接排除）。
     let out = filter_by_aux_code(cands, &t, "m", &opts);
@@ -379,7 +382,10 @@ fn max_phrase_len_zero_disables_limit() {
 #[test]
 fn max_phrase_len_7_excludes_long_phrases() {
     let t = xiaohe_like_table();
-    let opts = AuxCodeFilterOptions { max_phrase_len: 7 };
+    let opts = AuxCodeFilterOptions {
+        max_phrase_len: 7,
+        ..Default::default()
+    };
     // 「李子树魔法少女团」8 字，首字李=m 命中 m → 但被长度排除（8 > 7）；
     // 「魔法少女」4 字，首字魔=gg 不中 m → 常规滤；「李」单字照常。
     let cands = vec![cand("李子树魔法少女团"), cand("魔法少女"), cand("李")];
@@ -398,7 +404,10 @@ fn max_phrase_len_7_excludes_long_phrases() {
 #[test]
 fn max_phrase_len_custom_threshold() {
     let t = xiaohe_like_table();
-    let opts = AuxCodeFilterOptions { max_phrase_len: 4 };
+    let opts = AuxCodeFilterOptions {
+        max_phrase_len: 4,
+        ..Default::default()
+    };
     // 魔法少女=4 字，4 >4 为 false → 不被长度排除，但首字魔=gg 不中 m → 常规滤；
     // 李子=2 字首字李=m 命中 m（前缀态）→ 保留；李 单字照常。
     let cands = vec![cand("魔法少女"), cand("李子"), cand("李")];
@@ -418,7 +427,10 @@ fn max_phrase_len_custom_threshold() {
 #[test]
 fn max_phrase_len_boundary_lt_eq_gt() {
     let t = xiaohe_like_table();
-    let opts = AuxCodeFilterOptions { max_phrase_len: 4 };
+    let opts = AuxCodeFilterOptions {
+        max_phrase_len: 4,
+        ..Default::default()
+    };
     let cands = vec![
         cand("李子树"),     // 3 字 < 4 → 保留
         cand("李子树法"),   // 4 字 = 4 → 保留（> 才排除）
@@ -440,7 +452,10 @@ fn max_phrase_len_boundary_lt_eq_gt() {
 #[test]
 fn max_len_exclusion_keeps_subsequence_invariant() {
     let t = xiaohe_like_table();
-    let opts = AuxCodeFilterOptions { max_phrase_len: 7 };
+    let opts = AuxCodeFilterOptions {
+        max_phrase_len: 7,
+        ..Default::default()
+    };
     let input = vec![
         cand("李"),
         cand("李子树魔法少女团"),
@@ -487,4 +502,83 @@ fn aux_code_matches_empty_passthrough() {
     assert!(aux_code_matches(&cand("王"), &t, "", &opts));
     let empty = AuxCodeTable::new();
     assert!(aux_code_matches(&cand("王"), &empty, "m", &opts));
+}
+
+fn any_position() -> AuxCodeFilterOptions {
+    AuxCodeFilterOptions {
+        any_position: true,
+        ..Default::default()
+    }
+}
+
+fn hits(text: &str, table: &AuxCodeTable, aux: &str, options: &AuxCodeFilterOptions) -> bool {
+    aux_code_matches(&cand(text), table, aux, options)
+}
+
+/// 任意位置：可从任一字对起、可跳字、一个字可占多位；顺序不能反，码只认开头。
+#[test]
+fn any_position_skips_chars_and_keeps_order() {
+    let t = AuxCodeTable::from_rows(vec![('是', "oz"), ('吗', "km"), ('史', "kn"), ('好', "hn")]);
+    let any = any_position();
+    for aux in ["k", "km", "o", "oz", "ok", "okm", "ozk", "ozkm"] {
+        assert!(hits("是吗", &t, aux, &any), "{aux}");
+    }
+    for aux in ["ko", "m", "kn", "kk", "ozkmx", "oo"] {
+        assert!(!hits("是吗", &t, aux, &any), "{aux}");
+    }
+    // 跳过中间的字；无码的字当作跳过。
+    assert!(hits("是好吗", &t, "ok", &any));
+    assert!(hits("是，吗", &t, "ok", &any));
+    // 单字仍按码的开头。
+    assert!(hits("史", &t, "k", &any));
+    assert!(!hits("史", &t, "n", &any));
+    // 默认仍从首字对起。
+    let default = AuxCodeFilterOptions::default();
+    assert!(!hits("是吗", &t, "k", &default));
+    assert!(hits("是吗", &t, "ok", &default));
+}
+
+/// 一个字占几位要都试到：贪心多吃会漏掉「甲占 1 位、乙占其余」的切法。
+#[test]
+fn any_position_tries_every_split() {
+    let t = AuxCodeTable::from_rows(vec![('甲', "ab"), ('乙', "bc")]);
+    assert!(hits("甲乙", &t, "abc", &any_position()));
+    assert!(hits("甲乙", &t, "abb", &any_position()));
+    assert!(!hits("甲乙", &t, "ac", &any_position()));
+}
+
+/// 逐字对得上的，任意位置也必须对得上：打开开关只会多出候选，不会让原来打得出的词消失。
+#[test]
+fn any_position_is_superset_of_per_char() {
+    let t = sample_table();
+    let any = any_position();
+    let default = AuxCodeFilterOptions::default();
+    let letters = ["m", "s", "d", "c", "i", "y"];
+    let mut hit = 0;
+    for text in ["李樱", "河海", "花草林", "李河", "厑李樱"] {
+        for a in letters {
+            for b in letters {
+                for aux in [a.to_string(), format!("{a}{b}"), format!("{a}{b}m")] {
+                    if hits(text, &t, &aux, &default) {
+                        hit += 1;
+                        assert!(hits(text, &t, &aux, &any), "{text} {aux}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(hit > 0);
+}
+
+/// 长度上限先于匹配方式；超长输入不 panic。
+#[test]
+fn any_position_respects_max_phrase_len_and_long_input() {
+    let t = sample_table();
+    let opts = AuxCodeFilterOptions {
+        max_phrase_len: 2,
+        any_position: true,
+    };
+    assert!(hits("李樱", &t, "m", &opts));
+    assert!(!hits("李樱林", &t, "m", &opts));
+    assert!(!hits("李樱", &t, &"m".repeat(100), &any_position()));
 }

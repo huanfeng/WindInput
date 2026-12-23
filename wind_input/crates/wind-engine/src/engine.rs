@@ -191,10 +191,16 @@ pub struct ConvertOptions {
     /// 编码栏里辅码前插的分隔符（带辅码候选的 `meta.preedit_split`）；`None` =
     /// [`AUX_PREEDIT_SEPARATOR`]。只在 `aux_continuous` 生效时用。
     pub aux_preedit_separator: Option<std::sync::Arc<str>>,
+    /// 连续辅助码每个音节后最多吸收几位辅码：`Some(1)` 只认 1 位；`None` =
+    /// [`AUX_MAX_LEN`]。只在 `aux_continuous` 生效时用。
+    pub aux_max_len: Option<usize>,
     /// 引擎内部用：n/l 后的 `ue` 里哪几处（按出现顺序，bit 0 起）保留为 `nu|e` 读法、不改写成 `nve`。
     /// 调用方不要设；`PinyinEngine::convert_with_opts` 补跑另一种读法时填。
     pub keep_ue: u32,
 }
+
+/// 直接辅助码每个音节后最多几位辅码（形码前两位）。
+pub const AUX_MAX_LEN: usize = 2;
 
 /// 编码栏辅码前的默认分隔符：`ni hn'hc`、串尾 `ni'hc hn`（同已发布的串尾直接辅助 `ui'du p`）。
 /// 方案可经内部配置 `[engine.aux_code] preedit_separator` 改成空串或别的符号。

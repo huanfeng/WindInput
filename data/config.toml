@@ -284,7 +284,7 @@ allow_full_pinyin = false
 
 # 辅助码：在拼音候选上再按字形筛一轮（打「时间」的拼音，再敲 om 只留字形对得上的）。
 # 方案级 [engine.aux_code] 声明方案用哪张码表，本段是行为基线；
-# 方案可用同名段的 enabled / max_phrase_len 逐字段覆盖，缺省回落本段，见 schema-config-layering.md §4。
+# 方案可用同名段的 enabled / max_phrase_len / any_position 等逐字段覆盖，缺省回落本段，见 schema-config-layering.md §4。
 [schema.pinyin.aux_code]
 # 总开关。开启会改变已有按键的语义（双拼下反引号从标点变成进入筛选模式），并把码表读进内存，
 # 所以默认关闭，由用户表态。
@@ -303,6 +303,12 @@ direct = false
 #   true   连续：辅码可打在任一音节后，适合长句（go + kqk → 「国情」）
 #   false  串尾：只在整串末尾敲 1～2 位，词组任一字命中，适合单次打词组（uidu + pl → 「释读」）
 continuous = true
+# 直接辅助码每个字最多敲几位：1 = 只认 1 位；2 = 1 位或 2 位。只在 direct 开启时起作用，不影响按引导键的筛选。
+direct_max_len = 2
+# 按引导键筛选时，词组怎么对辅码：
+#   false  从第一个字起逐字对，每字一位（是吗：是 oz、吗 km → 敲 ok）
+#   true   任意位置：可以跳过前面的字、一个字也可以敲多位（敲 k、km、ok 都能筛出「是吗」），筛出的词会更多
+any_position = false
 
 # 拼音调频。half_life 为 0 时用词频 store 的内置默认。
 [schema.pinyin.frequency]
