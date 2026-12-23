@@ -38,6 +38,7 @@ pub(crate) use crate::key_convert::{
     punct_char, wind_mods_to_win32,
 };
 use crate::preedit_cursor;
+use crate::session_output::NoticeKind;
 use crate::theme_style::ThemeStyle;
 use std::collections::HashMap;
 use std::path::Path;
@@ -8452,6 +8453,17 @@ impl Coordinator {
 
     /// 在当前光标下方显示状态提示气泡（中英/标点/全半角/方案切换）
     pub(crate) fn show_tip(&self, text: &str) {
+        self.show_tip_kind(NoticeKind::Info, text);
+    }
+
+    /// 弹当前合成状态（方案 / 中英 / 标点……）。与 [`Self::show_tip`] 分开，是为了让中立通道的宿主
+    /// 知道这条只是状态、不是操作结果。
+    pub(crate) fn show_status_tip(&self) {
+        self.show_tip_kind(NoticeKind::Status, &self.status_indicator_text());
+    }
+
+    /// [`Self::show_tip`] 的本体。`kind` 只进中立通道，桌面气泡不分类别。
+    pub(crate) fn show_tip_kind(&self, kind: NoticeKind, text: &str) {
         let bundle = self.rt();
         let si = &bundle.config.ui.status;
         // 禁用则完全不显示状态提示气泡。
@@ -8474,33 +8486,44 @@ impl Coordinator {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (s.caret_x, s.caret_y, s.caret_height)
         };
-        self.show_tip_at(text, raw_x, raw_y, raw_h);
+        self.show_tip_with(kind, text, raw_x, raw_y, raw_h, None);
     }
 
     /// 持 state 锁时弹状态泡。与 [`Self::show_tip`] 的唯一区别是 caret 从调用方已有的 `state` 里读
     /// （state 锁不可重入）。锁序仍是 `state → last_valid_caret`，与候选窗路径同向。
     pub(crate) fn show_tip_locked(&self, state: &State, text: &str) {
-        self.show_tip_at(text, state.caret_x, state.caret_y, state.caret_height);
+        self.show_tip_with(
+            NoticeKind::Info,
+            text,
+            state.caret_x,
+            state.caret_y,
+            state.caret_height,
+            None,
+        );
     }
 
-    /// 状态泡的发送本体（caret 由调用方给出）。不取 state 锁。
-    fn show_tip_at(&self, text: &str, raw_x: i32, raw_y: i32, raw_h: i32) {
-        self.show_tip_with(text, raw_x, raw_y, raw_h, None);
-    }
-
-    /// 以指定定位弹状态泡（焦点气泡的锚点超时用），光标仍从 state 里取（选屏参考）。
-    pub(crate) fn show_tip_placed(&self, text: &str, placement: wind_ui_types::StatusTipPlacement) {
+    /// 以指定定位弹当前合成状态（焦点气泡的锚点超时用），光标仍从 state 里取（选屏参考）。
+    pub(crate) fn show_status_tip_placed(&self, placement: wind_ui_types::StatusTipPlacement) {
         let (raw_x, raw_y, raw_h) = {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (s.caret_x, s.caret_y, s.caret_height)
         };
-        self.show_tip_with(text, raw_x, raw_y, raw_h, Some(placement));
+        let text = self.status_indicator_text();
+        self.show_tip_with(
+            NoticeKind::Status,
+            &text,
+            raw_x,
+            raw_y,
+            raw_h,
+            Some(placement),
+        );
     }
 
-    /// `forced = None` 时按 [`Self::status_position`] + 原始坐标可信度解析定位（见
+    /// 状态泡的发送本体（caret 由调用方给出）。`forced = None` 时按 [`Self::status_position`] + 原始坐标可信度解析定位（见
     /// [`Self::placement_for`]），解析为「不显示」就直接返回。不取 state 锁。
     fn show_tip_with(
         &self,
+        kind: NoticeKind,
         text: &str,
         raw_x: i32,
         raw_y: i32,
@@ -8546,7 +8569,15 @@ impl Coordinator {
                 return;
             }
         };
-        self.emit_status_tip(text.to_string(), x, y, caret_height, duration_ms, placement);
+        self.emit_status_tip(
+            kind,
+            text.to_string(),
+            x,
+            y,
+            caret_height,
+            duration_ms,
+            placement,
+        );
         // 记录实际显示出去的文本，供 show_status 去重。临时提示也记在这里：它们覆盖了旧状态文本，
         // 随后的同名状态气泡才不会被误判成「内容没变」。
         *self
@@ -8585,7 +8616,7 @@ impl Coordinator {
     pub(crate) fn show_persistent_status_if_always(&self) {
         let si = &self.rt().config.ui.status;
         if si.enabled && self.status_always_on() {
-            self.show_tip(&self.status_indicator_text());
+            self.show_status_tip();
         }
     }
 
@@ -8638,7 +8669,7 @@ impl Coordinator {
                     debug!(
                         "focus_tip → 补显示: 同宿主再次获焦带来权威坐标（token={client_token:#x}）"
                     );
-                    self.show_tip(&self.status_indicator_text());
+                    self.show_status_tip();
                     return;
                 }
                 debug!("focus_tip → 跳过: 同一宿主内换 docMgr（token={client_token:#x}）");
@@ -8657,7 +8688,7 @@ impl Coordinator {
         if pos.mode != wind_config::app_compat::StatusPositionMode::FollowCaret {
             self.pending_focus_tip
                 .store(false, std::sync::atomic::Ordering::Relaxed);
-            self.show_tip(&self.status_indicator_text());
+            self.show_status_tip();
             return;
         }
         let source = {
@@ -8677,7 +8708,7 @@ impl Coordinator {
         if host_caret_trusted || wind_ipc::protocol::caret_source::is_tsf(source) {
             self.pending_focus_tip
                 .store(false, std::sync::atomic::Ordering::Relaxed);
-            self.show_tip(&self.status_indicator_text());
+            self.show_status_tip();
         } else {
             // 挂起，等 DLL 补来的 TSF 坐标；下次焦点事件/失焦时作废。兜底为 `last` / `hide` 时不设超时
             // （到期只能拿不可信坐标，正是要挡的）；兜底为锚点时设约 150ms 超时，到期显示在锚点。
@@ -8782,7 +8813,7 @@ impl Coordinator {
                 return;
             }
         }
-        self.show_tip(&text);
+        self.show_tip_kind(NoticeKind::Status, &text);
     }
 
     /// `toggle_mode` 的分发内核：切中英，并回传切换前那串编码的处置结果。

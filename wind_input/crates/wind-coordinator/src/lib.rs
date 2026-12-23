@@ -111,7 +111,7 @@ pub(crate) mod wildcard;
 
 pub use coordinator::{Coordinator, request_restart, restart_signal, set_settings_url_provider};
 pub use input_profile::InputProfile;
-pub use session_output::{CompositionView, SessionEvent, SessionStatus};
+pub use session_output::{CompositionView, NoticeKind, SessionEvent, SessionStatus};
 pub use ui_sender::UiSender;
 
 /// 窗口所属进程 ID（0 = 查询失败）。

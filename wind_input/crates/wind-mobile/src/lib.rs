@@ -58,6 +58,7 @@ pub use touch::{KeySource, PressKey};
 use wind_bridge::handler::KeyAction as BridgeKeyAction;
 use wind_bridge::handler::{FocusData, KeyEventData, MessageHandler};
 use wind_config::Config;
+pub use wind_coordinator::NoticeKind;
 use wind_coordinator::{CompositionView, Coordinator, InputProfile, SessionEvent, SessionStatus};
 use wind_host::{KeyProbe, Modifiers};
 use wind_ipc::protocol::{EVENT_KEY_DOWN, FocusLostReason, caret_source};
@@ -419,8 +420,14 @@ pub trait MobileEventSink: Send + Sync {
     fn on_hide_candidates(&self);
     /// 模式真值变化（中英/标点/全半角/简繁/方案短称）
     fn on_status(&self, status: InputStatus);
-    /// 一次性提示（方案切换/模式切换/词库就绪/错误）
-    fn on_toast(&self, text: String);
+    /// 一次性提示。`kind` 说明是状态、结果还是错误，宿主据此决定要不要显示、怎么显示。
+    /// 默认转给 [`Self::on_toast`]：不分类别的宿主只实现那一个即可。
+    fn on_notice(&self, kind: NoticeKind, text: String) {
+        let _ = kind;
+        self.on_toast(text);
+    }
+    /// 不分类别的提示。实现了 [`Self::on_notice`] 的宿主不会收到它。
+    fn on_toast(&self, _text: String) {}
 }
 
 /// 输入法核心会话：一个实例对应宿主一个输入法服务的生命周期。
@@ -1609,7 +1616,7 @@ fn spawn_session_pump(
                         s2t_shown,
                     }),
                     // 桌面的 toast 与状态气泡在核心里已合为一条 Notice
-                    SessionEvent::Notice(text) => sink.on_toast(text),
+                    SessionEvent::Notice { kind, text } => sink.on_notice(kind, text),
                 }
             }
         })

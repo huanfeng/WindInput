@@ -8,6 +8,7 @@ use crate::coordinator::{
 };
 use crate::pipeline::{ModeKind, RewindOrigin};
 use crate::preedit_cursor;
+use crate::session_output::NoticeKind;
 use crate::theme_style::ThemeStyle;
 use tracing::{debug, info, warn};
 use wind_bridge::handler::KeyAction;
@@ -1201,10 +1202,10 @@ impl Coordinator {
             self.push_switch_commit(&commit);
         } else {
             let name = self.engine_mgr.schema_name(&id);
-            self.show_tip(&format!(
-                "{}加载失败",
-                if name.is_empty() { &id } else { &name }
-            ));
+            self.show_tip_kind(
+                NoticeKind::Error,
+                &format!("{}加载失败", if name.is_empty() { &id } else { &name }),
+            );
         }
     }
 
@@ -1727,10 +1728,13 @@ impl Coordinator {
         // 先问可加载性再动编码：加载失败时用户还留在原方案，那串码必须原封不动。
         if !self.engine_mgr.ensure_schema(schema_id) {
             let name = self.engine_mgr.schema_name(schema_id);
-            self.show_tip(&format!(
-                "{}加载失败",
-                if name.is_empty() { schema_id } else { &name }
-            ));
+            self.show_tip_kind(
+                NoticeKind::Error,
+                &format!(
+                    "{}加载失败",
+                    if name.is_empty() { schema_id } else { &name }
+                ),
+            );
             return SwitchCommit::default();
         }
         // 取值必须早于 `switch_schema`：上屏记账取的是当前活跃方案（见 `take_input_on_schema_switch`）。

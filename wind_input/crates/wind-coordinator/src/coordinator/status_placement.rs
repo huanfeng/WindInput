@@ -181,10 +181,7 @@ impl Coordinator {
             return;
         }
         debug!("focus_tip → 超时: {FOCUS_TIP_ANCHOR_TIMEOUT_MS}ms 内无 TSF 坐标，显示在锚点");
-        self.show_tip_placed(
-            &self.status_indicator_text(),
-            StatusTipPlacement::Anchor(ui_anchor(a)),
-        );
+        self.show_status_tip_placed(StatusTipPlacement::Anchor(ui_anchor(a)));
     }
 }
 

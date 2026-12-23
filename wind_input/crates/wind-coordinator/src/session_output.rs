@@ -30,8 +30,32 @@ pub enum SessionEvent {
     Hide,
     /// 输入状态（模式、全半角、标点……）有变化。
     Status(SessionStatus),
-    /// 一次性文字提示（桌面的 toast 与状态气泡在这里合为一条）。
-    Notice(String),
+    /// 一次性文字提示（桌面的 toast 与状态气泡在这里合为一条，靠 `kind` 区分）。
+    Notice { kind: NoticeKind, text: String },
+}
+
+/// 提示的类别。宿主据此决定要不要显示、怎么显示，不必解析文案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// 当前输入状态（方案、中英、标点、全半角、简繁）。内容与同时发出的 [`SessionEvent::Status`]
+    /// 重复，键面上已经看得到状态的宿主可以不显示。
+    Status,
+    /// 一般信息。
+    Info,
+    /// 操作成功。
+    Success,
+    /// 出错或没做成。
+    Error,
+}
+
+impl From<ToastKind> for NoticeKind {
+    fn from(k: ToastKind) -> Self {
+        match k {
+            ToastKind::Info => Self::Info,
+            ToastKind::Success => Self::Success,
+            ToastKind::Error => Self::Error,
+        }
+    }
 }
 
 /// 一帧候选/组合区。候选文本不在帧里，宿主按需经 `candidate_pull` 取。
@@ -96,7 +120,10 @@ impl Coordinator {
         accent: Option<[u8; 4]>,
     ) {
         match &self.session_tx {
-            Some(_) => self.emit_session(SessionEvent::Notice(text)),
+            Some(_) => self.emit_session(SessionEvent::Notice {
+                kind: kind.into(),
+                text,
+            }),
             None => {
                 let _ = self.ui_tx.send(UiCommand::ShowToast {
                     text,
@@ -109,9 +136,11 @@ impl Coordinator {
         }
     }
 
-    /// 状态气泡。桌面：`ShowStatusTip`；中立通道并入 [`SessionEvent::Notice`]。
+    /// 状态气泡。桌面：`ShowStatusTip`（不分类别）；中立通道并入 [`SessionEvent::Notice`]。
+    #[allow(clippy::too_many_arguments)] // 桌面命令的字段原样透传
     pub(crate) fn emit_status_tip(
         &self,
+        kind: NoticeKind,
         text: String,
         x: i32,
         y: i32,
@@ -120,7 +149,7 @@ impl Coordinator {
         placement: StatusTipPlacement,
     ) {
         match &self.session_tx {
-            Some(_) => self.emit_session(SessionEvent::Notice(text)),
+            Some(_) => self.emit_session(SessionEvent::Notice { kind, text }),
             None => {
                 let _ = self.ui_tx.send(UiCommand::ShowStatusTip {
                     text,
