@@ -397,17 +397,18 @@ impl Coordinator {
 
     /// 状态提示气泡右键菜单「常驻显示」：在 always/temp 间翻转 display_mode 并立即生效。
     /// 变为 always 时立即以常驻方式显示一次当前状态；变为 temp 时立即隐藏。
+    /// 当前应用的规则单独配了显示模式就改规则，否则改全局（同「固定位置」的分流）。
     pub(crate) fn status_toggle_always(&self) {
-        let now_always = !self
-            .rt()
-            .config
-            .ui
-            .status
-            .display_mode
-            .eq_ignore_ascii_case("always");
-        let mode = if now_always { "always" } else { "temp" };
-        let _ = Config::set_user_string(&["ui", "status", "display_mode"], mode);
-        self.refresh_config_in_memory(|c| c.ui.status.display_mode = mode.to_string());
+        use wind_config::app_compat::StatusDisplayMode as M;
+        let now_always = !self.status_always_on();
+        let mode = if now_always { M::Always } else { M::Temp };
+        if self.rule_status_display_mode().is_some() {
+            self.write_status_display_rule(&self.active_process_name(), mode);
+        } else {
+            let mode = mode.as_config();
+            let _ = Config::set_user_string(&["ui", "status", "display_mode"], mode);
+            self.refresh_config_in_memory(|c| c.ui.status.display_mode = mode.to_string());
+        }
         if now_always {
             self.show_persistent_status_if_always();
         } else {
@@ -661,7 +662,7 @@ impl Coordinator {
         let si_on_focus;
         {
             let si = &self.rt().config.ui.status;
-            si_always = si.display_mode.eq_ignore_ascii_case("always");
+            si_always = self.status_always_on();
             // 勾选态看生效的定位（规则优先回落全局），与落盘分流同一判据。
             si_fixed =
                 self.status_position().mode == wind_config::app_compat::StatusPositionMode::Fixed;
@@ -1092,6 +1093,26 @@ impl Coordinator {
     }
 
     /// 写当前应用的气泡定位规则（方式 + 坐标）并重载规则表。不弹 toast / 气泡：拖动落盘走这里。
+    fn write_status_display_rule(
+        &self,
+        name: &str,
+        mode: wind_config::app_compat::StatusDisplayMode,
+    ) {
+        let Some(user_dir) = self.compat_dirs.1.clone() else {
+            tracing::warn!("status_display: 无用户配置目录，无法持久化 process={name}");
+            return;
+        };
+        if let Err(e) = wind_config::app_compat::set_user_status_display_mode(
+            &user_dir,
+            self.menu_writeback_target(name, &["status_display_mode"]),
+            Some(mode),
+        ) {
+            tracing::error!("status_display: 写用户 compat.toml 失败: {e}");
+            return;
+        }
+        self.reload_app_compat();
+    }
+
     fn write_status_position_rule(
         &self,
         name: &str,

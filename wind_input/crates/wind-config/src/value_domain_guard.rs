@@ -205,6 +205,7 @@ fn app_compat_seed() -> toml::Value {
         candidate_position_mode: Some(CandidatePositionMode::Fixed),
         status_position_mode: Some(StatusPositionMode::Anchor(StatusAnchor::ScreenCenter)),
         status_fallback_position: Some(StatusFallback::Hide),
+        status_display_mode: Some(crate::app_compat::StatusDisplayMode::Always),
         ignore_host_ime_switch: Some(true),
         host_drawn_candidates: Some(true),
         launch_by_service: Some(true),

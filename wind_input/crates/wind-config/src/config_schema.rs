@@ -736,7 +736,10 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.tooltip.sections", StructList),
     f("ui.status.enabled", Bool),
     f("ui.status.duration", Int),
-    f("ui.status.display_mode", Enum(&["temp", "always"])),
+    f(
+        "ui.status.display_mode",
+        Enum(&crate::app_compat::STATUS_DISPLAY_MODES),
+    ),
     f("ui.status.show_on_focus", Bool),
     f("ui.status.schema_name_style", Enum(&["full", "short"])),
     f(

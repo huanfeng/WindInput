@@ -620,6 +620,36 @@ impl StatusPositionMode {
     }
 }
 
+/// 状态气泡的显示模式：全局 `ui.status.display_mode` 与按应用 `status_display_mode` 共用取值
+/// （见 [`STATUS_DISPLAY_MODES`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusDisplayMode {
+    /// 显示一段时间后自动隐藏（默认）。
+    Temp,
+    /// 获焦期间一直显示，失焦隐藏。
+    Always,
+}
+
+/// [`StatusDisplayMode`] 的全部配置串，同时是配置注册表 `ui.status.display_mode` 的值域。
+pub const STATUS_DISPLAY_MODES: [&str; 2] = ["temp", "always"];
+
+impl StatusDisplayMode {
+    pub fn from_config(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "temp" => Some(Self::Temp),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Self::Temp => "temp",
+            Self::Always => "always",
+        }
+    }
+}
+
 /// 状态气泡的兜底位置：只在 `follow_caret` 且光标坐标不可信时生效。全局
 /// `ui.status.fallback_position` 与按应用 `status_fallback_position` 共用取值
 /// （见 [`STATUS_FALLBACK_POSITIONS`]）。
@@ -724,6 +754,13 @@ where
     D: serde::Deserializer<'de>,
 {
     de_opt_str_enum(d, "status_fallback_position", StatusFallback::from_config)
+}
+
+fn de_status_display_mode<'de, D>(d: D) -> Result<Option<StatusDisplayMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_opt_str_enum(d, "status_display_mode", StatusDisplayMode::from_config)
 }
 
 /// 初始状态规则何时套用（`initial_timing`）。
@@ -1110,6 +1147,14 @@ pub struct AppCompatRule {
         skip_serializing_if = "is_zero_i32"
     )]
     pub candidate_y: i32,
+    /// 该应用的状态气泡显示模式；`None` = 跟随全局 `ui.status.display_mode`。
+    /// 消费点在协调器 `status_always_on`。
+    #[serde(
+        default,
+        deserialize_with = "de_status_display_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_display_mode: Option<StatusDisplayMode>,
     /// 该应用的状态气泡定位方式；`None` = 跟随全局 `ui.status.position_mode`。
     ///
     /// 与 [`Self::candidate_position_mode`] 同构；坐标 [`Self::status_x`]/[`Self::status_y`] 与它同层取，
@@ -1569,6 +1614,19 @@ pub fn set_user_ignore_host_ime_switch(
         user_dir,
         target,
         &[set_or_clear("ignore_host_ime_switch", enabled)],
+    )
+}
+
+/// 设置用户层 compat.toml 中指定进程的状态气泡显示模式（`None` = 清除，跟随全局）。
+pub fn set_user_status_display_mode(
+    user_dir: &Path,
+    target: impl Into<RuleKey>,
+    mode: Option<StatusDisplayMode>,
+) -> Result<(), std::io::Error> {
+    edit_user_apps(
+        user_dir,
+        target,
+        &[set_or_clear("status_display_mode", mode)],
     )
 }
 

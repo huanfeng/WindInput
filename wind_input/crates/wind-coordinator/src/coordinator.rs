@@ -8525,7 +8525,7 @@ impl Coordinator {
         // resolve 照调：它顺带刷新 last_valid_caret，兜底 `last` 依赖这份记录。
         let (x, y, caret_height, _valid) = self.resolve_caret_for_ui(raw_x, raw_y, raw_h);
         // 常驻(always)→ duration_ms=0(UI 不自动隐藏);否则按 duration 自动隐藏。对齐 Go display_mode。
-        let duration_ms = if si.display_mode.eq_ignore_ascii_case("always") {
+        let duration_ms = if self.status_always_on() {
             0
         } else {
             si.duration.max(1) as u64
@@ -8584,7 +8584,7 @@ impl Coordinator {
     /// 常驻(always)模式且启用时,显示当前合成状态(激活/获焦时调用)。temp 模式不在此显示。
     pub(crate) fn show_persistent_status_if_always(&self) {
         let si = &self.rt().config.ui.status;
-        if si.enabled && si.display_mode.eq_ignore_ascii_case("always") {
+        if si.enabled && self.status_always_on() {
             self.show_tip(&self.status_indicator_text());
         }
     }
@@ -8648,7 +8648,7 @@ impl Coordinator {
         }
         // always 模式已由 show_persistent_status_if_always 在同一处焦点回调里显示过，
         // 这里再来一次只会重复下发同一帧。
-        if si.display_mode.eq_ignore_ascii_case("always") {
+        if self.status_always_on() {
             return;
         }
         // fixed / 锚点不读 caret，不受可信度闸门约束，直接显示。清掉可能残留的上一次挂起，

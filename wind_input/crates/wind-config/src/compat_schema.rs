@@ -9,7 +9,7 @@
 //!
 //! 设计见 `docs/design/compat-settings-ui.md`。
 
-use crate::app_compat::{STATUS_FALLBACK_POSITIONS, STATUS_POSITION_MODES};
+use crate::app_compat::{STATUS_DISPLAY_MODES, STATUS_FALLBACK_POSITIONS, STATUS_POSITION_MODES};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -200,6 +200,21 @@ pub static COMPAT_FIELDS: &[FieldMeta] = &[
         advanced: false,
     },
     // ── 状态提示 ──────────────────────────────────────────────────
+    FieldMeta {
+        section: "apps",
+        key: "status_display_mode",
+        kind: Kind::Enum,
+        group: "status",
+        label: "状态提示显示模式",
+        summary: "中英文等状态提示在这个软件里是显示一会儿就消失，还是一直显示。",
+        problem: "例如平时用临时显示，只在需要随时看清中英文状态的软件里常驻。不设置则跟随全局设置。\
+                  全局关闭了状态提示时不起作用。",
+        hosts: &[],
+        options: &STATUS_DISPLAY_MODES,
+        depends_on: None,
+        protocol: false,
+        advanced: false,
+    },
     FieldMeta {
         section: "apps",
         key: "status_position_mode",
@@ -654,6 +669,8 @@ pub const OPTION_LABELS: &[(&str, &str)] = &[
     ("window_bottom_left", "窗口左下角"),
     ("last", "上次位置"),
     ("hide", "不显示"),
+    ("temp", "临时显示"),
+    ("always", "常驻显示"),
     ("every_entry", "每次切换到时"),
     ("first_entry", "仅启动后首次"),
     ("english", "英文"),

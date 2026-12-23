@@ -2968,13 +2968,7 @@ impl MessageHandler for Coordinator {
             let docmgr_noise = matches!(
                 reason,
                 FocusLostReason::DocChanged | FocusLostReason::NoEditCtx
-            ) && !self
-                .rt()
-                .config
-                .ui
-                .status
-                .display_mode
-                .eq_ignore_ascii_case("always");
+            ) && !self.status_always_on();
             if !docmgr_noise {
                 self.hide_tip();
             }
