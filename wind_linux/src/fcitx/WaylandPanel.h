@@ -364,6 +364,7 @@ private:
         char fakeUserData[1024] = {};
     };
     zwlr_layer_shell_v1* layerShell_ = nullptr;
+    bool kwin_ = false;
     uint32_t layerShellVersion_ = 0;
     LayerSurf statusLs_;
     LayerSurf toastLs_;
@@ -378,6 +379,8 @@ private:
     void showOnLayer(LayerSurf& ls, const SharedFrame& f, const OverlayFramePayload& geo);
     /// 按 ls 里已算好的锚点 / 边距 / 输出建角色（还没有的话）并贴图或走首次 configure。
     void mapLayer(LayerSurf& ls);
+    /// layer-shell 的 namespace：KWin 上统一报 `dock`。
+    const char* layerNamespace(const char* name) const;
     void hideLayer(LayerSurf& ls);
     void placeLayer(LayerSurf& ls); // 由 geo 算锚点与边距
     void commitLayer(LayerSurf& ls); // configure 之后：设几何 + 贴 buffer + 提交

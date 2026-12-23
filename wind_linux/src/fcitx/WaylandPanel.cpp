@@ -740,6 +740,8 @@ void WaylandCandidatePanel::onGlobal(uint32_t name, const char* iface, uint32_t 
         if (onLayerShell_) {
             onLayerShell_();
         }
+    } else if (std::strcmp(iface, "org_kde_plasma_shell") == 0) {
+        kwin_ = true; // 只有 KWin 提供；只用来认合成器，不绑
     } else if (std::strcmp(iface, "wl_subcompositor") == 0 && !subcomp_) {
         subcomp_ = static_cast<wl_subcompositor*>(
             wl_registry_bind(registry_, name, &wl_subcompositor_interface, 1));
@@ -967,6 +969,7 @@ void WaylandCandidatePanel::teardown(bool alive)
     relPtr_ = nullptr;
     relPtrMgr_ = nullptr;
     layerShell_ = nullptr;
+    kwin_ = false;
     reapRetired(true, false); // 连接已死时到这里才丢（只释放本端结构）
     buffer_ = nullptr;
     surface_ = nullptr;
@@ -2058,6 +2061,14 @@ void WaylandCandidatePanel::showOnLayer(LayerSurf& ls, const SharedFrame& f,
     mapLayer(ls);
 }
 
+const char* WaylandCandidatePanel::layerNamespace(const char* name) const
+{
+    // KWin 按 namespace 定窗口类型，不认识的当普通窗口；「显示桌面」状态下出现普通窗口，它就退出该状态。
+    // Plasma 的面板 / 桌面编辑模式建立在这个状态上，浮层一出现编辑界面就被关掉。`dock` 不触发。
+    // 叠放只看 layer-shell 的层，不受类型影响。其他合成器保留原名，供用户按名写规则。
+    return kwin_ ? "dock" : name;
+}
+
 void WaylandCandidatePanel::mapLayer(LayerSurf& ls)
 {
     if (!ls.surface) {
@@ -2078,7 +2089,7 @@ void WaylandCandidatePanel::mapLayer(LayerSurf& ls)
                                                                 : "windinput-status";
         ls.layer = zwlr_layer_shell_v1_get_layer_surface(
             layerShell_, ls.surface, out ? out->wl : nullptr,
-            panel ? ZWLR_LAYER_SHELL_V1_LAYER_TOP : ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, ns);
+            panel ? ZWLR_LAYER_SHELL_V1_LAYER_TOP : ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, layerNamespace(ns));
         ls.boundOutput = ls.outputName;
         zwlr_layer_surface_v1_add_listener(ls.layer, &kLayerListener, &ls);
         zwlr_layer_surface_v1_set_keyboard_interactivity(ls.layer, 0); // 不抢键盘
@@ -2420,7 +2431,7 @@ void WaylandCandidatePanel::ensureWorkProbes()
         // 层与面板相同（TOP）；独占区 0 = 自己不占、但避让别人的，与面板受的约束一致。
         o.probe = zwlr_layer_shell_v1_get_layer_surface(layerShell_, o.probeSurface, o.wl,
                                                         ZWLR_LAYER_SHELL_V1_LAYER_TOP,
-                                                        "windinput-probe");
+                                                        layerNamespace("windinput-probe"));
         zwlr_layer_surface_v1_add_listener(o.probe, &kProbeListener, &o);
         zwlr_layer_surface_v1_set_keyboard_interactivity(o.probe, 0);
         zwlr_layer_surface_v1_set_exclusive_zone(o.probe, 0);
@@ -2934,7 +2945,7 @@ void WaylandCandidatePanel::showCatcher()
         const Output* out = outputByName(catcherOutput_);
         catcher_.layer = zwlr_layer_shell_v1_get_layer_surface(
             layerShell_, catcher_.surface, out ? out->wl : nullptr, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
-            "windinput-menu");
+            layerNamespace("windinput-menu"));
         zwlr_layer_surface_v1_add_listener(catcher_.layer, &kCatcherListener, this);
         zwlr_layer_surface_v1_set_keyboard_interactivity(catcher_.layer, 0);
         // 铺满整个输出、无视别人的独占区：surface 坐标 = 输出坐标

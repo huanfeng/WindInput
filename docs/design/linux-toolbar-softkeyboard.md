@@ -99,6 +99,9 @@ Linux 上显式关掉这两样的地方：
 - **不抢焦点**（对应反目标）：
   - X11：override-redirect 窗口，不接受焦点（不设 `WM_TAKE_FOCUS`，`input=False`）。
   - Wayland：layer-shell 的 `keyboard_interactivity = none`。
+  - KWin 上所有 layer-shell 浮层的 namespace 统一报 `dock`（`WaylandPanel::layerNamespace`）。KWin 按 namespace
+    定窗口类型，不认识的当普通窗口，而「显示桌面」状态下出现普通窗口就会退出该状态；Plasma 的面板 / 桌面编辑模式
+    建立在这个状态上，工具栏一出现编辑界面就被关掉。层级仍只由 layer-shell 的层决定。其他合成器保留 `windinput-*`。
   - 点击之后，Fcitx5 当前的输入上下文必须保持不变。这一点是验收项（§7）。
 - **计时**：工具栏的自动隐藏和迟滞、软键盘的按住连发都要定时器。Windows 由 UI 线程的消息循环驱动
   `next_deadline` / `tick`；Linux 的 forwarder 线程目前阻塞在命令通道上，没有到期唤醒（见
