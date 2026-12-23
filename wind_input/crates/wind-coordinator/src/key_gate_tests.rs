@@ -76,3 +76,80 @@ fn escape_passes_through_without_a_session() {
     );
     assert!(c.state.lock().unwrap().input_buffer.is_empty());
 }
+
+fn esc_down(modifiers: u32) -> wind_bridge::handler::KeyEventData {
+    wind_bridge::handler::KeyEventData {
+        key_code: keymap::VK_ESCAPE,
+        scan_code: 0,
+        modifiers,
+        event_type: wind_ipc::protocol::EVENT_KEY_DOWN,
+        toggles: 0,
+        event_seq: 0,
+        prev_char: 0,
+        seq_char: 0,
+    }
+}
+
+/// 有前置闸门的宿主（Windows DLL）只在自认有会话时才转发 Esc：服务端空闲却收到它，
+/// 说明 DLL 的会话位残留，必须收掉并重放，不能留着残留裸透传。
+#[test]
+fn idle_escape_resyncs_a_gated_host() {
+    use wind_bridge::handler::KeyAction;
+    let c = coord();
+    let esc = esc_down(0);
+
+    let act = c.resync_host_on_idle_escape(&esc, KeyAction::PassThrough, true);
+    assert!(
+        matches!(act, KeyAction::ClearCompositionThenPassThrough),
+        "有闸门的宿主应收掉残留并重放，实际: {act:?}"
+    );
+    let act = c.resync_host_on_idle_escape(&esc, KeyAction::PassThrough, false);
+    assert!(
+        matches!(act, KeyAction::PassThrough),
+        "没有闸门的宿主保持裸透传，实际: {act:?}"
+    );
+}
+
+/// 只管「空闲 + 裸 Esc + 透传」：别的键、带 Ctrl/Alt、有会话、已有结论的动作都不改判。
+#[test]
+fn idle_escape_resync_leaves_everything_else_alone() {
+    use wind_bridge::handler::KeyAction;
+    let c = coord();
+    let mut other = esc_down(0);
+    other.key_code = keymap::VK_BACK;
+    for (what, data) in [
+        ("退格", other),
+        ("Ctrl+Esc", esc_down(wind_ipc::protocol::MOD_CTRL)),
+    ] {
+        let act = c.resync_host_on_idle_escape(&data, KeyAction::PassThrough, true);
+        assert!(matches!(act, KeyAction::PassThrough), "{what}: {act:?}");
+    }
+    let act = c.resync_host_on_idle_escape(&esc_down(0), KeyAction::Consumed, true);
+    assert!(
+        matches!(act, KeyAction::Consumed),
+        "已吃下的不改判: {act:?}"
+    );
+
+    c.state.lock().unwrap().input_buffer = "ni".into();
+    let act = c.resync_host_on_idle_escape(&esc_down(0), KeyAction::PassThrough, true);
+    assert!(
+        matches!(act, KeyAction::PassThrough),
+        "有会话不改判: {act:?}"
+    );
+}
+
+/// 引擎重建会丢弃进行中的输入：有会话时要通知宿主收组合，且服务端不留半截状态。
+#[test]
+fn engine_change_drops_the_whole_session() {
+    let c = coord();
+    assert!(!c.drop_session_on_engine_change(), "空闲时不必通知宿主");
+    {
+        let mut s = c.state.lock().unwrap();
+        s.input_buffer = "hao".into();
+        s.committed_text = "你".into();
+        s.preedit = "你hao".into();
+    }
+    assert!(c.drop_session_on_engine_change(), "有会话时要通知宿主");
+    assert!(!c.has_active_session());
+    assert!(c.state.lock().unwrap().preedit.is_empty());
+}

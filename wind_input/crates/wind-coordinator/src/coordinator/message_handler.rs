@@ -32,6 +32,34 @@ impl Coordinator {
         }
     }
 
+    /// 空闲 Esc 落到透传时，让宿主侧顺带收掉残留的组合 / 候选状态，再把键重放给应用。
+    ///
+    /// `host_gates_keys`：宿主侧有没有「无会话就不转发 Esc」的前置闸门（Windows 的 DLL 有）。
+    /// 有闸门而 Esc 仍到了这里，说明 DLL 以为会话还在、与服务端失步。裸 `PassThrough` 不清 DLL 的
+    /// 会话位与残留组合，此后每个 Esc 都要「吃了再吐」（部分宿主会因此丢键），直到下次组合或换焦点。
+    /// 没有闸门的平台每个空闲 Esc 都会到这里，保持裸透传。
+    pub(crate) fn resync_host_on_idle_escape(
+        &self,
+        data: &KeyEventData,
+        action: KeyAction,
+        host_gates_keys: bool,
+    ) -> KeyAction {
+        if !host_gates_keys
+            || data.key_code != keymap::VK_ESCAPE
+            || data.modifiers & MOD_SHORTCUT != 0
+            || !matches!(action, KeyAction::PassThrough)
+            || self.has_active_session()
+        {
+            return action;
+        }
+        debug!("空闲 Esc 被转发上来：宿主侧会话状态残留，收掉后重放");
+        // 热键会话位只能由推送清（DLL 不在本地清），一并对齐。
+        self.hotkey_session_force_push
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.push_hotkey_session_if_changed();
+        KeyAction::ClearCompositionThenPassThrough
+    }
+
     /// 当前焦点应用的上屏换行档位：per-app（compat `[[commit_newline]]`）→ 全局
     /// （`input.commit_newline`）→ 默认 [`NewlineStyle::Keep`]。
     ///
@@ -990,7 +1018,8 @@ impl MessageHandler for Coordinator {
         // `OnKeyDown` / `DispatchHotkey` 重放，keyup 上改判会消费掉标记却不重放。
         let action = if data.event_type == EVENT_KEY_DOWN {
             let action = self.assoc_release_on_passthrough(data, action);
-            self.adopt_orphaned_placeholder(action)
+            let action = self.adopt_orphaned_placeholder(action);
+            self.resync_host_on_idle_escape(data, action, cfg!(windows))
         } else {
             action
         };

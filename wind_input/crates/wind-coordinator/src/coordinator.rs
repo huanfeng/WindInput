@@ -4793,6 +4793,25 @@ impl Coordinator {
             .clear();
     }
 
+    /// 引擎重建 / 换双拼布局后丢弃进行中的输入会话，并让宿主收掉组合。返回先前是否有会话。
+    ///
+    /// 这不是按键触发的，没有应答可搭载，必须主动推送：否则候选窗没了而嵌入的编码还留在
+    /// 应用里，DLL 也仍以为会话在进行。
+    pub(crate) fn drop_session_on_engine_change(&self) -> bool {
+        let had_session = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let had = Self::has_input_session(&s);
+            self.reset_exclusive_modes(&mut s);
+            // 直接辅助码的前缀快照是旧引擎 / 旧布局下的候选，一并丢弃。
+            s.direct_aux_prev = None;
+            had
+        };
+        if had_session {
+            self.push_end_composition();
+        }
+        had_session
+    }
+
     /// 热重载用户配置：从磁盘重读 Config 并原子替换 bundle，方案相关项变了才重建引擎
     /// （见 [`engine_reload_needed`]），再 best-effort 刷新主题/工具栏。成功返回 false；
     /// 读盘或解析失败返回 true（弹「配置加载失败」，沿用旧配置）。
@@ -4863,14 +4882,7 @@ impl Coordinator {
                     // 主码表可能变更：拆字库/字根字体由下面 `apply_data_needs` 统一切换，它必须排在
                     // `reload_from_config` 之后。注释库不需要在这里复核：它只跟 `[[ui.comment_dicts]]`
                     // 走，已在上面同步过（`schemas` 是查询期判据）。
-                    {
-                        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                        s.input_buffer.clear();
-                        s.candidates.clear();
-                        s.preedit.clear();
-                        // 引擎换了：直接辅助码的前缀快照是旧引擎的候选，一并丢弃。
-                        s.direct_aux_prev = None;
-                    }
+                    self.drop_session_on_engine_change();
                     self.notify_ui_hide();
                     self.push_state_update();
                     self.notify_toolbar(); // 方案名变化 → 刷新工具栏标签
