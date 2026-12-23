@@ -1919,21 +1919,35 @@ mod tests {
         ))));
         show_two(&mut f);
         cap.lock().unwrap().clear();
-        drive_until(
-            &mut f,
-            std::time::Instant::now() + std::time::Duration::from_millis(500),
-            |_| {},
+        // 等到换满两帧，不按固定时长数帧：慢机器上单帧耗时不定。动画真停了由上限兜住。
+        let decor = || {
+            cap.lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, x)| {
+                    cmd_of(x) == CMD_OVERLAY_FRAME
+                        && u32::from_le_bytes(x[8..12].try_into().unwrap())
+                            == wind_ipc::protocol::overlay::OVERLAY_KIND_DECOR
+                })
+                .count()
+        };
+        let start = std::time::Instant::now();
+        while decor() < 2 && start.elapsed() < std::time::Duration::from_secs(10) {
+            drive_until(
+                &mut f,
+                std::time::Instant::now() + std::time::Duration::from_millis(100),
+                |_| {},
+            );
+        }
+        assert!(
+            decor() >= 2,
+            "穿透装饰层没在换帧：{} 帧，已等 {:?}，下次到期 {:?}",
+            decor(),
+            start.elapsed(),
+            f.next_deadline()
+                .map(|d| d.saturating_duration_since(std::time::Instant::now()))
         );
         let v = cap.lock().unwrap();
-        let decor = v
-            .iter()
-            .filter(|(_, x)| {
-                cmd_of(x) == CMD_OVERLAY_FRAME
-                    && u32::from_le_bytes(x[8..12].try_into().unwrap())
-                        == wind_ipc::protocol::overlay::OVERLAY_KIND_DECOR
-            })
-            .count();
-        assert!(decor >= 2, "穿透装饰层在换帧：{decor}");
         assert!(
             v.iter().all(|(_, x)| cmd_of(x) == CMD_OVERLAY_FRAME),
             "主层没变不推候选帧 / 命中矩形 / 皮肤区域"
