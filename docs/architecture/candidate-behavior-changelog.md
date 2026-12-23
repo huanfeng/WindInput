@@ -50,7 +50,7 @@
   e_esc_clears_and_returns_to_idle, j_lshift_keyup_commits_and_stays_chinese,
   j_rshift_keyup_commits_and_stays_chinese, k_numpad_decimal_is_not_appended,
   m_space_commits_whole_string, n_enter_commits_whole_string, o_unhandled_key_keeps_mode,
-  p_ctrl_combo_ends_composition_and_returns_key}`、
+  p_ctrl_combo_ends_composition_and_returns_key, q_assoc_state_does_not_trigger}`、
   `numpad_temp_english_pinyin::{commit_converts_committed_prefix_to_traditional,
   three_segments_commit_with_committed_prefix}` 与
   `numpad_temp_english_unreachable::switch_off_never_enters`

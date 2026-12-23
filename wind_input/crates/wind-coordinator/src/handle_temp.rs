@@ -1637,11 +1637,8 @@ impl Coordinator {
             }
             // 空格 / 回车：整串上屏并回中文空闲。小键盘回车经 C++ 报上来也是 VK_RETURN。
             keymap::VK_SPACE | keymap::VK_RETURN => Some(self.commit_numpad_temp_english(state)),
-            // 字母（Shift 按住取大写）与主键盘数字：追加一个字符。
-            keymap::VK_A..=keymap::VK_Z | keymap::VK_0..=keymap::VK_9 => {
-                typed.map(|ch| self.append_numpad_temp_english(state, ch))
-            }
-            // 小键盘原始字符与可打印 ASCII 标点：追加一个字符；其余功能键不接管（K16 臂吃掉，模式不变）。
+            // 其余键有对应字符就追加一个（字母、主键盘数字、小键盘字符、可打印 ASCII 标点，取法见上）；
+            // 没有字符的功能键不接管，由 K16 臂吃掉、模式不变。
             _ => typed.map(|ch| self.append_numpad_temp_english(state, ch)),
         }
     }

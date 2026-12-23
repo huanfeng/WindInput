@@ -2486,7 +2486,8 @@ impl Coordinator {
         if state.input_buffer.is_empty() {
             state.has_more = false;
             state.candidate_input.clear();
-            // 缓冲空但有已转换前缀（逐步转换中删空剩余拼音）：组合区仍显示前缀。
+            // 缓冲空但有已转换前缀（满码空码清空只清余码与候选）：组合区仍显示前缀。
+            // 退格对已转换段走段回退，删不出这个态。
             state.preedit = state.committed_text.clone();
             return InputOutcome::Normal;
         }
@@ -2634,6 +2635,10 @@ impl Coordinator {
         }
         // 辅助码模式：候选是「会话快照 + 辅助码筛选」的结果，扩容重建整池会绕过筛选，直接不扩展。
         if matches!(state.active, Some(ModeKind::AuxCode)) {
+            return;
+        }
+        // 小键盘临英恒无候选，`has_more` 是进入前那一帧的残留：按主路扩容会把中文候选带回来。
+        if !Self::candidates_rebuild_from_input_buffer(state) {
             return;
         }
         let new_limit =

@@ -1,7 +1,7 @@
 //! 小键盘直入临时英文（`input.numpad_temp_english`）的端到端行为：触发、模式内追加与 preedit、
 //! 各退出路径、以及开关开着时不得偏移的周边键。自带临时码表方案与词库，不依赖 `build_dev/data`；
-//! f–h 的「原行为」不写死字符串，与同配置、开关关的基线喂相同按键序列、逐字比对动作；a、i 另对
-//! 基线动作做语义断言。
+//! f–h、q 的「原行为」不写死字符串，与同配置、开关关的基线喂相同按键序列、逐字比对动作；a、i、q
+//! 另对基线动作做语义断言。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,9 +32,9 @@ struct Ctx {
     _root: TempRoot,
 }
 
-/// 造一份最小码表方案（`你好`/`ni`、`世界`/`sj`）与词库到临时目录，返回显式数据目录与
-/// 覆盖目录——全程走 `new_headless_with_override`，不碰任何进程级 setter。
-fn make_schema(tag: &str) -> (PathBuf, PathBuf, TempRoot) {
+/// 造一份最小码表方案（词库 `你好`/`ni`、`世界`/`sj`，另加 `extra_dict` 的追加词条）与词库到临时
+/// 目录，返回显式数据目录与覆盖目录——全程走 `new_headless_with_override`，不碰任何进程级 setter。
+fn make_schema(tag: &str, extra_dict: &str) -> (PathBuf, PathBuf, TempRoot) {
     let root = std::env::temp_dir().join(format!("wind_npte_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let schemas = root.join("data/schemas");
@@ -49,7 +49,7 @@ fn make_schema(tag: &str) -> (PathBuf, PathBuf, TempRoot) {
     .unwrap();
     std::fs::write(
         schemas.join("npte/npte.dict.yaml"),
-        "---\nname: npte\nversion: \"1\"\n...\n你好\tni\n世界\tsj\n",
+        format!("---\nname: npte\nversion: \"1\"\n...\n你好\tni\n世界\tsj\n{extra_dict}"),
     )
     .unwrap();
     let ov = root.join("overrides");
@@ -57,8 +57,15 @@ fn make_schema(tag: &str) -> (PathBuf, PathBuf, TempRoot) {
     (root.join("data"), ov, TempRoot(root))
 }
 
-fn ctx_with(tag: &str, behavior: &str, switch: bool, tweak: impl FnOnce(&mut Config)) -> Ctx {
-    let (data, ov, guard) = make_schema(tag);
+/// 同 [`ctx_with`]，但词库可追加词条（每行「词\t码」）。
+fn ctx_with_dict(
+    tag: &str,
+    behavior: &str,
+    switch: bool,
+    extra_dict: &str,
+    tweak: impl FnOnce(&mut Config),
+) -> Ctx {
+    let (data, ov, guard) = make_schema(tag, extra_dict);
     let mut cfg = Config::default();
     cfg.schema.available = vec!["npte".into()];
     cfg.schema.active = "npte".into();
@@ -71,6 +78,10 @@ fn ctx_with(tag: &str, behavior: &str, switch: bool, tweak: impl FnOnce(&mut Con
         coord: Coordinator::new_headless_with_override(cfg, Some(&data), Some(ov)),
         _root: guard,
     }
+}
+
+fn ctx_with(tag: &str, behavior: &str, switch: bool, tweak: impl FnOnce(&mut Config)) -> Ctx {
+    ctx_with_dict(tag, behavior, switch, "", tweak)
 }
 
 fn ctx(tag: &str, behavior: &str, switch: bool) -> Ctx {
@@ -734,5 +745,63 @@ fn l_uppercase_code_is_kept() {
         );
         let act = press_typed(&c.coord, key(VK_SPACE, 0));
         assert_committed_idle(&c, &act, "Ni5", behavior);
+    }
+}
+
+/// 联想态不触发：进联想时编码缓冲与已转换前缀都已清空，小键盘键照旧走原行为，不得进本模式；
+/// 与基线逐字一致。夹具词库多一条以「你好」开头的词，供词语联想取数。
+#[test]
+fn q_assoc_state_does_not_trigger() {
+    for behavior in ["direct", "follow_main"] {
+        let build = |tag: &str, switch: bool| -> Ctx {
+            let c = ctx_with_dict(tag, behavior, switch, "你好世界\tnisj\n", |cfg| {
+                cfg.input.association.kind = "word".into();
+            });
+            // 词语联想的系统词取自反查索引，无头协调器不跑预热线程，得自己建（同 assoc_end_to_end）。
+            c.coord.prewarm_indexes();
+            c
+        };
+        let on = build(&format!("q_on_{behavior}"), true);
+        let base = build(&format!("q_base_{behavior}"), false);
+        for c in [&on, &base] {
+            type_ni(&c.coord);
+            let act = press_typed(&c.coord, key(VK_SPACE, 0));
+            assert_eq!(
+                committed(&act),
+                Some("你好"),
+                "前提：空格应上屏「你好」（{behavior}），实际 {act:?}"
+            );
+            let texts = c.coord.debug_assoc_texts();
+            assert_eq!(
+                texts.first().map(String::as_str),
+                Some("你好世界"),
+                "前提：上屏后应进联想态（{behavior}），实际 {texts:?}"
+            );
+            assert_eq!(
+                c.coord.debug_input_buffer(),
+                "",
+                "前提：进联想后编码缓冲已空（{behavior}）"
+            );
+        }
+        let act_on = press_typed(&on.coord, key(numpad_digit(1), 0));
+        let act_base = press_typed(&base.coord, key(numpad_digit(1), 0));
+        assert_eq!(
+            format!("{act_on:?}"),
+            format!("{act_base:?}"),
+            "联想态不触发（{behavior}）：开关开不得偏离原行为（开={act_on:?} 基线={act_base:?}）"
+        );
+        assert_ne!(
+            on.coord.debug_active_mode(),
+            Some(NUMPAD_TEMP_ENGLISH),
+            "联想态不触发（{behavior}）：不得进入小键盘临英模式"
+        );
+        // 基线这一下得真有出字，逐字对照才不是两边一起空转：direct 下小键盘数字直接出字，
+        // follow_main 下选中联想词、只补出剩余部分。
+        let expected = if behavior == "direct" { "1" } else { "世界" };
+        assert_eq!(
+            committed(&act_base),
+            Some(expected),
+            "基线：联想态按小键盘 1 应出 {expected:?}（{behavior}），实际 {act_base:?}"
+        );
     }
 }
