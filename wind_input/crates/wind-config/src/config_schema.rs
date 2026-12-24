@@ -419,6 +419,11 @@ static REGISTRY: &[ConfigField] = &[
         "input.correction.hint.scope",
         Enum(crate::config::HintScope::VALUES),
     ),
+    f("input.correction.proximity.enabled", Bool),
+    f(
+        "input.correction.proximity.strength",
+        Enum(crate::config::ProximityStrength::VALUES),
+    ),
     f("input.enter_behavior", Enum(EMPTY_CODE_BEHAVIOR_VALUES)),
     f(
         "input.space_on_empty_behavior",
@@ -829,6 +834,7 @@ static REGISTRY: &[ConfigField] = &[
     f("mobile.grammar.enabled", Bool),
     f("mobile.grammar.weight", Float),
     f("mobile.grammar.model", Str),
+    f("mobile.correction.proximity", Bool),
 ];
 
 /// 返回配置字段注册表。

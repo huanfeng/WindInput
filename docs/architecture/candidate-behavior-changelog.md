@@ -900,3 +900,16 @@
   （样本含出厂关闭的规则，可达上限约 25%），A–G 逐位不变；八条规则全开时 H 首选 0.1%→34.6%、首页 0.3%→97.5%，
   F 类首选 66.7%→65.9%（−17/2079）、首页不变。
 - 来源：GH#375。
+
+## 2026-12-24 · 拼音纠错：按偏到邻键的拼写可纠（邻键纠错）
+
+- 变化：全拼下某个音节有一个字母按到了相邻键、且打出来的不是合法拼写时（`nihso`），按纠正后的拼写
+  出候选（「*你好」），待遇同换位纠错：带纠错标记、不占首选、不计自动上屏，编码栏保持原文。
+- 触发条件：`input.correction.enabled` 与邻键纠错开关都开；桌面默认关，移动端默认开
+  （`[mobile.correction] proximity`）。仅全拼；双拼、九宫格、码表不生效。
+- 回退配置：桌面 `input.correction.proximity.enabled = false`，移动端 `mobile.correction.proximity = false`。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`mobile_default_recalls_adjacent_key_typo`、
+  `desktop_default_is_off`、`clean_input_page_unchanged`）。
+- 评测（`proximity_eval_report`，界面序）：默认的标准档下打对的全拼 1000 条、混合简拼 3000 条首页逐条
+  不变；按错成非法拼写的 788 条首选 0%→15.6%、首页 0%→18.4%。积极档 50.5% / 62.6%，代价是打对的简拼
+  首选有 1.9% 被改。详见 docs/design/key-proximity-correction.md §6。

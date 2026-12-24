@@ -3956,3 +3956,48 @@ fn tooltip_delay_is_zero_when_hover_is_off() {
     t.hover = false;
     assert_eq!(t.effective_delay(), 0);
 }
+
+// 邻键纠错的平台取值：桌面读基线（默认关），移动端读 `[mobile.correction]`（默认开），
+// 强度档两端共用基线的。合并不进 `input.*`，否则移动端一保存就改了桌面的值。
+#[test]
+fn proximity_correction_follows_overlay() {
+    let mut cfg = Config::default();
+    assert!(
+        !cfg.correction_effective(ConfigOverlay::Base)
+            .proximity
+            .enabled
+    );
+    assert!(
+        cfg.correction_effective(ConfigOverlay::Mobile)
+            .proximity
+            .enabled
+    );
+    assert!(!cfg.input.correction.proximity.enabled);
+
+    cfg.mobile.correction.proximity = false;
+    cfg.input.correction.proximity.enabled = true;
+    cfg.input.correction.proximity.strength = ProximityStrength::Conservative;
+    assert!(
+        cfg.correction_effective(ConfigOverlay::Base)
+            .proximity
+            .enabled
+    );
+    let m = cfg.correction_effective(ConfigOverlay::Mobile).proximity;
+    assert!(!m.enabled);
+    assert_eq!(m.strength, ProximityStrength::Conservative);
+}
+
+// 强度档的取值与注册表一致；认不出的值回落默认档而不是让整份配置加载失败。
+#[test]
+fn proximity_strength_values() {
+    for (v, want) in ProximityStrength::VALUES.iter().zip([
+        ProximityStrength::Conservative,
+        ProximityStrength::Standard,
+        ProximityStrength::Aggressive,
+    ]) {
+        let c: ProximityConfig = toml::from_str(&format!("strength = \"{v}\"")).unwrap();
+        assert_eq!(c.strength, want);
+    }
+    let c: ProximityConfig = toml::from_str("strength = \"bogus\"").unwrap();
+    assert_eq!(c.strength, ProximityStrength::Standard);
+}

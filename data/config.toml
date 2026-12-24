@@ -672,6 +672,17 @@ scope = "first"
 # 提示带声调（「苹(píng)果」）；注释变量 ${correct_pinyin} 同样跟随。
 tone = false
 
+# 邻键纠错：按偏到相邻键的拼写（nihso → nihao）按纠正后的出候选，受上面的纠错总开关管。
+# 邻键由键盘几何算出，不限 26 键。见 docs/design/key-proximity-correction.md。
+[input.correction.proximity]
+# 开关。桌面默认关，移动端默认开（见文件末尾 [mobile.correction]）。
+enabled = false
+# 强度档。取值：conservative | standard | aggressive
+#   conservative  只认同一行的左右邻键，只纠四个字母以上的音节
+#   standard      含斜上、斜下的邻键，纠三个字母以上的音节
+#   aggressive    再放宽到两个字母的音节，误纠最多
+strength = "standard"
+
 # 模糊音，全拼、双拼与混输里的拼音共用。enabled 是总开关，其余每项各控制一组等价音。
 # 旧键 schema.pinyin.fuzzy.* 仍可读写，等价于这里。
 [input.fuzzy]
@@ -1878,3 +1889,8 @@ weight = 0.5
 
 # 语法模型文件名。
 model = "wanxiang-mini.gram"
+
+# 移动端纠错。
+[mobile.correction]
+# 邻键纠错开关。移动端默认开：软键盘按偏邻键远比实体键盘常见。桌面见 [input.correction.proximity]。
+proximity = true

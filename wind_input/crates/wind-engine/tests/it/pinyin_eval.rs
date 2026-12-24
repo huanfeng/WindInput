@@ -93,7 +93,7 @@ use wind_engine::{ConvertOptions, EngineManager};
 
 // ---------------------------------------------------------------- 基础设施
 
-fn data_dir() -> Option<PathBuf> {
+pub(super) fn data_dir() -> Option<PathBuf> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -389,7 +389,7 @@ fn read_dict(path: &Path, out: &mut Vec<(String, String, u64)>) {
 
 /// 读取引擎实际加载的全部词库：`rime_frost.dict.yaml` 的 `import_tables` 声明。
 /// 不硬编码文件名，避免与 schema 漂移。
-fn read_all_dicts(dir: &Path) -> Vec<(String, String, u64)> {
+pub(super) fn read_all_dicts(dir: &Path) -> Vec<(String, String, u64)> {
     let root = dir.join("schemas/pinyin");
     let mut out = Vec::new();
     let Ok(raw) = std::fs::read_to_string(root.join("rime_frost.dict.yaml")) else {

@@ -983,10 +983,8 @@ impl EngineManager {
             single_char_used: std::sync::atomic::AtomicU64::new(0),
             pinyin: Mutex::new(config.pinyin_effective(overlay)),
             overlay: Mutex::new(overlay),
-            correction_cfg: Mutex::new(config.input.correction.clone()),
-            correction: Mutex::new(Arc::new(
-                crate::pinyin::correction::CorrectionRules::from_config(&config.input.correction),
-            )),
+            correction_cfg: Mutex::new(config.correction_effective(overlay)),
+            correction: Mutex::new(Arc::new(correction_rules(config, overlay))),
             misread: Mutex::new(Arc::new(misread)),
             correct_pinyin_in_templates: std::sync::atomic::AtomicBool::new(false),
             pinyin_hint: crate::pinyin::fuzzy::HintSwitch::new(pinyin_hint_on(
@@ -4459,10 +4457,10 @@ impl EngineManager {
         *self
             .correction_cfg
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = config.input.correction.clone();
-        *self.correction.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(
-            crate::pinyin::correction::CorrectionRules::from_config(&config.input.correction),
-        );
+            .unwrap_or_else(|e| e.into_inner()) =
+            config.correction_effective(self.config_overlay());
+        *self.correction.lock().unwrap_or_else(|e| e.into_inner()) =
+            Arc::new(correction_rules(config, self.config_overlay()));
         *self.misread.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(Self::load_misread(
             self.data_dir.as_deref(),
             self.user_text_dir(),
@@ -5130,7 +5128,7 @@ impl EngineManager {
     /// `reload_from_config`；只改提示开关的，这里换掉镜像、翻 [`Self::pinyin_hint`] 即生效。
     pub fn sync_correction(&self, config: &Config) -> bool {
         let table = Self::load_misread(self.data_dir.as_deref(), self.user_text_dir());
-        let new = &config.input.correction;
+        let new = &config.correction_effective(self.config_overlay());
         let mut cfg = self
             .correction_cfg
             .lock()
@@ -9253,7 +9251,7 @@ fn fuzzy_config_from_global(
     }
 }
 
-/// `[input.correction]` 的变化要不要重建拼音引擎：纠错规则（`enabled` / `rules` / `custom`）
+/// `[input.correction]` 的变化要不要重建拼音引擎：纠错规则（`enabled` / `rules` / `custom` / `proximity`）
 /// 在建引擎时并进音节表，「误读」勾选决定建引擎时挂不挂误读表。其余（标记、提示的显示与
 /// 来源）运行时读，不用重建。
 fn correction_rebuild_needed(
@@ -9263,7 +9261,24 @@ fn correction_rebuild_needed(
     old.enabled != new.enabled
         || old.rules != new.rules
         || old.custom != new.custom
+        || old.proximity != new.proximity
         || old.hint.misread != new.hint.misread
+}
+
+/// 按配置与平台生成纠错规则表。邻键错拼用所在平台的内置 26 键几何：移动端是触屏排布，
+/// 其余是实体键盘的错位排布。
+fn correction_rules(
+    config: &Config,
+    overlay: wind_config::ConfigOverlay,
+) -> crate::pinyin::correction::CorrectionRules {
+    let geometry = match overlay {
+        wind_config::ConfigOverlay::Mobile => crate::proximity::KeyGeometry::qwerty_touch(),
+        wind_config::ConfigOverlay::Base => crate::proximity::KeyGeometry::qwerty_physical(),
+    };
+    crate::pinyin::correction::CorrectionRules::from_config_on(
+        &config.correction_effective(overlay),
+        &geometry,
+    )
 }
 
 /// 引擎算不算正确拼音提示：正文内嵌（`hint.enabled`）或模板引用 `${correct_pinyin}`（`correct_pinyin_tpl`）

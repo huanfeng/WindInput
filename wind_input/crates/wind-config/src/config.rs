@@ -2825,6 +2825,8 @@ pub struct CorrectionConfig {
     pub custom: Vec<String>,
     /// 正确拼音提示。
     pub hint: PinyinHintConfig,
+    /// 邻键纠错。
+    pub proximity: ProximityConfig,
 }
 
 impl Default for CorrectionConfig {
@@ -2835,8 +2837,38 @@ impl Default for CorrectionConfig {
             rules: CorrectionRuleToggles::default(),
             custom: Vec::new(),
             hint: PinyinHintConfig::default(),
+            proximity: ProximityConfig::default(),
         }
     }
+}
+
+/// 邻键纠错（`[input.correction.proximity]`）：按偏到相邻键的拼写按纠正后的出候选。
+/// 设计见 docs/design/key-proximity-correction.md。受纠错总开关（`input.correction.enabled`）管。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ProximityConfig {
+    /// 开关。桌面默认关，移动端取 `[mobile.correction] proximity`。
+    pub enabled: bool,
+    /// 强度档。
+    #[serde(deserialize_with = "crate::tolerant_de::tolerant")]
+    pub strength: ProximityStrength,
+}
+
+/// 邻键纠错的强度档：越高认的邻键越多、可纠的拼写越多，误纠也越多。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProximityStrength {
+    /// 只认同一行的左右邻键，只纠四个字母以上的音节。
+    Conservative,
+    /// 含斜上、斜下的邻键，纠三个字母以上的音节。
+    #[default]
+    Standard,
+    /// 再放宽到两个字母的音节，并收能读成纯声母串的拼写。
+    Aggressive,
+}
+
+impl ProximityStrength {
+    pub const VALUES: &'static [&'static str] = &["conservative", "standard", "aggressive"];
 }
 
 /// 内置纠错规则开关（`[input.correction.rules]`）。
@@ -3417,6 +3449,23 @@ pub struct MobileConfig {
     pub association: MobileAssociationConfig,
     #[serde(default)]
     pub grammar: MobileGrammarConfig,
+    #[serde(default)]
+    pub correction: MobileCorrectionConfig,
+}
+
+/// `[mobile.correction]`：纠错的移动端取值。软键盘按偏邻键远比实体键盘常见，邻键纠错在
+/// 移动端默认开、桌面基线默认关。由引擎按平台挑（[`Config::correction_effective`]）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MobileCorrectionConfig {
+    /// 邻键纠错开关，语义见 [`ProximityConfig::enabled`]。
+    #[serde(default = "default_true")]
+    pub proximity: bool,
+}
+
+impl Default for MobileCorrectionConfig {
+    fn default() -> Self {
+        Self { proximity: true }
+    }
 }
 
 /// `[mobile.grammar]`：拼音整句语法模型的移动端取值。字段语义见 [`PinyinGrammar`]。
@@ -4537,6 +4586,16 @@ impl Config {
             };
         }
         p
+    }
+
+    /// 纠错配置的生效取值：`Mobile` 时邻键纠错开关换成 `[mobile.correction] proximity`，其余照基线。
+    /// 不进 `Config::load` 的理由同 [`Self::pinyin_effective`]。
+    pub fn correction_effective(&self, overlay: ConfigOverlay) -> CorrectionConfig {
+        let mut c = self.input.correction.clone();
+        if overlay == ConfigOverlay::Mobile {
+            c.proximity.enabled = self.mobile.correction.proximity;
+        }
+        c
     }
 
     /// 全部 emoji 附加模块：内置在前（注册表序），其后是 `emoji/` 目录里用户放置的
