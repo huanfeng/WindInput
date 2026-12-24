@@ -235,6 +235,18 @@ host-render DLL 一直在发这个帧、服务端收下什么也不做——两�
 
 ## 安装与 TIS 注册
 
+**安装位置：正式版在 `/Library/Input Methods/`，开发版在 `~/Library/Input Methods/`**
+（`dev.sh` 的 `ime_dir_for_app`）。有程序开着「安全输入」时，macOS 只放行系统自带的和
+`/Library/Input Methods/` 下的输入法（按路径前缀判断，不看签名），装在用户目录的会被换成别的
+输入源，菜单里重选也无效。开发版留在用户目录是为了部署不用管理员密码，代价就是这条限制，
+**验证安全输入相关行为要用正式版**。
+
+- 换位置后要重新登录一次：当前会话记着旧路径，菜单里有、点了弹回。`.pkg` 只在 `/Library` 下
+  原先没有本应用时提示注销，之后的升级不提示。
+- 新旧两处不能并存（同 bundleID，TIS 可能指错），安装时先放好新的再删旧的。
+- `.pkg` 分两步：`--place-only` 以 root 放文件，`--register-only` 回到登录用户注册。
+- 命令行入口 `/usr/local/bin/wind_input` 是按 `$HOME` 转发到服务二进制的脚本，仅正式版安装。
+
 `.app` 工程层的必要条件（缺一项就注册不上或切不过去）：
 
 - bundleID 含 `.inputmethod.` 字符串（Apple 第一步 filter，不含直接 skip）
@@ -408,7 +420,7 @@ swift run wind-smoke
 scripts/mac/dev.sh sign-setup   # 一次性：建自签证书 "WindInput Dev"
 scripts/mac/dev.sh gd           # 下载词库 + 生成 + 组装 data/ → build_mac/data
 scripts/mac/dev.sh 1            # release 全构建（service + app + 数据校验）
-scripts/mac/dev.sh p1           # 系统安装全部（service LaunchAgent + IME app + 设置 app）
+scripts/mac/dev.sh p1           # 系统安装全部（service LaunchAgent + IME app + 设置 app；写 /Library 时要管理员密码）
 scripts/mac/dev.sh m1           # 仅构建 .app        pm1  仅安装 .app
 scripts/mac/dev.sh status       # 诊断：service pid / socket / 签名 / 进程
 scripts/mac/dev.sh logs         # 跟踪 service + IME 日志

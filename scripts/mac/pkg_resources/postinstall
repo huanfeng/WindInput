@@ -39,9 +39,17 @@ else
     echo "-- (无 install_setting.sh, 跳过设置 app) --"
 fi
 
-# 3. IME → ~/Library/Input Methods/ + TIS 注册. --from 指向含 WindInput.app 的目录.
+# 3. IME → Input Methods/ + TIS 注册. --from 指向含 .app 的目录.
+# 正式版装系统域 /Library: 放文件用 root, 注册回到登录用户; 放失败就不注册, 旧位置的那份原样留着.
+# 开发版装用户域, 整个以登录用户跑.
 echo "-- install_app.sh --"
-asuser /bin/bash "$STAGE/install_app.sh" --from "$STAGE" || echo "[warn] IME 安装非零退出"
+if [[ -d "$STAGE/WindInput.app" ]]; then
+    /bin/bash "$STAGE/install_app.sh" --from "$STAGE" --place-only \
+        && asuser /bin/bash "$STAGE/install_app.sh" --from "$STAGE" --register-only \
+        || echo "[warn] IME 安装非零退出"
+else
+    asuser /bin/bash "$STAGE/install_app.sh" --from "$STAGE" || echo "[warn] IME 安装非零退出"
+fi
 
 # 4. 在 ~/Applications 放卸载器 .app (双击弹对话框).
 APPS="$USERHOME/Applications"
@@ -55,6 +63,13 @@ on run
 	try
 		display dialog "确定要卸载「清风输入法」吗？" & return & return & "输入法、后台服务都会移除；你的用户词库 / 配置会保留。" with title "卸载清风输入法" buttons {"取消", "卸载"} default button "卸载" cancel button "取消" with icon caution
 	on error
+		return
+	end try
+	-- 系统目录里的文件要管理员授权; 取消就整个不卸, 免得只卸一半.
+	try
+		do shell script "/bin/rm -rf '/Library/Input Methods/WindInput.app'; if /usr/bin/grep -qF '# WindInput command line entry' /usr/local/bin/wind_input 2>/dev/null; then /bin/rm -f /usr/local/bin/wind_input; fi" with administrator privileges
+	on error
+		display dialog "没有获得管理员授权，未做任何改动。" with title "卸载清风输入法" buttons {"好"} default button "好"
 		return
 	end try
 	do shell script "/bin/bash " & quoted form of (POSIX path of (path to resource "do_uninstall.sh"))
