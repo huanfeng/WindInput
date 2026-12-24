@@ -1,0 +1,26 @@
+[package]
+name = "wind-lan"
+version.workspace = true
+edition.workspace = true
+
+# 局域网通道的纯逻辑：帧、Noise PSK 传输、配对码 PAKE（后续：发现抽象）。
+# 只用阻塞 std::net + 线程，不引入异步运行时；加密依赖须为纯 Rust（Android 免 NDK 可编）。
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+snow = { version = "0.9", default-features = false, features = ["default-resolver"] }
+wind-sync = { path = "../wind-sync" }
+# 配对码 PAKE（Ed25519 群，纯 Rust）与其后的密钥确认、授权加密
+spake2 = "0.4"
+chacha20poly1305 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hkdf = { workspace = true }
+getrandom = { workspace = true }
+# mDNS 发现（纯 Rust，自带线程，不依赖异步运行时）
+mdns-sd = "0.22"
+
+[lints]
+workspace = true

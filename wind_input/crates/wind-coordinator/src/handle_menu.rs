@@ -42,9 +42,9 @@ pub(crate) fn menu_idle_expired(
     touched_at.is_some_and(|t| now.saturating_duration_since(t) >= timeout)
 }
 
-/// 解好的扩展信封 `menu.open`（Linux addon 请求打开自绘菜单），见
+/// 解好的扩展信封 `menu.open`（Linux addon / Windows host-render DLL 请求打开自绘菜单），见
 /// [`Coordinator::open_menu_from_host`]。
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MenuOpenRequest {
     /// ≥ 0：候选页内下标；负值见 `wind_ipc::protocol::menu_target`。
@@ -176,13 +176,20 @@ impl Coordinator {
 
     /// 菜单项激活：UI 已自管导航/子菜单，这里仅按动作派发。
     pub(crate) fn menu_action(&self, kind: MenuKind) {
-        let (page_local, text) = {
+        let (page_local, abs, text) = {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (s.menu_target_page_local, s.menu_target_text.clone())
+            (
+                s.menu_target_page_local,
+                s.menu_target_abs,
+                s.menu_target_text.clone(),
+            )
         };
         self.menu_close();
         match kind {
-            MenuKind::Op(op) => self.candidate_or_quick_format_op(op, page_local),
+            MenuKind::Op(op) => match abs {
+                Some(idx) => self.candidate_or_quick_format_op_at(op, idx),
+                None => self.candidate_or_quick_format_op(op, page_local),
+            },
             MenuKind::Copy => {
                 let _ = self.ui_tx.send(UiCommand::CopyToClipboard(text));
             }
@@ -390,17 +397,18 @@ impl Coordinator {
 
     /// 状态提示气泡右键菜单「常驻显示」：在 always/temp 间翻转 display_mode 并立即生效。
     /// 变为 always 时立即以常驻方式显示一次当前状态；变为 temp 时立即隐藏。
+    /// 当前应用的规则单独配了显示模式就改规则，否则改全局（同「固定位置」的分流）。
     pub(crate) fn status_toggle_always(&self) {
-        let now_always = !self
-            .rt()
-            .config
-            .ui
-            .status
-            .display_mode
-            .eq_ignore_ascii_case("always");
-        let mode = if now_always { "always" } else { "temp" };
-        let _ = Config::set_user_string(&["ui", "status", "display_mode"], mode);
-        self.refresh_config_in_memory(|c| c.ui.status.display_mode = mode.to_string());
+        use wind_config::app_compat::StatusDisplayMode as M;
+        let now_always = !self.status_always_on();
+        let mode = if now_always { M::Always } else { M::Temp };
+        if self.rule_status_display_mode().is_some() {
+            self.write_status_display_rule(&self.active_process_name(), mode);
+        } else {
+            let mode = mode.as_config();
+            let _ = Config::set_user_string(&["ui", "status", "display_mode"], mode);
+            self.refresh_config_in_memory(|c| c.ui.status.display_mode = mode.to_string());
+        }
         if now_always {
             self.show_persistent_status_if_always();
         } else {
@@ -484,10 +492,11 @@ impl Coordinator {
     /// 拖动候选窗释放后的落位处理，是否持久化取决于当前定位方式：
     ///
     /// - `fixed`：写回 `ui.candidate.custom_x/custom_y`，永久生效。
-    /// - `follow_caret`：不落盘。本次组合内保持不动，组合结束（`hide()` → `reset_drag()`）即恢复。
+    /// - `follow_caret` / `follow_toolbar`：不落盘。本次组合内保持不动，组合结束（`hide()` →
+    ///   `reset_drag()`）即恢复。
     ///
     /// per-app 规则命中时落到该应用自己的那份坐标，不碰全局（否则在 A 应用里拖一下所有
-    /// 跟随全局的应用全被改掉）。判据与读取侧 `candidate_fixed_pos` 同源。
+    /// 跟随全局的应用全被改掉）。判据与读取侧 `candidate_position` 同源。
     pub(crate) fn save_candidate_pos(&self, x: i32, y: i32) {
         let name = self.active_process_name();
         if let Some((rule_fixed, _, _)) =
@@ -497,7 +506,7 @@ impl Coordinator {
                 let (x, y) = avoid_unset_sentinel(x, y);
                 self.save_candidate_pos_for_app(&name, x, y);
             }
-            // 规则显式配了 follow_caret：与全局跟随模式同义，拖动是临时的，不落盘。
+            // 规则显式配了 follow_caret / follow_toolbar：拖动是临时的，不落盘。
             return;
         }
         if !self.rt().config.ui.candidate.is_fixed_position() {
@@ -538,7 +547,7 @@ impl Coordinator {
     }
 
     /// 为当前焦点应用设置候选窗定位方式，并写入用户层 compat.toml。
-    /// `mode_id`：0=跟随全局（清除规则）1=跟随光标 2=固定位置。
+    /// `mode_id`：0=跟随全局（清除规则）1=跟随光标 2=固定位置 3=跟随工具栏。
     ///
     /// 三步与 [`Self::set_first_show_mode`] 同构。切到「固定位置」时不预设坐标：`(0,0)` 由 UI
     /// 落到屏幕默认锚点，用户拖一次即定。与状态气泡「以当前实际位置落盘」不同：候选窗此刻
@@ -548,6 +557,7 @@ impl Coordinator {
         let mode = match mode_id {
             1 => Some(M::FollowCaret),
             2 => Some(M::Fixed),
+            3 => Some(M::FollowToolbar),
             _ => None,
         };
         let name = self.active_process_name();
@@ -652,7 +662,7 @@ impl Coordinator {
         let si_on_focus;
         {
             let si = &self.rt().config.ui.status;
-            si_always = si.display_mode.eq_ignore_ascii_case("always");
+            si_always = self.status_always_on();
             // 勾选态看生效的定位（规则优先回落全局），与落盘分流同一判据。
             si_fixed =
                 self.status_position().mode == wind_config::app_compat::StatusPositionMode::Fixed;
@@ -1083,6 +1093,26 @@ impl Coordinator {
     }
 
     /// 写当前应用的气泡定位规则（方式 + 坐标）并重载规则表。不弹 toast / 气泡：拖动落盘走这里。
+    fn write_status_display_rule(
+        &self,
+        name: &str,
+        mode: wind_config::app_compat::StatusDisplayMode,
+    ) {
+        let Some(user_dir) = self.compat_dirs.1.clone() else {
+            tracing::warn!("status_display: 无用户配置目录，无法持久化 process={name}");
+            return;
+        };
+        if let Err(e) = wind_config::app_compat::set_user_status_display_mode(
+            &user_dir,
+            self.menu_writeback_target(name, &["status_display_mode"]),
+            Some(mode),
+        ) {
+            tracing::error!("status_display: 写用户 compat.toml 失败: {e}");
+            return;
+        }
+        self.reload_app_compat();
+    }
+
     fn write_status_position_rule(
         &self,
         name: &str,
@@ -1314,6 +1344,7 @@ impl Coordinator {
                 s.chinese_punct = p;
             }
         }
+        self.restart_entry_memory(&name, &win);
         tracing::info!(
             "应用独立初始状态 for process={name}: {}={}",
             if is_punct {
@@ -1404,6 +1435,25 @@ impl Coordinator {
             }
         } else {
             tracing::warn!("打开设置失败：未找到 wind_setting 程序，web 服务也未就绪");
+        }
+    }
+
+    /// 有文件待确认：拉起设置端的确认小窗（`--transfer <id>`，设置端已在运行时由它自己转交）。
+    /// 不是用户在宿主里的操作，不经宿主转发，由服务进程自己拉起（同 compat `launch_by_service`）。
+    /// `id` 须已确认可原样放进命令行（`wind_sync_ipc::transfer_id_is_plain`）。
+    pub fn open_transfer_window(&self, id: &str) {
+        let extra = format!("--transfer {id}");
+        #[cfg(ext_presenter)]
+        self.open_settings_with(None, &extra);
+        #[cfg(not(ext_presenter))]
+        match crate::coordinator::settings_app_path() {
+            Some(app) => {
+                let _ = self.ui_tx.send(UiCommand::OpenApp {
+                    path: app,
+                    args: extra,
+                });
+            }
+            None => tracing::warn!("打开互传确认窗失败：未找到 wind_setting 程序"),
         }
     }
 
@@ -1855,9 +1905,8 @@ impl Coordinator {
                 // 「固定位置」给 caret 坐标报不准的宿主。位置不在这里选：落点由用户拖一次候选窗
                 // 定下（存进该应用自己的规则），只给开关不给坐标框。
                 M::submenu("状态提示位置", status_children),
-                M::submenu(
-                    "候选窗定位",
-                    vec![
+                M::submenu("候选窗定位", {
+                    let mut items = vec![
                         M::leaf(
                             "跟随全局",
                             cmd(MenuCmd::CandidatePositionRule(0)),
@@ -1876,8 +1925,18 @@ impl Coordinator {
                             enabled,
                             cur_cand_pos == Some(CP::Fixed),
                         ),
-                    ],
-                ),
+                    ];
+                    // macOS 没有悬浮工具栏，选了也只会回退跟随光标，不列出。
+                    if cfg!(not(target_os = "macos")) {
+                        items.push(M::leaf(
+                            "跟随工具栏",
+                            cmd(MenuCmd::CandidatePositionRule(3)),
+                            enabled,
+                            cur_cand_pos == Some(CP::FollowToolbar),
+                        ));
+                    }
+                    items
+                }),
                 // 给自作主张写 compartment 切中英的宿主（WinForms/WPF 焦点落到按钮就关 IME、
                 // SSMS 内部焦点切换时打开 IME），开和关两个方向都管。
                 //
@@ -2049,6 +2108,7 @@ impl Coordinator {
             s.menu_touched_at = s.menu_opened_at;
         }
         s.menu_target_page_local = page_local;
+        s.menu_target_abs = None;
         #[cfg(ext_presenter)]
         self.candidate_menu_open
             .store(!text.is_empty(), std::sync::atomic::Ordering::Release);
@@ -2137,10 +2197,13 @@ impl Coordinator {
         self.clear_tooltip_menu_flag();
     }
 
-    /// addon 请求打开菜单（`menu.open`：右键候选 / 候选窗空白处 / 状态气泡 / 悬停提示，或
+    /// 宿主请求打开菜单（`menu.open`：右键候选 / 候选窗空白处 / 状态气泡 / 悬停提示，或
     /// Fcitx5 状态区入口）。`target` ≥ 0 为候选右键菜单（页内下标），负值见
     /// [`wind_ipc::protocol::menu_target`]，未知负值按主菜单；`work` = (左, 上, 右, 下)。
-    #[cfg(ext_presenter)]
+    ///
+    /// Windows 的来源是 host-render DLL 的候选窗右键（菜单随后画进宿主 band，见 wind-ui `host_menu`）：
+    /// 只发候选 / 主菜单两档，`work` 恒为空（Windows 的 UI 线程自己按显示器取工作区）。
+    #[cfg(any(ext_presenter, windows))]
     pub(crate) fn open_menu_from_host(&self, req: MenuOpenRequest) {
         use wind_ipc::protocol::menu_target::*;
         let [left, top, right, bottom] = req.work;
@@ -2243,33 +2306,51 @@ impl Coordinator {
             .hover_index
             .swap(ui_idx, std::sync::atomic::Ordering::Relaxed)
             != ui_idx;
-        // 展开态下右键的是网格里的某一格：先把高亮切过去（菜单操作的就是高亮那一格），
-        // 再按页内下标走下面的原有逻辑。悬停变了而高亮没变时，下面单独补一帧。
-        let Some(page_local) = self.resolve_event_index(page_local, !hover_moved) else {
-            return;
-        };
         if hover_moved {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if !st.candidates.is_empty() {
-                self.notify_ui_update(&st);
-            }
+            self.tip_by_key
+                .store(false, std::sync::atomic::Ordering::Relaxed);
         }
-        let (idx, word) = {
+        // 展开态下右键的是网格里的某一格：按全量绝对下标定位，不去动键盘高亮与页（右键只是
+        // 在这一格上开菜单，不是选中它）。悬停落到这一格，底色即「菜单作用于谁」。
+        let (idx, word, abs) = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.candidates.is_empty() {
                 return;
             }
-            let (start, end) = self.page_range(&state);
-            let idx = start + page_local;
-            if idx >= end || idx >= state.candidates.len() {
+            let (idx, abs) = if Self::grid_active(&state) {
+                let Some((start, end)) = self.grid_visible_range(&state) else {
+                    return;
+                };
+                let idx = start + page_local;
+                if idx >= end {
+                    return;
+                }
+                (idx, Some(idx))
+            } else {
+                let (start, end) = self.page_range(&state);
+                let idx = start + page_local;
+                if idx >= end {
+                    return;
+                }
+                (idx, None)
+            };
+            if idx >= state.candidates.len() {
                 return;
             }
-            (idx, state.candidates[idx].text.clone())
+            (idx, state.candidates[idx].text.clone(), abs)
         };
+        if hover_moved {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.notify_ui_update(&st);
+        }
         let Some(items) = self.candidate_menu_items(idx) else {
             return;
         };
         self.mark_menu_open(page_local, word);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .menu_target_abs = abs;
         // 候选右键菜单在光标处向下弹出（above=false，y_bottom 不使用）。
         let _ = self.ui_tx.send(UiCommand::ShowCandidateMenu {
             items,
@@ -2453,7 +2534,10 @@ impl Coordinator {
     /// 有意接受的后果：工具栏无法停在非焦点屏（拖到副屏而焦点仍在主屏，下一次 `notify_toolbar`
     /// 就拽回来）。工具栏放在用户没在看的屏上违背其用途，别「修」成 sticky 或加开关。拖动期间
     /// 前台窗口未变，本函数 early-return，不会拖到一半被拽走。
-    fn sync_toolbar_monitor(&self) {
+    ///
+    /// 调用点：`notify_toolbar`（焦点 / 模式变化）与每次下发候选（`notify_ui_update`、加词面板）。
+    /// 后者覆盖「应用窗口被拖到另一块屏、焦点没变」：不会有新的焦点事件，打字时才发现换了屏。
+    pub(crate) fn sync_toolbar_monitor(&self) {
         let Some(mon) = self.current_monitor() else {
             return;
         };
@@ -3875,6 +3959,22 @@ mod linux_menu_tests {
             )),
             "{cmds:?}"
         );
+        // 滚轮：`button` 位按位存 i32 delta；delta 为 0 的不转发。
+        c.handle_menu_pointer(MENU_POINTER_WHEEL, (-40i32) as u32, 9, 10);
+        c.handle_menu_pointer(MENU_POINTER_WHEEL, 0, 9, 10);
+        let cmds = drain(&rx);
+        let wheels: Vec<_> = cmds
+            .iter()
+            .filter_map(|m| match m {
+                UiCommand::MenuPointer {
+                    event: wind_ui_types::MenuPointerEvent::Wheel(d),
+                    x: 9,
+                    y: 10,
+                } => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(wheels, vec![-40], "{cmds:?}");
     }
 
     /// 宿主报来的皮肤装饰点击原样交给渲染端；载荷坏了就丢。
@@ -4562,3 +4662,9 @@ mod linux_panel_tests {
         }
     }
 }
+
+/// 跟随焦点换屏的补充时机（下发候选时校正工具栏显示器）。走 addon 上报的输出名才测得到换屏，
+/// 故只在 Linux 外部宿主形态编译。
+#[cfg(all(test, target_os = "linux", ext_presenter))]
+#[path = "handle_menu_toolbar_resync_tests.rs"]
+mod toolbar_resync_tests;

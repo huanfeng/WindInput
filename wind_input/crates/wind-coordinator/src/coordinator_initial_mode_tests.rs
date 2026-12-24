@@ -142,11 +142,11 @@ fn get_current_mode_switches_per_app_on_cache_hit() {
         .unwrap()
         .insert("game.exe".to_string(), false);
     // 当前全局是中文，焦点到 game.exe → 同步切英文并回传。
-    let (chinese, _, _) = c.get_current_mode(token(100), "", "");
+    let (chinese, _, _) = c.get_current_mode(token(100), "", "", "");
     assert!(!chinese);
     assert!(!c.state.lock().unwrap().chinese_mode);
     // 未缓存的 pid（首次聚焦）：保持现状不误切。
-    let (chinese, _, _) = c.get_current_mode(token(999), "", "");
+    let (chinese, _, _) = c.get_current_mode(token(999), "", "", "");
     assert!(!chinese, "未知进程应回传当前状态");
 }
 
@@ -155,7 +155,7 @@ fn get_current_mode_switches_per_app_on_cache_hit() {
 fn get_current_mode_global_scope_passthrough() {
     let c = coord_with(|_| {});
     c.state.lock().unwrap().chinese_mode = false;
-    let (chinese, _, _) = c.get_current_mode(token(100), "", "");
+    let (chinese, _, _) = c.get_current_mode(token(100), "", "", "");
     assert!(!chinese);
 }
 
@@ -308,7 +308,7 @@ fn out_of_scope_window_skips_initial_mode_but_desktop_does_not() {
     // 按生产顺序再走一遍：同步段 get_current_mode 先跑（DLL 阻塞等它），重型段
     // handle_focus_gained 后跑。初始模式有这两个落点，只测重型段会漏掉同步段没挡。
     let c = build();
-    let (chinese, _, _) = c.get_current_mode(token(200), "Shell_TrayWnd", "");
+    let (chinese, _, _) = c.get_current_mode(token(200), "Shell_TrayWnd", "", "");
     assert!(chinese, "同步段也必须跳过作用域外的窗口");
     c.handle_focus_gained(&focus("Shell_TrayWnd"));
     assert!(
@@ -318,7 +318,7 @@ fn out_of_scope_window_skips_initial_mode_but_desktop_does_not() {
 
     // 对照：桌面走同一条顺序，规则必须照常生效（防过度修复）。
     let c = build();
-    let (chinese, _, _) = c.get_current_mode(token(200), "Progman", "");
+    let (chinese, _, _) = c.get_current_mode(token(200), "Progman", "", "");
     assert!(!chinese, "桌面的 initial_mode=english 必须在同步段就生效");
     c.handle_focus_gained(&focus("Progman"));
     assert!(!c.state.lock().unwrap().chinese_mode);
@@ -372,12 +372,12 @@ fn out_of_scope_window_does_not_consume_the_cross_process_transition() {
     };
 
     // ① 点任务栏（作用域外）：跳过，状态不变。
-    c.get_current_mode(token(200), "Shell_TrayWnd", "");
+    c.get_current_mode(token(200), "Shell_TrayWnd", "", "");
     c.handle_focus_gained(&focus("Shell_TrayWnd"));
     assert!(c.state.lock().unwrap().chinese_mode, "任务栏不该改模式");
 
     // ② 真正回到桌面：同一个 explorer pid，仍必须算作跨进程切入并套用英文。
-    let (chinese, _, _) = c.get_current_mode(token(200), "Progman", "");
+    let (chinese, _, _) = c.get_current_mode(token(200), "Progman", "", "");
     assert!(
         !chinese,
         "桌面必须仍被判为跨进程切入——作用域外的窗口不能提前消费掉这次切换"
@@ -419,13 +419,13 @@ fn get_current_mode_rule_applies_only_on_cross_process_switch() {
         .lock()
         .unwrap()
         .insert(100, "everything.exe".to_string());
-    let (chinese, _, _) = c.get_current_mode(token(100), "", "");
+    let (chinese, _, _) = c.get_current_mode(token(100), "", "", "");
     assert!(!chinese, "跨进程切入规则应用 → 同步段即回传英文");
 
     // 重型段已把焦点与模式归属都更新为 100；用户随后手切回中文。
     set_focus_proc(&c, 100, "everything.exe");
     c.state.lock().unwrap().chinese_mode = true;
-    let (chinese, _, _) = c.get_current_mode(token(100), "", "");
+    let (chinese, _, _) = c.get_current_mode(token(100), "", "", "");
     assert!(
         chinese,
         "同应用内跳转不得把手切的中文拉回规则的英文——规则是初始值不是锁定"
@@ -456,7 +456,7 @@ fn sync_and_heavy_paths_agree_on_initial_mode() {
         .lock()
         .unwrap()
         .insert(300, "notepad.exe".into());
-    let (sync_chinese, _, _) = c.get_current_mode(token(300), "Notepad", "");
+    let (sync_chinese, _, _) = c.get_current_mode(token(300), "Notepad", "", "");
 
     // 重型段随后落地的值。
     c.handle_focus_gained(&FocusData {
@@ -851,6 +851,28 @@ fn mode_after_caps_cancel_matrix() {
     }
 }
 
+/// `ime.set("cn-en", …)` 在 CapsLock 大写态下不算「已是目标态」：必须放行到取消大写那条路，
+/// 否则镜像与用户可见状态不一致时切换键毫无反应——右 Shift 切不回中文、左 Shift 在镜像已是英文时
+/// 也失灵（2026-12-11 报障）。配置关着时仍按镜像值早退。
+#[test]
+fn ime_set_already_target_handles_caps_suppressed_chinese() {
+    let f = Coordinator::ime_set_already_target;
+    // 普通开关不受 CapsLock 影响。
+    assert!(f("fullshape", true, true, true, true));
+    assert!(!f("fullshape", true, false, true, true));
+    // 中英双向：大写锁定 + 允许取消 → 镜像相等也放行。
+    assert!(!f("cn-en", true, true, true, true));
+    assert!(!f("cn-en", false, false, true, true));
+    // 配置关 / CapsLock 未开 → 照常按镜像早退。
+    assert!(f("cn-en", true, true, true, false));
+    assert!(f("cn-en", false, false, true, false));
+    assert!(f("cn-en", true, true, false, true));
+    assert!(f("cn-en", false, false, false, true));
+    // 镜像本就不等 → 放行。
+    assert!(!f("cn-en", true, false, true, true));
+    assert!(!f("cn-en", false, true, true, true));
+}
+
 /// `CMD_SYSTEM_MODE_SWITCH` 的来源分派：只有用户按出来的切换才吃
 /// `mode_after_cancel` 的改写，宿主写 compartment / 菜单 / 旧版 DLL 无 Ctrl 的一律
 /// 按请求落地——否则 CapsLock 恰好开着时，宿主请求的「中文」会被 `english` 落成英文。
@@ -945,4 +967,40 @@ fn initial_mode_decision_order() {
         c.initial_chinese_mode_for("", &FocusWindow::default()),
         "空进程名落默认"
     );
+}
+
+/// scope=app：宿主随焦点载荷告知程序名（Linux Fcitx5 program / macOS bundle id）时，同步段
+/// 自己先把名字落进缓存，首次切入的进程也能按记忆表切换，不必等重型段推送修正。
+#[test]
+fn get_current_mode_registers_host_name_on_first_entry() {
+    let c = coord_with(|cfg| {
+        cfg.input.default.state_scope = "app".into();
+        cfg.input.default.chinese_mode = true;
+    });
+    set_focus_proc(&c, 1, "other");
+    c.mode_states
+        .lock()
+        .unwrap()
+        .insert("org.kde.konsole".to_string(), false);
+    assert!(
+        c.cached_proc_name(token(100)).is_empty(),
+        "前提：新进程未入缓存"
+    );
+    let (chinese, _, _) = c.get_current_mode(token(100), "", "", "org.kde.Konsole");
+    assert!(!chinese, "记忆表里 konsole 是英文，首次切入就应回传英文");
+    assert!(!c.state.lock().unwrap().chinese_mode);
+    assert_eq!(c.cached_proc_name(token(100)), "org.kde.konsole");
+}
+
+/// 载荷不带程序名（Windows）时同步段不碰缓存，未知进程照旧保持现状。
+#[test]
+fn get_current_mode_empty_host_name_leaves_cache_untouched() {
+    let c = coord_with(|cfg| {
+        cfg.input.default.state_scope = "app".into();
+        cfg.input.default.chinese_mode = true;
+    });
+    set_focus_proc(&c, 1, "other");
+    let (chinese, _, _) = c.get_current_mode(token(100), "", "", "");
+    assert!(chinese);
+    assert!(c.cached_proc_name(token(100)).is_empty());
 }

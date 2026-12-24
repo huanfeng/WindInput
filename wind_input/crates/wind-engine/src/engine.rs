@@ -191,10 +191,16 @@ pub struct ConvertOptions {
     /// 编码栏里辅码前插的分隔符（带辅码候选的 `meta.preedit_split`）；`None` =
     /// [`AUX_PREEDIT_SEPARATOR`]。只在 `aux_continuous` 生效时用。
     pub aux_preedit_separator: Option<std::sync::Arc<str>>,
+    /// 连续辅助码每个音节后最多吸收几位辅码：`Some(1)` 只认 1 位；`None` =
+    /// [`AUX_MAX_LEN`]。只在 `aux_continuous` 生效时用。
+    pub aux_max_len: Option<usize>,
     /// 引擎内部用：n/l 后的 `ue` 里哪几处（按出现顺序，bit 0 起）保留为 `nu|e` 读法、不改写成 `nve`。
     /// 调用方不要设；`PinyinEngine::convert_with_opts` 补跑另一种读法时填。
     pub keep_ue: u32,
 }
+
+/// 直接辅助码每个音节后最多几位辅码（形码前两位）。
+pub const AUX_MAX_LEN: usize = 2;
 
 /// 编码栏辅码前的默认分隔符：`ni hn'hc`、串尾 `ni'hc hn`（同已发布的串尾直接辅助 `ui'du p`）。
 /// 方案可经内部配置 `[engine.aux_code] preedit_separator` 改成空串或别的符号。
@@ -324,6 +330,16 @@ pub trait Engine: Send + Sync {
     /// 用户自造词从诞生起即有边界。
     fn generate_word_pinyin(&self, _word: &str) -> Option<String> {
         None
+    }
+
+    /// 纯词表注音：主读音在首，其后为备选读音（见 `pinyin::generate::generate_word_readings`）。
+    /// 默认只给 [`Self::generate_word_pinyin`] 的那一个。
+    fn generate_word_readings(
+        &self,
+        word: &str,
+        _opts: crate::pinyin::generate::ReadingOptions,
+    ) -> Vec<String> {
+        self.generate_word_pinyin(word).into_iter().collect()
     }
 
     /// 反查某条已知 `(code, text)` 在词典里记录的音节边界；查不到或非拼音方案返回 0
@@ -510,8 +526,13 @@ pub trait Engine: Send + Sync {
     }
 
     /// 九宫格左栏逐段选拼音：键串 `unit`（`2`-`9`，不含分词键）开头那一段的候选读法——
-    /// 落在这些键上的完整音节与只取声母的单字母，常用的在前。不支持 → 空。
-    fn keypad_readings(&self, _unit: &str, _map: &crate::pinyin::t9::KeypadMap) -> Vec<String> {
+    /// 全拼是落在这些键上的完整音节与只取声母的单字母，双拼是开头一对键的各种读音，
+    /// 常用的在前。不支持 → 空。
+    fn keypad_readings(
+        &self,
+        _unit: &str,
+        _map: &crate::pinyin::t9::KeypadMap,
+    ) -> Vec<crate::pinyin::t9::KeypadReading> {
         Vec::new()
     }
 

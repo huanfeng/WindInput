@@ -65,25 +65,10 @@ pub enum Class {
 pub fn classify(local: &str) -> Class {
     let segs: Vec<&str> = local.split('/').collect();
     let last = segs.last().copied().unwrap_or("");
-    if segs.iter().any(|s| s.starts_with('.'))
-        || last.ends_with(".tmp")
-        || last.contains(".bak-")
-        || last.contains(".conflict-")
-        || last.ends_with(".sys_hash")
-        || [".redb", ".db", ".wjl", ".sealed", ".legacy", ".lock"]
-            .iter()
-            .any(|x| last.ends_with(x))
-    {
+    if wind_utils::user_files::is_local_only(local) {
         return Class::Excluded;
     }
     match segs.as_slice() {
-        ["meta.toml", ..] | ["screenshots", ..] | ["charsets", ..] => return Class::Excluded,
-        // 本机根顶层的零散文件：macOS 上同样落在用户目录里
-        ["user_config.seen"] | ["datadir.conf"] => return Class::Excluded,
-        // 用户库的引擎运行时状态：移动端（及取不到本机状态目录时）落在用户目录里 redb 旁的派生目录
-        ["userdata.redb.state", ..] => return Class::Excluded,
-        // 本机目录的子目录与安装目录：macOS 上用户目录与本机目录是同一个，它们会混进来
-        ["service" | "state" | "logs" | "cache", ..] => return Class::Excluded,
         // 与远端命名空间前缀同名：能上传却映射不回来（`mobile/` 是移动端独有目录，经类别前缀映射）
         ["desktop" | "groups", ..] => return Class::Excluded,
         ["data", "stats", ..] => return Class::Excluded,

@@ -68,6 +68,7 @@ fn two_levels() -> (MenuState, std::sync::mpsc::Receiver<UiEvent>) {
         dirty: false,
         closed: false,
         events: tx,
+        scroll: PointerScroll::default(),
     };
     (st, rx)
 }

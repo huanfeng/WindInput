@@ -926,6 +926,7 @@ pub(crate) const EVAL_VAR_NAMES: &[&str] = &[
     "chaizi_code_all",
     "dict",
     "dict_all",
+    "orig",
 ];
 
 /// [`Coordinator::eval_text_var_ex`]（`eval_text_var` 是它的薄包装）自己的分支（其余交给 [`reverse_text_var`]）。
@@ -1766,6 +1767,7 @@ impl crate::coordinator::Coordinator {
     /// - `chaizi_all[:分隔符]` / `chaizi_code_all[:分隔符]` —— 不限字数的逐字字根 / 编码，默认空格连接。
     /// - `emoji` —— 见 [`Self::emoji_comment_of`]。
     /// - `dict[:库 id]` —— 注释词库（`[[ui.comment_dicts]]`）里该词的注释，键是词，候选 `code` 作可选消歧。
+    /// - `orig` —— 简繁转换前的原文，仅当它与显示的文字不同。
     /// - `dict_all[:分隔符]` —— 全部适用注释库各出一条，去重，默认 `；` 连接。
     ///
     /// `arg` = `${name:arg}` 的冒号后部分（未 trim）。不支持参数的变量静默忽略它，不退化成错误回显。
@@ -1852,19 +1854,41 @@ impl crate::coordinator::Coordinator {
             // 这与注释模板取 active 刻意不同。`${dict:id}` 只查那一个库。查询词与大小写回退见 [`dict_query_key`]。
             "dict" => {
                 let (key, fb) = dict_query_key(c);
-                reverse.comment_of_with(arg, key, Some(&c.code), dict_schema, fb)
+                let schemas = dict_scopes(c, dict_schema);
+                reverse.comment_of_with(arg, key, Some(&c.code), &schemas, fb)
             }
             // 全部适用库各出一条，按内容去重。不带来源库标签：标签该写在库内容里。
             "dict_all" => {
                 let (key, fb) = dict_query_key(c);
+                let schemas = dict_scopes(c, dict_schema);
                 return Some(VarValue::joined(
-                    reverse.comments_of_with(key, Some(&c.code), dict_schema, fb),
+                    reverse.comments_of_with(key, Some(&c.code), &schemas, fb),
                     arg.unwrap_or(DICT_ALL_SEP),
                 ));
+            }
+            // 简繁转换前的原文；转换没有改变文字时为空，所在可选段整段消失。
+            "orig" => {
+                let same = match &c.s2t_override {
+                    Some(t) => *t == c.text,
+                    None => self.history_shown_form(&c.text) == c.text,
+                };
+                if same { String::new() } else { c.text.clone() }
             }
             _ => return None,
         }))
     }
+}
+
+/// 查注释库时按哪些方案求白名单：调用方给的作用域；英文候选再加上英文方案。
+///
+/// 混进码表 / 拼音里的英文候选来自英文词库，词库自带的注释只登记给英文方案。原作用域仍然保留：
+/// 用户可能给当前方案单独挂了收英文词的注释库。
+fn dict_scopes<'a>(c: &Candidate, dict_schema: &'a str) -> Vec<&'a str> {
+    let mut v = vec![dict_schema];
+    if c.source == CandidateSource::English && dict_schema != wind_engine::manager::ENGLISH_SCHEMA {
+        v.push(wind_engine::manager::ENGLISH_SCHEMA);
+    }
+    v
 }
 
 /// 候选查注释库用的词与大小写回退方向。

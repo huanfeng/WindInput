@@ -110,6 +110,22 @@ fn first_page_key_expands_without_turning_the_page() {
     );
 }
 
+/// 特殊模式（z 键引导等）与主路径一样可展开；辅助码、网址等仍不展开。
+#[test]
+fn special_mode_expands_but_aux_code_does_not() {
+    let (c, _rx) = coord(true);
+    seed(&c, 3 * PP);
+    c.state.lock().unwrap().active = Some(ModeKind::Special(0));
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    assert_eq!(view(&c).2, Some(0), "特殊模式下翻页键应展开");
+
+    let (c, _rx) = coord(true);
+    seed(&c, 3 * PP);
+    c.state.lock().unwrap().active = Some(ModeKind::AuxCode);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    assert_eq!(view(&c).2, None, "辅助码筛选不展开");
+}
+
 /// 只有一页时没什么可展开：翻页键回到原有语义（翻不动）。
 #[test]
 fn single_page_does_not_expand() {
@@ -595,7 +611,7 @@ fn hover_accepts_cells_beyond_the_first_row() {
     assert_eq!(c.hover_target(), (PP + 1) as i32);
 }
 
-/// 滚轮 / 翻页箭头在展开态滚一行；往上滚到顶不收起。收起态往下滚先展开。
+/// 滚轮在展开态滚一行；往上滚到顶不收起。收起态往下滚先展开。
 #[test]
 fn mouse_page_scrolls_rows() {
     let (c, _rx) = coord(true);
@@ -607,6 +623,32 @@ fn mouse_page_scrolls_rows() {
     c.handle_ui_event(UiEvent::Page(-1));
     c.handle_ui_event(UiEvent::Page(-1));
     assert_eq!(view(&c), (0, 0, Some(0)), "滚到顶停住");
+}
+
+/// 点翻页箭头：展开态里往上到第一行再点是收起（滚轮不会，见上一条）；往下同滚轮。
+#[test]
+fn page_click_up_at_top_collapses_grid() {
+    let (c, _rx) = coord(true);
+    seed(&c, PP * 3);
+    c.handle_ui_event(UiEvent::PageClick(1));
+    assert_eq!(view(&c), (0, 0, Some(0)), "点下一页 = 展开");
+    c.handle_ui_event(UiEvent::PageClick(1));
+    assert_eq!(view(&c).0, 1);
+    c.handle_ui_event(UiEvent::PageClick(-1));
+    assert_eq!(view(&c), (0, 0, Some(0)), "还没到顶：上滚一行");
+    c.handle_ui_event(UiEvent::PageClick(-1));
+    assert_eq!(view(&c).2, None, "第一行再点上一页：收起");
+}
+
+/// 点箭头没翻成页（末页再点下一页）：不重绘，协调器记着的悬停也不丢。
+#[test]
+fn page_click_without_change_keeps_hover() {
+    let (c, _rx) = coord(false);
+    seed(&c, 3);
+    c.handle_ui_event(UiEvent::Hover(wind_ui_types::HOVER_PAGE_NEXT));
+    assert_eq!(c.hover_target(), wind_ui_types::HOVER_PAGE_NEXT);
+    c.handle_ui_event(UiEvent::PageClick(1));
+    assert_eq!(c.hover_target(), wind_ui_types::HOVER_PAGE_NEXT);
 }
 
 /// 只有横排展开：竖排下翻页键照旧翻页。
@@ -701,23 +743,88 @@ fn index_fill_cells_and_off() {
     assert_eq!(index_frame(&rx).1, 5);
 }
 
-/// 菜单开着时在另一格上右键：高亮与悬停都跟到新的这一格（悬停若停在旧格，旧格的悬停
-/// 底色会留在原处，看上去像高亮没跟过来）。
+/// 展开态右键某一格：悬停落到那一格（菜单作用于谁的提示），键盘高亮与页不动；菜单动作按
+/// 该格的绝对下标定位。菜单开着时在另一格上再右键同理，悬停与目标都跟过去。
 #[test]
-fn second_right_click_moves_highlight_and_hover() {
-    let (c, rx) = coord(true);
+fn right_click_in_grid_targets_the_cell_without_moving_highlight() {
+    let (c, _rx) = coord(true);
     seed(&c, PP * 3);
     c.handle_key_event(&key(keymap::VK_EQUAL));
+    let before = view(&c);
     for idx in [PP + 2, 2 * PP + 4] {
         c.handle_ui_event(UiEvent::RequestCandidateMenu {
             page_local: idx,
             x: 0,
             y: 0,
         });
+        assert_eq!(c.hover_target(), idx as i32);
+        assert_eq!(c.state.lock().unwrap().menu_target_abs, Some(idx));
     }
-    assert_eq!(c.hover_target(), (2 * PP + 4) as i32);
-    let (_, selected, _) = last_frame(&rx).unwrap();
-    assert_eq!(selected, 2 * PP + 4);
+    assert_eq!(view(&c), before, "右键不选中：页与高亮不变");
+}
+
+/// 最后一帧里各候选有没有悬停提示内容。
+fn tip_flags(rx: &Receiver<UiCommand>) -> Vec<bool> {
+    rx.try_iter()
+        .filter_map(|cmd| match cmd {
+            UiCommand::UpdateCandidates { candidates, .. } => Some(
+                candidates
+                    .iter()
+                    .map(|i| !i.tooltip.is_empty())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .last()
+        .unwrap_or_default()
+}
+
+/// 悬停提示关着：鼠标悬停不渲染提示，只有提示键按出来的那一格有；鼠标一动就收。
+#[test]
+fn hover_tip_off_only_the_key_shows_it() {
+    let mut cfg = wind_config::Config::default();
+    cfg.input.default.chinese_mode = true;
+    cfg.ui.tooltip.hover = false;
+    cfg.keys
+        .session_actions
+        .insert("f2".into(), "toggle_tip".into());
+    cfg.ui.tooltip.sections = vec![wind_config::config::TooltipSection {
+        enabled: true,
+        label: String::new(),
+        template: "${unicode}".into(),
+        each: "char".into(),
+        promote: String::new(),
+        inline: false,
+    }];
+    let (c, rx) = Coordinator::new_headless_with_ui(cfg, None);
+    c.debug_mark_coords_ready();
+    seed(&c, 5);
+    c.handle_ui_event(UiEvent::Hover(1));
+    assert_eq!(tip_flags(&rx), vec![false; 5], "鼠标悬停不弹提示");
+    c.handle_key_event(&key(0x71));
+    assert_eq!(tip_flags(&rx), vec![true, false, false, false, false]);
+    c.handle_ui_event(UiEvent::Hover(2));
+    assert_eq!(tip_flags(&rx), vec![false; 5], "鼠标移开，按键开的提示收起");
+}
+
+/// 反向：悬停提示开着（默认）时鼠标悬停照常带出提示。
+#[test]
+fn hover_tip_on_shows_the_hovered_cell() {
+    let mut cfg = wind_config::Config::default();
+    cfg.input.default.chinese_mode = true;
+    cfg.ui.tooltip.sections = vec![wind_config::config::TooltipSection {
+        enabled: true,
+        label: String::new(),
+        template: "${unicode}".into(),
+        each: "char".into(),
+        promote: String::new(),
+        inline: false,
+    }];
+    let (c, rx) = Coordinator::new_headless_with_ui(cfg, None);
+    c.debug_mark_coords_ready();
+    seed(&c, 5);
+    c.handle_ui_event(UiEvent::Hover(1));
+    assert!(tip_flags(&rx).iter().all(|t| *t), "单行态每项都带提示内容");
 }
 
 fn data_dir() -> std::path::PathBuf {
@@ -1744,4 +1851,92 @@ fn mix_free_and_english_lenses_do_not_expand() {
     c.handle_key_event(&key(u32::from(b'E')));
     assert_eq!(c.state.lock().unwrap().mix_buffer, "He");
     assert_eq!(mix_lens_expands(&c), (MixLens::English, false));
+}
+
+/// F3 / F4 绑成切分类、Tab 绑成翻页（Tab 不再让给分类）的配置。
+fn coord_category_verbs() -> (Arc<Coordinator>, Receiver<UiCommand>) {
+    let mut cfg = wind_config::Config::default();
+    cfg.input.default.chinese_mode = true;
+    cfg.ui.candidate.grid_expand = true;
+    cfg.ui.candidate.grid_expand_advance = false;
+    let binds = [
+        ("f3", "grid_category_prev"),
+        ("f4", "grid_category_next"),
+        ("tab", "page_next"),
+        ("rctrl", "grid_category_next"),
+    ];
+    for (k, v) in binds {
+        cfg.keys.session_actions.insert(k.into(), v.into());
+    }
+    let (c, rx) = Coordinator::new_headless_with_ui(cfg, None);
+    c.debug_mark_coords_ready();
+    (c, rx)
+}
+
+/// 合成汉字候选：单字与二字词交替，共 `n` 条，单字 / 词组两个分类都有内容。
+fn seed_han(c: &Coordinator, n: usize) {
+    let han = |i: usize| char::from_u32(0x4E00 + i as u32).unwrap();
+    let mut st = c.state.lock().unwrap();
+    st.input_buffer = "yi".into();
+    st.candidates = (0..n)
+        .map(|i| match i % 2 {
+            0 => cand(&han(i).to_string()),
+            _ => cand(&format!("{}{}", han(i), han(i + 1000))),
+        })
+        .collect();
+    c.reset_candidate_view(&mut st);
+}
+
+const VK_F3: u32 = keymap::VK_F1 + 2;
+const VK_F4: u32 = keymap::VK_F1 + 3;
+
+/// 绑定的切分类键与展开态 Tab 走同一个循环：下一个 / 上一个，到头回绕；Tab 另有绑定时照旧翻页。
+#[test]
+fn category_verbs_cycle_tabs_when_expanded() {
+    let (c, _rx) = coord_category_verbs();
+    seed_han(&c, PP * 4);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    assert!(view(&c).2.is_some(), "前提：已展开");
+    assert!(matches!(
+        c.handle_key_event(&key(VK_F4)),
+        KeyAction::Consumed
+    ));
+    assert_eq!(tab_of(&c), GridTab::Single);
+    assert!(texts(&c).iter().all(|t| t.chars().count() == 1));
+    c.handle_key_event(&key(VK_F4));
+    assert_eq!(tab_of(&c), GridTab::Phrase);
+    c.handle_key_event(&key(VK_F4));
+    assert_eq!(tab_of(&c), GridTab::All, "最后一个之后回到全部");
+    c.handle_key_event(&key(VK_F3));
+    assert_eq!(tab_of(&c), GridTab::Phrase, "反向从全部回绕到最后一个");
+    c.handle_key_event(&key(keymap::VK_TAB));
+    assert_eq!(tab_of(&c), GridTab::Phrase, "Tab 绑了翻页 ⇒ 不切分类");
+}
+
+/// 修饰键轻敲（右 Ctrl 单按松开）同样能绑：走 keyup 那条会话动作通路。
+#[test]
+fn category_verb_on_modifier_tap() {
+    let (c, _rx) = coord_category_verbs();
+    seed_han(&c, PP * 4);
+    c.handle_key_event(&key(keymap::VK_EQUAL));
+    let up = KeyEventData {
+        event_type: wind_ipc::protocol::EVENT_KEY_UP,
+        ..key(keymap::VK_RCONTROL)
+    };
+    assert!(matches!(c.handle_key_event(&up), KeyAction::Consumed));
+    assert_eq!(tab_of(&c), GridTab::Single);
+}
+
+/// 没展开时切分类键落回它原本的语义（与没绑时同一个结果），不改分类、不展开。
+#[test]
+fn category_verbs_fall_back_when_collapsed() {
+    let (c, _rx) = coord_category_verbs();
+    seed_han(&c, PP * 4);
+    let bound = c.handle_key_event(&key(VK_F4));
+    assert_eq!(tab_of(&c), GridTab::All);
+    assert_eq!(view(&c), (0, 0, None), "也不会因此展开或翻页");
+    let (plain, _rx) = coord(true);
+    seed_han(&plain, PP * 4);
+    let unbound = plain.handle_key_event(&key(VK_F4));
+    assert_eq!(format!("{bound:?}"), format!("{unbound:?}"));
 }

@@ -5,6 +5,7 @@
 //! [`CandidateScene`] 持有；时间经 [`AnimClock`] 注入，文字经 [`TextBackend`] 注入。
 //! 方案见 `docs/design/wind-scene-extraction.md` §2。
 
+mod elide;
 mod host_regions;
 mod render;
 mod skin_geom;
@@ -222,6 +223,9 @@ pub struct CandidateSceneOptions {
     /// 横竖各一份（`.0`＝横排、`.1`＝竖排），按 `vertical` 取。旋转态的 `vertical` 是 false，
     /// 落横排那份，与候选注释模板的分档口径一致（见 `wind-config` 的 `comment_max_chars`）。
     pub pager_display: (String, String),
+    /// 展开态的翻页栏（"" 沿用 [`Self::pager_display`] / "hide" / "auto" / "always"）。
+    /// 来自 ui.candidate.grid_pager_display。
+    pub grid_pager_display: String,
     /// 页码文字显示覆盖（""跟随主题/"show"/"hide"）。来自 ui.candidate.page_number_display。
     /// 横竖各一份，口径同 [`Self::pager_display`]。
     pub page_number_display: (String, String),
@@ -235,6 +239,9 @@ pub struct CandidateSceneOptions {
     pub min_window_height_vertical: u32,
     /// 竖排最小行数，不足补透明占位行（0=不补）。来自 ui.candidate.min_rows。
     pub min_rows: u32,
+    /// 候选文字截断时保留的末尾字数，省略号移到中间（0=省略号在末尾）。
+    /// 来自 ui.candidate.truncate_keep_tail。
+    pub truncate_keep_tail: u32,
 }
 
 /// 构建一帧候选树所需的全部输入。字段含义同窗口上的同名字段（见 wind-ui 的 `CandidateWindow`）。
@@ -369,53 +376,116 @@ impl CandidateSceneInput<'_> {
         }
     }
 
-    /// 候选文字的截断。直立态与其余形态量的不是同一根轴，故单开一层分派。
-    ///
-    /// 直立态每格沿排布方向占的是字的高度（行高），不是前进宽度；按宽度估容量时拉丁会差
-    /// 2 倍以上而戳出屏幕。判据不能塞进 [`Self::truncate_text_for_width`]：编码栏与模式徽标
-    /// 也调它，它们没被切成格。
+    /// 候选文字的截断：放得下原样返回，放不下按 [`Self::candidate_cut`] 换成省略号。
     pub fn truncate_candidate_text(&self, text: &str, style: &TextStyle, max_w: f32) -> String {
+        match self.candidate_cut(text, style, max_w) {
+            Some((a, b)) => format!("{}…{}", &text[..a], &text[b..]),
+            None => text.to_string(),
+        }
+    }
+
+    /// 候选文字放不下时的截断位置 `(头部终点, 尾段起点)`（字节偏移），两者之间换成 `…`；
+    /// 尾段起点 = `text.len()` 即末尾省略。放得下返回 `None`。
+    ///
+    /// `opts.truncate_keep_tail` 非 0 时先试中间省略（按字素簇 / 直立格，见 [`elide::middle_cut`]），
+    /// 放不下再退回末尾省略。直立态每格沿排布方向占的是字的高度（行高），不是前进宽度；按宽度估
+    /// 容量时拉丁会差 2 倍以上而戳出屏幕。判据不能塞进 [`Self::truncate_text_for_width`]：编码栏
+    /// 与模式徽标也调它，它们没被切成格。
+    fn candidate_cut(&self, text: &str, style: &TextStyle, max_w: f32) -> Option<(usize, usize)> {
+        if text.is_empty() {
+            return None;
+        }
+        const ELL: &str = "…";
+        let keep_tail = self.opts.truncate_keep_tail as usize;
+        // 半像素容差：浮点误差不该让恰好等宽的文字被多裁一个字（与 truncate_text_for_width 同源）。
+        const EPS: f32 = 0.5;
+        // 横排末尾省略走 truncate_text_for_width，用不着切单元。
+        let units: Vec<&str> = if self.upright {
+            crate::text::script::upright_cells(text)
+        } else if keep_tail > 0 && max_w > 0.0 {
+            use unicode_segmentation::UnicodeSegmentation;
+            text.graphemes(true).collect()
+        } else {
+            Vec::new()
+        };
+        // 量 `units[..h] + … + units[len - t..]`；直立态逐格量高度而不是「格数 × 行高」：回退字体
+        // 的行高不同，必须与 View 实际排版一致。
+        let extent = |h: usize, t: usize| -> f32 {
+            if self.upright {
+                let ell = if h + t < units.len() {
+                    self.text_renderer.measure(ELL, style).height
+                } else {
+                    0.0
+                };
+                units[..h]
+                    .iter()
+                    .chain(&units[units.len() - t..])
+                    .map(|c| self.text_renderer.measure(c, style).height)
+                    .sum::<f32>()
+                    + ell
+            } else {
+                let probe = format!(
+                    "{}{ELL}{}",
+                    units[..h].concat(),
+                    units[units.len() - t..].concat()
+                );
+                self.text_renderer.measure(&probe, style).width
+            }
+        };
+        let byte_cut = |h: usize, t: usize| -> (usize, usize) {
+            let head: usize = units[..h].iter().map(|u| u.len()).sum();
+            let tail: usize = units[units.len() - t..].iter().map(|u| u.len()).sum();
+            (head, text.len() - tail)
+        };
+        if keep_tail > 0 && max_w > 0.0 {
+            let whole = if self.upright {
+                extent(units.len(), 0)
+            } else {
+                self.text_renderer.measure(text, style).width
+            };
+            if whole <= max_w + EPS {
+                return None;
+            }
+            if let Some((h, t)) =
+                elide::middle_cut(units.len(), keep_tail, |h, t| extent(h, t) <= max_w + EPS)
+            {
+                return Some(byte_cut(h, t));
+            }
+        }
         if !self.upright {
-            return self.truncate_text_for_width(text, style, max_w);
+            let shown = self.truncate_text_for_width(text, style, max_w);
+            return (shown != text).then(|| (shown.len() - ELL.len(), text.len()));
         }
-        let cells = crate::text::script::upright_cells(text);
-        if cells.is_empty() {
-            return String::new();
+        if max_w > 0.0 && extent(units.len(), 0) <= max_w + EPS {
+            return None;
         }
-        // 逐格量高度而不是「格数 × 行高」：回退字体的行高不同，必须与 View 实际排版一致。
-        let extent = |cs: &[&str]| -> f32 {
-            cs.iter()
+        // 放不下：末格换成省略号，从长到短找第一个装得下的。至少留一格，否则什么都看不见。
+        let ell_h = self.text_renderer.measure(ELL, style).height;
+        let cells_h = |n: usize| -> f32 {
+            units[..n]
+                .iter()
                 .map(|c| self.text_renderer.measure(c, style).height)
                 .sum()
         };
-        const EXTENT_EPS: f32 = 0.5; // 与 truncate_text_for_width 的半像素容差同源
-        if max_w > 0.0 && extent(&cells) <= max_w + EXTENT_EPS {
-            return text.to_string();
-        }
-        // 放不下：末格换成省略号，从长到短找第一个装得下的。至少留一格，否则什么都看不见。
-        let ell_h = self.text_renderer.measure("…", style).height;
-        let mut keep = cells.len().saturating_sub(1);
-        while keep > 1 && (max_w <= 0.0 || extent(&cells[..keep]) + ell_h > max_w + EXTENT_EPS) {
+        let mut keep = units.len().saturating_sub(1);
+        while keep > 1 && (max_w <= 0.0 || cells_h(keep) + ell_h > max_w + EPS) {
             keep -= 1;
         }
-        let mut out: String = cells[..keep.max(1)].concat();
-        out.push('…');
-        out
+        Some(byte_cut(keep.max(1), 0))
     }
 
     /// 候选正文（带分段）的截断：放得下原样返回；放不下时若带模糊音提示，整段去掉全部提示
-    /// 再按原逻辑截正文——提示要么完整、要么不在，不会截出 `(pi…`。截断走
-    /// [`Self::truncate_candidate_text`]（结果恒为「前缀 + …」），区间随 `cut_with_mark` 一起裁。
+    /// 再按原逻辑截正文——提示要么完整、要么不在，不会截出 `(pi…`。截断位置取
+    /// [`Self::candidate_cut`]，区间随 `elide_with_mark` 一起裁。
     pub fn truncate_candidate_styled(
         &self,
         src: &StyledText,
         style: &TextStyle,
         max_w: f32,
     ) -> StyledText {
-        let shown = self.truncate_candidate_text(src.as_str(), style, max_w);
-        if shown == src.as_str() {
+        let Some((a, b)) = self.candidate_cut(src.as_str(), style, max_w) else {
             return src.clone();
-        }
+        };
         if src
             .spans()
             .iter()
@@ -423,7 +493,7 @@ impl CandidateSceneInput<'_> {
         {
             return self.truncate_candidate_styled(&without_pinyin_hint(src), style, max_w);
         }
-        src.cut_with_mark(shown.len() - '…'.len_utf8(), "…")
+        src.elide_with_mark(a, b, "…")
     }
 
     /// 带样式文本逐行按宽截断（`\n` 分行，每行各自 [`Self::truncate_text_for_width`]），
@@ -499,6 +569,12 @@ impl CandidateSceneInput<'_> {
         }
     }
 
+    /// 展开态单独设的翻页栏档；没展开、或沿用未展开时的设置 ⇒ `None`。
+    fn grid_pager_override(&self) -> Option<&str> {
+        let d = self.opts.grid_pager_display.as_str();
+        (self.grid.is_some() && !d.is_empty()).then_some(d)
+    }
+
     /// 当前排布该用的页码覆盖档。
     pub fn page_number_display_now(&self) -> &str {
         if self.vertical {
@@ -524,6 +600,11 @@ impl CandidateSceneInput<'_> {
 
     /// 是否显示翻页栏（覆盖优先；""跟随主题 behavior）。
     pub fn pager_visible(&self) -> bool {
+        match self.grid_pager_override() {
+            Some("auto") => return self.page_number_pair().1 > 1,
+            Some(d) => return d == "always",
+            None => {}
+        }
         match self.pager_display_now() {
             "hide" => false,
             "always" => true,
@@ -544,6 +625,9 @@ impl CandidateSceneInput<'_> {
 
     /// 翻页栏可见时是否显示页码文字（覆盖优先；""跟随主题 behavior.show_page_number）。
     pub fn page_number_visible(&self) -> bool {
+        if self.grid_pager_override().is_some() {
+            return true;
+        }
         match self.page_number_display_now() {
             "show" => true,
             "hide" => false,
@@ -1894,7 +1978,8 @@ impl CandidateScene {
             // 文字箭头启用色：优先 footer_bar.text_color，回退 accent。
             let arrow_on = col(v.footer_bar.text_color, accent);
             let footer_fs = node_fs(&v.footer_bar);
-            let prev_on = inp.page > 1;
+            // 展开态的「上一页」在首行也可点：那时它是「收起」（协调器 `mouse_page`）。
+            let prev_on = inp.page > 1 || grid.is_some();
             let next_on = inp.page < inp.total_pages;
             // 固定矩形触摸区（对齐 Go）：宽 = 字号 + 左右 padding，高 = 候选行高，内容居中。
             // 命中区 = 整个矩形（与图标实际像素范围解耦），悬停在该矩形内即触发圆角高亮。
@@ -1964,11 +2049,10 @@ impl CandidateScene {
                             .text_align(Align::Center),
                     };
                     node = node.radius(item_radius).cross(Align::Center);
-                    if enabled {
-                        node = node.tag(tag); // 仅启用项参与命中
-                        if hovered {
-                            node = node.bg(hover_bg); // 圆角悬停高亮覆盖整个按钮矩形
-                        }
+                    // 禁用项也参与命中（点它无作用），否则会落到空白处：起拖、双击截图、右键没反应。
+                    node = node.tag(tag);
+                    if enabled && hovered {
+                        node = node.bg(hover_bg); // 圆角悬停高亮覆盖整个按钮矩形
                     }
                     node
                 };
@@ -2776,6 +2860,10 @@ impl CandidateScene {
         root
     }
 }
+
+#[cfg(test)]
+#[path = "truncate_tests.rs"]
+mod truncate_tests;
 
 #[cfg(test)]
 mod tests {

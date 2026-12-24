@@ -162,6 +162,8 @@ pub struct CommitOptions {
     pub clear_on_empty_max: bool,
     /// 超过满码长时取前 N 码顶字上屏
     pub top_code_commit: bool,
+    /// 空码顶功：整串无候选、去掉末码后仍有候选时，顶出那一段、末码留下（不受满码长限制）。
+    pub top_on_empty: bool,
     /// 显示编码提示：码表方案下,给前缀候选标注「剩余编码」(候选全码去掉已输入前缀)。
     pub show_code_hint: bool,
     /// 精确匹配模式（关闭前缀匹配，对齐 Go SingleCodeInput）。
@@ -615,6 +617,34 @@ impl CodeTableEngine {
     fn has_full_input_match(&self, input: &str) -> bool {
         !self.dm.search(input, 1).is_empty()
     }
+
+    /// 空码顶功：整串无候选、去掉末码后仍有候选 → `(前段首选, 末码)`。
+    ///
+    /// 「无候选」与顶码同判据（既无精确匹配、也没有更长后继），所以 `blh` 这类还能续打成更长码的
+    /// 简码不会被顶。前段取码表首选，协调器按显示首选 / 高亮项另行校正。整句开启时让位（同顶码）。
+    fn top_on_empty_split(&self, input: &str) -> Option<(String, String)> {
+        if !self.opts.top_on_empty || self.sentence.is_some() {
+            return None;
+        }
+        let mut chars = input.chars();
+        let last = chars.next_back()?;
+        let prefix: String = chars.collect();
+        if prefix.is_empty() {
+            return None;
+        }
+        if self.has_full_input_match(input) || self.has_longer_code(input) {
+            return None;
+        }
+        if !self.has_full_input_match(&prefix) && !self.has_longer_code(&prefix) {
+            return None;
+        }
+        let top = self
+            .convert(&prefix, 1)
+            .ok()
+            .and_then(|r| r.candidates.first().map(|c| c.text.clone()))
+            .unwrap_or_default();
+        Some((top, last.to_string()))
+    }
 }
 
 /// 全码自动上屏纯判定（对齐 Go checkAutoCommit）：
@@ -1044,8 +1074,10 @@ impl Engine for CodeTableEngine {
     }
 
     fn handle_top_code(&self, input: &str) -> Option<(String, String)> {
-        if !self.opts.top_code_commit {
-            return None;
+        // 溢出顶码（超满码长）优先；没轮到它时再看空码顶功，两者判据不重叠。
+        let overflow = self.opts.top_code_commit && input.chars().count() > self.max_code_length;
+        if !overflow {
+            return self.top_on_empty_split(input);
         }
         // 整句与顶码抢的是同一个区间（超码长），而顶码会自动上屏、让用户看不到整句，故整句开启时
         // 顶码让位。判据取「功能是否开启」而非「本次解没解出整句」，否则同一串码上时灵时不灵。

@@ -2267,6 +2267,7 @@ fn phrase_reset_default_keeps_system() {
             position: 0,
             category: String::new(),
             enabled: true,
+            group: String::new(),
         }])
         .unwrap();
 
@@ -4475,6 +4476,10 @@ fn english_schema_listed_with_its_own_engine_type() {
     assert_eq!(hid["hidden"], true, "隐藏方案应带 hidden = true");
     let vis = arr2.iter().find(|s| s["id"] == "en_test").unwrap();
     assert_eq!(vis["hidden"], false, "非隐藏方案的 hidden 应为 false");
+    assert_eq!(
+        vis["phrasesEnabled"], true,
+        "没写 [phrases] 的方案默认加载短语，设置页据此决定生效方案项是否置灰"
+    );
 }
 
 /// 设置页「辅助码来源」的可选项：码表方案（不含请求方自己、不含非码表方案）+ aux_code/*.txt。
@@ -5275,6 +5280,7 @@ fn backup_rpc_contract() {
             .and_then(|v| v.as_str()),
         Some("backup")
     );
+    assert!(ins["sections"]["dict"].as_u64().unwrap_or(0) > 0, "{ins}");
     // inspect 不存在的包 → 错误
     assert!(
         c.web_data_rpc(
@@ -5572,4 +5578,62 @@ fn install_origin_from_params() {
         wind_transfer::source::Origin::Market { ref market_id, ref version, .. }
             if market_id == "m1" && version == "1.2"
     ));
+}
+
+/// 恢复默认后运行时立即跟上：用户词、短语、统计都清掉，收集器不把清掉的数写回来。
+/// 只用数据域的段——测试里文件域的目录是真实的用户目录。
+#[test]
+fn apply_reset_refreshes_runtime_state() {
+    use wind_store::stat_collector::StatEvent;
+    let c = coord("apply_reset");
+    let store = c.user_store().cloned().unwrap();
+    let col = c.stat_collector().expect("采集器");
+    c.web_data_rpc(
+        "dict.add",
+        &json!({ "schemaId": "wb", "code": "a", "text": "工", "weight": 100 }),
+    )
+    .unwrap();
+    store.add_phrase("zzrs", "重置短语", 0, 10).unwrap();
+    col.record(StatEvent {
+        timestamp: chrono::Local::now(),
+        chinese: 100,
+        english: 0,
+        punct: 0,
+        other: 0,
+        code_len: 2,
+        candidate_pos: 0,
+        keystrokes: 2,
+        schema_id: "wb".into(),
+        source: Default::default(),
+    });
+    col.flush();
+    let pkg = std::env::temp_dir().join(format!("wind_apply_reset_{}.zip", std::process::id()));
+    let path = pkg.to_string_lossy().into_owned();
+    c.web_data_rpc(
+        "backup.create",
+        &json!({ "path": path, "includeStats": true, "verify": true }),
+    )
+    .unwrap();
+    let r = c
+        .web_data_rpc(
+            "backup.applyReset",
+            &json!({ "path": path, "sections": ["dict", "phrase", "stats"] }),
+        )
+        .unwrap();
+    assert_eq!(r["skipped"], json!([]), "{r}");
+    col.flush();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    assert_eq!(store.get_daily_stat(&today).unwrap().chinese, 0);
+    let l = c
+        .web_data_rpc("dict.listPaged", &json!({ "schemaId": "wb", "limit": 10 }))
+        .unwrap();
+    assert_eq!(l["total"], json!(0));
+    assert!(
+        !store
+            .list_phrases()
+            .unwrap()
+            .iter()
+            .any(|p| p.text == "重置短语")
+    );
+    let _ = std::fs::remove_file(&pkg);
 }

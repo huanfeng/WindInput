@@ -5,6 +5,7 @@
 #   SKIP_BUILD=1 scripts/linux/e2e.sh # 直接用现成产物
 #   KEEP=1 scripts/linux/e2e.sh       # 跑完保留临时目录（看日志）
 #   WIND_E2E_ONLY=skin scripts/linux/e2e.sh  # 只跑异形皮肤那组（不需要设置程序）
+#   WIND_E2E_ONLY=extension scripts/linux/e2e.sh  # 只跑扩展程序通道那组（不需要设置程序）
 #
 # 前置：scripts/linux/bootstrap-sdk.sh 搭好的用户前缀 SDK（fcitx5 / cmake / dbus-next）。
 # 输出每条用例的 PASS/FAIL，末行「E2E PASS」或「E2E FAIL」，退出码随之。
@@ -70,23 +71,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 服务按 exe 同目录找 data/：拷一份二进制、data 下逐项软链到词库。system.phrases.toml 例外：
-# 取仓库 data/ 里的那份（build_dev/data 是构建时的拷贝，可能早于最近的短语改动，比如 Linux 的
-# codl），再追加 e2e 专用的按键合成短语（keysynth_cases 用，platform 限 linux）。
+# 服务按 exe 同目录找 data/：拷一份二进制、data 下逐项软链到词库。phrases/ 例外：链仓库 data/phrases/
+# 里的各组（build_dev/data 是构建时的拷贝，可能早于最近的短语改动，比如 Linux 的 codl），再加一个
+# e2e 专用组放按键合成短语（keysynth_cases 用，platform 限 linux）。
 cp "$SERVICE_BIN" "$W/svc/wind_input"
 # 扩展宿主与服务同目录（服务按 exe 同目录找它）。
 cp "$EXTENSION_HOST_BIN" "$W/svc/wind_input_ext"
 [[ -x "$TARGET_DIR/debug/wind_input_sync" ]] && cp "$TARGET_DIR/debug/wind_input_sync" "$W/svc/wind_input_sync"
 mkdir -p "$W/svc/data"
 for f in "$DATA_DIR"/*; do
-    [[ "$(basename "$f")" == system.phrases.toml ]] || ln -s "$f" "$W/svc/data/"
+    [[ "$(basename "$f")" == phrases ]] || ln -s "$f" "$W/svc/data/"
 done
+mkdir -p "$W/svc/data/phrases"
+ln -s "$REPO"/data/phrases/*.phrases.toml "$W/svc/data/phrases/"
 LONG_SEQ="$(printf '"Home", %.0s' $(seq 1 64))\"Home\"" # 65 个组合：超过 addon 的单条上限 64
 {
-    cat "$REPO/data/system.phrases.toml"
     cat <<'PHRASES'
+# ── e2e 专用（scripts/linux/e2e.sh 生成）──
+name = "e2e"
 
-# ── e2e 专用（scripts/linux/e2e.sh 追加）──
 [[phrases]]
 code = 'zkcc'
 text = '$CC("[e2e 复制]", key.tap("Ctrl+C"))'
@@ -124,7 +127,7 @@ weight = 2000
 platform = 'linux'
 PHRASES
     printf "\n[[phrases]]\ncode = 'zklong'\ntext = '\$CC(\"[e2e 超长]\", key.seq(%s))'\nweight = 2000\nplatform = 'linux'\n" "$LONG_SEQ"
-} >"$W/svc/data/system.phrases.toml"
+} >"$W/svc/data/phrases/e2e.phrases.toml"
 # 设置程序经一层包装：先记下 addon 传来的 argv（用例据此断言深链参数），再换成真程序。
 # 它的单实例 socket 在 $XDG_RUNTIME_DIR 下，下面已指进临时目录，不会与本机开着的设置程序串台。
 ln -s "$SETTING_BIN" "$W/svc/wind_setting.bin"
@@ -151,14 +154,14 @@ enabled = true
 
 [[extensions.list]]
 id = "echo"
-granted = ["key.detail", "commit", "mode"]
+granted = ["key.detail", "commit", "mode", "composition", "candidates"]
 EOF
 # 假扩展装进用户目录的 extensions/echo/，记录写到 $W/extension-echo.out。
 mkdir -p "$W/xdg/config/WindInput/extensions/echo"
 cp "$FAKE_EXTENSION_BIN" "$W/xdg/config/WindInput/extensions/echo/fake"
 cat >"$W/xdg/config/WindInput/extensions/echo/extension.toml" <<EOF
 exe = "fake"
-args = ["echo", "$W/extension-echo.out", "key.detail", "commit", "mode"]
+args = ["echo", "$W/extension-echo.out", "key.detail", "commit", "mode", "composition", "candidates"]
 EOF
 export WIND_E2E_EXTENSION_OUT="$W/extension-echo.out"
 # 假剪贴板：服务写剪贴板走外部命令（X11 下 xclip），e2e 环境没有、也不该碰本机剪贴板。

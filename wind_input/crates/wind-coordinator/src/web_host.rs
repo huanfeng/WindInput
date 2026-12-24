@@ -54,6 +54,10 @@ pub trait WebDataHost {
     /// 设置页「设为当前」直接切了引擎：通知宿主那是全局意图（按应用方案的全局方案随之更新），
     /// 见 `Coordinator::note_global_schema_set`。
     fn note_global_schema_set(&self, schema_id: &str);
+    fn emoji_config(&self) -> wind_config::config::EmojiConfig;
+    fn reload_user_emoji(&self, id: &str) -> bool;
+    /// 解析 rime-emoji 词表，键归一成简体（与实际查表一致）。
+    fn parse_rime_emoji(&self, text: &str) -> Vec<(String, Vec<String>)>;
     fn reload_user_config(&self) -> bool;
     /// 方案 override 落盘后重建跨方案派生集合并下发 DLL（吃键集等），见
     /// `Coordinator::refresh_schema_derived_config`。
@@ -355,6 +359,15 @@ impl WebDataHost for Coordinator {
     }
     fn note_global_schema_set(&self, schema_id: &str) {
         Coordinator::note_global_schema_set(self, schema_id);
+    }
+    fn emoji_config(&self) -> wind_config::config::EmojiConfig {
+        self.rt().config.input.emoji.clone()
+    }
+    fn reload_user_emoji(&self, id: &str) -> bool {
+        self.refresh_emoji_tables(Some(id))
+    }
+    fn parse_rime_emoji(&self, text: &str) -> Vec<(String, Vec<String>)> {
+        Coordinator::parse_rime_emoji(text)
     }
     fn reload_user_config(&self) -> bool {
         Coordinator::reload_user_config(self)

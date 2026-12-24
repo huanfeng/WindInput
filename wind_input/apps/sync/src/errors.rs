@@ -1,5 +1,6 @@
 //! 把同步库的错误转成用户读得懂的中文，区分「认证失败」「网络不可达」「同步密钥不对」「远端格式不认识」。
 
+use wind_sync::backend::RATE_LIMITED;
 use wind_sync::crypto::CryptoError;
 use wind_sync::{BackendError, RELOGIN, SyncError};
 
@@ -10,6 +11,7 @@ pub fn backend_error(e: &BackendError) -> String {
         BackendError::Transient(d) => {
             format!("网络不可达或服务暂时不可用，稍后自动重试（{d}）")
         }
+        BackendError::RateLimited(d) => format!("{RATE_LIMITED}（{d}）"),
         BackendError::NotFound(d) => format!("找不到远端目录或对象，请检查地址与路径（{d}）"),
         // 写入时回 409：上级目录不存在且没能建出来（读取时的 409 已当作「没有」处理）
         BackendError::Fatal(d) if d.ends_with("HTTP 409") => {
@@ -27,7 +29,7 @@ pub fn crypto_error(e: &CryptoError) -> String {
         CryptoError::BadKey => "同步密钥不对".into(),
         CryptoError::Decrypt => "远端数据无法解密：已损坏，或同步密钥不对".into(),
         CryptoError::Format(d) => format!("远端格式不认识（{d}）"),
-        CryptoError::TooNew => e.to_string(),
+        CryptoError::TooNew | CryptoError::WeakKey(_) => e.to_string(),
     }
 }
 

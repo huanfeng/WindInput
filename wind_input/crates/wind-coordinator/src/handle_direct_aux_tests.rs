@@ -736,7 +736,7 @@ fn continuous_preedit_split_same_as_plain_convert() {
         let plain = c.engine_mgr.convert(input, 50).preedit_pinyin;
         let cont = c
             .engine_mgr
-            .convert_active_with_opts(input, 50, super::continuous_opts(&lk, None))
+            .convert_active_with_opts(input, 50, super::continuous_opts(&lk, None, 2))
             .preedit_pinyin;
         assert_eq!(cont, plain, "{input}");
     }
@@ -976,6 +976,41 @@ fn deleting_user_word_hit_drops_prefix_snapshot() {
         "删掉的用户词不得再出现：{t:?}"
     );
     assert_eq!(t.first().map(String::as_str), Some("释读"), "{t:?}");
+}
+
+/// 自造词用多了会成为整句首选：它与引擎合成的整句同文合并，仍按词参与直接辅助。
+#[test]
+fn learned_word_that_wins_sentence_is_still_a_hit() {
+    for (tag, aux) in [
+        ("learned_tail", TAIL_ONLY),
+        ("learned_cont", "enabled = true\ndirect = true\n"),
+    ] {
+        let (dir, _f) = fixture(tag, "shuangpin", aux);
+        let (c, store) = coord(tag, &dir);
+        // 想读：词库没有，只在临时词里；读 = yd。
+        for _ in 0..6 {
+            store
+                .learn_temp_word("pinyin", "xiangdu", "想读", 5000, 0b10_0001)
+                .unwrap();
+        }
+        type_str(&c, "xldu");
+        let merged = c
+            .state
+            .lock()
+            .unwrap()
+            .candidates
+            .iter()
+            .any(|x| x.text == "想读" && x.is_synthesized && x.meta.is_temp_dict);
+        assert!(merged, "{tag}: 前提是临时词已并入合成整句：{:?}", texts(&c));
+        type_str(&c, "y");
+        let s = c.state.lock().unwrap();
+        let top = &s.candidates[0];
+        assert!(
+            top.text == "想读" && top.is_direct_aux,
+            "{tag}: {:?}",
+            top.text
+        );
+    }
 }
 
 /// 同上的通用一面：组合中途词库被别处写了（设置页加词），下一键不得复用旧快照。
@@ -1332,4 +1367,60 @@ fn guide_key_filters_current_list() {
     let st = c.state.lock().unwrap();
     assert_eq!(st.active, Some(ModeKind::AuxCode));
     assert_eq!(st.candidates.first().map(|c| c.text.as_str()), Some("释读"));
+}
+
+/// 只认 1 位：串尾风格偶数长度不拆辅码、奇数照旧；连续风格 1 位辅码照旧、2 位不再成立。
+#[test]
+fn direct_max_len_one_only_takes_single_letter() {
+    let one = |base: &str| format!("{base}direct_max_len = 1\n");
+    let (dir, _f) = fixture("len1_tail", "shuangpin", &one(TAIL_ONLY));
+    let (c, _) = coord("len1_tail", &dir);
+    let direct = |c: &Coordinator| {
+        c.state
+            .lock()
+            .unwrap()
+            .candidates
+            .iter()
+            .any(|x| x.is_direct_aux)
+    };
+    type_str(&c, "xlr");
+    assert_eq!(texts(&c).first().map(String::as_str), Some("像"));
+    type_str(&c, "n");
+    assert!(!direct(&c), "2 位不当辅码：{:?}", texts(&c));
+
+    let (dir, _f) = fixture("len1_co", "shuangpin", &one(ON));
+    let (c, _) = coord("len1_co", &dir);
+    let fp = fp_after(&c, "nithc");
+    assert_eq!(top_tc(&c).as_deref(), Some("拟好/5"), "{fp:?}");
+    fp_after(&c, "nitwhc");
+    assert_ne!(top_tc(&c).as_deref(), Some("拟好/6"));
+}
+
+/// 越界的位数收敛到 1～2，不会让辅码整个失效。
+#[test]
+fn direct_max_len_is_clamped() {
+    for (n, want) in [(0, 1), (9, 2)] {
+        let tag = format!("clamp{n}");
+        let (dir, _f) = fixture(&tag, "shuangpin", &format!("{ON}direct_max_len = {n}\n"));
+        let (c, _) = coord(&tag, &dir);
+        assert_eq!(c.engine_mgr.aux_code_settings().direct_max_len, want);
+    }
+}
+
+/// 引导键筛选 + 任意位置：只打后一个字的辅码也筛得出词组；默认要从首字对起。
+#[test]
+fn guide_key_any_position_hits_later_char() {
+    let screened = |tag: &str, aux: &str| {
+        let (dir, _f) = fixture(tag, "shuangpin", aux);
+        let (c, _) = coord(tag, &dir);
+        type_str(&c, "goqk");
+        press(&c, keymap::VK_BACKTICK);
+        type_str(&c, "x"); // 情 = xo
+        texts(&c)
+    };
+    let t = screened("any_on", "enabled = true\nany_position = true\n");
+    assert_eq!(t.first().map(String::as_str), Some("国情"), "{t:?}");
+    assert!(!t.iter().any(|x| x == "国庆"), "{t:?}");
+    let t = screened("any_off", "enabled = true\n");
+    assert!(!t.iter().any(|x| x == "国情"), "{t:?}");
 }

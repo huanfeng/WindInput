@@ -12,7 +12,7 @@
 use crate::coordinator::Coordinator;
 use chrono::{DateTime, Local};
 use std::process::Command;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use tracing::warn;
 use wind_cmdbar::{
     CliSpawn, ClipboardService, ConfigService, DictService, EvalContext, ImeController,
@@ -82,6 +82,7 @@ impl Coordinator {
             services,
             host: self.host_services().clone(),
             coord: self,
+            image_fetch: ImageFetch::Run(Mutex::new(Vec::new())),
         };
         let reg = wind_cmdbar::default_registry();
         let (actions, on_error) = match wind_cmdbar::evaluate_phrase(src, &ctx, reg) {
@@ -220,6 +221,8 @@ impl Coordinator {
             services,
             host: self.host_services().clone(),
             coord: self,
+            // 这里也被用来试探「是不是纯文本命令」（鼠标、顶码、自动上屏都会问），不能有取图这种副作用
+            image_fetch: ImageFetch::Probe,
         };
         let reg = wind_cmdbar::default_registry();
         let actions = match wind_cmdbar::evaluate_phrase(src, &ctx, reg) {
@@ -260,6 +263,15 @@ struct CmdbarCtx<'a> {
     /// 协调器自身（`dict.rev` 的反查渲染需要引擎与反查表）。两个构造点都在
     /// `impl Coordinator` 里，直接借 `&self` 即可，无需 Weak 升级。
     coord: &'a Coordinator,
+    image_fetch: ImageFetch,
+}
+
+/// 选中同步来的图片时取不取原图。
+enum ImageFetch {
+    /// 只是求值试探：不取。
+    Probe,
+    /// 真正执行（异步命令线程）：每条只取一次——同一次执行里取值可能被求值不止一遍。
+    Run(Mutex<Vec<i64>>),
 }
 
 impl EvalContext for CmdbarCtx<'_> {
@@ -285,6 +297,22 @@ impl EvalContext for CmdbarCtx<'_> {
         }
         self.coord.reverse_render_min(text, format, min_len)
     }
+    fn sync_clip(&self, n: i64) -> Option<wind_cmdbar::SyncClip> {
+        self.coord.sync_clip_for_commit(&self.input, n)
+    }
+    fn sync_clip_enabled(&self) -> bool {
+        self.coord.sync_clip_enabled()
+    }
+    fn fetch_sync_image(&self, n: i64) {
+        let ImageFetch::Run(done) = &self.image_fetch else {
+            return;
+        };
+        let mut done = done.lock().unwrap_or_else(|e| e.into_inner());
+        if !done.contains(&n) {
+            done.push(n);
+            self.coord.fetch_received_image(&self.input, n);
+        }
+    }
     fn sel(&self) -> String {
         self.front_sel.clone()
     }
@@ -306,7 +334,7 @@ impl EvalContext for CmdbarCtx<'_> {
 }
 
 /// IME 控制器：ime.toggle / ime.schema 接通；setting.* / theme_cycle 待平台能力补齐。
-struct CoordIme(Weak<Coordinator>);
+pub(crate) struct CoordIme(pub(crate) Weak<Coordinator>);
 
 impl ImeController for CoordIme {
     fn toggle(&self, target: &str) -> anyhow::Result<()> {
@@ -387,8 +415,9 @@ impl ImeController for CoordIme {
         Ok(())
     }
     fn reload_config(&self) -> anyhow::Result<()> {
+        // `reload_user_config` 返回的是「是否失败」：true = 读盘或解析失败。
         if let Some(c) = self.0.upgrade()
-            && !c.reload_user_config()
+            && c.reload_user_config()
         {
             anyhow::bail!("配置读取失败，沿用当前配置（详见日志）");
         }
@@ -413,6 +442,16 @@ impl DictService for CoordDict {
         Ok(())
     }
 }
+
+/// 进程内 CLI 一次执行的结果（字段含义同子进程的退出码与两路输出）。
+pub struct CliRun {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// 进程内 CLI 执行器：入参是子命令参数（`["schema", "set", ...]`）。
+pub type CliRunner = std::sync::Arc<dyn Fn(&[String]) -> CliRun + Send + Sync>;
 
 /// 进程启动：proc.run 经 TSF 侧执行（前台权限）；proc.shell 仍走本地 shell。
 struct CoordProc(Weak<Coordinator>);
@@ -459,6 +498,37 @@ impl ProcessRunner for CoordProc {
         // wind.cli：以服务自身 exe 跑 CLI 子命令。CLI 进程经控制管道回连本服务
         // 执行（热重载/重建等）；GUI 子系统下 spawn 无控制台闪窗。CLI 写在 stdout 的结果
         // 没有控制台可看，这里接回来变成 toast，不另造一套结果描述以免与 CLI 漂移。
+        // 宿主注入了进程内执行器（安卓）：不起进程，在本进程里跑，结果照同一套规则变 toast
+        if let Some(coord) = self.0.upgrade()
+            && let Some(runner) = coord.cli_runner()
+        {
+            let args = spec.args.to_vec();
+            let mode = spec.toast.to_string();
+            let ok_text = spec.ok_text.to_string();
+            let weak = self.0.clone();
+            std::thread::Builder::new()
+                .name("wind-cli-inproc".into())
+                .spawn(move || {
+                    let out = runner(&args);
+                    // 隐私：输出可能带词条 / 路径，只进 toast，日志里只记退出码
+                    if out.code != 0 {
+                        warn!("wind.cli: 子命令失败（退出码 {}）", out.code);
+                    }
+                    let Some(msg) = cli_toast_message(
+                        &mode,
+                        &ok_text,
+                        Some(out.code),
+                        &out.stdout,
+                        &out.stderr,
+                    ) else {
+                        return;
+                    };
+                    if let Some(c) = weak.upgrade() {
+                        c.show_toast(&msg.0, ToastPosition::BottomCenter, msg.1);
+                    }
+                })?;
+            return Ok(());
+        }
         let exe = std::env::current_exe()?;
         let mut cmd = std::process::Command::new(exe);
         cmd.args(spec.args);
@@ -1120,6 +1190,27 @@ mod set_state_tests {
         for t in ["layout", "preedit", "candwin", "nope"] {
             assert!(c.cmd_set_state(t, true).is_err(), "{t}");
         }
+    }
+    /// CapsLock 大写态下 `ime.set("cn-en","on")` 不得按「已是中文」早退：必须进入取消大写的
+    /// 直达路径。取消本身走真实 SendInput——Windows 上跑这个测试会真的敲一次 CapsLock，
+    /// 改的是用户的键盘状态，故只在注入必然失败的平台上跑（判定本身由纯函数测试钉住）。
+    #[cfg(not(windows))]
+    #[test]
+    fn cn_en_set_on_attempts_when_caps_locks_chinese() {
+        let mut cfg = Config::default();
+        cfg.input.default.remember_last_state = false;
+        cfg.input.capslock.cancel_on_mode_switch = true;
+        let c = Coordinator::new_headless(cfg, None);
+        {
+            let mut s = c.state.lock().unwrap();
+            s.chinese_mode = true;
+            s.caps_lock = true;
+        }
+        assert!(
+            c.ime_state_set("cn-en", true, false).unwrap(),
+            "大写压制下必须放行到取消大写路径，而不是报「已是目标态」"
+        );
+        assert!(c.is_chinese_mode(), "定向目标仍应落在中文");
     }
 }
 

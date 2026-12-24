@@ -20,6 +20,11 @@
 - 非激活面板：视图须 `acceptsFirstMouse` 返回 true，否则第一次点击被系统吃掉用于激活；跟踪区须 `ActiveAlways`，
   非 key window 收不到移动事件；鼠标移出视图没有移动事件，靠 `mouseExited` 清悬停。
 - `setContentSize` 保持左下角不动，要左上角不动得自己算 frame。
+- 不用 `CanJoinAllSpaces`：带它的面板在全屏 Space 间切换并 orderOut 过之后，再 orderFront 不会回到当前
+  Space（窗口服务器报 `kCGWindowIsOnscreen=false`，`isOnActiveSpace` 却恒为 true）。改用
+  `MoveToActiveSpace | Stationary | IgnoresCycle | FullScreenAuxiliary`（与 `.app` 侧候选窗同组）。
+  `MoveToActiveSpace` 只在上屏那刻定 Space，常驻面板要跟随切换得监听
+  `NSWorkspaceActiveSpaceDidChangeNotification`，对可见且 `!isOnActiveSpace` 的面板 orderOut + orderFront。
 - `NSGlobalDomain` 的 `InitialKeyRepeat` / `KeyRepeat` 单位是 1/60 秒，未设置时读回 0。
 
 ## 弹出菜单（popup_menu.rs）
@@ -36,6 +41,11 @@
   那一刻光标归 explorer 管，服务重启后它可能正处于忙碌态，菜单期间就一直转圈；故捕获前先设箭头。
 - `SetWindowPos(HWND_TOPMOST)` 会把窗口提到 topmost 组最前。多级菜单每帧对每层都调会让 z 序反复交替，
   子菜单翻到左侧压住父面板时闪一帧（DWM 异步合成，不必现）。只在首显或几何变化时摆位。
+- 面板高超过所在工作区时限高并按整行滚动（`plan_scroll`）。滚轮（`WM_MOUSEWHEEL`，坐标同软键盘那条）
+  只是快捷方式：它依赖「悬停即滚动非活动窗口」，带内形态（HostRender）只能轮询光标与按键、拿不到滚轮。
+  所以上下两条滚动箭头（悬停连续滚、点击滚一行）与键盘高亮自动滚入视窗才是兜底入口。Linux addon 把
+  滚轮折成同量纲的 delta 报上来（`MENU_POINTER_WHEEL`，X11 按钮 4/5、Wayland `wl_pointer` 的 axis），
+  进同一个 `wheel`；macOS `.app` 不报。
 - 剪贴板：`GetClipboardSequenceNumber` 只读窗口站计数器，不需要 `OpenClipboard`、不参与全局锁；
   返回 0 表示无权限，此时不能用作缓存判据。`OpenClipboard` 会因其它进程短暂持有而失败，需重试。
 - macOS 剪贴板：`pbcopy`/`pbpaste` 按 locale 转码，LaunchAgent 拉起的服务没有 `LANG`，中文会乱码，

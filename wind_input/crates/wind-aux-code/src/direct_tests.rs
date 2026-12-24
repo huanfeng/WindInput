@@ -236,6 +236,19 @@ fn source_requires_full_prefix_cover_non_sentence() {
         is_direct_source(&lexicon_sentence, 4),
         "词库词同时是整句解：照常参与"
     );
+    for (user, temp) in [(true, false), (false, true)] {
+        let mut c = Candidate {
+            is_sentence: true,
+            is_synthesized: true,
+            ..cand("释读")
+        };
+        c.meta.is_user_dict = user;
+        c.meta.is_temp_dict = temp;
+        assert!(
+            is_direct_source(&c, 4),
+            "自造词并入同文的合成整句：照常参与"
+        );
+    }
     for (why, c) in [
         (
             "没吃满前缀",

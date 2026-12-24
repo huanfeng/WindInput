@@ -93,7 +93,7 @@ fn file_stamp(p: &Path) -> String {
 }
 
 /// 一个已加载词库的摘要（同 `SystemDictLayer::entries_digest` 的文件部分）；内存形态 `None`。
-fn dict_digest(d: &CachedDict) -> Option<String> {
+pub(super) fn dict_digest(d: &CachedDict) -> Option<String> {
     let p = d.source_file()?;
     Some(format!(
         "{}|{}",

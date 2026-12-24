@@ -260,3 +260,74 @@ fn meta_levels_roundtrip_keep_format_two_and_decide_access() {
     m.read_level = FORMAT_LEVEL + 1;
     assert_eq!(m.access(), Access::None);
 }
+
+fn dek_of(bytes: [u8; 32]) -> Dek {
+    Dek::from_base64(&B64.encode(bytes)).unwrap()
+}
+
+#[test]
+fn user_key_accepts_random_and_keeps_tolerance() {
+    let d = Dek::generate();
+    let s = d.to_key_string();
+    assert_eq!(Dek::from_user_key(&s).unwrap(), d);
+    assert_eq!(
+        Dek::from_user_key(&format!(" {} ", s.to_uppercase().replace('-', "－"))).unwrap(),
+        d
+    );
+    // 长度错仍是格式错误，不是「太规律」
+    assert!(matches!(
+        Dek::from_user_key(&s[..51]),
+        Err(CryptoError::Format(_))
+    ));
+}
+
+#[test]
+fn user_key_rejects_regular_patterns() {
+    let cycle = |p: usize| -> [u8; 32] {
+        let mut b = [0u8; 32];
+        for (i, v) in b.iter_mut().enumerate() {
+            *v = 0x37 + (i % p) as u8 * 29;
+        }
+        b
+    };
+    let mut up = [0u8; 32];
+    let mut down = [0u8; 32];
+    let mut few = [0u8; 32];
+    for i in 0..32 {
+        up[i] = 7 + i as u8;
+        down[i] = 200 - i as u8;
+        // 不同取值只有 15 种，且不呈短周期
+        few[i] = ((i * 7 + i / 5) % 15) as u8 * 3;
+    }
+    let cases = [
+        ("全零", [0u8; 32]),
+        ("全同", [0xAB; 32]),
+        ("周期2", cycle(2)),
+        ("周期4", cycle(4)),
+        ("递增", up),
+        ("递减", down),
+        ("取值少", few),
+    ];
+    for (name, b) in cases {
+        let d = dek_of(b);
+        assert!(
+            matches!(
+                Dek::from_user_key(&d.to_key_string()),
+                Err(CryptoError::WeakKey(_))
+            ),
+            "{name} 应被拒"
+        );
+        // 已有入口不受限
+        assert_eq!(
+            Dek::from_key_string(&d.to_key_string()).unwrap(),
+            d,
+            "{name}"
+        );
+    }
+    // 周期 5 且取值足够多不算弱
+    let mut ok = [0u8; 32];
+    for (i, v) in ok.iter_mut().enumerate() {
+        *v = [11u8, 97, 3, 200, 54][i % 5].wrapping_add((i / 5) as u8 * 31);
+    }
+    assert!(Dek::from_user_key(&dek_of(ok).to_key_string()).is_ok());
+}

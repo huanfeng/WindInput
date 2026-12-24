@@ -25,7 +25,7 @@ use crate::comment::{Template, VarValue};
 use tracing::warn;
 use unicode_segmentation::UnicodeSegmentation;
 use wind_config::config::{
-    TRUNCATION_MARK, TooltipConfig, TooltipSection as SectionConfig, is_wide_char,
+    TRUNCATION_MARK, TooltipConfig, TooltipSection as SectionConfig, is_wide_char, split_truncated,
 };
 use wind_ui_types::{StyledText, TooltipDoc, TooltipLine, TooltipSection};
 
@@ -158,7 +158,7 @@ impl CompiledTooltip {
     ///
     /// - `disp` / `full`：候选的显示文本（按 `ui.candidate.max_chars` 截断后）与完整原文。
     ///   两者不同即「被截断了」：`${full_text}` 此时才有值。逐字段遍历的是 `disp` 去掉
-    ///   截断标记 `…` 的部分——那个 `…` 不是候选的字，不该出一行 Unicode。规模因此受
+    ///   截断标记 `…` 的部分（在末尾或中间）——那个 `…` 不是候选的字，不该出一行 Unicode。规模因此受
     ///   `ui.candidate.max_chars` 控制，完整原文不会让逐字段展开成几十行。
     /// - `cand`：候选上下文求值，`None` = 未知变量名（渲染层原样回显，拼错看得见）。
     /// - `per_char`：逐字上下文求值；返回 `None` 时回落候选上下文。
@@ -170,10 +170,11 @@ impl CompiledTooltip {
         per_char: &impl Fn(char, &str, Option<&str>) -> Option<VarValue>,
     ) -> RenderedTooltip {
         let truncated = disp != full;
-        let shown = if truncated {
-            disp.strip_suffix(TRUNCATION_MARK).unwrap_or(disp)
-        } else {
-            disp
+        // 中间省略时头尾拼起来逐字，省略号不出行。
+        let shown: std::borrow::Cow<str> = match split_truncated(full, disp) {
+            Some((h, "")) => h.into(),
+            Some((h, t)) => format!("{h}{t}").into(),
+            None => disp.into(),
         };
         let cand_eval = |name: &str, arg: Option<&str>| -> Option<VarValue> {
             match name {

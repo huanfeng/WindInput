@@ -411,3 +411,47 @@ fn focus_tip_anchor_mode_shows_immediately() {
     );
     assert!(!c.pending_focus_tip.load(Relaxed));
 }
+
+/// 显示模式按应用覆盖：常驻 ⇒ 时长 0；规则压过全局，两个方向都成立。
+#[test]
+fn rule_display_mode_beats_global() {
+    use wind_config::app_compat::StatusDisplayMode as M;
+    let durations = |rx: &std::sync::mpsc::Receiver<UiCommand>| -> Vec<u64> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                UiCommand::ShowStatusTip { duration_ms, .. } => Some(duration_ms),
+                _ => None,
+            })
+            .collect()
+    };
+    let with_mode = |m: Option<M>| {
+        Some(AppCompatRule {
+            process: PROC.to_string(),
+            status_display_mode: m,
+            ..Default::default()
+        })
+    };
+    let (c, rx) = coord("fixed", "last");
+    set_caret(&c, 300, 400, 22, TSF_SELECTION);
+
+    focus_with_rule(&c, with_mode(None));
+    c.show_tip("中");
+    assert!(durations(&rx)[0] > 0, "没配规则跟随全局（临时）");
+    c.show_persistent_status_if_always();
+    assert!(durations(&rx).is_empty());
+
+    focus_with_rule(&c, with_mode(Some(M::Always)));
+    c.show_persistent_status_if_always();
+    assert_eq!(durations(&rx), [0], "规则常驻：获焦即显示、不自动隐藏");
+
+    // 反过来：全局常驻，规则改成临时。
+    c.refresh_config_in_memory(|cfg| cfg.ui.status.display_mode = "always".into());
+    focus_with_rule(&c, with_mode(Some(M::Temp)));
+    c.show_persistent_status_if_always();
+    assert!(durations(&rx).is_empty());
+    c.show_tip("中");
+    assert!(durations(&rx)[0] > 0);
+    focus_with_rule(&c, None);
+    c.show_persistent_status_if_always();
+    assert_eq!(durations(&rx), [0]);
+}

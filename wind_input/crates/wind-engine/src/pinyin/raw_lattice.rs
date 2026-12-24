@@ -342,6 +342,8 @@ impl AuxSpans {
 /// 大多是一次廉价哈希查找加一次位与。
 pub(crate) struct AuxCtx<'a> {
     lookup: &'a dyn AuxCharLookup,
+    /// 每个音节后最多吸收几位辅码
+    max_len: usize,
     masks: RefCell<CheapMap<char, u32>>,
     cache: RefCell<CheapMap<(char, [u8; 2]), bool>>,
     /// 测试参照：不用掩码、逐字查 `(字, 前缀)`（批量判定之前的实现）
@@ -353,11 +355,18 @@ impl<'a> AuxCtx<'a> {
     pub(crate) fn new(lookup: &'a dyn AuxCharLookup) -> Self {
         Self {
             lookup,
+            max_len: crate::engine::AUX_MAX_LEN,
             masks: RefCell::default(),
             cache: RefCell::default(),
             #[cfg(test)]
             per_char: false,
         }
+    }
+
+    /// 缓存的键只放得下 2 位前缀，故上限收在 [`crate::engine::AUX_MAX_LEN`]。
+    pub(crate) fn with_max_len(mut self, max_len: usize) -> Self {
+        self.max_len = max_len.min(crate::engine::AUX_MAX_LEN);
+        self
     }
 
     #[cfg(test)]
@@ -466,10 +475,17 @@ struct RawChain {
     reachable: Vec<bool>,
     /// 辅码模式下的击键串（小写），`None` = 不接辅码边
     aux_keys: Option<Vec<u8>>,
+    /// 每个音节后最多吸收几位辅码
+    max_aux: usize,
 }
 
 impl RawChain {
-    fn new(keys: &str, edges: &[RawEdge], fuzzy: Option<&FuzzyConfig>, with_aux: bool) -> Self {
+    fn new(
+        keys: &str,
+        edges: &[RawEdge],
+        fuzzy: Option<&FuzzyConfig>,
+        max_aux: Option<usize>,
+    ) -> Self {
         let b = keys.as_bytes();
         let fuzzy = fuzzy.filter(|f| f.any_enabled());
         let slots: Vec<Slot> = edges
@@ -494,12 +510,13 @@ impl RawChain {
         for (i, s) in slots.iter().enumerate() {
             at[s.start] = Some(i);
         }
-        let aux_keys = with_aux.then(|| keys.to_ascii_lowercase().into_bytes());
+        let aux_keys = max_aux.map(|_| keys.to_ascii_lowercase().into_bytes());
         let mut chain = Self {
             slots,
             at,
             reachable: Vec::new(),
             aux_keys,
+            max_aux: max_aux.unwrap_or(0),
         };
         // 槽按起点升序，前驱的终点都在它之前，一遍前推即可。
         let mut pos = vec![false; b.len() + 1];
@@ -529,7 +546,7 @@ impl RawChain {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for a in 1..=2 {
+        for a in 1..=self.max_aux {
             let r = s.raw_end + a;
             if r > k.len() || !k[s.raw_end..r].iter().all(u8::is_ascii_alphabetic) {
                 break;
@@ -744,7 +761,7 @@ impl LatticeBuilder {
     ) -> (Vec<Vec<LatticeNode>>, AuxSpans) {
         let mut nodes: Vec<Vec<LatticeNode>> = vec![Vec::new(); keys.len() + 1];
         let mut aux_spans = AuxSpans::default();
-        let chain = RawChain::new(keys, edges, fuzzy_config, aux.is_some());
+        let chain = RawChain::new(keys, edges, fuzzy_config, aux.map(|a| a.max_len));
         // 当前 (起点, 终点) 上的词 → (在 `nodes[终点]` 的下标, 是否模糊来源, 辅码字母数)；模糊来源的
         // 节点在精确节点到来时要被顶掉。常见音节同音字上千，线性找同词会退化成平方。
         let mut seen: HashMap<String, (usize, bool, usize)> = HashMap::new();
@@ -895,7 +912,7 @@ impl LatticeBuilder {
         nodes: &mut [Vec<LatticeNode>],
         aux_spans: &mut AuxSpans,
     ) {
-        let chain = RawChain::new(keys, edges, fuzzy_config, aux.is_some());
+        let chain = RawChain::new(keys, edges, fuzzy_config, aux.map(|a| a.max_len));
         for i in 0..chain.slots.len() {
             if require_reachable && !chain.reachable[i] {
                 continue;
@@ -1143,6 +1160,8 @@ pub(super) struct AuxInput<'a> {
     pub edges_all: &'a [RawEdge],
     pub lookup: &'a dyn AuxCharLookup,
     pub tail_partial: Option<&'a str>,
+    /// 每个音节后最多吸收几位辅码（1～2）
+    pub max_len: usize,
 }
 
 impl RawBase {
@@ -1231,7 +1250,7 @@ impl PinyinEngine {
     ) -> Option<RawBase> {
         let _base = prof::span(Stage::Base);
         let fuzzy = Some(&self.fuzzy_config);
-        let ctx = aux.map(|a| AuxCtx::new(a.lookup));
+        let ctx = aux.map(|a| AuxCtx::new(a.lookup).with_max_len(a.max_len));
         let graph_edges = aux.map_or(edges, |a| a.edges_all);
         let (mut nodes, mut aux_spans) = self.lattice_builder.build_raw_aux(
             keys,

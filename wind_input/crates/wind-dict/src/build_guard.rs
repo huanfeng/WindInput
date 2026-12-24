@@ -74,7 +74,7 @@ impl Holder {
 
 /// 进程启动时间（单位各平台自定，只用于相等比较）。取不到返回 `None`。
 #[cfg(target_os = "linux")]
-fn process_start_time(pid: u32) -> Option<u64> {
+pub fn process_start_time(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // comm 字段可含空格与括号，从最后一个 ')' 之后数：state 是第 3 字段，starttime 是第 22 个。
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -82,7 +82,7 @@ fn process_start_time(pid: u32) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn process_start_time(pid: u32) -> Option<u64> {
+pub fn process_start_time(pid: u32) -> Option<u64> {
     use windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -113,7 +113,7 @@ fn process_start_time(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_start_time(pid: u32) -> Option<u64> {
+pub fn process_start_time(pid: u32) -> Option<u64> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: 缓冲区即 info 本身，长度如实传入；只读查询。
@@ -133,7 +133,7 @@ fn process_start_time(pid: u32) -> Option<u64> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn process_start_time(_pid: u32) -> Option<u64> {
+pub fn process_start_time(_pid: u32) -> Option<u64> {
     None
 }
 

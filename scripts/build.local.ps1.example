@@ -45,6 +45,8 @@
 #          winget install --id Rustlang.Rustup ...
 #          rustup default stable-x86_64-pc-windows-msvc
 #          rustup target add i686-pc-windows-msvc    # x86 版 TSF DLL 需要
+#     Python 3 (gen-data 生成中英释义词库 schemas\comments\*.txt 要用, 缺了发布数据校验失败):
+#          winget install --id Python.Python.3.12 --exact --scope machine ...
 #
 #  3. 首次全量构建 (建依赖缓存 + 词库 data\, 之后都是增量):
 #       dev.ps1 d1

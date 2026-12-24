@@ -274,6 +274,10 @@ pub struct AuxCodeSettings {
     pub enabled: bool,
     /// 词组长度上限（0 = 不限）。
     pub max_phrase_len: usize,
+    /// 引导键筛选时词组的匹配方式：`true` = 任意位置，`false` = 从首字起逐字对位。
+    pub any_position: bool,
+    /// 直接辅助码每个字最多几位（1 或 2，已收敛到有效范围）。
+    pub direct_max_len: usize,
     /// 直接辅助码最终是否生效：`enabled` 生效、`direct` 经方案 tri-state 折叠为真，且方案
     /// 是双拼（`[engine] type = "pinyin"` + `[engine.pinyin] scheme = "shuangpin"`）。
     /// 全拼写了 `direct = true` 这里为 false 并告警一次（设计 §7）。
@@ -411,6 +415,15 @@ pub struct LegacyMigration {
     pub complete: bool,
 }
 
+/// 析构时打 [`EngineManager::take_heap_dirty`] 的记号。
+struct HeapDirtyOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for HeapDirtyOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// 引擎管理器（懒加载：仅在需要时构建对应方案引擎，降低启动内存）。
 pub struct EngineManager {
     /// schema_id -> 引擎实例（懒加载，Arc 便于无锁 convert）+ 最后使用时刻
@@ -523,6 +536,16 @@ pub struct EngineManager {
     /// 已建引擎所用用户分库的指纹（方案 id → [(数据方案, 指纹)]），建引擎前记下。不带路径的
     /// `dict.reload` 据此判断分库变没变（[`Self::user_dicts_changed`]）。
     user_dicts_seen: Mutex<HashMap<String, Vec<(String, String)>>>,
+    /// 自上次 [`Self::take_heap_dirty`] 以来建过引擎或反查索引。构建期的临时分配是几百 MB 级
+    /// （按源解析词库、归并、序列化），在哪个线程建就落在哪个线程的 malloc arena 里，释放后
+    /// 分配器不归还；协调器的闲置清扫据此整理一次堆。
+    heap_dirty: std::sync::atomic::AtomicBool,
+    /// 通用词库各数据方案的派生状态（`refresh_universal` 写）。
+    universal_status: Mutex<universal::StatusMap>,
+    /// 上次复核时通用词库目录的指纹（`universal_changed` 比对）。
+    universal_seen: Mutex<Option<String>>,
+    /// 后台派生复核的请求标记与唤醒。
+    universal_work: (Mutex<bool>, std::sync::Condvar),
     /// 方案级 `[key_actions]` 表缓存（schema_id → 表）。
     ///
     /// 必须缓存：消费点 `Coordinator::bound_action_for` 在按键热路径上。值用 `Arc`，
@@ -688,7 +711,7 @@ const MERGED_CACHE_TAG: &str = "merged/v1";
 pub const REVERSE_INDEX_RESIDENT_MAX: usize = 3 * 1024 * 1024;
 
 /// 单字全码表缓存项：`(方案 id, 汉字 → 全码)`。见 `EngineManager::single_char_codes`。
-type SingleCharCodeCache = (String, Arc<HashMap<char, String>>);
+type SingleCharCodeCache = (String, Arc<wind_dict::charcodes::CharCodes>);
 
 // schema ⊕ schema_overrides 的深合并在 wind_config::schema::merge_toml：方案包导出折叠
 // override 时必须与引擎加载视图同源，合并实现只允许存在一份。
@@ -940,6 +963,10 @@ impl EngineManager {
             dict_stats_cache: Mutex::new(HashMap::new()),
             dict_stats_gates: Mutex::new(HashMap::new()),
             user_dicts_seen: Mutex::new(HashMap::new()),
+            heap_dirty: std::sync::atomic::AtomicBool::new(false),
+            universal_status: Mutex::new(HashMap::new()),
+            universal_seen: Mutex::new(None),
+            universal_work: (Mutex::new(false), std::sync::Condvar::new()),
             key_actions_cache: Mutex::new(HashMap::new()),
             session_actions_cache: Mutex::new(HashMap::new()),
             behavior_cache: Mutex::new(HashMap::new()),
@@ -1394,11 +1421,8 @@ impl EngineManager {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|(id, m)| {
-                let mut bytes = m.capacity() * (size_of::<(char, String)>() + 1);
-                for s in m.values() {
-                    bytes += s.capacity();
-                }
-                (id.clone(), bytes, 1 + m.len())
+                let (bytes, blocks) = m.heap_estimate();
+                (id.clone(), bytes, blocks)
             });
         MemoryReport {
             engines,
@@ -2053,6 +2077,9 @@ impl EngineManager {
     /// 返回 `None` 仅当构建被 build_guard 跳过（同一份输入已连续死在构建中）：
     /// 这不是「查无此词」，调用方不得把它当空表缓存或使用。
     fn build_reverse_index_for(&self, schema_id: &str) -> Option<ReverseIndex> {
+        // 第一个声明、最后一个析构：记号打在构建的临时分配（词库集合、索引字节）都已释放之后，
+        // 否则清扫拍子可能恰好落在中间，整理完堆才放掉的那部分又没人管。
+        let _dirty = HeapDirtyOnDrop(&self.heap_dirty);
         #[cfg(test)]
         self.reverse_index_build_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2171,8 +2198,21 @@ impl EngineManager {
         Some(idx)
     }
 
+    fn mark_heap_dirty(&self) {
+        // 引擎在 `build_engine` 内建完，构建的临时分配在它返回前已释放，返回后打记号即可。
+        self.heap_dirty
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 自上次调用以来是否建过引擎或反查索引（读后清零）。为真时调用方宜在空闲时把空闲堆
+    /// 还给系统（见字段 `heap_dirty`）。
+    pub fn take_heap_dirty(&self) -> bool {
+        self.heap_dirty
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// 取 `schema_id` 的单字全码表，缺则构建并缓存（只留一份，见字段注释）。
-    fn single_char_full_codes(&self, schema_id: &str) -> Arc<HashMap<char, String>> {
+    fn single_char_full_codes(&self, schema_id: &str) -> Arc<wind_dict::charcodes::CharCodes> {
         self.single_char_used
             .store(self.use_clock_now(), std::sync::atomic::Ordering::Relaxed);
         {
@@ -2196,9 +2236,9 @@ impl EngineManager {
 
     /// 按方案构建单字全码表。上限闸取该方案的 `engine.codetable.max_code_length`
     /// （0 = 不设闸，非定长码方案退化为纯「最长优先」）。读不到方案/词库时返回空表。
-    fn build_single_char_codes_for(&self, schema_id: &str) -> HashMap<char, String> {
+    fn build_single_char_codes_for(&self, schema_id: &str) -> wind_dict::charcodes::CharCodes {
         let Some(data_dir) = self.data_dir.as_deref() else {
-            return HashMap::new();
+            return Default::default();
         };
         let Some(schema) = Self::read_schema_in(
             schema_id,
@@ -2206,12 +2246,17 @@ impl EngineManager {
             self.override_dir.as_deref(),
             self.user_text_dir(),
         ) else {
-            return HashMap::new();
+            return Default::default();
         };
+        let mut schema = schema;
+        // 通用词库层由单字码表派生而来，不能反过来进单字码表
+        schema
+            .dictionaries
+            .retain(|d| !d.id.starts_with(universal::ID_PREFIX));
         let cap = schema.engine.codetable.max_code_length;
         let dicts = Self::load_dicts_individually(&schema, &data_dir.join("schemas"));
         if dicts.is_empty() {
-            return HashMap::new();
+            return Default::default();
         }
         let cache = Self::single_char_codes_cache_path(schema_id);
         let digests = Self::single_char_codes_source_digests(&dicts, cap);
@@ -2229,7 +2274,7 @@ impl EngineManager {
                     info!(
                         "Reused single-char full-code cache: {} ({} chars, cap={}, {} dicts)",
                         schema_id,
-                        m.len(),
+                        m.full.len(),
                         cap,
                         dicts.len()
                     );
@@ -2242,7 +2287,10 @@ impl EngineManager {
 
         // ② 重建。
         let t0 = std::time::Instant::now();
-        let idx = wind_dict::cached::build_single_char_full_codes_from(&dicts, cap);
+        let idx = wind_dict::charcodes::CharCodes {
+            full: wind_dict::cached::build_single_char_full_codes_from(&dicts, cap),
+            stems: Self::collect_stems(&schema, &data_dir.join("schemas")),
+        };
         let built = t0.elapsed();
 
         // ③ 落盘。不像反查索引那样写完再从盘打开：这张表是 MB 以内的常驻 HashMap，重读
@@ -2264,7 +2312,7 @@ impl EngineManager {
         info!(
             "Built single-char full-code table: {} ({} chars, cap={}, {} dicts, {:?})",
             schema_id,
-            idx.len(),
+            idx.full.len(),
             cap,
             dicts.len(),
             built
@@ -2280,6 +2328,138 @@ impl EngineManager {
         let mut dg = Self::reverse_index_source_digests(dicts)?;
         dg.push(format!("cap|{cap}"));
         Some(dg)
+    }
+
+    /// 方案各码表词库的 stem（构词码）：按启用顺序逐库读源文件，同字 stem 拼接去重保序。
+    ///
+    /// 只在重建单字全码表时调用；拼音、英文词库没有构词码，跳过。
+    fn collect_stems(schema: &Schema, schemas_dir: &Path) -> HashMap<char, Vec<String>> {
+        let mut out: HashMap<char, Vec<String>> = HashMap::new();
+        for spec in Self::enabled_dict_specs(schema) {
+            if !matches!(spec.dict_type.as_str(), "" | "rime_codetable") {
+                continue;
+            }
+            let path = Self::resolve_dict_file(&spec.path, schemas_dir);
+            if !Self::dict_header_has_stem(&path) {
+                continue; // 绝大多数词库没有 stem 列，不必整份读入
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for (ch, stems) in wind_dict::codetable::scan_stems(&content, &path) {
+                let slot = out.entry(ch).or_default();
+                for s in stems {
+                    if !slot.contains(&s) {
+                        slot.push(s);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 只读到 `...` 为止，判断词库头部是否声明了 stem 列。
+    fn dict_header_has_stem(path: &Path) -> bool {
+        use std::io::BufRead;
+        let Ok(f) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut header = String::new();
+        for line in std::io::BufReader::new(f).lines() {
+            let Ok(line) = line else {
+                return false;
+            };
+            if line.trim_end() == "..." {
+                return wind_dict::codetable::header_has_stem_column(&header);
+            }
+            header.push_str(&line);
+            header.push('\n');
+        }
+        false
+    }
+
+    /// 多码版 [`Self::encode_word_with_hints`]：返回该词全部构词码，首个为主码。
+    ///
+    /// 有提示的字收窄为按用户实际所打挑出的那一条（挑不出则用候选表）；其余字用单字表的
+    /// 全部候选（带 stem 的字即其全部 stem），组合规则见 [`encoder::encode_text_all`]。
+    pub fn encode_word_codes(
+        &self,
+        schema_id: &str,
+        word: &str,
+        hints: &[(char, String)],
+    ) -> Result<Vec<String>, encoder::EncodeError> {
+        let schema = Self::read_schema(
+            schema_id,
+            self.data_dir.as_deref(),
+            self.override_dir.as_deref(),
+        );
+        let cap = schema
+            .as_ref()
+            .map_or(0, |s| s.engine.codetable.max_code_length);
+        let spec = schema.and_then(|s| s.encoder).unwrap_or_default();
+        let codes = self.single_char_full_codes(schema_id);
+        let index = if hints.is_empty() {
+            None
+        } else {
+            self.reverse_index_if_ready(schema_id)
+        };
+        encoder::encode_text_all(word, &spec, |c, need, forming| {
+            if forming && let Some(stems) = codes.stems.get(&c) {
+                return stems.clone(); // 带 stem 的字构词只用 stem，不按提示收窄
+            }
+            let list = codes.full.get(&c).cloned().unwrap_or_default();
+            if forming
+                && let Some(idx) = index.as_deref()
+                && let Some((_, hint)) = hints.iter().find(|(h, _)| *h == c)
+            {
+                let key = c.to_string();
+                let all = idx.codes_of(&key).into_iter().flat_map(|l| l.iter());
+                let full = list.first().map(String::as_str);
+                if let Some(code) = encoder::pick_hinted_code(hint, full, all, cap, need) {
+                    return vec![code];
+                }
+            }
+            list
+        })
+    }
+
+    /// 多码版 [`Self::encode_words`]：同序等长，取不到码的位置为空列表。
+    pub fn encode_words_all(&self, schema_id: &str, words: &[&str]) -> Vec<Vec<String>> {
+        let spec = Self::read_schema(
+            schema_id,
+            self.data_dir.as_deref(),
+            self.override_dir.as_deref(),
+        )
+        .and_then(|s| s.encoder)
+        .unwrap_or_default();
+        let codes = self.single_char_full_codes(schema_id);
+        let mut failed = 0usize;
+        let out: Vec<Vec<String>> = words
+            .iter()
+            .map(|w| {
+                encoder::encode_text_all(w, &spec, |c, _, forming| {
+                    let list = if forming {
+                        codes.forming(c)
+                    } else {
+                        codes.full.get(&c)
+                    };
+                    list.cloned().unwrap_or_default()
+                })
+                .unwrap_or_else(|_| {
+                    failed += 1;
+                    Vec::new()
+                })
+            })
+            .collect();
+        if failed > 0 {
+            tracing::debug!(
+                "encode_words_all({}): {}/{} 个词取不到码",
+                schema_id,
+                failed,
+                words.len()
+            );
+        }
+        out
     }
 
     /// 按方案的 `[[encoder.rules]]` 为词计算码表词组编码（造词/加词统一入口）。
@@ -2306,37 +2486,8 @@ impl EngineManager {
         word: &str,
         hints: &[(char, String)],
     ) -> Result<String, encoder::EncodeError> {
-        let schema = Self::read_schema(
-            schema_id,
-            self.data_dir.as_deref(),
-            self.override_dir.as_deref(),
-        );
-        let cap = schema
-            .as_ref()
-            .map_or(0, |s| s.engine.codetable.max_code_length);
-        let spec = schema.and_then(|s| s.encoder).unwrap_or_default();
-        let codes = self.single_char_full_codes(schema_id);
-        // 反查索引只在真有提示时才取（不阻塞：没就绪就当没有提示）。
-        let index = if hints.is_empty() {
-            None
-        } else {
-            self.reverse_index_if_ready(schema_id)
-        };
-        encoder::encode_text(word, &spec, |c, need| {
-            let full = codes.get(&c);
-            if let Some(idx) = index.as_deref()
-                && let Some((_, hint)) = hints.iter().find(|(h, _)| *h == c)
-            {
-                let key = c.to_string();
-                let all = idx.codes_of(&key).into_iter().flat_map(|l| l.iter());
-                if let Some(code) =
-                    encoder::pick_hinted_code(hint, full.map(String::as_str), all, cap, need)
-                {
-                    return Some(code);
-                }
-            }
-            full.cloned()
-        })
+        self.encode_word_codes(schema_id, word, hints)
+            .map(|mut v| v.swap_remove(0))
     }
 
     /// 批量版 [`Self::encode_word`]：规则完全一致，但方案只读一次（`read_schema` 没有缓存，
@@ -2346,37 +2497,10 @@ impl EngineManager {
     /// 跳过失败项会让其后所有词错位配到别人的码上。
     /// 文本口径（单字直取、非汉字跳过）与单条版同一个 [`encoder::encode_text`]。
     pub fn encode_words(&self, schema_id: &str, words: &[&str]) -> Vec<String> {
-        let spec = Self::read_schema(
-            schema_id,
-            self.data_dir.as_deref(),
-            self.override_dir.as_deref(),
-        )
-        .and_then(|s| s.encoder)
-        .unwrap_or_default();
-        let codes = self.single_char_full_codes(schema_id);
-        let mut failed = 0usize;
-        let out: Vec<String> = words
-            .iter()
-            .map(
-                |w| match encoder::encode_text(w, &spec, |c, _| codes.get(&c).cloned()) {
-                    Ok(code) => code,
-                    Err(_) => {
-                        failed += 1;
-                        String::new()
-                    }
-                },
-            )
-            .collect();
-        // 逐条打日志在万级批量下反而淹没有用信息，只汇总一行。
-        if failed > 0 {
-            tracing::debug!(
-                "encode_words({}): {}/{} 个词取不到码",
-                schema_id,
-                failed,
-                words.len()
-            );
-        }
-        out
+        self.encode_words_all(schema_id, words)
+            .into_iter()
+            .map(|v| v.into_iter().next().unwrap_or_default())
+            .collect()
     }
 
     /// 解析主码表方案 id:config 显式指定优先;否则取 available 中首个 codetable 类型方案;都无返回空。
@@ -3005,6 +3129,8 @@ impl EngineManager {
                         );
                     }
                     info!("Loaded engine: {} (type={:?})", schema_id, engine_type);
+                    self.mark_heap_dirty();
+                    self.on_engine_loaded_universal();
                     // 活跃方案的引擎（重）建好了：影子层后台预热。非活跃方案等切过去时再热
                     // （`on_active_changed`），不为用户未必会用的方案读盘。
                     if schema_id == self.active_schema_id() {
@@ -3134,7 +3260,7 @@ impl EngineManager {
 
     /// 九宫格左栏逐段选拼音：键串 `unit` 开头那一段的读法（见 [`Engine::keypad_readings`]）。
     /// 九宫格未生效 → 空。
-    pub fn keypad_readings(&self, unit: &str) -> Vec<String> {
+    pub fn keypad_readings(&self, unit: &str) -> Vec<crate::pinyin::t9::KeypadReading> {
         let Some(map) = self.active_keypad() else {
             return Vec::new();
         };
@@ -6310,6 +6436,8 @@ impl EngineManager {
         AuxCodeSettings {
             enabled: resolved.enabled,
             max_phrase_len: resolved.max_phrase_len,
+            any_position: resolved.any_position,
+            direct_max_len: resolved.direct_max_len.clamp(1, crate::engine::AUX_MAX_LEN),
             direct,
             continuous,
             preedit_separator,
@@ -6723,6 +6851,25 @@ impl EngineManager {
             .collect()
     }
 
+    /// 多读音版 [`Self::generate_words_pinyin`]：同序等长，生成不出的位置为空列表。
+    pub fn generate_words_readings(
+        &self,
+        schema_id: &str,
+        texts: &[&str],
+        opts: crate::pinyin::generate::ReadingOptions,
+    ) -> Vec<Vec<String>> {
+        if !self.ensure_loaded(schema_id) {
+            return vec![Vec::new(); texts.len()];
+        }
+        let Some(engine) = self.loaded_engine(schema_id) else {
+            return vec![Vec::new(); texts.len()];
+        };
+        texts
+            .iter()
+            .map(|t| engine.generate_word_readings(t, opts))
+            .collect()
+    }
+
     /// 「被定制版 hide 掉的方案仍被引用」的告警，每个 id 每进程只打一次。
     ///
     /// [`Self::read_schema`] 在热路径上，不节流会刷爆日志；这是定制者的一次性配置错误
@@ -6878,6 +7025,7 @@ impl EngineManager {
         // 用户分库在 override 之后登记：开关只认 dicts.toml，override 里同 id 的项不起作用。
         if let Some(dir) = user_text_dir {
             Self::inject_user_dicts(&mut base, schema_id, dir);
+            Self::inject_universal_dicts(&mut base, schema_id, dir);
         }
         // 字段级容错（`tolerant_de`）的回落是静默的，不触发段级降级。清空→反序列化→取走，
         // 把这些回落也收进 `degraded_items` 告知用户。
@@ -7436,6 +7584,7 @@ impl EngineManager {
                 auto_commit_min_len: eff.auto_commit_min_len,
                 clear_on_empty_max: eff.clear_on_empty_max,
                 top_code_commit: eff.top_code_commit,
+                top_on_empty: eff.top_on_empty,
                 show_code_hint: eff.show_code_hint,
                 single_code_input: eff.single_code_input,
                 single_code_complete: eff.single_code_complete,
@@ -8321,9 +8470,19 @@ impl EngineManager {
                 enabled.len() - 1
             );
             let mut layers = vec![Self::load_rime_pinyin_dict(&main)?];
+            // 用户分库没写权重的行（权重 0，显式写 0 的同样）补缺省档，否则在拼音里近乎禁用（§7）。
+            // 只有这条全拼音分层路径补；混挂了别的类型而落到 combined 的方案不补。
+            // 主库整库定权时没有分布可依，不补。
+            let fill = (enabled[0].default_weight.is_none()
+                && enabled[1..]
+                    .iter()
+                    .any(|e| e.id.starts_with(wind_store::user_dicts::ID_PREFIX)))
+            .then(|| Self::pinyin_default_fill(&layers[0]))
+            .flatten();
             for e in &enabled[1..] {
                 let full = resolve(&e.path);
-                match Self::load_rime_pinyin_dict(&full) {
+                let lib_fill = fill.filter(|_| e.id.starts_with(wind_store::user_dicts::ID_PREFIX));
+                match Self::load_rime_pinyin_dict_with(&full, lib_fill) {
                     Some(d) => layers.push(d),
                     None => warn!("扩展词库 {} 加载失败，本次不挂这一层", full.display()),
                 }
@@ -8672,6 +8831,18 @@ impl EngineManager {
 
     /// 加载 rime_pinyin 词典（主表 + import_tables 子表归并到内容寻址的 `merged.wdat`）。
     fn load_rime_pinyin_dict(dict_path: &Path) -> Option<CachedDict> {
+        Self::load_rime_pinyin_dict_with(dict_path, None)
+    }
+
+    /// 拼音主库多字词分布上的缺省档权重（`TIER_DEFAULT`），主库无从分档时 `None`。
+    fn pinyin_default_fill(main: &CachedDict) -> Option<i32> {
+        weight_tier::tier_of_dict(main, weight_tier::PINYIN_TAG, |w| w)
+            .map(|t| t.to_scheme(weight_tier::default_tier()))
+            .filter(|w| *w > 0)
+    }
+
+    /// `fill`：归并时把权重 0 的条目改成这个值（用户分库无权重行），进缓存指纹。
+    fn load_rime_pinyin_dict_with(dict_path: &Path, fill: Option<i32>) -> Option<CachedDict> {
         // wdat-only：拼音是独立于 CachedDict::load_at_with 的第二条链路（要读 yaml 头展开
         // import_tables 再并行解析正文），源缺失时那两步全废，故须在此单独拦截。
         if !dict_path.is_file()
@@ -8699,7 +8870,15 @@ impl EngineManager {
             };
         }
         // merged.wdat 写到可写缓存目录：安装目录通常只读，写在源旁会失败、拼音无候选。
-        let merged_slot = cache_path(dict_path, "merged.wdat");
+        // 补缺省权重的版本另占一个槽：与不补的（统计、反查走的逐库加载）互不挤占。
+        let merged_slot = cache_path(
+            dict_path,
+            if fill.is_some() {
+                "merged-fill.wdat"
+            } else {
+                "merged.wdat"
+            },
+        );
         // 按缓存文件 single-flight（不是按方案）：pinyin / shuangpin / 混输的拼音子引擎都指向
         // 同一个 merged.wdat。全部源（主表 + 子表）经 rime_source_paths 收集，与 combined 层共用。
         let build_lock = wind_dict::reader_pool::file_lock(&merged_slot);
@@ -8713,15 +8892,17 @@ impl EngineManager {
 
         // 内容寻址：槽位 + 全部源的指纹 → 实际文件名。任一源内容或源清单变化都换出另一个
         // 文件名，旧 merged 自然不会被复用。文件在，就是它。
+        let tag = match fill {
+            Some(f) => format!("{MERGED_CACHE_TAG}|fill={f}"),
+            None => MERGED_CACHE_TAG.to_string(),
+        };
         let content =
-            wind_dict::cache_fp::resolve_slot_fp(&merged_slot, &src_refs, MERGED_CACHE_TAG).map(
-                |fp| {
-                    (
-                        wind_dict::cache_fp::slot_content_path(&merged_slot, &fp),
-                        fp,
-                    )
-                },
-            );
+            wind_dict::cache_fp::resolve_slot_fp(&merged_slot, &src_refs, &tag).map(|fp| {
+                (
+                    wind_dict::cache_fp::slot_content_path(&merged_slot, &fp),
+                    fp,
+                )
+            });
         if let Some((path, _)) = &content
             && path.is_file()
         {
@@ -8807,6 +8988,10 @@ impl EngineManager {
                 if c.peek().is_some_and(|(k, _)| *k == min_code) {
                     let (_, leaf) = c.next().expect("peeked");
                     for (t, w, _o, b) in readers[ti].leaf_entries(leaf) {
+                        let w = match fill {
+                            Some(f) if w == 0 => f,
+                            _ => w,
+                        };
                         merged.push((t, w, b));
                     }
                 }
@@ -9013,6 +9198,8 @@ fn misplaced_dict_font_keys(schema: &toml::Value) -> Vec<String> {
 
 mod dict_stats;
 mod dict_view;
+pub mod universal;
+mod weight_tier;
 
 /// 全局模糊音配置 → 引擎 `FuzzyConfig`：`enabled` 作总开关，未启用时所有模糊标志归零。
 /// 双拼同键音节不来自用户配置，由 `with_shuangpin` 从布局推出。`hint` 是管理器的共享开关

@@ -91,3 +91,7 @@
 按需引用根 `AGENTS.md`：VK 用 `keymap::VK_*`（来自 wind-keys，禁裸十六进制）；候选导航键走统一入口（`apply_nav_key`/`NavKeys`）；提交只用显式路径（禁 `git add -A`）；改完在 `wind_input/` 跑 `cargo fmt` 并与逻辑改动分开提交；日志 INFO 级不得含用户输入/候选/词库内容。
 
 <!-- MANUAL: 此行以下为人工补充区，重新生成时保留 -->
+
+### 候选符号编辑
+
+WebDataHost::emoji_config 返回当前 EmojiConfig 快照。parse_rime_emoji 供浏览 rime-emoji 词表，键归一同加载路径。reload_user_emoji 仅对已启用的用户表执行，走 refresh_emoji_tables，指定表强制重建索引并返回是否实际挂载。普通配置重载沿用原指纹快路径。emoji_spec 串行化配置重载与词表保存的索引发布，按键路径不取该锁。

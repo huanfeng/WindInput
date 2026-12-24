@@ -16,3 +16,9 @@
 ## Testing
 - 本 crate 内嵌契约测试（真实 Coordinator + 临时 redb store）：白盒点走 WebDataHost 窄面与 coordinator 的 `debug_*` 支撑（debug_support.rs）。
 - 零 RPC 的行为测试（词频路由/造词/加词）**不属于这里**，在 coordinator 的 `freq_learn_tests.rs`——分拣判据是「是否调 web_data_rpc」。
+
+## Emoji/OpenCC 用户表
+
+`src/emoji_table.rs` 提供 emoji.tables（全部词表的开关与条数）、emoji.deleteTable（删整张用户表）、emoji.readTable（系统词表 readonly，不带 revision）、emoji.saveEntry、emoji.deleteEntry、emoji.createTable 与 emoji.exportTable。所有文件定位由核心完成，RPC 不接收路径。emoji.modules 的 user 也包含定制层，编辑器只列 editable 的用户文件。保存、删除与导出检查读取时的 revision。删除只接受 id、revision 和 word 定位单条记录，遇到重复词拒绝修改。删除后重建已启用表的索引，最后一条删完时 empty 为真，旧索引卸载。新建在同目录写完并同步临时文件，再以 persist_noclobber 发布，拒绝覆盖同名文件，导入的 preview 阶段不写盘。创建沿用同名模块开关，若已启用则尝试加载并返回 reloaded。现有表按词更新，保留其他行。表内容限定 2 MiB UTF-8。通过 WebDataHost 读取配置并刷新目标表。
+
+独立测试位于 `tests/emoji_user_tables.rs`，用 `cargo test -p wind-webdata --test emoji_user_tables` 运行。

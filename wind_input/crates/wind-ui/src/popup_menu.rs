@@ -13,7 +13,7 @@ use crate::manager::{MenuAnchor, MenuItemSpec, MenuKind, MenuPlacement, UiEvent}
 use crate::sys::{
     GetAsyncKeyState, GetCursorPos, HWND, IDC_ARROW, LPARAM, LRESULT, LoadCursorW, POINT,
     ReleaseCapture, SW_HIDE, SetCapture, SetCursor, ShowWindow, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_SETCURSOR, WPARAM,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SETCURSOR, WPARAM,
 };
 use crate::text::dwrite::TextRenderer;
 use crate::view::{Align, Edges, Layout, Rect, View};
@@ -46,6 +46,109 @@ const HL_FG: [u8; 4] = FG;
 /// 无选中哨兵
 const NONE_SEL: usize = usize::MAX;
 
+/// 滚动箭头行在命中矩形里的「行号」（条目行号是下标，取不到这么大），与 [`NONE_SEL`] 同一族哨兵。
+const SCROLL_UP: usize = usize::MAX - 1;
+const SCROLL_DOWN: usize = usize::MAX - 2;
+/// 箭头行的视图标签：`collect_hits` 只收非负标签，故取 i32 顶端两个值，读回时换成 `SCROLL_*`。
+const SCROLL_UP_TAG: i32 = i32::MAX - 1;
+const SCROLL_DOWN_TAG: i32 = i32::MAX - 2;
+
+/// 视图命中标签 → 命中「行号」（条目下标或 `SCROLL_*`）。
+fn hit_row(tag: i32) -> usize {
+    match tag {
+        SCROLL_UP_TAG => SCROLL_UP,
+        SCROLL_DOWN_TAG => SCROLL_DOWN,
+        t => t as usize,
+    }
+}
+
+fn scroll_arrow_dir(row: usize) -> Option<i64> {
+    match row {
+        SCROLL_UP => Some(-1),
+        SCROLL_DOWN => Some(1),
+        _ => None,
+    }
+}
+
+/// 滚轮每滚过这么多 delta 移一行（一格 `WHEEL_DELTA` = 120 → 3 行）。高精度触摸板一次只报
+/// 几十，余数攒到下一次。
+const WHEEL_DELTA_PER_ROW: i32 = 40;
+/// 指针停在滚动箭头上时，首步立即走，之后每隔这么久再走一行。
+const ARROW_SCROLL_REPEAT: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// 一层菜单装不下工作区时的纵向滚动视窗（纯逻辑）。`rows` 为各行外高（含 margin），
+/// `avail` 为行区可用高度；视窗 = `rows[first..end]`，滚动以整行为单位（同 Win32 原生菜单）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ScrollView {
+    first: usize,
+    end: usize,
+    /// `first` 的上限：再往下滚，末行之后就会空出来。
+    max_first: usize,
+    /// 行区高度（恒定，滚动时面板不变高）。
+    avail: f32,
+}
+
+/// 浮点累加的容差：行高是 `ceil` 过的整数像素，误差只来自 `f32` 累加。
+const ROW_EPS: f32 = 0.01;
+
+/// 从 `first` 起贪心装行，返回视窗的尾后下标；至少装一行（工作区比一行还矮时宁可溢出）。
+fn fit_end(rows: &[f32], first: usize, avail: f32) -> usize {
+    let mut used = 0.0;
+    let mut end = first;
+    while end < rows.len() {
+        if end > first && used + rows[end] > avail + ROW_EPS {
+            break;
+        }
+        used += rows[end];
+        end += 1;
+    }
+    end
+}
+
+/// 最小的 `f` 使 `rows[f..=last]` 装得下（至少是 `last` 本身）。
+fn first_fitting_up_to(rows: &[f32], last: usize, avail: f32) -> usize {
+    let mut used = rows[last];
+    let mut f = last;
+    while f > 0 && used + rows[f - 1] <= avail + ROW_EPS {
+        used += rows[f - 1];
+        f -= 1;
+    }
+    f
+}
+
+/// 规划本层的滚动视窗：内容总高 `fixed + Σrows` 不超过 `max_h`（或没有上限）时返回 `None`，
+/// 即不滚、全部条目照常排出。否则行区 = `max_h - fixed - 两条箭头`，`first` 先夹到合法范围；
+/// `reveal` 给出时再挪到恰好让该行可见（键盘高亮移出视窗时用）。
+fn plan_scroll(
+    rows: &[f32],
+    fixed: f32,
+    arrow_h: f32,
+    max_h: Option<f32>,
+    first: usize,
+    reveal: Option<usize>,
+) -> Option<ScrollView> {
+    let max_h = max_h?;
+    if rows.is_empty() || fixed + rows.iter().sum::<f32>() <= max_h + ROW_EPS {
+        return None;
+    }
+    let avail = (max_h - fixed - 2.0 * arrow_h).max(0.0);
+    let max_first = first_fitting_up_to(rows, rows.len() - 1, avail);
+    let mut first = first.min(max_first);
+    if let Some(idx) = reveal.filter(|&i| i < rows.len()) {
+        if idx < first {
+            first = idx;
+        } else if idx >= fit_end(rows, first, avail) {
+            first = first_fitting_up_to(rows, idx, avail);
+        }
+    }
+    Some(ScrollView {
+        first,
+        end: fit_end(rows, first, avail),
+        max_first,
+        avail,
+    })
+}
+
 /// 一层菜单的几何：`(左, 上, 宽, 高, 该层各项的命中矩形 [(项下标, 矩形)])`。
 /// 内容几何与窗口几何（含阴影 margin）同型，故共用此别名。
 type LayerGeom = (i32, i32, u32, u32, Vec<(usize, Rect)>);
@@ -60,8 +163,14 @@ struct Level {
     origin: (i32, i32),
     /// 窗口尺寸
     size: (u32, u32),
-    /// 命中矩形 (item 下标, 窗口局部矩形)
+    /// 命中矩形 (item 下标或 [`SCROLL_UP`] / [`SCROLL_DOWN`], 窗口局部矩形)；只含视窗内的行。
     item_rects: Vec<(usize, Rect)>,
+    /// 视窗首行（条目下标）；不滚动时为 0。由 reconcile 夹到合法范围后写回。
+    scroll: usize,
+    /// `scroll` 的上限（reconcile 写回；不滚动时为 0，滚轮 / 箭头即无效）。
+    scroll_max: usize,
+    /// 下一次 reconcile 要把高亮行滚进视窗（键盘移动高亮后置位）。
+    reveal: bool,
 }
 
 impl Level {
@@ -72,8 +181,24 @@ impl Level {
             origin: (0, 0),
             size: (0, 0),
             item_rects: Vec::new(),
+            scroll: 0,
+            scroll_max: 0,
+            reveal: false,
         }
     }
+}
+
+/// 指针驱动的滚动状态（滚轮余数、悬停箭头的连续滚动、滚动后按原位置重算悬停）。
+#[derive(Default)]
+struct PointerScroll {
+    /// 不足一行的滚轮 delta 余数。
+    wheel_acc: i32,
+    /// 指针停在第几层的哪个滚动箭头上（方向 ±1）、下一步的时刻。
+    arrow: Option<(usize, i64, std::time::Instant)>,
+    /// 最近一次指针位置（屏幕坐标），滚动后据此重算悬停。
+    last_pointer: Option<(i32, i32)>,
+    /// 滚轮挪动了行：下一次 reconcile 后按 `last_pointer` 重算悬停（指针没动，底下的行换了）。
+    rehover: bool,
 }
 
 /// 已提交到某个窗口的一层渲染态（reconcile 的增量基线）。
@@ -84,6 +209,8 @@ impl Level {
 struct LevelRender {
     items: Vec<MenuItemSpec>,
     selected: usize,
+    /// 视窗首行（见 [`Level::scroll`]）：滚动只换像素，不换几何。
+    scroll: usize,
     /// 窗口几何 (x, y, w, h)，与 `LayeredWindow::show` 的入参同口径。
     geom: (i32, i32, u32, u32),
 }
@@ -103,6 +230,7 @@ fn plan_render(prev: Option<&LevelRender>, want: &LevelRender) -> (bool, bool) {
             // 尺寸变化同时意味着 buffer 要重画（旧像素尺寸对不上）。
             let repaint = p.items != want.items
                 || p.selected != want.selected
+                || p.scroll != want.scroll
                 || (p.geom.2, p.geom.3) != (want.geom.2, want.geom.3);
             (repaint, p.geom != want.geom)
         }
@@ -127,6 +255,40 @@ fn first_selectable(items: &[MenuItemSpec]) -> usize {
 /// 单独成函数是为了让 [`PopupMenu::poll_outside_press`] 里最易写反的那半条语义可测。
 fn press_edge(was_down: bool, now_down: bool) -> bool {
     now_down && !was_down
+}
+
+/// 带内形态一轮轮询的结论：该给菜单报哪种指针事件（`None` = 什么都没发生）。
+///
+/// 按下沿按逻辑键位分流：右键 → [`RightPress`]；只按中键 → [`OtherPress`]；其余（左键、
+/// 左右同按）→ [`LeftPress`]。没有按下沿时，光标挪了才是 [`Move`]（首轮只建基线）。`buttons` = 物理 (左, 右, 中)。
+///
+/// [`RightPress`]: crate::manager::MenuPointerEvent::RightPress
+/// [`OtherPress`]: crate::manager::MenuPointerEvent::OtherPress
+/// [`LeftPress`]: crate::manager::MenuPointerEvent::LeftPress
+/// [`Move`]: crate::manager::MenuPointerEvent::Move
+fn host_pointer_step(
+    was_down: bool,
+    now_down: bool,
+    (left, right, middle): (bool, bool, bool),
+    swapped: bool,
+    cursor: (i32, i32),
+    last_cursor: Option<(i32, i32)>,
+) -> Option<crate::manager::MenuPointerEvent> {
+    use crate::manager::MenuPointerEvent as E;
+    if press_edge(was_down, now_down) {
+        return Some(if is_right_press(left, right, swapped) {
+            E::RightPress
+        } else if middle && !left && !right {
+            E::OtherPress
+        } else {
+            E::LeftPress
+        });
+    }
+    // 首轮没有基线（`last_cursor` 为 `None`）只记位置、不报 Move：否则弹出后第一次轮询就把
+    // 光标下的「无命中」当成移动，键盘刚点亮的高亮会被立刻灭掉。同原生菜单：光标不动不抢高亮。
+    last_cursor
+        .is_some_and(|last| last != cursor)
+        .then_some(E::Move)
 }
 
 /// 左/中/右任一鼠标键当前是否按着。
@@ -211,6 +373,7 @@ struct MenuState {
     /// 请求关闭
     closed: bool,
     events: Sender<UiEvent>,
+    scroll: PointerScroll,
 }
 
 impl MenuState {
@@ -330,6 +493,7 @@ impl MenuState {
             i = (i + dir).rem_euclid(n as i32);
             if selectable(&self.levels[k].items[i as usize]) {
                 self.levels[k].selected = i as usize;
+                self.levels[k].reveal = true;
                 self.dirty = true;
                 return;
             }
@@ -392,12 +556,95 @@ impl MenuState {
         let _ = self.events.send(UiEvent::MenuClose);
     }
 
+    // —— 滚动（只改 `scroll`，夹取与视窗计算在 reconcile，见 [`plan_scroll`]）——
+
+    /// 第 k 层滚 `rows` 行（负 = 向上）。真滚动了才收起更深层（子菜单贴着的行挪走了）并灭掉
+    /// 本层高亮；`rehover` 时等重排后按指针原位置重新点亮。返回是否滚动了。
+    fn scroll_by(&mut self, k: usize, rows: i64, rehover: bool) -> bool {
+        let Some(lv) = self.levels.get_mut(k) else {
+            return false;
+        };
+        let to = (lv.scroll as i64 + rows).clamp(0, lv.scroll_max as i64) as usize;
+        if to == lv.scroll {
+            return false;
+        }
+        lv.scroll = to;
+        lv.selected = NONE_SEL;
+        self.levels.truncate(k + 1);
+        self.scroll.rehover |= rehover;
+        self.dirty = true;
+        true
+    }
+
+    /// 滚轮（屏幕坐标、`WM_MOUSEWHEEL` 量纲的 delta，正 = 向上滚）：滚指针所在的那一层。
+    /// Windows 菜单窗口的 `WM_MOUSEWHEEL` 与外部宿主报来的 `MenuPointerEvent::Wheel` 共用。
+    fn wheel(&mut self, sx: i32, sy: i32, delta: i32) {
+        let Some((k, _)) = self.find_hit(sx, sy) else {
+            return;
+        };
+        self.scroll.last_pointer = Some((sx, sy));
+        // 宿主报来的 delta 是 i32 原值，饱和加免得异常值溢出。
+        self.scroll.wheel_acc = self.scroll.wheel_acc.saturating_add(delta);
+        let rows = self.scroll.wheel_acc / WHEEL_DELTA_PER_ROW;
+        self.scroll.wheel_acc -= rows * WHEEL_DELTA_PER_ROW;
+        if rows != 0 {
+            self.scroll_by(k, -rows as i64, true);
+        }
+    }
+
+    /// 指针移到第 k 层的滚动箭头上：收起更深层、灭掉本层高亮，立即滚一行，之后由
+    /// [`Self::step_arrow_scroll`] 按 [`ARROW_SCROLL_REPEAT`] 连续滚。
+    fn hover_arrow(&mut self, k: usize, dir: i64) {
+        if matches!(self.scroll.arrow, Some((lk, d, _)) if lk == k && d == dir) {
+            return;
+        }
+        if self.levels.len() > k + 1 {
+            self.levels.truncate(k + 1);
+            self.dirty = true;
+        }
+        if self.levels[k].selected != NONE_SEL {
+            self.levels[k].selected = NONE_SEL;
+            self.dirty = true;
+        }
+        self.scroll_by(k, dir, false);
+        self.scroll.arrow = Some((k, dir, std::time::Instant::now() + ARROW_SCROLL_REPEAT));
+    }
+
+    /// 悬停箭头的连续滚动到期就走一行。
+    fn step_arrow_scroll(&mut self, now: std::time::Instant) {
+        let Some((k, dir, due)) = self.scroll.arrow else {
+            return;
+        };
+        if k >= self.levels.len() {
+            self.scroll.arrow = None;
+            return;
+        }
+        if now >= due {
+            self.scroll_by(k, dir, false);
+            self.scroll.arrow = Some((k, dir, now + ARROW_SCROLL_REPEAT));
+        }
+    }
+
+    /// 悬停箭头连续滚动的下一步时刻（没停在箭头上为 `None`）。
+    fn arrow_deadline(&self) -> Option<std::time::Instant> {
+        self.scroll.arrow.map(|(_, _, due)| due)
+    }
+
     // —— 指针（屏幕坐标）：Windows 的 wnd_proc 与 Linux 宿主转来的事件共用 ——
 
     /// 高亮跟手：指向条目就亮，没指向就灭。只动 `selected`，不会收起已展开的子菜单。
     /// 灭高亮只触发 `update()`、不触发 `show()`（见 `plan_render`），不会重排 z 序。
     fn pointer_move(&mut self, sx: i32, sy: i32) {
-        match self.find_hit(sx, sy) {
+        self.scroll.last_pointer = Some((sx, sy));
+        let hit = self.find_hit(sx, sy);
+        if let Some((k, Some(r))) = hit
+            && let Some(dir) = scroll_arrow_dir(r)
+        {
+            self.hover_arrow(k, dir);
+            return;
+        }
+        self.scroll.arrow = None;
+        match hit {
             Some((k, Some(r))) => self.hover(k, r),
             // 面板内非条目处（root padding / 边框 / 分隔线）→ 灭掉该层高亮。
             Some((k, None)) => self.clear_hover(k),
@@ -408,7 +655,12 @@ impl MenuState {
 
     fn pointer_left_press(&mut self, sx: i32, sy: i32) {
         match self.find_hit(sx, sy) {
-            Some((k, Some(r))) => self.click(k, r),
+            Some((k, Some(r))) => match scroll_arrow_dir(r) {
+                Some(dir) => {
+                    self.scroll_by(k, dir, false);
+                }
+                None => self.click(k, r),
+            },
             Some((_, None)) => {} // 面板空白处：忽略
             None => self.close(), // 菜单外 → 关闭
         }
@@ -455,10 +707,24 @@ pub struct PopupMenu {
     mouse_was_down: bool,
     /// 最近一次关掉菜单的菜单外按下，待 UI 循环经 [`Self::take_outside_press`] 取走。
     outside_press: Option<OutsidePress>,
+    /// 带内形态（HostRender）：菜单窗口在宿主进程里，本进程只出像素（[`Self::level_frames`]），
+    /// 没有系统窗口、不捕获鼠标；指针靠 [`Self::poll_host_pointer`] 轮询光标与按键状态。
+    host: bool,
+    /// 带内形态下上一轮轮询看到的光标位置，用来滤掉没动的 Move。
+    last_cursor: Option<(i32, i32)>,
 }
 
 impl PopupMenu {
     pub fn new(events: Sender<UiEvent>) -> Result<Self, String> {
+        Self::new_with(events, false)
+    }
+
+    /// 带内形态（HostRender）：不建系统窗口，见 [`PopupMenu::host`] 字段。
+    pub fn new_host(events: Sender<UiEvent>) -> Result<Self, String> {
+        Self::new_with(events, true)
+    }
+
+    fn new_with(events: Sender<UiEvent>, host: bool) -> Result<Self, String> {
         let scale = dpi_scale();
         let renderer = TextRenderer::new("Microsoft YaHei UI", FONT_PX * scale)?;
         let state = Rc::new(RefCell::new(MenuState {
@@ -467,6 +733,7 @@ impl PopupMenu {
             dirty: false,
             closed: false,
             events,
+            scroll: PointerScroll::default(),
         }));
         let mut menu = Self {
             windows: Vec::new(),
@@ -493,6 +760,8 @@ impl PopupMenu {
             theme: None,
             mouse_was_down: false,
             outside_press: None,
+            host,
+            last_cursor: None,
         };
         // 预创建根窗口并绑定鼠标处理器（捕获后只有根窗口收消息）
         menu.ensure_windows(1)?;
@@ -502,8 +771,13 @@ impl PopupMenu {
     /// 确保窗口池至少有 n 个窗口（新窗口绑定共享 MenuState 处理器）。
     fn ensure_windows(&mut self, n: usize) -> Result<(), String> {
         while self.windows.len() < n {
-            let w = LayeredWindow::create(None, 160, 120, "WindInputPopupMenu")?;
-            w.register_mouse(self.state.clone());
+            let w = if self.host {
+                LayeredWindow::create_headless(160, 120)
+            } else {
+                let w = LayeredWindow::create(None, 160, 120, "WindInputPopupMenu")?;
+                w.register_mouse(self.state.clone());
+                w
+            };
             self.windows.push(w);
         }
         // 基线与窗口池同长（新窗口默认不可见 → None → 首次必然重绘并摆位）。
@@ -647,8 +921,12 @@ impl PopupMenu {
         // DPI 动态化：先按显示点所在显示器取缩放，再测量/构建（几何依赖 scale）。
         self.ensure_scale(ax, ay);
         // 先测量根面板尺寸以钳制锚点（选中态不影响尺寸，传无选中即可）。
-        let (_root, w, h, _hits) = self.build_view(&items, NONE_SEL);
-        let (ax, ay) = place_menu(&anchor, ax, ay, w, h, work_area_of(ax, ay), self.scale);
+        let wa = work_area_of(ax, ay);
+        let (w, h) = {
+            let b = self.build_view(&items, NONE_SEL, 0, None, max_menu_height(wa));
+            (b.width, b.height)
+        };
+        let (ax, ay) = place_menu(&anchor, ax, ay, w, h, wa, self.scale);
         self.anchor = clamp_to_work_area(ax, ay, w, h);
         {
             let mut st = self.state.borrow_mut();
@@ -657,23 +935,27 @@ impl PopupMenu {
             st.levels = vec![Level::new(items, NONE_SEL)];
             st.dirty = false;
             st.closed = false;
+            st.scroll = PointerScroll::default();
         }
         self.reconcile();
         self.visible = true;
         set_menu_visible(true);
-        unsafe {
-            // 捕获前先把光标设成箭头：SetCapture 期间不再发 WM_SETCURSOR，光标会冻结在捕获瞬间
-            // 的形状（从语言栏图标唤出时可能是 explorer 的忙碌态）。
-            // 见 docs/architecture/ui-platform-notes.md 的「弹出菜单」。
-            if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
-                SetCursor(c);
+        if !self.host {
+            unsafe {
+                // 捕获前先把光标设成箭头：SetCapture 期间不再发 WM_SETCURSOR，光标会冻结在捕获瞬间
+                // 的形状（从语言栏图标唤出时可能是 explorer 的忙碌态）。
+                // 见 docs/architecture/ui-platform-notes.md 的「弹出菜单」。
+                if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
+                    SetCursor(c);
+                }
+                SetCapture(self.windows[0].hwnd());
             }
-            SetCapture(self.windows[0].hwnd());
         }
         // 边沿检测初态必须取当前真实按键状态、不能填 false：菜单几乎总是由尚未抬起的点击唤出，
         // 填 false 会把这次按下当成菜单外点击，菜单弹出即消失。
         self.mouse_was_down = any_mouse_button_down();
         self.outside_press = None;
+        self.last_cursor = None;
     }
 
     /// 下一次需要 [`Self::tick`] 的时刻；菜单不可见时 `None`。
@@ -692,7 +974,14 @@ impl PopupMenu {
             return;
         }
         // 先轮询再读 closed：本轮探到的菜单外点击立刻在同一轮生效，不必多等 8ms。
-        self.poll_outside_press();
+        if self.host {
+            self.poll_host_pointer();
+        } else {
+            self.poll_outside_press();
+        }
+        self.state
+            .borrow_mut()
+            .step_arrow_scroll(std::time::Instant::now());
         let (dirty, closed) = {
             let st = self.state.borrow();
             (st.dirty, st.closed)
@@ -704,7 +993,30 @@ impl PopupMenu {
         if dirty {
             self.state.borrow_mut().dirty = false;
             self.reconcile();
+            // 滚轮挪了行而指针没动：按新的命中矩形重算悬停（可能又展开子菜单，再排一次）。
+            let again = {
+                let mut st = self.state.borrow_mut();
+                if std::mem::take(&mut st.scroll.rehover)
+                    && let Some((x, y)) = st.scroll.last_pointer
+                {
+                    st.pointer_move(x, y);
+                }
+                std::mem::take(&mut st.dirty)
+            };
+            if again {
+                self.reconcile();
+            }
         }
+    }
+
+    /// 悬停滚动箭头时下一次需要 [`Self::tick`] 的时刻（其余时候 `None`）。外部宿主形态的
+    /// 循环不按 [`Self::next_deadline`] 定期 tick，靠它登记。
+    #[cfg_attr(not(ext_presenter), allow(dead_code))]
+    pub(crate) fn scroll_deadline(&self) -> Option<std::time::Instant> {
+        if !self.visible {
+            return None;
+        }
+        self.state.borrow().arrow_deadline()
     }
 
     /// 轮询「点在菜单外」并关闭菜单。
@@ -776,11 +1088,11 @@ impl PopupMenu {
     /// 协调窗口：按当前 levels 渲染/定位每一级，隐藏多余窗口，写回几何。
     fn reconcile(&mut self) {
         // 快照内容，避免渲染期间持有 state 借用
-        let snap: Vec<(Vec<MenuItemSpec>, usize)> = {
+        let snap: Vec<(Vec<MenuItemSpec>, usize, usize, bool)> = {
             let st = self.state.borrow();
             st.levels
                 .iter()
-                .map(|l| (l.items.clone(), l.selected))
+                .map(|l| (l.items.clone(), l.selected, l.scroll, l.reveal))
                 .collect()
         };
         if snap.is_empty() {
@@ -800,12 +1112,29 @@ impl PopupMenu {
             .unwrap_or((0, 0, 0, 0));
         let mut geom: Vec<LayerGeom> = Vec::with_capacity(snap.len());
         let mut wgeom: Vec<LayerGeom> = Vec::with_capacity(snap.len());
+        // 各层夹取后的视窗首行与上限，写回 `Level`。
+        let mut scrolls: Vec<(usize, usize)> = Vec::with_capacity(snap.len());
         // 展开方向串联态：一旦某层因右侧无空间翻到左侧，后续更深层级延续左侧展开，
         // 避免各层各自判断出现锯齿重叠（见 place_child 文档注释）。
         let mut prefer_left = false;
         for k in 0..snap.len() {
-            let (items, selected) = &snap[k];
-            let (mut root, cw, ch, content_hits) = self.build_view(items, *selected);
+            let (items, selected, scroll, reveal) = &snap[k];
+            // 限高按本层落在哪块工作区：顶层看锚点，子级看父面板（同 `place_child`）。
+            let wa = if k == 0 {
+                work_area_of(self.anchor.0, self.anchor.1)
+            } else {
+                work_area_of(geom[k - 1].0, geom[k - 1].1)
+            };
+            let reveal = reveal.then_some(*selected).filter(|&i| i != NONE_SEL);
+            let built = self.build_view(items, *selected, *scroll, reveal, max_menu_height(wa));
+            let (mut root, cw, ch, content_hits) =
+                (built.root, built.width, built.height, built.hits);
+            scrolls.push(
+                built
+                    .scroll
+                    .map(|v| (v.first, v.max_first))
+                    .unwrap_or((0, 0)),
+            );
             // 内容左上（屏幕）：顶层用 anchor；子级贴父内容右缘 + 高亮项纵向对齐。
             let (cox, coy) = if k == 0 {
                 self.anchor
@@ -831,7 +1160,7 @@ impl PopupMenu {
                 root.layout(ml as f32, mt as f32, &self.renderer);
                 let mut raw = Vec::new();
                 root.collect_hits(&mut raw);
-                raw.iter().map(|(t, r)| (*t as usize, *r)).collect()
+                raw.iter().map(|(t, r)| (hit_row(*t), *r)).collect()
             } else {
                 content_hits.clone()
             };
@@ -839,6 +1168,7 @@ impl PopupMenu {
             let want = LevelRender {
                 items: items.clone(),
                 selected: *selected,
+                scroll: scrolls[k].0,
                 geom: (wox, woy, win_w, win_h),
             };
             let (repaint, replace) = plan_render(self.rendered[k].as_ref(), &want);
@@ -882,23 +1212,33 @@ impl PopupMenu {
         // 写回几何（窗口坐标：origin/size 含 margin，item_rects 窗口相对）。
         {
             let mut st = self.state.borrow_mut();
-            for (k, (ox, oy, w, h, rects)) in wgeom.into_iter().enumerate() {
+            for (k, ((ox, oy, w, h, rects), (first, max_first))) in
+                wgeom.into_iter().zip(scrolls).enumerate()
+            {
                 if let Some(l) = st.levels.get_mut(k) {
                     l.origin = (ox, oy);
                     l.size = (w, h);
                     l.item_rects = rects;
+                    l.scroll = first;
+                    l.scroll_max = max_first;
+                    l.reveal = false;
                 }
             }
             st.capture_origin = st.levels.first().map(|l| l.origin).unwrap_or((0, 0));
         }
     }
 
-    /// 构建一层菜单的视图，返回 (根视图, 宽, 高, 命中矩形)。
+    /// 构建一层菜单的视图。内容高过 `max_h`（工作区高）时只排视窗内的行，上下各加一条滚动
+    /// 箭头，面板高恒为 `max_h`；视窗首行从 `first` 起，`reveal` 指定的行必须落在视窗内，
+    /// 见 [`plan_scroll`]。项宽按全部条目算，滚动时面板不变宽。
     fn build_view(
         &self,
         items: &[MenuItemSpec],
         selected: usize,
-    ) -> (View, u32, u32, Vec<(usize, Rect)>) {
+        first: usize,
+        reveal: Option<usize>,
+        max_h: Option<f32>,
+    ) -> BuiltLevel {
         let s = self.scale;
         // 几何读主题（menu.item / menu.root / menu.min_width），None→内置默认（行为不变）。
         let views = self.theme.as_ref().map(|t| &t.views);
@@ -966,6 +1306,29 @@ impl PopupMenu {
         }
         let item_w = (max_label + pad.l + pad.r).max(min_w);
 
+        let sep_h = 1.0_f32.max(s);
+        let sep_margin = 3.0 * s;
+        let rows: Vec<f32> = items
+            .iter()
+            .map(|it| {
+                if is_separator(it) {
+                    sep_h + 2.0 * sep_margin
+                } else {
+                    item_h
+                }
+            })
+            .collect();
+        let arrow_h = (item_h * 0.6).ceil();
+        let scroll = plan_scroll(
+            &rows,
+            root_pad.t + root_pad.b,
+            arrow_h,
+            max_h,
+            first,
+            reveal,
+        );
+        let visible = scroll.map_or(0..items.len(), |v| v.first..v.end);
+
         let mut root = View::container(Layout::Column)
             .bg(self.bg)
             .border(self.border, self.border_w)
@@ -982,13 +1345,34 @@ impl PopupMenu {
             root = root.layers(self.layers.clone());
         }
 
+        // 滚动箭头行：能往该方向滚时用正文色，到头了用禁用色。
+        let arrow_row = |glyph: &'static str, enabled: bool, tag: i32| {
+            View::container(Layout::Row)
+                .fixed_w(item_w)
+                .fixed_h(arrow_h)
+                .cross(Align::Center)
+                .tag(tag)
+                .child(View::spacer())
+                .child(View::leaf(
+                    glyph,
+                    if enabled { self.fg } else { self.disabled },
+                ))
+                .child(View::spacer())
+        };
+        if let Some(v) = &scroll {
+            root = root.child(arrow_row(SCROLL_UP_ARROW, v.first > 0, SCROLL_UP_TAG));
+        }
+
         for (i, it) in items.iter().enumerate() {
+            if !visible.contains(&i) {
+                continue;
+            }
             if is_separator(it) {
                 root = root.child(
                     View::container(Layout::Row)
                         .fixed_w(item_w)
-                        .fixed_h(1.0_f32.max(s))
-                        .margin(Edges::xy(0.0, 3.0 * s))
+                        .fixed_h(sep_h)
+                        .margin(Edges::xy(0.0, sep_margin))
                         .bg(self.sep),
                 );
                 continue;
@@ -1031,6 +1415,22 @@ impl PopupMenu {
             root = root.child(item);
         }
 
+        if let Some(v) = &scroll {
+            // 视窗没排满（末段行矮）时垫空白，让下箭头贴底、面板高不随滚动变。
+            let used: f32 = rows[v.first..v.end].iter().sum();
+            root = root
+                .child(
+                    View::container(Layout::Row)
+                        .fixed_w(item_w)
+                        .fixed_h((v.avail - used).max(0.0)),
+                )
+                .child(arrow_row(
+                    SCROLL_DOWN_ARROW,
+                    v.first < v.max_first,
+                    SCROLL_DOWN_TAG,
+                ));
+        }
+
         root.layout(0.0, 0.0, &self.renderer);
         let (w_f, h_f) = root.measured_size();
         let width = (w_f.ceil() as u32).max(80);
@@ -1038,19 +1438,27 @@ impl PopupMenu {
 
         let mut hits = Vec::new();
         root.collect_hits(&mut hits);
-        let item_rects: Vec<(usize, Rect)> = hits.iter().map(|(t, r)| (*t as usize, *r)).collect();
+        let item_rects: Vec<(usize, Rect)> = hits.iter().map(|(t, r)| (hit_row(*t), *r)).collect();
 
-        (root, width, height, item_rects)
+        BuiltLevel {
+            root,
+            width,
+            height,
+            hits: item_rects,
+            scroll,
+        }
     }
 
     pub fn hide(&mut self) {
         if self.visible {
-            unsafe {
-                let _ = ReleaseCapture();
-            }
-            for w in &self.windows {
+            if !self.host {
                 unsafe {
-                    let _ = ShowWindow(w.hwnd(), SW_HIDE);
+                    let _ = ReleaseCapture();
+                }
+                for w in &self.windows {
+                    unsafe {
+                        let _ = ShowWindow(w.hwnd(), SW_HIDE);
+                    }
                 }
             }
             self.visible = false;
@@ -1061,6 +1469,7 @@ impl PopupMenu {
             st.levels.clear();
             st.closed = false;
             st.dirty = false;
+            st.scroll = PointerScroll::default();
         }
     }
 
@@ -1083,8 +1492,7 @@ impl PopupMenu {
     }
 }
 
-/// 一级菜单当前画好的一帧（外部宿主形态：像素交宿主贴图）。
-#[cfg(ext_presenter)]
+/// 一级菜单当前画好的一帧（外部宿主 / 带内形态：像素交宿主贴图）。
 pub(crate) struct LevelFrame<'a> {
     /// 窗口几何 `(左, 上, 宽, 高)`，屏幕坐标，含软投影扩边。
     pub geom: (i32, i32, u32, u32),
@@ -1095,40 +1503,76 @@ pub(crate) struct LevelFrame<'a> {
 }
 
 /// [`LevelFrame::key`]：同 [`plan_render`] 的增量判据——条目、高亮、几何三者都没变即像素没变。
-#[cfg(ext_presenter)]
 #[derive(Clone, PartialEq)]
 pub(crate) struct LevelKey(LevelRender);
 
-/// Linux 外部宿主（Fcitx5 addon）形态：菜单窗口不在本进程，[`LayeredWindow`] 是只持缓冲区的
-/// mock，像素由 `menu_host` 取走经 SHM 推给 addon。菜单的状态机、渲染、定位、命中测试
-/// 与 Windows 是同一份，只是鼠标事件改由宿主报来（[`Self::on_pointer`]）、工作区改由宿主
-/// 报来（[`set_host_work_area`]）。
-#[cfg(ext_presenter)]
+/// 外部宿主（Linux Fcitx5 addon / macOS `.app`）与带内（Windows HostRender）形态：菜单窗口不在
+/// 本进程，[`LayeredWindow`] 是只持缓冲区的 mock / 无头窗口，像素由 `menu_host` /
+/// `host_menu_windows` 取走推给宿主。菜单的状态机、渲染、定位、命中测试与 Windows 本地形态是
+/// 同一份，只是鼠标事件改由宿主报来（[`Self::on_pointer`]）或本进程轮询（[`Self::poll_host_pointer`]）。
 impl PopupMenu {
-    /// 宿主报来的指针事件（屏幕坐标）。语义对齐 Windows：移动与左键同 wnd_proc；右键在哪都只关菜单；
-    /// 中键只有落在菜单外才关。
+    /// 宿主报来的指针事件（屏幕坐标）。语义对齐 Windows：移动、左键与滚轮同 wnd_proc；右键在哪都
+    /// 只关菜单；中键只有落在菜单外才关。
+    #[cfg_attr(not(any(ext_presenter, test)), allow(dead_code))]
     pub(crate) fn on_pointer(&mut self, event: crate::manager::MenuPointerEvent, x: i32, y: i32) {
-        use crate::manager::MenuPointerEvent as E;
         if !self.visible {
             return;
         }
-        {
-            let mut st = self.state.borrow_mut();
-            match event {
-                E::Move => st.pointer_move(x, y),
-                E::LeftPress => st.pointer_left_press(x, y),
-                E::RightPress => st.close(),
-                E::OtherPress => {
-                    if st.find_hit(x, y).is_none() {
-                        st.close();
-                    }
-                }
-            }
-        }
+        self.apply_pointer(event, x, y);
         self.tick();
     }
 
+    /// 只改菜单状态、不 `tick`：[`Self::tick`] 里的轮询在同一轮自己收尾。
+    fn apply_pointer(&mut self, event: crate::manager::MenuPointerEvent, x: i32, y: i32) {
+        use crate::manager::MenuPointerEvent as E;
+        let mut st = self.state.borrow_mut();
+        match event {
+            E::Move => st.pointer_move(x, y),
+            E::LeftPress => st.pointer_left_press(x, y),
+            E::RightPress => st.close(),
+            E::OtherPress => {
+                if st.find_hit(x, y).is_none() {
+                    st.close();
+                }
+            }
+            E::Wheel(delta) => st.wheel(x, y, delta),
+        }
+    }
+
+    /// 带内形态的指针来源：轮询光标位置与按键状态（同 [`Self::poll_outside_press`] 的理由——
+    /// 服务进程不是前台进程，拿不到菜单窗口的鼠标消息；菜单窗口在宿主进程里也不转发）。
+    ///
+    /// 按下沿按逻辑键位分流：右键 → 关菜单；中键 → 菜单外才关；其余（左键）→ 点选。
+    /// 没有按下沿时光标挪了才报 Move。命中判定全在服务端按屏幕坐标做，与带内窗口的摆位同一份几何。
+    fn poll_host_pointer(&mut self) {
+        let mut p = POINT::default();
+        // 取不到光标（桌面切换 / 锁屏）：这一轮什么都不做，也不动按键基线，免得恢复后误判按下沿。
+        if unsafe { GetCursorPos(&mut p) }.is_err() {
+            return;
+        }
+        let now_down = any_mouse_button_down();
+        let was_down = std::mem::replace(&mut self.mouse_was_down, now_down);
+        let buttons = (
+            key_down(VK_LBUTTON.0 as i32),
+            key_down(VK_RBUTTON.0 as i32),
+            key_down(VK_MBUTTON.0 as i32),
+        );
+        let cursor = (p.x, p.y);
+        if let Some(event) = host_pointer_step(
+            was_down,
+            now_down,
+            buttons,
+            mouse_buttons_swapped(),
+            cursor,
+            self.last_cursor,
+        ) {
+            self.apply_pointer(event, cursor.0, cursor.1);
+        }
+        self.last_cursor = Some(cursor);
+    }
+
     /// 可见时强制重排重绘一遍（主题变了：`set_theme` 只作废基线，不会自己重画）。
+    #[cfg_attr(not(any(ext_presenter, windows)), allow(dead_code))]
     pub(crate) fn repaint(&mut self) {
         if self.visible {
             self.reconcile();
@@ -1180,18 +1624,40 @@ pub(crate) fn set_host_work_area(area: Option<(i32, i32, i32, i32)>) {
     HOST_WORK_AREA.with(|c| c.set(area));
 }
 
+/// 宿主最近一次报来的工作区；没报过为 `None`。候选窗跟随工具栏时借用（同在 forwarder 线程）。
+#[cfg(all(target_os = "linux", ext_presenter))]
+pub(crate) fn host_work_area() -> Option<(i32, i32, i32, i32)> {
+    HOST_WORK_AREA.with(|c| c.get())
+}
+
 /// 勾选标记（占独立固定宽列，保证标签对齐）。
 const CHECK_MARK: &str = "✓";
 
 /// 子菜单指示符（固定到菜单项右端）。
 const SUBMENU_ARROW: &str = "▸";
 
+/// 滚动箭头（面板装不下时的上下两条）。
+const SCROLL_UP_ARROW: &str = "▴";
+const SCROLL_DOWN_ARROW: &str = "▾";
+
+/// [`PopupMenu::build_view`] 的产物：一层菜单的视图与几何。
+struct BuiltLevel {
+    root: View,
+    /// 内容盒宽高（设备像素，不含软投影扩边）。
+    width: u32,
+    height: u32,
+    /// 命中矩形，同 [`Level::item_rects`]。
+    hits: Vec<(usize, Rect)>,
+    /// 本层的滚动视窗；`None` = 不滚动。
+    scroll: Option<ScrollView>,
+}
+
 impl WindowMouse for MenuState {
     fn on_message(
         &mut self,
         _hwnd: HWND,
         msg: u32,
-        _wparam: WPARAM,
+        wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         let v = lparam.0 as u32;
@@ -1209,6 +1675,12 @@ impl WindowMouse for MenuState {
             }
             WM_RBUTTONDOWN => {
                 self.close();
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                // 滚轮的 lparam 是屏幕坐标（其余鼠标消息是客户区坐标），不经 `screen()`。
+                let delta = (wparam.0 >> 16) as u16 as i16 as i32;
+                self.wheel(x, y, delta);
                 Some(LRESULT(0))
             }
             WM_SETCURSOR => {
@@ -1749,6 +2221,11 @@ fn work_area_of(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
     None
 }
 
+/// 菜单面板（内容盒）的最大高度 = 工作区高；取不到工作区时不限高。
+fn max_menu_height(wa: Option<(i32, i32, i32, i32)>) -> Option<f32> {
+    wa.map(|(_, top, _, bottom)| (bottom - top).max(1) as f32)
+}
+
 /// 将菜单钳制在光标所在显示器工作区内（右/下溢出贴边）。
 fn clamp_to_work_area(x: i32, y: i32, w: u32, h: u32) -> (i32, i32) {
     if let Some((left, top, right, bottom)) = work_area_of(x, y) {
@@ -1860,6 +2337,11 @@ mod outside_press_tests;
 #[cfg(test)]
 #[path = "popup_menu_render_plan_tests.rs"]
 mod render_plan_tests;
+
+/// 限高 + 滚动：视窗规划的纯逻辑、视图产物与滚轮 / 箭头 / 键盘对滚动状态的驱动。
+#[cfg(test)]
+#[path = "popup_menu_scroll_tests.rs"]
+mod scroll_tests;
 
 /// 悬停语义测试：不依赖窗口，直接喂几何给 `MenuState`。
 #[cfg(test)]
@@ -1986,7 +2468,8 @@ mod gradient_tests {
         theme.views.menu_root = Some(fx::node());
         m.set_theme(&theme);
         let items = vec![MenuItemSpec::leaf("x", MenuKind::Copy, true, false)];
-        let (root, w, h, _) = m.build_view(&items, NONE_SEL);
+        let b = m.build_view(&items, NONE_SEL, 0, None, None);
+        let (root, w, h) = (b.root, b.width, b.height);
         let mut buf = vec![0u8; (w * h * 4) as usize];
         root.paint(&mut buf, w, h, &m.renderer);
         assert_eq!(fx::rgb(&buf, w, w / 2, 2), fx::RED, "menu.root 渐变没画");
@@ -1998,7 +2481,8 @@ mod gradient_tests {
             ..fx::node()
         });
         m.set_theme(&plain);
-        let (root, w, h, _) = m.build_view(&items, NONE_SEL);
+        let b = m.build_view(&items, NONE_SEL, 0, None, None);
+        let (root, w, h) = (b.root, b.width, b.height);
         let mut buf = vec![0u8; (w * h * 4) as usize];
         root.paint(&mut buf, w, h, &m.renderer);
         assert_eq!(fx::rgb(&buf, w, w / 2, 2), fx::BLUE, "旧主题的渐变残留");

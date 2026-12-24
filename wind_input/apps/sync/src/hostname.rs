@@ -2,7 +2,9 @@
 
 #[cfg(target_os = "android")]
 const FALLBACK: &str = "Android 设备";
-#[cfg(not(target_os = "android"))]
+#[cfg(target_env = "ohos")]
+const FALLBACK: &str = "鸿蒙设备";
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 const FALLBACK: &str = "未命名设备";
 
 pub fn host_name() -> String {
@@ -21,13 +23,13 @@ fn raw() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-// Android 的 gethostname 恒为 localhost，没有意义：宿主经 `DeviceHint` 传入设备名与型号。
-#[cfg(target_os = "android")]
+// Android / 鸿蒙的 gethostname 恒为 localhost，没有意义：宿主经 `DeviceHint` 传入设备名与型号。
+#[cfg(any(target_os = "android", target_env = "ohos"))]
 fn raw() -> Option<String> {
     None
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(all(unix, not(any(target_os = "android", target_env = "ohos"))))]
 fn raw() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: 缓冲区有效且长度如实传入；失败返回非 0。

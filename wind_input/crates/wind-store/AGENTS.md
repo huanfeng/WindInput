@@ -28,7 +28,8 @@
 | `src/store_layer.rs` | 三个 `DictLayer`：包 `UserDataUserLayer` / `UserDataTempLayer` / `UserDataDraftLayer` |
 | `src/migrate_p1.rs` | 首次打开时把旧表 temp_words / draft_words / freq / assoc_history 合并进引擎，完成写 `state/migrated-p1`；`legacy_counts` 供 `examples/p1_migrate_check.rs` 比对 |
 | `src/migrate_p2.rs` | 首次打开时把旧表 user_words 迁成文本（文件不在整写、在则逐条合并），完成写 `state/migrated-p2`；`examples/p2_migrate_check.rs` 逐码比对 |
-| `src/phrases.rs` | 用户短语（**全局，不分方案**）：叠加模型——系统短语只在内存（`set_system_phrases`，协调器每次启动交进来），文件只记用户行与 `overrides_system=1` 的修改行；`set_phrase_enabled` 软删除 |
+| `src/phrases.rs` | 用户短语（**全局，不分方案**）：叠加模型——系统短语只在内存（`set_system_phrases`，协调器每次加载短语组交进来，含未启用的组、带组 id），文件只记用户行与 `overrides_system=1` 的修改行；`set_phrase_enabled` 软删除；`sync_system_phrases_in` 只刷内容变了的组 |
+| `src/phrase_groups.rs` | 短语组：随包组文件由协调器交进来（`set_builtin_phrase_groups`），用户层 `data/phrases/<id>.phrases.toml` 同 id 遮蔽随包；登记 `data/phrases/index.toml` 的 `[[group]]` 只记与文件头不同的 `enabled` / `off_schemas` 与市场来源；用户层文件缺登记 = 未启用 |
 | `src/shadow.rs` | `ShadowRecord`（pinned/deleted）规则落 `data/<schema>/shadow.dict.yaml`：同编码一组行，pin 在前（newest first）、delete 在后，`position` 是槽位；`get_shadow_rules` 只读内存（按键路径零 IO）；`cand_id` 精准去重（动态短语 R2） |
 | `src/migrate_p3.rs` | Shadow 打开时迁（标记 `migrated-p3-shadow`）；短语在首次 `set_system_phrases` 时迁（要 TOML 区分系统行改没改过，标记 `migrated-p3-phrases`）；`format_version_reached` 汇总 1–4 |
 | `src/freq.rs` | `FreqRecord`；门面委托 `Runtime`；`FreqProfile` 拼音衰减分；legacy `FreqTracker`（无调用方，待移除）；`dec_freq` 只剩迁移读旧表用 |

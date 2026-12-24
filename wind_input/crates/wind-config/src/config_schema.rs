@@ -193,6 +193,7 @@ static REGISTRY: &[ConfigField] = &[
     ),
     // 全局码表（公共基线；方案经 schema_overrides 覆盖）
     f("schema.codetable.top_code_commit", Bool),
+    f("schema.codetable.top_on_empty", Bool),
     f("schema.codetable.clear_on_empty_max", Bool),
     f("schema.codetable.auto_commit_at_full", Bool),
     f("schema.codetable.auto_commit_min_len", Int),
@@ -350,6 +351,9 @@ static REGISTRY: &[ConfigField] = &[
     // 直接辅助码的风格：连续（长句，默认）/ 串尾（单次打词组）。只在 direct 生效时起作用。
     // 方案段另有一个内部项不登记在此（不进设置页、无全局键）：编码栏分隔符 `preedit_separator`，见 `AuxCodeSpec`。
     f("schema.pinyin.aux_code.continuous", Bool),
+    // 直接辅助码每个字最多几位（1 / 2）；引导键筛选时词组是否任意位置匹配（全拼、双拼都认）。
+    f("schema.pinyin.aux_code.direct_max_len", Int),
+    f("schema.pinyin.aux_code.any_position", Bool),
     // 全局混输（融合策略）
     f("schema.mix.show_source_hint", Bool),
     f("schema.mix.enable_english", Bool),
@@ -625,6 +629,16 @@ static REGISTRY: &[ConfigField] = &[
     ),
     f("ui.candidate.syllable_separator", Str),
     f("ui.candidate.hide_window", Bool),
+    f("ui.candidate.inline_highlight.enabled", Bool),
+    f(
+        "ui.candidate.inline_highlight.content",
+        Enum(&["candidate", "code_candidate"]),
+    ),
+    f(
+        "ui.candidate.inline_highlight.timing",
+        Enum(&["always", "hidden", "code_in_window"]),
+    ),
+    f("ui.candidate.inline_highlight.association", Bool),
     // 候选窗首显策略的全局默认档。per-app 覆盖走 compat.toml（右键菜单管理），
     // 那里的「跟随全局」一档就是回到本键。
     f(
@@ -649,6 +663,7 @@ static REGISTRY: &[ConfigField] = &[
         LayoutEnum(&["", "show", "hide"]),
     ),
     f("ui.candidate.max_chars", Int),
+    f("ui.candidate.truncate_keep_tail", Int),
     f("ui.candidate.min_window_width_horizontal", Int),
     f("ui.candidate.min_window_width_vertical", Int),
     f("ui.candidate.min_window_height_horizontal", Int),
@@ -664,6 +679,10 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.candidate.grid_pageupdown_screen", Bool),
     f("ui.candidate.grid_expand_advance", Bool),
     f("ui.candidate.grid_page_skip_numbered", Bool),
+    f(
+        "ui.candidate.grid_pager_display",
+        Enum(&["", "hide", "auto", "always"]),
+    ),
     f("ui.candidate.grid_categories", StrList),
     f("ui.candidate.comment_max_chars_vertical", Int),
     f("ui.candidate.comment_max_chars_horizontal", Int),
@@ -683,10 +702,11 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.candidate.flip_when_above", Bool),
     f("ui.candidate.swap_preedit_when_above", Bool),
     f("ui.candidate.pager_in_preedit", Bool),
+    f("ui.candidate.pager_follow_cursor", Bool),
     f("ui.candidate.double_click_screenshot", Bool),
     f(
         "ui.candidate.position_mode",
-        Enum(&["follow_caret", "fixed"]),
+        Enum(&["follow_caret", "fixed", "follow_toolbar"]),
     ),
     f("ui.candidate.offset_x", Int),
     f("ui.candidate.offset_y", Int),
@@ -706,6 +726,8 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.theme.animation", Bool),
     f("ui.mode_indicator.style", Enum(&["short", "full", "none"])),
     f("ui.tooltip.enabled", Bool),
+    f("ui.tooltip.hover", Bool),
+    f("ui.tooltip.pin_hint", Bool),
     f("ui.tooltip.delay", Int),
     f("ui.tooltip.max_chars", Int),
     f("ui.tooltip.wrap_width", Int),
@@ -714,7 +736,10 @@ static REGISTRY: &[ConfigField] = &[
     f("ui.tooltip.sections", StructList),
     f("ui.status.enabled", Bool),
     f("ui.status.duration", Int),
-    f("ui.status.display_mode", Enum(&["temp", "always"])),
+    f(
+        "ui.status.display_mode",
+        Enum(&crate::app_compat::STATUS_DISPLAY_MODES),
+    ),
     f("ui.status.show_on_focus", Bool),
     f("ui.status.schema_name_style", Enum(&["full", "short"])),
     f(
@@ -1041,6 +1066,48 @@ pub const SCHEMA_OVERRIDES: &[SchemaOverride] = &[
         key: "ui.candidate.per_page",
         section: "[candidate]",
         note: "方案可覆盖每页候选数；方案没写则用这里的值。临拼、快捷等扩展档不受影响。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_expand",
+        section: "[candidate]",
+        note: "方案可单独开关候选展开；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_rows",
+        section: "[candidate]",
+        note: "方案可覆盖展开态的可见行数；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_expand_advance",
+        section: "[candidate]",
+        note: "方案可覆盖「首次展开时高亮下移一行」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_page_skip_numbered",
+        section: "[candidate]",
+        note: "方案可覆盖「逐行翻页跳过带序号的行」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_pageupdown_screen",
+        section: "[candidate]",
+        note: "方案可覆盖「PageUp/PageDown 翻整屏」；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_index_fill",
+        section: "[candidate]",
+        note: "方案可覆盖展开态序号的顺延方式；方案没写则用这里的值。",
+        fold: true,
+    },
+    SchemaOverride {
+        key: "ui.candidate.grid_categories",
+        section: "[candidate]",
+        note: "方案可覆盖展开态的分类标签；方案没写则用这里的值。",
         fold: true,
     },
 ];

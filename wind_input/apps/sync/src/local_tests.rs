@@ -238,6 +238,16 @@ fn edit_targets() {
         edit_target("data/completion.table.yaml"),
         Some("completion.table.yaml")
     );
+    // 用户短语分库与登记要走会话（用户开着编辑时不能覆盖）；系统短语组 core 不开放编辑
+    assert_eq!(
+        edit_target("data/phrases/工作.phrases.dict.yaml"),
+        Some("phrases/工作.phrases.dict.yaml")
+    );
+    assert_eq!(
+        edit_target("data/phrases/libs.toml"),
+        Some("phrases/libs.toml")
+    );
+    assert_eq!(edit_target("data/phrases/a.phrases.toml"), None);
     assert_eq!(edit_target("config.toml"), None);
 }
 

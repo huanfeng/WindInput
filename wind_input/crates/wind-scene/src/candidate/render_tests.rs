@@ -328,6 +328,7 @@ fn to_rgba_swaps_channels_and_unpremultiplies() {
         height: 1,
         bgra: vec![10, 20, 30, 255, 64, 32, 16, 128, 9, 9, 9, 0],
         nodes: Vec::new(),
+        hits: Vec::new(),
         safety_clamped: false,
         skin: None,
     };
@@ -471,4 +472,57 @@ fn page_number_pair_counts_screens_in_grid() {
         "末屏不足一屏也算一屏"
     );
     assert_eq!(mk(1, 3, Some(4)).page_number_pair(), (1, 1));
+}
+
+/// 展开态的翻页栏单独设：横排隐藏时照样能出，且带页码；没展开不受影响；留空沿用横排档。
+#[test]
+fn grid_pager_display_overrides_only_in_grid() {
+    let theme = wind_theme::Resolved::default();
+    let text = MockText::new("", 16.0).unwrap();
+    let cands = [cand("你好")];
+    let check = |grid_display: &str, total_pages, rows: Option<u16>| {
+        let opts = CandidateSceneOptions {
+            pager_display: ("hide".into(), "hide".into()),
+            page_number_display: ("hide".into(), "hide".into()),
+            grid_pager_display: grid_display.into(),
+            ..Default::default()
+        };
+        let inp = CandidateSceneInput {
+            candidates: &cands,
+            preedit: "",
+            preedit_caret: 0,
+            mode_label: "",
+            selected: 0,
+            hover: -1,
+            page: 1,
+            total_pages,
+            grid: rows.map(|rows| wind_ui_types::CandidateGrid {
+                cols: 5,
+                rows,
+                highlight_row: 0,
+                index_start: 0,
+                index_count: 0,
+                tabs: 0,
+                active_tab: 0,
+            }),
+            vertical: false,
+            rotated: false,
+            upright: false,
+            preedit_embedded: false,
+            above: false,
+            theme: &theme,
+            base_font_logical: 16.0,
+            scale: 1.0,
+            screen_extent_px: Some((1920, 1080)),
+            text_renderer: &text,
+            opts: &opts,
+        };
+        (inp.pager_visible(), inp.page_number_visible())
+    };
+    assert_eq!(check("auto", 8, Some(4)), (true, true));
+    assert!(!check("auto", 3, Some(4)).0, "一屏放得下");
+    assert_eq!(check("always", 3, Some(4)), (true, true));
+    assert_eq!(check("always", 8, None), (false, false), "没展开时不起作用");
+    assert_eq!(check("", 8, Some(4)), (false, false), "留空沿用横排档");
+    assert!(!check("hide", 8, Some(4)).0);
 }

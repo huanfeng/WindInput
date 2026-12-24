@@ -15,6 +15,7 @@
 | `src/config.rs` | `Config` 结构体（七域：schema/input/keys/ui/stats/compat/debug）+ 三层合并加载（`Config::load`）+ 部分合并写入（`Config::set_user_value`，原子写）+ 路径辅助（`user_config_dir`/`local_dir`/`cache_dir`/`data_dir`） |
 | `src/config_schema.rs` | **配置字段注册表 SSOT**：`REGISTRY` 静态数组声明所有叶子键的点分路径与类型（`FieldType`）；`validate` 校验键+值；`leaf_entries` 拍平 TOML 值；测试反向对照守护 struct ↔ registry ↔ data/config.toml 三不漂移 |
 | `src/hotkey.rs` | `Compiler`：从 `Config` 编译 `CompiledHotkeys`（key_down/key_up 热键表，含 tsf_hash/match_hash/action）；VK 常量（`VK_LSHIFT` 等）与修饰位（`MOD_*`）模块内定义；`parse_hotkey` / `select_key_vks` / `select_char_vks` 供上游调用 |
+| `src/emoji_table.rs` | `user_path` 核对用户层普通文件。桌面核心启用 `emoji-table-io` 使用 `write_new`，在同目录同步后以不覆盖方式发布。 |
 | `src/variant.rs` | 运行时 dev/release/portable 判断：从 exe 文件名尾缀 `_dev` 判定（不依赖编译 profile）；`pipe_suffix` / `app_dir_name` / `is_portable` 供全仓使用；`WIND_VARIANT` 环境变量仅供开发覆盖。另含 `custom_userdata_dir`：读安装器写的 `datadir.conf` |
 | `src/runtime_state.rs` | `RuntimeState`（state.toml）：上次中英模式、工具栏位置（按显示器 key）、候选框 pin 位置；原子写（tmp+rename） |
 | `src/schema.rs` | `Schema` 方案定义（对应 `data/schemas/*.schema.toml`）：`SchemaInfo`/`EngineSpec`/`DictSpec` 等；与 config.toml 无关 |

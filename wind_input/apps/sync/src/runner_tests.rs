@@ -42,6 +42,7 @@ fn runner_at(
         dek_backend_id: dek_set
             .then(|| backend_fingerprint(Some(&test_target(saved_url))))
             .flatten(),
+        key_shared: dek_set,
     }
     .save(&store)
     .unwrap();
@@ -219,6 +220,7 @@ fn default_id_and_name_come_from_host_hint() {
     let hint = |name: &str, model: &str| DeviceHint {
         name: name.into(),
         model: model.into(),
+        ..Default::default()
     };
     use IdSource::*;
     let cases = [
@@ -526,6 +528,58 @@ fn create_key_on_empty_remote_confirms_identity() {
         json!(key)
     );
     r.command(Op::SyncNow, &Value::Null).unwrap();
+}
+
+/// 没配存储、只开剪贴板的 Runner。
+fn clip_only_runner(dir: &std::path::Path) -> (Runner, Receiver<Input>) {
+    let (mut r, rx) = runner_with(dir, Box::new(MemFactory(MemBackend::new())), None, "pc");
+    r.settings.backend = None;
+    r.settings.clip.enabled = true;
+    (r, rx)
+}
+
+/// 无存储时本地生成同步密钥：回设备号与密钥校验值，不绑定任何存储。
+#[test]
+fn create_key_local_without_backend() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    let rep = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    assert!(!rep["device"].as_str().unwrap().is_empty());
+    assert!(!rep["key_check"].as_str().unwrap().is_empty());
+    assert!(r.secrets.dek.is_some());
+    assert!(r.secrets.dek_backend_id.is_none());
+}
+
+/// 已有密钥时幂等：不重新生成。
+#[test]
+fn create_key_local_is_idempotent() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    let a = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    let dek = r.secrets.dek.clone();
+    let b = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(r.secrets.dek, dek);
+}
+
+/// 之后再配存储建库：沿用本地密钥，并绑定到该存储。
+#[test]
+fn later_backend_reuses_local_dek() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    let a = r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    let dek = r.secrets.dek.clone();
+    r.settings.backend = Some(test_target(TEST_URL));
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    assert_eq!(r.secrets.dek, dek);
+    assert_eq!(
+        r.secrets.dek_backend_id,
+        backend_fingerprint(Some(&test_target(TEST_URL)))
+    );
+    assert_eq!(
+        r.command(Op::CreateKeyLocal, &Value::Null).unwrap()["key_check"],
+        a["key_check"]
+    );
 }
 
 /// 远端已有同步库时不能再生成密钥。
@@ -1159,6 +1213,7 @@ fn startup_drops_password_without_fingerprint() {
         password: Some("pw".into()),
         backend_id: None,
         dek_backend_id: None,
+        key_shared: false,
     }
     .save(&store)
     .unwrap();
@@ -2476,6 +2531,7 @@ fn same_id_default_follows_recorded_source() {
         DeviceHint {
             name: "我的手机".into(),
             model: "Pixel 8".into(),
+            ..Default::default()
         },
         Box::new(MemFactory(mem)),
     );
@@ -2892,6 +2948,7 @@ fn unknown_backend_at_startup_keeps_secrets() {
         password: Some("token".into()),
         backend_id: Some("official\nusr_1".into()),
         dek_backend_id: Some("official\nusr_1".into()),
+        key_shared: true,
     };
     saved.save(&store).unwrap();
     std::fs::create_dir_all(d.path().join("user")).unwrap();
@@ -3433,4 +3490,462 @@ fn rename_device_is_refused_when_write_level_above_ours() {
     assert!(e.contains("更新到最新版本"), "{e}");
     assert_eq!(r.state.device, "pc");
     assert_eq!(mem.keys("windinput-sync/"), before, "远端原样");
+}
+
+/// 名册里的手机平台（安卓、鸿蒙）归移动端，其余归电脑：鸿蒙设备不能被当成电脑拉进桌面组。
+#[test]
+fn phone_platforms_are_mobile_class() {
+    assert_eq!(class_of_platform("android"), DeviceClass::Mobile);
+    assert_eq!(class_of_platform("harmonyos"), DeviceClass::Mobile);
+    assert_eq!(class_of_platform("harmonyos_pc"), DeviceClass::Mobile);
+    for p in ["windows", "macos", "linux", ""] {
+        assert_eq!(class_of_platform(p), DeviceClass::Desktop, "{p}");
+    }
+}
+
+/// 鸿蒙的电脑形态在名册里另报平台名；别的平台不受「电脑形态」影响。
+#[test]
+fn harmonyos_desktop_form_reports_its_own_platform() {
+    assert_eq!(roster_platform("harmonyos", true), "harmonyos_pc");
+    assert_eq!(roster_platform("harmonyos", false), "harmonyos");
+    assert_eq!(roster_platform("android", true), "android");
+    assert_eq!(roster_platform("windows", false), "windows");
+}
+
+// ── 互通圈：key_shared 随每条密钥来路变化（设计 sync-clipboard.md §3.3） ──
+
+fn stored_shared(r: &Runner) -> bool {
+    Secrets::load(&*r.cfg.secrets).unwrap().key_shared
+}
+
+/// 本机生成的密钥是「自由」的；导入密钥、建库、重置远端都让它进圈（且落盘）；清除配置后归零。
+#[test]
+fn key_shared_follows_each_key_source() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    assert_eq!(r.status().key_state, "none");
+    assert_eq!(r.status().circle, "");
+    r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    assert!(
+        !r.secrets.key_shared && !stored_shared(&r),
+        "本机新生成：没给过别人"
+    );
+    assert_eq!(r.status().key_state, "free");
+
+    // 有了存储后建库：密钥成了同步库的，别的设备凭它加入
+    r.settings.backend = Some(test_target(TEST_URL));
+    r.settings.enabled = true;
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    assert!(r.secrets.key_shared && stored_shared(&r), "建库");
+    assert_eq!(r.status().key_state, "locked");
+
+    r.command(Op::ResetRemote, &json!({"confirm": true}))
+        .unwrap();
+    assert!(
+        r.secrets.key_shared && stored_shared(&r),
+        "重置远端换的新钥也在库里"
+    );
+
+    r.command(Op::ClearConfig, &json!({"confirm": true}))
+        .unwrap();
+    assert!(!r.secrets.key_shared);
+    assert_eq!(r.status().key_state, "none");
+}
+
+/// 导入同步密钥：密钥来自别的设备。
+#[test]
+fn import_key_marks_key_shared() {
+    let d = tempfile::tempdir().unwrap();
+    let (mem, key) = initialized_remote();
+    let (mut r, _rx) = runner_with(d.path(), Box::new(MemFactory(mem)), None, "pc");
+    r.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert!(r.secrets.key_shared && stored_shared(&r));
+}
+
+/// 导入配置文本：同上。
+#[test]
+fn import_link_marks_key_shared() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (_a, link) = exporter(&d.path().join("a"), &mem);
+    let mut b = fresh(&d.path().join("b"), &mem);
+    b.command(
+        Op::ImportLink,
+        &json!({"link": link, "passphrase": "芝麻开门芝麻开门"}),
+    )
+    .unwrap();
+    assert!(b.secrets.key_shared && stored_shared(&b));
+}
+
+/// 建库发布失败、退回旧密钥时，旧密钥的 key_shared 一并退回（本机生成的仍是「自由」）。
+#[test]
+fn failed_create_key_restores_key_shared() {
+    let d = tempfile::tempdir().unwrap();
+    let f = MetaPutFails(MemBackend::new());
+    let (mut r, _rx) = runner_with(d.path(), Box::new(MetaPutFailsFactory(f)), None, "pc");
+    r.settings.backend = None;
+    r.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    r.settings.backend = Some(test_target(TEST_URL));
+    let before = r.secrets.clone();
+    assert!(r.command(Op::CreateKey, &Value::Null).is_err());
+    assert_eq!(r.secrets, before);
+    assert!(!stored_shared(&r));
+}
+
+/// 圈号：同一把密钥恒定、由密钥单向派生；没有密钥为空。
+#[test]
+fn status_circle_is_derived_from_key() {
+    let d = tempfile::tempdir().unwrap();
+    let dek = Dek::generate();
+    let (r, _rx) = runner_with(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        Some(dek.clone()),
+        "pc",
+    );
+    assert_eq!(r.status().circle, wind_lan::circle_id(&dek.lan_psk()));
+    assert_eq!(r.status().circle.len(), 6);
+}
+
+fn weak_key() -> String {
+    // base32 的 52 个 a 即 32 个零字节
+    "a".repeat(52)
+}
+
+/// 建库用指定的密钥：回执与导出都是它；弱密钥被拒且不留任何本机状态。
+#[test]
+fn create_key_uses_given_key_and_rejects_weak() {
+    let d = tempfile::tempdir().unwrap();
+    let mem = MemBackend::new();
+    let (mut r, _rx) = runner_with(d.path(), Box::new(MemFactory(mem.clone())), None, "pc");
+    let e = r
+        .command(Op::CreateKey, &json!({"key": weak_key()}))
+        .unwrap_err();
+    assert!(e.contains("太规律"), "{e}");
+    assert!(r.secrets.dek.is_none() && !r.status().has_key);
+    let e = r
+        .command(Op::CreateKey, &json!({"key": "abc"}))
+        .unwrap_err();
+    assert!(e.contains("长度"), "{e}");
+
+    let given = Dek::generate().to_key_string();
+    let rep = r.command(Op::CreateKey, &json!({"key": given})).unwrap();
+    assert_eq!(rep["key"], json!(given));
+    assert_eq!(
+        r.command(Op::ExportKey, &Value::Null).unwrap()["key"],
+        json!(given)
+    );
+    assert!(r.status().joined);
+}
+
+/// 本机已有未绑定存储的密钥时，建库指定另一把：按换密钥处理，用指定的。
+#[test]
+fn create_key_given_differs_from_local_key() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_with(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        Some(Dek::generate()),
+        "pc",
+    );
+    let given = Dek::generate().to_key_string();
+    let rep = r.command(Op::CreateKey, &json!({"key": given})).unwrap();
+    assert_eq!(rep["key"], json!(given));
+}
+
+/// 重置远端可指定新密钥；弱密钥在动任何状态前就被拒。
+#[test]
+fn reset_remote_uses_given_key_and_rejects_weak_before_any_change() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner_with(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        None,
+        "pc",
+    );
+    r.command(Op::CreateKey, &Value::Null).unwrap();
+    let before = r.secrets.dek.clone();
+    let e = r
+        .command(
+            Op::ResetRemote,
+            &json!({"confirm": true, "key": weak_key()}),
+        )
+        .unwrap_err();
+    assert!(e.contains("太规律"), "{e}");
+    assert_eq!(r.secrets.dek, before);
+
+    let given = Dek::generate().to_key_string();
+    let rep = r
+        .command(Op::ResetRemote, &json!({"confirm": true, "key": given}))
+        .unwrap();
+    assert_eq!(rep["key"], json!(given));
+    assert_eq!(
+        r.command(Op::ExportKey, &Value::Null).unwrap()["key"],
+        json!(given)
+    );
+}
+
+/// set_key：没有密钥 / 自由态直接设；相同不动；弱密钥拒绝且不改。
+#[test]
+fn set_key_none_and_free_set_directly() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    assert_eq!(r.status().key_state, "none");
+    let e = r
+        .command(Op::SetKey, &json!({"key": weak_key()}))
+        .unwrap_err();
+    assert!(e.contains("太规律"), "{e}");
+    assert!(r.secrets.dek.is_none());
+
+    let k1 = Dek::generate().to_key_string();
+    let rep = r.command(Op::SetKey, &json!({"key": k1})).unwrap();
+    assert_eq!(rep["same"], json!(false));
+    assert_eq!(
+        r.command(Op::ExportKey, &Value::Null).unwrap()["key"],
+        json!(k1)
+    );
+    // 设了就算已共用
+    assert_eq!(r.status().key_state, "circle");
+
+    // 自由态（本机生成、没共用过）也直接设
+    let d2 = tempfile::tempdir().unwrap();
+    let (mut f, _rx) = clip_only_runner(d2.path());
+    f.command(Op::CreateKeyLocal, &Value::Null).unwrap();
+    assert_eq!(f.status().key_state, "free");
+    f.command(Op::SetKey, &json!({"key": k1})).unwrap();
+    assert_eq!(
+        f.command(Op::ExportKey, &Value::Null).unwrap()["key"],
+        json!(k1)
+    );
+}
+
+/// 互联圈内换密钥要确认；相同密钥什么都不写；换后清掉存储核对结论。
+#[test]
+fn set_key_circle_needs_confirm_and_same_key_is_noop() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = clip_only_runner(d.path());
+    let k1 = Dek::generate().to_key_string();
+    r.command(Op::SetKey, &json!({"key": k1})).unwrap();
+    assert_eq!(r.status().key_state, "circle");
+    r.secrets.dek_backend_id = Some("lib".into());
+
+    let rep = r.command(Op::SetKey, &json!({"key": k1})).unwrap();
+    assert_eq!(rep, json!({"ok": true, "same": true}));
+    assert_eq!(r.secrets.dek_backend_id.as_deref(), Some("lib"));
+
+    let k2 = Dek::generate().to_key_string();
+    let e = r.command(Op::SetKey, &json!({"key": k2})).unwrap_err();
+    assert!(e.contains("confirm_leave_circle"), "{e}");
+    assert_eq!(
+        r.command(Op::ExportKey, &Value::Null).unwrap()["key"],
+        json!(k1)
+    );
+    assert_eq!(r.secrets.dek_backend_id.as_deref(), Some("lib"));
+
+    r.command(Op::SetKey, &json!({"key": k2, "confirm": true}))
+        .unwrap();
+    assert_eq!(
+        r.command(Op::ExportKey, &Value::Null).unwrap()["key"],
+        json!(k2)
+    );
+    assert!(r.secrets.dek_backend_id.is_none());
+}
+
+/// 锁定态（文件同步开着且有密钥）拒绝，并指明出路。
+#[test]
+fn set_key_locked_is_rejected_with_advice() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut r, _rx) = runner(d.path());
+    assert_eq!(r.status().key_state, "locked");
+    let before = r.secrets.dek.clone();
+    let e = r
+        .command(Op::SetKey, &json!({"key": Dek::generate().to_key_string()}))
+        .unwrap_err();
+    assert!(e.contains("重置远端"), "{e}");
+    assert_eq!(r.secrets.dek, before);
+}
+
+/// 取出明文链接（存储密码与同步密钥都在里面）。
+fn plain_link(r: &mut Runner) -> String {
+    r.command(Op::ExportLink, &json!({"passphrase": ""}))
+        .unwrap()["link"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// `inspect_link` 默认不回密码与密钥；带 `reveal: true` 才额外回 `secret` 与 `key`，解析失败时不回。
+#[test]
+fn inspect_link_reveal_is_opt_in() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, _rx) = runner_with(
+        d.path(),
+        Box::new(MemFactory(MemBackend::new())),
+        None,
+        "pc",
+    );
+    a.command(Op::CreateKey, &Value::Null).unwrap();
+    let link = plain_link(&mut a);
+    let key = a.dek().unwrap().to_key_string();
+
+    let v = a.command(Op::InspectLink, &json!({"link": link})).unwrap();
+    assert!(v.get("secret").is_none() && v.get("key").is_none(), "{v}");
+    let v = a
+        .command(Op::InspectLink, &json!({"link": link, "reveal": false}))
+        .unwrap();
+    assert!(v.get("secret").is_none() && v.get("key").is_none(), "{v}");
+
+    let v = a
+        .command(Op::InspectLink, &json!({"link": link, "reveal": true}))
+        .unwrap();
+    assert_eq!(v["secret"], "pw");
+    assert_eq!(v["key"], json!(key));
+    assert_eq!(v["backend"]["url"], TEST_URL);
+    assert!(v["backend"].get("secret").is_none(), "{v}");
+
+    let v = a
+        .command(
+            Op::InspectLink,
+            &json!({"link": "windinput-sync#@@", "reveal": true}),
+        )
+        .unwrap();
+    assert!(v.get("secret").is_none() && v.get("key").is_none(), "{v}");
+}
+
+/// 预览命令不写日志：密码与密钥只经回执回给本机界面。
+#[test]
+fn inspect_link_never_logs() {
+    let src = include_str!("runner/commands.rs");
+    let from = src.find("fn cmd_inspect_link").unwrap();
+    let body = &src[from..from + src[from..].find("\n    }\n").unwrap()];
+    assert!(!body.contains("log!"), "cmd_inspect_link 里不得写日志");
+}
+
+/// 导入时远端还没有库：报「远端还没有同步库」；界面用预览取到的密钥建库后，另一台凭它加入。
+#[test]
+fn revealed_key_creates_library_and_second_device_joins() {
+    let d = tempfile::tempdir().unwrap();
+    // 配置文本来自另一个远端（密钥与存储密码在里面）
+    let (mut src, _rx) = runner_with(
+        &d.path().join("src"),
+        Box::new(MemFactory(MemBackend::new())),
+        None,
+        "src",
+    );
+    src.command(Op::CreateKey, &Value::Null).unwrap();
+    let link = plain_link(&mut src);
+
+    let empty = MemBackend::new();
+    let (mut a, _rx_a) = runner_with(
+        &d.path().join("a"),
+        Box::new(MemFactory(empty.clone())),
+        None,
+        "a",
+    );
+    let e = a
+        .command(Op::ImportLink, &json!({"link": link}))
+        .unwrap_err();
+    assert_eq!(e, "远端还没有同步库", "界面按这段文案识别");
+
+    let v = a
+        .command(Op::InspectLink, &json!({"link": link, "reveal": true}))
+        .unwrap();
+    let key = v["key"].as_str().unwrap().to_string();
+    let rep = a.command(Op::CreateKey, &json!({"key": key})).unwrap();
+    assert_eq!(rep["key"], json!(key), "沿用指定密钥");
+    assert!(empty.raw_get(&manifest::meta_key()).is_some());
+
+    let (mut b, _rx_b) = runner_with(
+        &d.path().join("b"),
+        Box::new(MemFactory(empty.clone())),
+        None,
+        "b",
+    );
+    b.command(Op::ImportKey, &json!({"key": key})).unwrap();
+    assert!(b.status().joined);
+}
+
+/// 重置中途失败（meta 已删、新 meta 未写）：用同一把或新密钥再重置、或直接建库，都能成功。
+#[test]
+fn interrupted_reset_can_be_retried_or_replaced_by_create_key() {
+    for retry_reset in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (mem, _key) = initialized_remote();
+        for i in 0..5 {
+            mem.raw_put(&format!("windinput-sync/v1/blobs/{i}"), vec![1]);
+        }
+        mem.raw_put("other/keep", vec![1]);
+        let (mut r, _rx) = runner_with(d.path(), Box::new(MemFactory(mem.clone())), None, "pc");
+        // 第 1 次 delete 是 meta，第 3 次落在逐个删对象的中途
+        mem.fail_delete_nth(3, BackendError::Transient("断网（桩）".into()));
+        let e = r
+            .command(Op::ResetRemote, &json!({"confirm": true}))
+            .unwrap_err();
+        assert!(e.contains("断网"), "{e}");
+        assert!(mem.raw_get(&manifest::meta_key()).is_none());
+        assert!(r.secrets.dek.is_none(), "失败后本机密钥回滚");
+
+        if retry_reset {
+            let given = Dek::generate().to_key_string();
+            let rep = r
+                .command(Op::ResetRemote, &json!({"confirm": true, "key": given}))
+                .unwrap();
+            assert_eq!(rep["key"], json!(given));
+        } else {
+            r.command(Op::CreateKey, &Value::Null).unwrap();
+        }
+        assert!(mem.raw_get(&manifest::meta_key()).is_some());
+        assert_eq!(mem.keys("other/").len(), 1);
+        if retry_reset {
+            assert!(mem.keys("windinput-sync/v1/blobs/").is_empty());
+        }
+    }
+}
+
+/// 存储限流：重置立即失败并给出限流文案（界面可据此提示稍后再试），本机密钥回滚。
+#[test]
+fn reset_remote_reports_rate_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let (mem, _key) = initialized_remote();
+    mem.raw_put("windinput-sync/v1/blobs/x", vec![1]);
+    let (mut r, _rx) = runner_with(d.path(), Box::new(MemFactory(mem.clone())), None, "pc");
+    mem.fail_delete_nth(2, BackendError::RateLimited("DELETE x: HTTP 429".into()));
+    let e = r
+        .command(Op::ResetRemote, &json!({"confirm": true}))
+        .unwrap_err();
+    assert!(e.starts_with(wind_sync::backend::RATE_LIMITED), "{e}");
+    assert!(r.secrets.dek.is_none());
+}
+
+/// 长命令把阶段报给 core，结束后复位。
+#[test]
+fn long_commands_report_their_phase() {
+    for (op, args, phase) in [
+        (Op::ResetRemote, json!({"confirm": true}), "resetting"),
+        (Op::CreateKey, Value::Null, "creating"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut r, _rx) = runner_with(
+            d.path(),
+            Box::new(MemFactory(MemBackend::new())),
+            None,
+            "pc",
+        );
+        let core = Arc::new(FakeCore::default());
+        r.cfg.link = core.clone();
+        r.handle(Input::Core(ToSync::Command { id: 1, op, args }));
+        let phases: Vec<String> = core
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                FromSync::Status(s) => Some(s.phase.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(phases.iter().any(|p| p == phase), "{phase}: {phases:?}");
+        assert_ne!(phases.last().map(String::as_str), Some(phase), "{phases:?}");
+        assert_ne!(r.status().phase, phase);
+    }
 }

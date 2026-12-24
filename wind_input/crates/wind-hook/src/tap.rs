@@ -104,6 +104,7 @@ mod tests {
             ts: 0,
             chinese: true,
             full_width: false,
+            chinese_punct: true,
             schema: String::new(),
         })
     }

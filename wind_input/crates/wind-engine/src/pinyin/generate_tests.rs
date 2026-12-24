@@ -220,3 +220,144 @@ fn unknown_char_returns_none() {
     // "你X"：X 无任何读音
     assert_eq!(gen_py(entries, "你X"), None);
 }
+
+#[test]
+fn common_count_keeps_readings_above_ratio_of_top() {
+    let dict = dict_from(&[
+        ("xing", "行", 1000),
+        ("hang", "行", 300),
+        ("heng", "行", 10),
+        ("ni", "你", 9),
+    ]);
+    let idx = CharPinyinIndex::build(&dict);
+    assert_eq!(idx.common_count('行'), Some(2));
+    assert_eq!(idx.common_count('你'), Some(1));
+    assert_eq!(idx.common_count('某'), None);
+}
+
+#[test]
+fn common_count_zero_top_weight_keeps_only_first() {
+    let dict = dict_from(&[("a", "阿", 0), ("e", "阿", 0)]);
+    assert_eq!(CharPinyinIndex::build(&dict).common_count('阿'), Some(1));
+}
+
+fn dict_hang() -> Vec<(&'static str, &'static str, i32)> {
+    vec![
+        ("xing", "行", 1000),
+        ("hang", "行", 300),
+        ("yin", "银", 500),
+        ("yinhang", "银行", 900),
+        ("ren", "人", 800),
+        ("ye", "业", 600),
+        ("zeng", "曾", 400),
+        ("ceng", "曾", 900),
+        ("guo", "国", 900),
+        ("fan", "藩", 100),
+    ]
+}
+
+fn readings(entries: &[(&str, &str, i32)], word: &str, opts: ReadingOptions) -> Vec<String> {
+    let dict = dict_from(entries);
+    let idx = CharPinyinIndex::build(&dict);
+    generate_word_readings(&dict, &idx, word, opts)
+}
+
+#[test]
+fn whole_word_hit_has_no_alternates() {
+    assert_eq!(
+        readings(&dict_hang(), "银行", ReadingOptions::default()),
+        vec!["yin hang"]
+    );
+}
+
+#[test]
+fn unresolved_polyphone_gets_common_alternate() {
+    assert_eq!(
+        readings(&dict_hang(), "行人", ReadingOptions::default()),
+        vec!["xing ren", "hang ren"]
+    );
+}
+
+#[test]
+fn subword_covered_positions_are_fixed() {
+    assert_eq!(
+        readings(&dict_hang(), "银行业", ReadingOptions::default()),
+        vec!["yin hang ye"]
+    );
+}
+
+#[test]
+fn alternates_off_returns_primary_only() {
+    let o = ReadingOptions {
+        alternates: false,
+        as_name: false,
+    };
+    assert_eq!(readings(&dict_hang(), "行人", o), vec!["xing ren"]);
+}
+
+#[test]
+fn primary_matches_generate_word_pinyin() {
+    let dict = dict_from(&dict_hang());
+    let idx = CharPinyinIndex::build(&dict);
+    for w in ["银行", "行人", "银行业", "曾国藩", "人"] {
+        assert_eq!(
+            generate_word_readings(&dict, &idx, w, ReadingOptions::default())
+                .first()
+                .cloned(),
+            generate_word_pinyin(&dict, &idx, w),
+            "{w}"
+        );
+    }
+}
+
+#[test]
+fn name_mode_uses_surname_reading_first() {
+    let o = ReadingOptions {
+        alternates: true,
+        as_name: true,
+    };
+    let r = readings(&dict_hang(), "曾国藩", o);
+    assert_eq!(r[0], "zeng guo fan");
+    assert!(r.contains(&"ceng guo fan".to_string()), "{r:?}");
+}
+
+#[test]
+fn surname_only_applies_at_word_start() {
+    let o = ReadingOptions {
+        alternates: false,
+        as_name: true,
+    };
+    assert_eq!(readings(&dict_hang(), "人曾", o), vec!["ren ceng"]);
+}
+
+#[test]
+fn readings_are_capped_and_primary_first() {
+    let mut e = vec![];
+    for (c, a, b) in [
+        ("一", "a", "e"),
+        ("二", "o", "ai"),
+        ("三", "ei", "ao"),
+        ("四", "ou", "an"),
+    ] {
+        e.push((a, c, 100));
+        e.push((b, c, 90));
+    }
+    let r = readings(&e, "一二三四", ReadingOptions::default());
+    assert_eq!(r.len(), MAX_WORD_READINGS);
+    assert_eq!(r[0], "a o ei ou");
+    assert_eq!(r[1], "e o ei ou", "先偏离一个字位、字位从前到后");
+}
+
+#[test]
+fn unknown_char_yields_nothing() {
+    assert!(readings(&dict_hang(), "行某", ReadingOptions::default()).is_empty());
+}
+
+#[test]
+fn name_mode_without_alternates_gives_single_reading() {
+    let o = ReadingOptions {
+        alternates: false,
+        as_name: true,
+    };
+    assert_eq!(readings(&dict_hang(), "曾国藩", o), vec!["zeng guo fan"]);
+}

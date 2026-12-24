@@ -386,6 +386,33 @@ bool IsOwnerAlive(const InstallerGuard::Owner& owner)
     return FiletimeToU64(create) == owner.createTime;
 }
 
+/// 当前进程是否以 SYSTEM 家族账户（LocalSystem / LocalService / NetworkService）运行，
+/// 如锁屏、登录界面里的 LogonUI。判据与服务端启动自检 `wrong_process_context` 一致：
+/// 服务在这类账户下一启动就自行退出，从这里拉起它只是白建进程、白等。
+/// 令牌读不到时答「不是」，保持原有的拉起行为。
+bool IsSystemFamilyAccount()
+{
+    HANDLE hToken = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
+    {
+        return false;
+    }
+
+    // TOKEN_USER 后接 SID，SECURITY_MAX_SID_SIZE 足以容纳任何 SID。
+    alignas(TOKEN_USER) BYTE buf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD len = 0;
+    const BOOL ok = GetTokenInformation(hToken, TokenUser, buf, sizeof(buf), &len);
+    CloseHandle(hToken);
+    if (!ok)
+    {
+        return false;
+    }
+
+    const PSID sid = reinterpret_cast<TOKEN_USER*>(buf)->User.Sid;
+    return IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinLocalServiceSid) ||
+           IsWellKnownSid(sid, WinNetworkServiceSid);
+}
+
 } // namespace
 
 bool CIPCClient::_InstallerGuardBlocks()
@@ -488,6 +515,12 @@ bool CIPCClient::_InstallerGuardBlocks()
 BOOL CIPCClient::_StartService()
 {
     _LogInfo(L"Attempting to start service...");
+
+    if (IsSystemFamilyAccount())
+    {
+        _LogInfo(L"Host runs under a system account, not starting service");
+        return FALSE;
+    }
 
     // Guard: installer running flag — 安装器在杀进程前立、装完清，防止本 DLL 在安装
     // 期间把主程序重新拉起来。判定逻辑（含「立标记的进程是否还活着」这条兜底）在
@@ -2390,6 +2423,9 @@ BOOL CIPCClient::StartAsyncReader()
     // Connect to push pipe
     _LogInfo(L"Connecting to push pipe...");
 
+    // 本函数跑在宿主 UI 线程（Activate 同步路径）上：管道不存在时只探这一次、不睡等，
+    // 后续重连交给读线程。宿主与服务 SID 不同（锁屏 / 登录界面的 SYSTEM 宿主）时管道
+    // 永远不存在，在这里重试就是每次切换输入法都白卡一段。忙 / 超时说明服务在，照旧重试。
     for (int attempt = 0; attempt < 3; attempt++)
     {
         if (!WaitNamedPipeW(PUSH_PIPE_NAME, IPCConfig::CONNECT_TIMEOUT_MS))
@@ -2397,9 +2433,8 @@ BOOL CIPCClient::StartAsyncReader()
             DWORD error = GetLastError();
             if (error == ERROR_FILE_NOT_FOUND)
             {
-                _LogDebug(L"Push pipe not found, attempt %d", attempt + 1);
-                Sleep(200);
-                continue;
+                _LogDebug(L"Push pipe not found, deferring connect to the async reader thread");
+                break;
             }
             else if (error == ERROR_SEM_TIMEOUT)
             {

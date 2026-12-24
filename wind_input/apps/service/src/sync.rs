@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{error, info, warn};
 use wind_config::Config;
+use wind_coordinator::clip_history::{ClipEntry, ClipImage};
 use wind_supervise::backoff::Decision;
 use wind_supervise::{Event, Job, Supervisor};
 use wind_sync_ipc::{
@@ -30,11 +31,15 @@ use wind_sync_ipc::{
 };
 
 mod notices;
+mod transfers;
 pub use notices::{SyncNotice, notice_text};
+use transfers::TransferBoard;
 
 const TICK: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// 清空远端、建库、导入同步密钥等慢命令的等待时长是 [`COMMAND_TIMEOUT`] 的几倍。
+const LONG_COMMAND_FACTOR: u32 = 6;
 /// 设置端等导入配置文本的上限：连接、核对密钥加一次口令派生，慢网络下可能很久。
 const IMPORT_WAIT: Duration = Duration::from_secs(180);
 /// 后台等导入真正结束的上限（同步进程退出时会立刻结束等待）。
@@ -137,6 +142,9 @@ fn save_settings(path: &Path, s: &SyncSettings) -> Result<(), String> {
 struct IdentitySnapshot {
     has_secret: bool,
     joined: bool,
+    has_key: bool,
+    key_state: String,
+    circle: String,
     device: String,
     device_name: String,
     group: String,
@@ -148,6 +156,9 @@ impl IdentitySnapshot {
         IdentitySnapshot {
             has_secret: s.has_secret,
             joined: s.joined,
+            has_key: s.has_key,
+            key_state: s.key_state.clone(),
+            circle: s.circle.clone(),
             device: s.device.clone(),
             device_name: s.device_name.clone(),
             group: s.group.clone(),
@@ -160,6 +171,9 @@ impl IdentitySnapshot {
         Status {
             has_secret: self.has_secret,
             joined: self.joined,
+            has_key: self.has_key,
+            key_state: self.key_state.clone(),
+            circle: self.circle.clone(),
             device: self.device.clone(),
             device_name: self.device_name.clone(),
             group: self.group.clone(),
@@ -213,6 +227,35 @@ type Notify = Box<dyn Fn(SyncNotice) + Send + Sync>;
 type EnabledHook = Box<dyn Fn(bool) + Send + Sync>;
 /// 同步进程报的本机未同步改动数变了。
 type ChangesHook = Box<dyn Fn(u32) + Send + Sync>;
+
+/// 拉起设置端的互传确认小窗：参数为传输 id（已确认可放进命令行）。
+type TransferOpenHook = Box<dyn Fn(&str) + Send + Sync>;
+
+/// 回值只对 `Received` 有意义：core 历史里是新的（不是同 id 的重复）。
+type ClipHook = Box<dyn Fn(ClipEvent) -> bool + Send + Sync>;
+
+/// 交给 core 剪贴板历史的事件。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClipEvent {
+    Received(ClipEntry),
+    /// 剪贴板同步被关掉：清空内存历史。
+    Cleared,
+    /// 剪贴板同步开关（接上时一次，之后每次变化一次）：core 据此选空历史时的提示措辞。
+    Switch(bool),
+}
+
+/// 这么久之内连到的几条只提示一次。
+pub(crate) const CLIP_TOAST_MERGE: Duration = Duration::from_secs(3);
+/// 取图等回执的上限：长于同步进程取图的总时限（按大小放宽，封顶 [`wind_sync_ipc::CLIP_FETCH_MAX`]），
+/// 由内层时限负责「超时后不写剪贴板」，这里只防同步进程失联。
+const CLIP_FETCH_TIMEOUT: Duration =
+    Duration::from_secs(wind_sync_ipc::CLIP_FETCH_MAX.as_secs() + 15);
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
 struct Hooks {
@@ -242,6 +285,8 @@ struct Inner {
     holds: u32,
     /// 登录期间的保活（占 `holds` 里的一份）及其开始时间：登录结果在同步进程内存里，设置切过去之前不能退出。
     login_hold: Option<Instant>,
+    /// 互传的当前与最近项目（只在开关开启时维护）。
+    transfers: TransferBoard,
 }
 
 pub struct SyncHost {
@@ -257,6 +302,11 @@ pub struct SyncHost {
     notify: OnceLock<Notify>,
     enabled_hook: OnceLock<EnabledHook>,
     changes_hook: OnceLock<ChangesHook>,
+    /// 收到的剪贴板交给 core 内存历史（候选 `cojt` 的来源）。
+    clip_hook: OnceLock<ClipHook>,
+    transfer_open_hook: OnceLock<TransferOpenHook>,
+    /// 上次「收到剪贴板」提示的时刻（合并连到的几条）。
+    clip_toast_at: Mutex<Option<Instant>>,
     /// 测试注入的时钟；生产用 `Instant::now`。
     clock: OnceLock<Clock>,
     command_timeout: Duration,
@@ -344,6 +394,7 @@ impl SyncHost {
                 track: Track::default(),
                 holds: 0,
                 login_hold: None,
+                transfers: TransferBoard::default(),
             }),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -351,6 +402,9 @@ impl SyncHost {
             notify: OnceLock::new(),
             enabled_hook: OnceLock::new(),
             changes_hook: OnceLock::new(),
+            clip_hook: OnceLock::new(),
+            transfer_open_hook: OnceLock::new(),
+            clip_toast_at: Mutex::new(None),
             clock: OnceLock::new(),
             command_timeout,
             link_wait: OnceLock::new(),
@@ -391,6 +445,59 @@ impl SyncHost {
     /// 接上未同步改动数回调：每次状态里的数量变了就调。
     pub fn set_changes_hook(&self, f: ChangesHook) {
         let _ = self.changes_hook.set(f);
+    }
+
+    /// 接上剪贴板收件：同步进程报来的内容交给 core 的内存历史，关掉剪贴板同步时让它清空。
+    pub fn set_clip_hook(&self, f: ClipHook) {
+        if self.clip_hook.set(f).is_ok()
+            && let Some(h) = self.clip_hook.get()
+        {
+            h(ClipEvent::Switch(
+                lock(&self.inner).settings.clip.text_active(),
+            ));
+        }
+    }
+
+    /// 接上互传确认小窗的拉起（由服务进程自己拉起设置端，参数 `--transfer <id>`）。
+    pub fn set_transfer_open_hook(&self, f: TransferOpenHook) {
+        let _ = self.transfer_open_hook.set(f);
+    }
+
+    /// 提示「收到了、去哪儿取」，不带正文；[`CLIP_TOAST_MERGE`] 内连到的只提示第一条。
+    /// 提示方式按设置：完整 / 只说来源 / 不提示。
+    /// `written`：同步进程报告已写进系统剪贴板（开了自动写入且写成功）。
+    fn toast_clip_received(&self, from: String, image: bool, written: bool) {
+        let clip = lock(&self.inner).settings.clip.clone();
+        if clip.notify == wind_sync_ipc::ClipNotify::Off {
+            return;
+        }
+        let now = self.now();
+        {
+            let mut at = lock(&self.clip_toast_at);
+            if at.is_some_and(|t| now.saturating_duration_since(t) < CLIP_TOAST_MERGE) {
+                return;
+            }
+            *at = Some(now);
+        }
+        self.notify_now(SyncNotice::ClipReceived {
+            from,
+            image,
+            brief: clip.notify == wind_sync_ipc::ClipNotify::Brief,
+            written: written && !image,
+        });
+    }
+
+    /// 剪贴板同步开关变了：告知 core；从开到关时让它清掉已收到的内容。
+    fn clip_switched(&self, was: bool, now: bool) {
+        let Some(h) = self.clip_hook.get() else {
+            return;
+        };
+        if was != now {
+            h(ClipEvent::Switch(now));
+        }
+        if was && !now {
+            h(ClipEvent::Cleared);
+        }
     }
 
     #[cfg(test)]
@@ -512,7 +619,9 @@ impl SyncHost {
             return;
         }
         inner.last_reconcile = Some(now);
-        if (inner.settings.enabled || inner.holds > 0) && (self.installed)() {
+        if (inner.settings.enabled || inner.settings.clip.enabled || inner.holds > 0)
+            && (self.installed)()
+        {
             inner.sup.set_wanted(true, now);
             if manual && inner.link.is_none() {
                 inner.sup.retry(now);
@@ -714,6 +823,210 @@ impl SyncHost {
                     let _ = tx.send(r);
                 }
             }
+            // 只进 core 内存历史；写系统剪贴板（clip.auto_write）由同步进程自己做，这里不再写一遍。
+            // 日志只记 id 与长度，绝不记正文。
+            FromSync::ClipReceived {
+                from_name,
+                from_dev,
+                id,
+                text,
+                written,
+            } => {
+                if !self.clip_accepts(epoch, &id, text.len()) {
+                    return;
+                }
+                info!("收到剪贴板 {id}（来自 {from_dev}，{} 字节）", text.len());
+                self.clip_to_core(id, text, from_name, from_dev, None, written);
+            }
+            // 只有元数据：原图留在来源设备，用户在 `cojt` 里选中后才经 `clip_fetch_image` 去取。
+            // 缩略图桌面候选用不上，不进 core。
+            FromSync::ClipImageOffer {
+                from_dev,
+                from_name,
+                id,
+                size,
+                ..
+            } => {
+                if !self.clip_accepts(epoch, &id, size as usize) {
+                    return;
+                }
+                info!("收到图片预告 {id}（来自 {from_dev}，{size} 字节）");
+                let image = ClipImage {
+                    from_dev: from_dev.clone(),
+                    size,
+                };
+                self.clip_to_core(id, String::new(), from_name, from_dev, Some(image), false);
+            }
+            FromSync::ClipNotice { kind } => self.notify_now(SyncNotice::Clip(kind)),
+            // 互传只弹提示：不进 core 剪贴板历史（不出 cojt 候选）。文件已落盘，迟到的也照报
+            FromSync::TransferDone {
+                id,
+                name,
+                path,
+                to_clipboard,
+                ..
+            } => {
+                let notify = lock(&self.inner).settings.clip.notify;
+                if notify != wind_sync_ipc::ClipNotify::Off {
+                    self.notify_now(SyncNotice::TransferDone {
+                        name,
+                        path,
+                        to_clipboard,
+                    });
+                } else {
+                    info!("互传 {id} 已收妥（提示已关）");
+                }
+            }
+            FromSync::TransferFailed { reason, .. } => {
+                self.notify_now(SyncNotice::TransferFailed(reason))
+            }
+            // 开关关时同步进程不报这几种；万一报了也不理
+            FromSync::TransferPending { .. }
+            | FromSync::TransferProgress { .. }
+            | FromSync::TransferState { .. } => {
+                if wind_sync_ipc::ANY_FILE {
+                    self.on_transfer(epoch, msg);
+                }
+            }
+        }
+    }
+
+    /// 互传事件：更新传输列表并广播；待确认的第一次见到时弹提示、拉起确认小窗。
+    fn on_transfer(&self, epoch: u64, msg: FromSync) {
+        let now = self.now();
+        let (emit, action, limited) = {
+            let mut inner = lock(&self.inner);
+            // 旧同步进程迟到的事件：它的传输已随进程退出记为失败，不能再改回去、也不再提示
+            if inner.link.as_ref().map(|l| l.epoch) != Some(epoch) {
+                info!("丢弃旧同步进程迟到的互传事件");
+                return;
+            }
+            let emit = inner.transfers.apply(epoch, &msg, now);
+            let (mut action, mut limited) = (transfers::PendingAction::default(), false);
+            if let FromSync::TransferPending {
+                id,
+                from_name,
+                from_key,
+                ..
+            } = &msg
+            {
+                let first = inner.transfers.first_prompt(id);
+                action = transfers::pending_action(wind_sync_ipc::ANY_FILE, first, id);
+                // 按对端稳定标识计数（显示名可改、可重名）；旧事件没带才退回显示名
+                let peer = if from_key.is_empty() {
+                    from_name
+                } else {
+                    from_key
+                };
+                if action.launch && !inner.transfers.launches.allow(peer, now) {
+                    action.launch = false;
+                    limited = true;
+                }
+            }
+            (emit, action, limited)
+        };
+        if emit {
+            self.emit_view();
+        }
+        let FromSync::TransferPending {
+            id,
+            from_name,
+            name,
+            size,
+            risky,
+            ..
+        } = msg
+        else {
+            return;
+        };
+        // 要用户决定的事不看提示设置，总是提示
+        if action.toast {
+            self.notify_now(SyncNotice::TransferPending {
+                from: from_name,
+                name,
+                size,
+                risky,
+            });
+        }
+        if action.launch {
+            match self.transfer_open_hook.get() {
+                Some(h) => h(&id),
+                None => info!("互传 {id} 待确认，但确认小窗的拉起尚未接上"),
+            }
+        } else if limited {
+            info!("互传 {id} 待确认：拉起过于频繁，只提示不拉起");
+        } else if action.toast {
+            warn!("互传 id 含不安全字符，不拉起确认小窗（{} 字节）", id.len());
+        }
+    }
+
+    /// 剪贴板内容只收当前同步进程发来的、且剪贴板同步开着时的。日志只记 id 与长度。
+    fn clip_accepts(&self, epoch: u64, id: &str, len: usize) -> bool {
+        let (current, enabled) = {
+            let inner = lock(&self.inner);
+            (
+                inner.link.as_ref().map(|l| l.epoch) == Some(epoch),
+                inner.settings.clip.text_active(),
+            )
+        };
+        if !current {
+            info!("丢弃旧同步进程迟到的剪贴板 {id}（{len} 字节）");
+        } else if !enabled {
+            info!("剪贴板同步未开，丢弃 {id}（{len} 字节）");
+        }
+        current && enabled
+    }
+
+    fn clip_to_core(
+        &self,
+        id: String,
+        text: String,
+        from_name: String,
+        from_dev: String,
+        image: Option<ClipImage>,
+        written: bool,
+    ) {
+        let from_name = Some(from_name).filter(|n| !n.trim().is_empty());
+        let shown_name = from_name.clone().unwrap_or(from_dev);
+        let is_image = image.is_some();
+        let fresh = self.clip_hook.get().is_none_or(|h| {
+            h(ClipEvent::Received(ClipEntry {
+                id,
+                text,
+                from_name,
+                ts: unix_ms(),
+                image,
+            }))
+        });
+        // 同 id 已在 core 历史里（补发、同步进程重启后重复送到）：不再提示
+        if fresh {
+            self.toast_clip_received(shown_name, is_image, written);
+        }
+    }
+
+    /// 用户在候选里选中了同步来的图片：后台线程请同步进程取原图写进剪贴板，结果以 toast 告知。
+    /// 在按键线程上调用，立即返回。
+    pub fn fetch_clip_image(&self, id: &str) {
+        let Some(me) = self.me.upgrade() else { return };
+        let id = id.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("sync-clip-fetch".into())
+            .spawn(move || {
+                let r = me.forward(
+                    Op::ClipFetchImage,
+                    json!({ "id": id }),
+                    Some(CLIP_FETCH_TIMEOUT),
+                );
+                me.notify_now(match r {
+                    Ok(_) => SyncNotice::ClipImageReady,
+                    Err(e) => {
+                        info!("取图片 {id} 失败: {e}");
+                        SyncNotice::ClipImageFailed(e)
+                    }
+                });
+            });
+        if let Err(e) = spawned {
+            warn!("取图片的线程没能启动: {e}");
         }
     }
 
@@ -741,6 +1054,7 @@ impl SyncHost {
             }
         };
         self.release_held(Some(epoch));
+        let transfers_changed = wind_sync_ipc::ANY_FILE && self.close_transfers(epoch);
         // 导入在后台也等超时了：同步进程退出前可能才写好设置。不看代次——收回临时拉起时链路已先摘掉
         if self.import_unsettled.swap(false, Ordering::SeqCst)
             && let Err(e) = self.adopt_settings_file()
@@ -754,6 +1068,8 @@ impl SyncHost {
             if let Some(h) = self.changes_hook.get() {
                 h(0);
             }
+        } else if transfers_changed {
+            self.emit_view();
         }
     }
 
@@ -797,22 +1113,53 @@ impl SyncHost {
             last_error: last_error.as_deref(),
         };
         // 未知存储类型：快照里可能还记着更新版本时的 joined=true，不能让设置端当成已配置
-        if inner.settings.backend_unknown() {
+        let mut v = if inner.settings.backend_unknown() {
             let st = Status {
                 joined: false,
                 ..inner.status.clone()
             };
-            return wind_sync_ipc::status_view(&st, &host);
+            wind_sync_ipc::status_view(&st, &host)
+        } else {
+            wind_sync_ipc::status_view(&inner.status, &host)
+        };
+        // 互传列表随状态给设置端：打开时取全量，之后随 sync.statusChanged 更新
+        if wind_sync_ipc::ANY_FILE
+            && let Some(o) = v.as_object_mut()
+        {
+            o.insert("transfers".into(), json!(inner.transfers.items(self.now())));
         }
-        wind_sync_ipc::status_view(&inner.status, &host)
+        v
     }
 
     fn emit_status(&self) {
+        self.emit_view();
+        self.pump();
+    }
+
+    /// 只广播状态视图，不做同步结果提示的判定。
+    /// 同步进程退出：它报来的未结束项按记录文件收尾（已记结局的不覆盖），其余记失败。回是否有改动。
+    fn close_transfers(&self, epoch: u64) -> bool {
+        if !lock(&self.inner).transfers.has_open(epoch) {
+            return false;
+        }
+        // 读文件放锁外
+        let recorded = self
+            .paths
+            .as_ref()
+            .map(|p| {
+                transfers::recorded_states(&p.state_dir.join(wind_sync_ipc::TRANSFER_LOG_FILE))
+            })
+            .unwrap_or_default();
+        lock(&self.inner)
+            .transfers
+            .close_epoch(epoch, self.now(), &recorded)
+    }
+
+    fn emit_view(&self) {
         let v = self.view(&lock(&self.inner));
         if let Some(h) = self.hooks.get() {
             (h.emit)(v);
         }
-        self.pump();
     }
 
     // ── 同步结果提示 ───────────────────────────────────────
@@ -838,6 +1185,7 @@ impl SyncHost {
                     "settings": inner.settings,
                     "installed": (self.installed)(),
                     "has_secret": inner.status.has_secret,
+                    "configured": self.is_configured(&inner),
                 }))
             }
             "sync.setSettings" => {
@@ -876,9 +1224,11 @@ impl SyncHost {
         let paths = self.paths.as_ref().ok_or("取不到同步状态目录")?;
         save_settings(&paths.settings_file, &s)?;
         let now_enabled = s.enabled;
-        let was_enabled = {
+        let now_clip = s.clip.text_active();
+        let (was_enabled, was_clip) = {
             let mut inner = lock(&self.inner);
             let was = inner.settings.enabled;
+            let was_clip = inner.settings.clip.text_active();
             inner.settings = s.clone();
             if let Some(l) = &inner.link {
                 let _ = l.tx.send(ToSync::Settings(s));
@@ -894,13 +1244,14 @@ impl SyncHost {
                 inner.holds = inner.holds.saturating_sub(1);
             }
             self.reconcile(&mut inner, Instant::now(), true);
-            was
+            (was, was_clip)
         };
         if was_enabled != now_enabled
             && let Some(h) = self.enabled_hook.get()
         {
             h(now_enabled);
         }
+        self.clip_switched(was_clip, now_clip);
         self.emit_status();
         Ok(())
     }
@@ -915,7 +1266,8 @@ impl SyncHost {
                 if inner.link.is_some() {
                     return true;
                 }
-                let wanted = inner.settings.enabled || inner.holds > 0;
+                let wanted =
+                    inner.settings.enabled || inner.settings.clip.enabled || inner.holds > 0;
                 if !wanted || !(self.installed)() || inner.sup.is_tripped() {
                     return false;
                 }
@@ -957,6 +1309,26 @@ impl SyncHost {
                 let r = self.forward(op, args, Some(self.command_timeout));
                 self.release_login_hold();
                 r
+            }
+            // 互传文件：开关关时不转给同步进程
+            op if wind_sync_ipc::is_transfer_op(op) && !wind_sync_ipc::ANY_FILE => {
+                Err(wind_sync_ipc::TRANSFER_DISABLED.into())
+            }
+            // 清除成功后，内存列表里已结束的也去掉并广播
+            Op::TransferClear => {
+                let r = self.forward(op, args, Some(self.command_timeout));
+                if r.is_ok() && lock(&self.inner).transfers.clear_ended() {
+                    self.emit_view();
+                }
+                r
+            }
+            // 局域网剪贴板与配对：同步进程须已因「同步剪贴板」开关在运行，不临时拉起
+            Op::PairOpen | Op::PairClose | Op::PairJoin | Op::ClipPeers => {
+                self.forward(op, args, Some(self.command_timeout))
+            }
+            // 连着存储逐个对象操作的命令（清空远端、建库、核对密钥）：慢存储上远超一般命令
+            Op::ResetRemote | Op::CreateKey | Op::ImportKey => {
+                self.forward(op, args, Some(self.command_timeout * LONG_COMMAND_FACTOR))
             }
             _ => self.forward(op, args, Some(self.command_timeout)),
         }
@@ -1066,6 +1438,87 @@ impl SyncHost {
             .unwrap_or_else(|_| Err(wind_sync_ipc::CLEAR_UNKNOWN.into()))
     }
 
+    /// 本机留有同步配置（不论开没开）。
+    fn is_configured(&self, inner: &Inner) -> bool {
+        inner.settings != SyncSettings::default()
+            || inner.status.has_secret
+            || self
+                .paths
+                .as_ref()
+                .is_some_and(|p| p.settings_file.exists())
+    }
+
+    /// 重置为默认设置之前断开同步：本机配过同步（哪怕已关闭）就清除同步配置，返回是否清了。
+    /// 已关闭的也要清：留着配置，日后再打开时重置造成的删除仍会传给其他设备。
+    pub fn detach_for_reset(&self) -> Result<bool, String> {
+        if !self.is_configured(&lock(&self.inner)) {
+            return Ok(false);
+        }
+        self.command(Op::ClearConfig, json!({ "confirm": true }))?;
+        Ok(true)
+    }
+
+    /// 供备份带上的同步配置：`{encrypted, settings, link?}`。`link` 是配置文本（存储、密码、密钥），
+    /// 设了口令就加密；`settings` 是其余设置，存储那几项去掉，免得口令之外还留一份地址与账号。
+    pub fn export_for_backup(&self, passphrase: Option<&str>) -> Result<Value, String> {
+        let mut settings = {
+            let inner = lock(&self.inner);
+            if !self.is_configured(&inner) {
+                return Err("本机没有配置数据同步".into());
+            }
+            inner.settings.clone()
+        };
+        let mut out = json!({ "encrypted": false });
+        if settings.backend.take().is_some() {
+            let mut args = json!({});
+            if let Some(p) = passphrase {
+                args["passphrase"] = p.into();
+            }
+            let mut r = self.command(Op::ExportLink, args)?;
+            out["link"] = r["link"].take();
+            out["encrypted"] = r["encrypted"].take();
+        }
+        settings.skip_cert_verify = false;
+        out["settings"] = json!(settings);
+        Ok(out)
+    }
+
+    /// 还原 [`Self::export_for_backup`] 的结果：先导入配置文本（要联网核对），再补回其余设置。
+    /// 前者失败即错、本机不变；后者失败只回一句说明。
+    pub fn import_from_backup(
+        &self,
+        config: &Value,
+        passphrase: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let saved: SyncSettings = serde_json::from_value(config["settings"].clone())
+            .map_err(|e| format!("备份里的同步配置读不懂: {e}"))?;
+        let link = config["link"].as_str();
+        if let Some(link) = link {
+            let mut args = json!({ "link": link });
+            if let Some(p) = passphrase {
+                args["passphrase"] = p.into();
+            }
+            self.command(Op::ImportLink, args)?;
+        }
+        let now = lock(&self.inner).settings.clone();
+        let merged = SyncSettings {
+            // 备份里没有存储时，本机的存储与开关不动
+            enabled: if link.is_some() {
+                saved.enabled
+            } else {
+                now.enabled
+            },
+            backend: now.backend,
+            skip_cert_verify: now.skip_cert_verify,
+            ..saved
+        };
+        match self.rpc("sync.setSettings", &json!({ "settings": merged })) {
+            Ok(_) => Ok(None),
+            Err(e) if link.is_some() => Ok(Some(format!("{e:#}"))),
+            Err(e) => Err(format!("{e:#}")),
+        }
+    }
+
     /// 清除结束（成败或同步进程退出）后采用结果：成功或设置文件已被删掉按已清除处理，否则以磁盘上的设置为准。
     fn settle_clear(&self, ok: bool) {
         let gone = self
@@ -1084,15 +1537,17 @@ impl SyncHost {
         if self.stopping.load(Ordering::SeqCst) {
             return;
         }
-        let was_enabled = {
+        let (was_enabled, was_clip) = {
             let mut inner = lock(&self.inner);
             let was = inner.settings.enabled;
+            let was_clip = inner.settings.clip.text_active();
             inner.settings = SyncSettings::default();
             inner.status = Status::default();
             inner.saved_identity = IdentitySnapshot::default();
             inner.track = Track::default();
-            was
+            (was, was_clip)
         };
+        self.clip_switched(was_clip, false);
         // 收到清除前的状态帧时可能刚写过快照
         if let Some(p) = &self.paths {
             match std::fs::remove_file(IdentitySnapshot::file(&p.state_dir)) {

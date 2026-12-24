@@ -59,6 +59,23 @@ fn manager(active: &str) -> EngineManager {
     EngineManager::with_store_override(&cfg, Some(data_dir()), None, Some(ov))
 }
 
+/// 建过引擎 / 反查索引才打「堆脏」记号，读一次清零：协调器的闲置清扫据此整理堆，
+/// 没建过东西的拍子不白整理。
+#[test]
+fn building_marks_heap_dirty_once() {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let em = manager("ra");
+    let _ = em.take_heap_dirty();
+    assert!(!em.take_heap_dirty(), "没建东西不打记号");
+    assert!(em.prewarm_schema("rb"));
+    assert!(em.take_heap_dirty(), "建了引擎");
+    assert!(!em.take_heap_dirty(), "读后清零");
+    assert!(em.prewarm_schema("rb"));
+    assert!(!em.take_heap_dirty(), "已加载的不重建，不打记号");
+    assert!(em.prewarm_reverse_index("ra"));
+    assert!(em.take_heap_dirty(), "建了反查索引");
+}
+
 /// 混输自建子引擎、不用表里那份独立成员引擎：保护它只是多留一份没人用的副本。
 #[test]
 fn members_of_loaded_mixed_are_not_protected() {

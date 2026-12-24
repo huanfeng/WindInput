@@ -27,6 +27,7 @@ fn mouse(delay_ms: u64) -> (CandidateMouse, Receiver<UiEvent>) {
         engaged: false,
         engage_at: None,
         pending_raw: -1,
+        release_at: None,
         engage_delay_ms: delay_ms,
         hwnd: HWND::default(),
         dragging: false,
@@ -40,11 +41,9 @@ fn mouse(delay_ms: u64) -> (CandidateMouse, Receiver<UiEvent>) {
         tip_hold: TipHold::Off,
         tip_released: false,
         tip_for: Rc::new(Cell::new(-1)),
-        deferred: None,
-        tip_rect: None,
         tip_visible: None,
-        tip_best: None,
-        last_pos: None,
+        ctrl_down: || false,
+        follow: None,
     };
     (m, rx)
 }
@@ -193,7 +192,7 @@ fn release_after_fresh_engage_same_target() {
     m.flush(later(), 0);
     assert_eq!(m.tip_hold, TipHold::AwaitMove, "菜单一关、鼠标没动：仍压着");
     real_move(&mut m, 6);
-    let armed = m.engage_at.expect("真实移动武装闸门");
+    let armed = m.release_at.expect("真实移动武装解除时刻");
     m.flush(armed - Duration::from_millis(1), 0);
     assert!(m.tip_hold.active(), "延迟没走完不解除");
     m.flush(armed, 0);
@@ -215,7 +214,29 @@ fn release_after_fresh_engage_new_target() {
     m.flush(Instant::now() + HOLD_MENU_TIMEOUT * 3, 0);
     assert_eq!(m.tip_hold, TipHold::Off);
     assert!(!m.tip_released);
-    assert_eq!(hovers(&rx), vec![1]);
+    assert_eq!(
+        hovers(&rx).last(),
+        Some(&1),
+        "菜单关后高亮已即时跟随，解除时再确认一次"
+    );
+}
+
+/// 已激活的窗口：右键菜单关闭后高亮立刻跟随光标（不等解除延迟），只有气泡还压着。
+#[test]
+fn highlight_follows_at_once_after_menu_closes() {
+    let (mut m, rx) = engaged_on_first(DELAY);
+    right_click(&mut m, 5);
+    set_menu_visible(true);
+    m.flush(Instant::now(), 0);
+    real_move(&mut m, 25);
+    assert!(
+        hovers(&rx).is_empty(),
+        "菜单开着，高亮是菜单的作用对象，不动"
+    );
+    set_menu_visible(false);
+    real_move(&mut m, 26);
+    assert_eq!(hovers(&rx), vec![1], "菜单关后立即切高亮");
+    assert!(m.tip_hold.active(), "气泡仍压着，等延迟");
 }
 
 /// M1：压制期间候选重绘过、协调器把悬停清成 -1（UI 画的是 -1），而 `last_hover` 还是 0。
@@ -398,44 +419,7 @@ fn outside_right_press_elsewhere_is_ignored() {
     assert_eq!(menu_requests(&rx), 0);
 }
 
-// ---- 悬停宽限与强制隐藏（设计 §7.6 C）----
-
-#[test]
-fn hover_move_table() {
-    use HoverMove::*;
-    // 气泡跟着候选 0：去往「无」宽限，去往候选 1 切换延迟。
-    assert_eq!(hover_move(0, -1, 0), Defer(TIP_GRACE));
-    assert_eq!(
-        hover_move(0, TAG_PAGE_PREV, 0),
-        Defer(TIP_GRACE),
-        "翻页器按「无」"
-    );
-    assert_eq!(hover_move(0, 1, 0), Defer(TIP_SWITCH));
-    // 气泡不跟着移开的那个候选（没显示 / 跟着别的）：即时。
-    assert_eq!(hover_move(0, -1, -1), Now);
-    assert_eq!(hover_move(0, 1, 1), Now);
-    assert_eq!(hover_move(-1, 0, -1), Now);
-    assert_eq!(
-        hover_move(TAG_PAGE_PREV, 0, TAG_PAGE_PREV),
-        Now,
-        "翻页器没有气泡"
-    );
-    assert!(TIP_SWITCH < TIP_GRACE);
-}
-
-#[test]
-fn resolve_deferred_table() {
-    let t0 = Instant::now();
-    let until = t0 + TIP_GRACE;
-    assert_eq!(resolve_deferred(t0, until, false), Deferred::Wait);
-    assert_eq!(resolve_deferred(until, until, false), Deferred::Fire);
-    assert_eq!(
-        resolve_deferred(t0, until, true),
-        Deferred::Cancel,
-        "进了气泡就撤"
-    );
-    assert_eq!(resolve_deferred(until, until, true), Deferred::Cancel);
-}
+// ---- 悬停即时跟随与 Ctrl 固定气泡 ----
 
 /// 已激活、悬停在候选 0 上且气泡跟着它。
 fn engaged_on_0() -> (CandidateMouse, Receiver<UiEvent>) {
@@ -443,185 +427,84 @@ fn engaged_on_0() -> (CandidateMouse, Receiver<UiEvent>) {
     m.engaged = true;
     m.last_hover = 0;
     m.tip_for.set(0);
+    m.tip_visible = Some(Rc::new(Cell::new(true)));
     (m, rx)
 }
 
-/// 候选 → 空隙 → 气泡：穿过空隙时不发 `Hover(-1)`；进了气泡则整个撤掉，悬停留在 0。
+/// 已激活后高亮 / 气泡即时跟随：穿过空隙、擦过邻居都不延后。
 #[test]
-fn gap_on_the_way_to_tip_keeps_hover() {
+fn hover_follows_without_grace() {
     let (mut m, rx) = engaged_on_0();
     real_move(&mut m, 15);
-    assert!(hovers(&rx).is_empty(), "空隙里不得立刻清悬停");
-    assert!(m.deferred.is_some());
-    m.resolve_deferred(later(), true);
-    assert!(hovers(&rx).is_empty(), "进了气泡：撤掉");
-    assert!(m.deferred.is_none());
+    assert_eq!(hovers(&rx), vec![-1], "移到空隙立刻清悬停");
+    real_move(&mut m, 25);
+    assert_eq!(hovers(&rx), vec![1], "移到邻居立刻切");
+}
+
+/// 按住 Ctrl：气泡显示着时悬停固定在原候选，鼠标可以穿过别的候选；松开后照常跟随。
+#[test]
+fn ctrl_pins_hover_while_tip_is_up() {
+    let (mut m, rx) = engaged_on_0();
+    m.ctrl_down = || true;
+    real_move(&mut m, 15);
+    real_move(&mut m, 25);
+    assert!(hovers(&rx).is_empty(), "固定期间不发悬停变化");
     assert_eq!(m.last_hover, 0);
-}
-
-/// 朝向判据：气泡在右侧顶端时，水平右移、斜着往上右移都算；往左、往下偏离得比靠近快、
-/// 原地不动都不算。气泡在下方时（收起态横排）同理换一条轴。
-#[test]
-fn heading_to_tip_table() {
-    let right_top = (100, 0, 200, 40);
-    assert!(
-        heading_to_tip((10, 120), (14, 120), right_top),
-        "沿行水平右移"
-    );
-    assert!(heading_to_tip((10, 120), (14, 116), right_top), "斜着往上");
-    assert!(
-        !heading_to_tip((10, 120), (14, 126), right_top),
-        "往下偏得比靠近快"
-    );
-    assert!(!heading_to_tip((10, 120), (6, 120), right_top), "往回走");
-    assert!(!heading_to_tip((10, 120), (10, 120), right_top), "没动");
-    assert!(
-        heading_to_tip((10, 20), (12, 26), right_top),
-        "跨度内上下随意"
-    );
-    let left = (-200, 0, -100, 40);
-    assert!(heading_to_tip((10, 20), (6, 20), left), "气泡在左侧：左移");
-    let below = (0, 50, 80, 120);
-    assert!(
-        heading_to_tip((40, 10), (40, 14), below),
-        "气泡在下方：下移"
-    );
-    assert!(!heading_to_tip((40, 10), (40, 6), below));
-    assert!(
-        !heading_to_tip((150, 60), (151, 60), (100, 0, 200, 100)),
-        "已在气泡上"
-    );
-}
-
-/// 宽限里朝气泡继续移动：截止顺延；背离气泡：照旧取较早者、不顺延。
-#[test]
-fn moving_toward_tip_extends_the_grace() {
-    let run = |tip: (i32, i32, i32, i32)| {
-        let (mut m, _rx) = engaged_on_0();
-        m.tip_rect = Some(tip);
-        m.tip_visible = Some(Rc::new(Cell::new(true)));
-        real_move(&mut m, 5);
-        real_move(&mut m, 22);
-        let first = m.deferred.expect("移开气泡所属候选应延后");
-        std::thread::sleep(Duration::from_millis(2));
-        real_move(&mut m, 25);
-        (first, m.deferred.unwrap())
-    };
-    let (first, after) = run((100, 0, 200, 40));
-    assert!(after > first, "朝右侧气泡移动：顺延");
-    let (first, after) = run((-200, 0, -100, 40));
-    assert_eq!(after, first, "背离气泡：不顺延");
-}
-
-/// 指针停在格子上左右抖动：一来一回刷不出离气泡的新低，截止不再往后推。
-#[test]
-fn jitter_does_not_keep_extending() {
-    let (mut m, _rx) = engaged_on_0();
-    m.tip_rect = Some((100, 0, 200, 40));
-    m.tip_visible = Some(Rc::new(Cell::new(true)));
-    real_move(&mut m, 5);
-    real_move(&mut m, 25);
+    m.ctrl_down = || false;
     real_move(&mut m, 26);
-    let settled = m.deferred.unwrap();
-    for x in [25, 26, 25, 26] {
-        std::thread::sleep(Duration::from_millis(2));
-        real_move(&mut m, x);
-    }
-    assert_eq!(m.deferred.unwrap(), settled, "抖动不顺延");
+    assert_eq!(hovers(&rx), vec![1], "松开 Ctrl 后恢复跟随");
 }
 
-/// 气泡已自己收起（`tip_rect` 还是旧值）：不按它判朝向。
+/// 没有气泡可固定（没显示 / 没跟着任何候选）：Ctrl 不影响悬停。
 #[test]
-fn hidden_tip_does_not_extend() {
-    let (mut m, _rx) = engaged_on_0();
-    m.tip_rect = Some((100, 0, 200, 40));
+fn ctrl_without_tip_does_not_pin() {
+    let (mut m, rx) = engaged_on_0();
+    m.ctrl_down = || true;
     m.tip_visible = Some(Rc::new(Cell::new(false)));
-    real_move(&mut m, 5);
-    real_move(&mut m, 22);
-    let first = m.deferred.unwrap();
-    std::thread::sleep(Duration::from_millis(2));
     real_move(&mut m, 25);
-    assert_eq!(m.deferred.unwrap(), first);
-}
-
-/// 宽限到期仍不在气泡上（也没回来）：照发。
-#[test]
-fn gap_fires_after_grace() {
+    assert_eq!(hovers(&rx), vec![1], "气泡已收起");
     let (mut m, rx) = engaged_on_0();
-    real_move(&mut m, 15);
-    m.resolve_deferred(Instant::now(), false);
-    assert!(hovers(&rx).is_empty(), "未到期不发");
-    m.resolve_deferred(later(), false);
-    assert_eq!(hovers(&rx), vec![-1]);
-    assert_eq!(m.last_hover, -1);
-}
-
-/// 宽限期内回到原候选：待发作废，到期也不发。
-#[test]
-fn return_to_same_candidate_cancels() {
-    let (mut m, rx) = engaged_on_0();
-    real_move(&mut m, 15);
-    real_move(&mut m, 5);
-    assert!(m.deferred.is_none());
-    m.resolve_deferred(later(), false);
-    assert!(hovers(&rx).is_empty());
-}
-
-/// 擦过相邻候选：不立刻切换，切换延迟到期才发；期间进了气泡则不切。
-#[test]
-fn crossing_neighbour_defers_switch() {
-    let (mut m, rx) = engaged_on_0();
-    real_move(&mut m, 25);
-    assert!(hovers(&rx).is_empty(), "擦过候选 1 不立刻切");
-    let until = m.deferred.expect("延后");
-    assert!(until <= Instant::now() + TIP_SWITCH);
-    m.resolve_deferred(until, false);
-    assert_eq!(hovers(&rx), vec![1]);
-    // 进了气泡的那种。
-    let (mut m, rx) = engaged_on_0();
-    real_move(&mut m, 25);
-    m.resolve_deferred(later(), true);
-    assert!(hovers(&rx).is_empty());
-}
-
-/// 先进空隙（宽限）、再到另一个候选：按较早的切换延迟收紧，不顺延。
-#[test]
-fn switch_after_gap_tightens_deadline() {
-    let (mut m, _rx) = engaged_on_0();
-    real_move(&mut m, 15);
-    let grace = m.deferred.unwrap();
-    real_move(&mut m, 25);
-    assert!(m.deferred.unwrap() < grace);
-}
-
-/// 气泡没跟着移开的候选：悬停照旧即时。
-#[test]
-fn no_tip_no_grace() {
-    let (mut m, rx) = engaged_on_0();
+    m.ctrl_down = || true;
     m.tip_for.set(-1);
-    real_move(&mut m, 15);
-    assert_eq!(hovers(&rx), vec![-1]);
-    assert!(m.deferred.is_none());
+    real_move(&mut m, 25);
+    assert_eq!(hovers(&rx), vec![1], "气泡没跟着候选");
 }
 
-/// 窗口层：tick 在光标进了气泡时撤掉待发；到期时间进入 next_deadline。
+fn with_pager(m: &mut CandidateMouse) {
+    m.hit_rects.push((
+        TAG_PAGE_NEXT,
+        Rect {
+            x: 40.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+        },
+    ));
+}
+
+/// 右键翻页箭头：与空白处一样弹主菜单（箭头的命中 tag 是 100001，不能当候选下标）。
 #[test]
-fn window_tick_cancels_when_cursor_on_tip() {
-    let (mut w, rx) = window();
-    assert_eq!(w.tip_for.get(), 0, "显示气泡即记下它跟着谁");
-    {
-        let mut m = w.mouse.borrow_mut();
-        m.engaged = true;
-        m.last_hover = 0;
-        real_move(&mut m, 15);
-    }
-    let _ = hovers(&rx);
-    let until = w.mouse.borrow().deferred.expect("延后");
-    assert_eq!(w.next_deadline(), Some(until));
-    w.tooltip_mut().unwrap().stub_on_tip(true);
-    w.tick();
-    assert!(w.mouse.borrow().deferred.is_none());
-    assert!(hovers(&rx).is_empty());
+fn right_click_on_pager_opens_main_menu() {
+    let (mut m, rx) = mouse(DELAY);
+    with_pager(&mut m);
+    right_click(&mut m, 45);
+    let evs: Vec<UiEvent> = rx.try_iter().collect();
+    assert!(
+        matches!(evs.as_slice(), [UiEvent::RequestMainMenu(_)]),
+        "{evs:?}"
+    );
+}
+
+/// 点翻页箭头走 `PageClick`（与滚轮的 `Page` 区分：点击才收起展开态、才让光标跟随）。
+#[test]
+fn pager_click_sends_page_click() {
+    let (mut m, rx) = mouse(DELAY);
+    with_pager(&mut m);
+    m.on_message(HWND::default(), WM_LBUTTONDOWN, WPARAM(0), lp(45, 5));
+    m.on_message(HWND::default(), WM_LBUTTONUP, WPARAM(0), lp(45, 5));
+    let evs: Vec<UiEvent> = rx.try_iter().collect();
+    assert!(matches!(evs.as_slice(), [UiEvent::PageClick(1)]), "{evs:?}");
+    assert!(!m.dragging, "按在翻页箭头上不起拖");
 }
 
 /// Esc / 上屏 / 失焦（候选窗收起）：光标就停在气泡上、跟踪挂着，气泡也得收；待发的
@@ -634,14 +517,12 @@ fn candidate_hide_force_hides_tip_under_cursor() {
         t.stub_on_tip(true);
         t.simulate_move();
     }
-    w.mouse.borrow_mut().deferred = Some(later());
     w.hide();
     assert!(!tip_shown(&w), "候选窗收起，气泡不得残留");
     assert_eq!(w.tip_for.get(), -1);
-    assert!(w.mouse.borrow().deferred.is_none());
 }
 
-/// 悬停变成「无」（协调器重绘）：`tip_for` 随之清掉，不再对后续移动延后。
+/// 悬停变成「无」（协调器重绘）：`tip_for` 随之清掉，Ctrl 也就无气泡可固定。
 #[test]
 fn tip_for_clears_when_tip_goes_away() {
     let (mut w, _rx) = window();

@@ -50,6 +50,9 @@ dict_cache_policy = "lock"
 [schema.codetable]
 # 顶码上屏：输入超过满码长时，取前几码的首选上屏。
 top_code_commit = true
+# 空码顶功：整串没有候选、去掉最后一码仍有候选时，把那一段的高亮候选顶上屏，最后一码留下续打。
+# 不受满码长限制，适合码长不固定的顶功方案；还能续打成更长编码的简码不会被顶。
+top_on_empty = false
 # 满码仍无候选时清空输入缓冲。
 clear_on_empty_max = false
 # 满码且候选唯一精确时自动上屏。
@@ -281,7 +284,7 @@ allow_full_pinyin = false
 
 # 辅助码：在拼音候选上再按字形筛一轮（打「时间」的拼音，再敲 om 只留字形对得上的）。
 # 方案级 [engine.aux_code] 声明方案用哪张码表，本段是行为基线；
-# 方案可用同名段的 enabled / max_phrase_len 逐字段覆盖，缺省回落本段，见 schema-config-layering.md §4。
+# 方案可用同名段的 enabled / max_phrase_len / any_position 等逐字段覆盖，缺省回落本段，见 schema-config-layering.md §4。
 [schema.pinyin.aux_code]
 # 总开关。开启会改变已有按键的语义（双拼下反引号从标点变成进入筛选模式），并把码表读进内存，
 # 所以默认关闭，由用户表态。
@@ -300,6 +303,12 @@ direct = false
 #   true   连续：辅码可打在任一音节后，适合长句（go + kqk → 「国情」）
 #   false  串尾：只在整串末尾敲 1～2 位，词组任一字命中，适合单次打词组（uidu + pl → 「释读」）
 continuous = true
+# 直接辅助码每个字最多敲几位：1 = 只认 1 位；2 = 1 位或 2 位。只在 direct 开启时起作用，不影响按引导键的筛选。
+direct_max_len = 2
+# 按引导键筛选时，词组怎么对辅码：
+#   false  从第一个字起逐字对，每字一位（是吗：是 oz、吗 km → 敲 ok）
+#   true   任意位置：可以跳过前面的字、一个字也可以敲多位（敲 k、km、ok 都能筛出「是吗」），筛出的词会更多
+any_position = false
 
 # 拼音调频。half_life 为 0 时用词频 store 的内置默认。
 [schema.pinyin.frequency]
@@ -1167,6 +1176,7 @@ toggle_s2t = "ctrl+shift+j"
 # 繁入简出的开关键，none 表示不绑。
 toggle_t2s = "none"
 # 激活清风输入法（切换到本输入法）的快捷键，通过系统的输入法直接切换热键注册表生效。
+# 在 Windows「输入语言热键」里另配的热键会保留，两个都能用；清空表示只用 Windows 里配的。
 activate_ime = "ctrl+shift+["
 # 截屏的快捷键。
 take_screenshot = "ctrl+shift+f11"
@@ -1224,6 +1234,9 @@ key_actions = {}
 #                           上一屏 / 下一屏：候选展开后翻整屏，未展开时与翻页相同
 #   highlight_up / highlight_down
 #                           移动高亮候选
+#   grid_category_prev / grid_category_next
+#                           候选展开后切到上一个 / 下一个分类标签（全部、单字、词组…），同展开时的
+#                           Shift+Tab / Tab；未展开时这个键照常。Tab 另有绑定时可换个键用这两个
 #   cancel                  放弃当前输入，等同 Esc（别名 clear）
 #   none                    在会话态禁用该键
 #   select_candidate:N      选中当前页第 N 个候选，N 从 1 起，2 即次选键
@@ -1264,9 +1277,10 @@ session_actions = {}
 # 否则 Ctrl+A 的那一下 Ctrl 就会选走候选。与 toggle_mode_keys 撞键时：有候选选词，
 # 无候选切中英文（候选不足以命中该位次则吞键，不切换）。
 select_key_groups = ["semicolon_quote"]
-# 翻页键组。取值：pageupdown | minus_equal | comma_period | brackets | shift_tab，可多选，空数组为禁用。
+# 翻页键组。取值：pageupdown | minus_equal | comma_period | brackets | shift_tab | arrows（↑↓）。
+# 可多选，空数组为禁用。highlight_keys 默认含 arrows，这里再加 arrows 时 ↑↓ 改为翻页（翻页优先）。
 page_keys = ["pageupdown", "minus_equal"]
-# 移动高亮候选的键组。取值：arrows | tab，可多选，空数组为禁用。
+# 移动高亮候选的键组。取值：arrows（↑↓） | left_right（←→） | tab，可多选，空数组为禁用。
 highlight_keys = ["arrows", "tab"]
 # 以词定字：用成对标点键从当前高亮候选词中逐字上屏（第 1 键取第 1 字、第 2 键取第 2 字）。
 # 取值：comma_period（, .） | minus_equal（- =） | brackets（[ ]），空数组为禁用。
@@ -1314,6 +1328,9 @@ per_page = 7
 per_page_extended = 0
 # 单个候选最多显示的字数，超出截断。
 max_chars = 16
+# 候选被截断时保留末尾几个字、省略号移到中间（如「中华人民…务院」），便于区分同前缀的长短语。
+# 0 表示省略号在末尾。超出字数与超出窗口宽度两种截断都适用。
+truncate_keep_tail = 0
 
 # 候选窗最小尺寸，单位 dp（逻辑像素），0 表示不限制、跟随内容。横排、竖排各一套。
 # 下限针对整个窗口：候选仍按内容紧凑、左对齐排列，凑不满的部分留空；翻页栏、编码栏与内边距一并计入。
@@ -1344,6 +1361,10 @@ grid_pageupdown_screen = true
 grid_expand_advance = true
 # 展开态下逐行的翻页键（如 =）是否一次跳过带序号的行、落到第一行没序号的行；关闭则一次一行。
 grid_page_skip_numbered = false
+# 展开态的翻页栏（箭头与页码，在分类标签那一行）。取值：留空 | hide | auto | always
+#   留空   同未展开时：跟 pager_bar_display / page_number_display 的横排档走
+#   auto   多于一屏时显示，always 总是显示；这两档连页码一起显示
+grid_pager_display = ""
 # 展开态的分类标签（Tab / Shift+Tab 或鼠标点击切换）。可选：all 全部 | single 单字 | phrase 词组 | rare 生僻 | symbol 符号。
 # 数组只决定有哪些，顺序固定按上述次序；少于两个时不显示标签栏。
 grid_categories = ["all", "single", "phrase", "rare"]
@@ -1383,6 +1404,8 @@ preedit_display = "app_inline"
 syllable_separator = "'"
 # 翻页栏并入编码所在行并右对齐（竖排可省一行），candidate_top 与 candidate_inline 下都生效。
 pager_in_preedit = false
+# 点翻页箭头后，候选窗尺寸变化使按钮挪位时，鼠标跟着移到按钮的新位置。仅 Windows 生效。
+pager_follow_cursor = true
 
 # 候选序号标签，留空使用内置序号。
 index_labels = []
@@ -1401,9 +1424,10 @@ hide_window = false
 # 双击候选窗空白处（编码栏、内边距）把候选窗画面截图到剪贴板。候选项上单击即选词，故只认空白处。
 double_click_screenshot = false
 
-# 定位方式。取值：follow_caret | fixed
-#   follow_caret 跟随光标
-#   fixed        固定屏幕位置，不再随光标移动，也不再上翻
+# 定位方式。取值：follow_caret | fixed | follow_toolbar
+#   follow_caret   跟随光标
+#   fixed          固定屏幕位置，不再随光标移动，也不再上翻
+#   follow_toolbar 贴在工具栏右侧（放不下换左侧），底边对齐、向上展开；工具栏没显示时跟随光标
 position_mode = "follow_caret"
 # 跟随光标时的位置微调（dp），与主题自带偏移相加。X 正为向右，Y 正为远离光标（下方定位向下、上翻向上）。0 表示不偏移。
 offset_x = 0
@@ -1415,6 +1439,22 @@ shadow = "follow"
 # 固定模式下内容左上角的屏幕坐标，由拖动候选窗落盘。(0,0) 表示尚未设定，首显落到屏幕默认锚点。
 custom_x = 0
 custom_y = 0
+
+# 嵌入高亮候选在光标处：把当前高亮候选放进应用光标处的组合串里预览，只是预览，空格照常上屏。
+# 不改编码显示方式（preedit_display）。见 docs/design/inline-first-candidate.md。
+[ui.candidate.inline_highlight]
+enabled = false
+# 显示内容。取值：candidate | code_candidate
+#   candidate      只显示高亮候选
+#   code_candidate 编码 + 高亮候选
+content = "candidate"
+# 显示时机。取值：always | hidden | code_in_window
+#   always         总是
+#   hidden         仅候选窗隐藏时
+#   code_in_window 非嵌入编码模式：编码显示在候选窗里（candidate_top / candidate_inline）且候选窗看得见时
+timing = "always"
+# 联想态也嵌入高亮的联想候选。
+association = true
 
 # 候选注释：总开关、切换方式与模板语法。模板与分配写在 [[ui.comment.templates]] / [ui.comment.assign.*]，内置的见 system.comments.toml。
 [ui.comment]
@@ -1537,12 +1577,17 @@ offset_y = 0
 custom_x = 0
 custom_y = 0
 
-# 悬停提示（鼠标停在候选上弹出的气泡）。
+# 候选项提示（候选上弹出的气泡，可由鼠标悬停或按键显示）。
 [ui.tooltip]
-# 悬停提示总开关。关闭后鼠标停在候选上不弹气泡，下面的段列表一律不生效，
-# 也不再计算悬停内容，不为它预载反查编码、拆字等数据。
+# 候选项提示总开关。关闭后不弹气泡，下面的段列表一律不生效，
+# 也不再计算提示内容，不为它预载反查编码、拆字等数据。
 enabled = true
-# 悬停多久后显示，毫秒。
+# 鼠标悬停时弹出提示。关闭后鼠标只高亮候选、不弹气泡，下面的 delay 也不再起作用，
+# 提示只能用 session_actions 里绑的 toggle_tip 键按出来（如 session_actions = { lctrl = "toggle_tip" }）。
+hover = true
+# 展开候选时，提示末尾附「按住 Ctrl 键固定此窗口」一行。用熟了可关。
+pin_hint = true
+# 鼠标悬停多久后显示，毫秒。展开候选时按住 Ctrl 可把提示固定在原处，方便把鼠标移上去。
 delay = 200
 # 单行最多显示多少字（emoji 组合序列算一个字），超出截断加 …，0 表示不限。只影响显示，不影响复制与上屏取到的原文。
 max_chars = 200

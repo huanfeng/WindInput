@@ -58,11 +58,13 @@ pub(crate) struct DirectAuxPrev {
 pub(crate) fn continuous_opts(
     lookup: &Arc<AuxLookupNow>,
     separator: Option<Arc<str>>,
+    max_len: usize,
 ) -> wind_engine::engine::ConvertOptions {
     wind_engine::engine::ConvertOptions {
         sp_raw_lattice: true,
         aux_continuous: Some(lookup.clone() as Arc<dyn wind_engine::AuxCharLookup>),
         aux_preedit_separator: separator,
+        aux_max_len: Some(max_len),
         ..Default::default()
     }
 }
@@ -71,11 +73,12 @@ pub(crate) fn continuous_opts(
 pub(crate) struct ContinuousAux {
     pub(crate) lookup: Arc<AuxLookupNow>,
     pub(crate) separator: Option<Arc<str>>,
+    pub(crate) max_len: usize,
 }
 
 impl ContinuousAux {
     pub(crate) fn opts(&self) -> wind_engine::engine::ConvertOptions {
-        continuous_opts(&self.lookup, self.separator.clone())
+        continuous_opts(&self.lookup, self.separator.clone(), self.max_len)
     }
 }
 
@@ -119,6 +122,7 @@ impl Coordinator {
         Some(ContinuousAux {
             lookup: Arc::new(lookup),
             separator: settings.preedit_separator.clone(),
+            max_len: settings.direct_max_len,
         })
     }
 
@@ -213,6 +217,10 @@ impl Coordinator {
     ) {
         // 连续模式串尾一步只做奇数长 1 位；末字 2 位由引擎出，单字 2 位与万象一致，需 `/` 才提前。
         if continuous.is_some() && split.aux.len() == 2 {
+            return;
+        }
+        // 用户限定只认 1 位：偶数长度不拆辅码。
+        if split.aux.len() > settings.direct_max_len {
             return;
         }
         let lookup = match continuous {
@@ -386,7 +394,11 @@ impl Coordinator {
             })),
             // 连续模式下与主转换同一份选项（前缀里也可能有词中辅码），快照与兜底才一致。
             ..if continuous {
-                continuous_opts(lookup, settings.preedit_separator.clone())
+                continuous_opts(
+                    lookup,
+                    settings.preedit_separator.clone(),
+                    settings.direct_max_len,
+                )
             } else {
                 Default::default()
             }

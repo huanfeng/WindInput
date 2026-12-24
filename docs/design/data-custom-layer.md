@@ -49,6 +49,8 @@
 | `compat.toml` | 按进程名条目合并 | 按条目合并（三层） | `app_compat.rs` 加载器 |
 | `pinyin_map.txt`、`system.*.toml`、`schemas/common_chars.txt` | 整表替换 | 整表替换 | `resolve_data_file` |
 | `schemas/*.schema.toml`、`schemas/<id>/**` | 逐文件覆盖 + 枚举合并 | 同左 + hide 清单 | `resolve_schema_file`、`installed_schemas` |
+| `phrases/<id>.phrases.toml` | 逐文件覆盖 + 枚举合并（一个文件一组系统短语，见 `phrase-groups.md`） | 同左，无 hide：默认关掉某组靠同名文件写 `enabled = false`。任一层有旧单文件 `system.phrases.toml` 时，`data` 与本层的组都不枚举 | `wind_phrase::groups::builtin_group_files` |
+| 用户短语分库（`phrases/*.phrases.dict.yaml`）、`phrases/{index,libs}.toml` | 只在用户层 | **不适用**，放进来不读，`config check --custom` 告警 | `wind-store/src/phrase_libs.rs` |
 | `themes/`、`opencc/` | 搜索链按名覆盖 | 同左 + hide 清单 | `theme_search_dirs`、`join("opencc")` |
 | `schema_overrides/{id}.toml` | 用户层方案覆盖 | **本期不支持** | 见 §5 |
 
@@ -883,7 +885,10 @@ hide = ["key:input.temp_english.*", "key:input.english_case_cycle_key", "feature
    `"," = ["，"]` 而不是 `"," = "，"`；`[ui.font.scripts]` 同理（`latin = ["Consolas"]`）。
    写错的后果是那一整段配置在加载时被丢掉换成默认，**每个用户、每次启动**都会踩到。
 
-9. **打包前跑一次 `wind_input config check --custom <目录> --data <目录>`。** 上面这几条
+9. **随包短语写成 `data_custom/phrases/<id>.phrases.toml`，不要与 `system.phrases.toml` 混放**：旧单文件在
+   场时各组都不读。用户层的短语分库与开关文件放进定制包无效。
+
+10. **打包前跑一次 `wind_input config check --custom <目录> --data <目录>`。** 上面这几条
    连同配置键的类型/值域、以及「把你的定制层真的加载一遍」的结果，它都会当场报出来，
    并给出该改哪个文件的哪个键。`--data` 省略时会自动找 `--custom` 同级的 `data/`。
 

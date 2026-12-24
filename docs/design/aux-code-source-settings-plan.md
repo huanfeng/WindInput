@@ -11,8 +11,8 @@
 **Spec:** `docs/design/aux-code-schema-source.md` §6；R8 呈现规范 `docs/architecture/config-design-rules.md`。
 
 **工作位置：**
-- 核心：worktree `/home/dufeng/develop/windinput/wt-auxsrc/WindInput`，分支 `feat/aux-code-source`。
-- 设置端：worktree `/home/dufeng/develop/windinput/wt-auxsrc/wind-setting`，分支 `feat/aux-code-source`（`Cargo.toml` 的 `../WindInput` 正好指向上面那个核心 worktree；`../wind-ui-rust` 是软链到主 checkout）。
+- 核心：worktree `../wt-auxsrc/WindInput`，分支 `feat/aux-code-source`。
+- 设置端：worktree `../wt-auxsrc/wind-setting`，分支 `feat/aux-code-source`（`Cargo.toml` 的 `../WindInput` 正好指向上面那个核心 worktree；`../wind-ui-rust` 是软链到主 checkout）。
 - harness 每条命令后 cwd 会复位——**每条 Bash 都显式 `cd`**。
 
 ## Global Constraints
@@ -24,8 +24,8 @@
 - 「全部恢复跟随」一并清这一行；卡片摘要「已自定义 N 项」计入它。
 - 下拉选项：方案在前、码表在后；每项右侧徽章区分「输入方案」/「辅助码表」。
 - 核心新增的旁路字段必须登记进 `READONLY_SIDECAR_FIELDS`（否则会随 saveConfig 落进 override）。
-- 核心测试：`cd <核心 worktree>/wind_input && mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata <filter>`。
-- 设置端测试：`cd /home/dufeng/develop/windinput/wt-auxsrc/wind-setting && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-setting-auxsrc ./scripts/dev.sh st`（全量，经 wine）；检查 `... ./scripts/dev.sh sk`。
+- 核心测试：`cd <核心 worktree>/wind_input && mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata <filter>`。
+- 设置端测试：`cd ../wt-auxsrc/wind-setting && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-setting-auxsrc ./scripts/dev.sh st`（全量，经 wine）；检查 `... ./scripts/dev.sh sk`。
 - 格式化只对改动文件 `rustfmt --edition 2024`；禁 `cargo fmt --all`。
 - 提交：`git commit -F - --only -- <路径>`（新文件先 `git add -- <文件>`）；禁 `git add -A` / `.` / `commit -a` / `stash` / `reset --hard`。两个 worktree 各有一处与本任务无关的未提交 `Cargo.lock` 改动，**不要提交它**。
 - 注释中文，风格对齐所在文件。
@@ -84,7 +84,7 @@
 
 - [ ] **Step 2: 跑，确认失败**（`auxCodeBaseFiles` 为 null）
 
-`cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input && mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata get_config_exposes_aux_code_base_files`
+`cd ../wt-auxsrc/WindInput/wind_input && mkdir -p /tmp/wct-auxsrc && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-auxsrc TMPDIR=/tmp/wct-auxsrc cargo test -p wind-webdata get_config_exposes_aux_code_base_files`
 
 - [ ] **Step 3: 实现**
 
@@ -115,7 +115,7 @@
 - [ ] **Step 5: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/WindInput/wind_input
+cd ../wt-auxsrc/WindInput/wind_input
 rustfmt --edition 2024 crates/wind-webdata/src/lib.rs
 git commit -F - --only -- crates/wind-webdata/src/lib.rs <<'EOF'
 feat(webdata): schema.getConfig 附带 auxCodeBaseFiles —— 设置页区分「跟随方案」与用户选的辅助码来源
@@ -212,7 +212,7 @@ EOF
     }
 ```
 
-运行 `cd /home/dufeng/develop/windinput/wt-auxsrc/wind-setting && CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-setting-auxsrc ./scripts/dev.sh st`，确认编译失败（函数不存在）。
+运行 `cd ../wt-auxsrc/wind-setting && CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-setting-auxsrc ./scripts/dev.sh st`，确认编译失败（函数不存在）。
 
 - [ ] **Step 3: 实现纯函数**
 
@@ -328,12 +328,12 @@ fn aux_src_write(over: bool, pick: Option<&str>) -> Value {
 
 另加一条走 mock 的端到端：打开拼音族方案（mock 下 `auxCodeBaseFiles == files`）⇒ `settings_aux_src_over` 为 false、跟随文字为「笔画」；不做任何修改走一遍保存逻辑 ⇒ `cfg` 里 `engine.aux_code.files` 保持原值、不写 null（打开即关不脏）。（照现有 mock 端到端测试的构造方式写；若该对话框的 seed/save 需要实际 UI 才能驱动，改为直接对 seed/save 抽出的函数测，并在报告里说明。）
 
-- [ ] **Step 6: 跑设置端全量** `CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-setting-auxsrc ./scripts/dev.sh st`，0 失败。
+- [ ] **Step 6: 跑设置端全量** `CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-setting-auxsrc ./scripts/dev.sh st`，0 失败。
 
 - [ ] **Step 7: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/wind-setting
+cd ../wt-auxsrc/wind-setting
 rustfmt --edition 2024 src/rpc.rs src/dialogs/schema_manager.rs
 git commit -F - --only -- src/rpc.rs src/dialogs/schema_manager.rs <<'EOF'
 feat(schema): 辅助码来源的判定与落盘 —— 跟随方案 / 选一个来源 / 多条只读，接 schema.auxCodeSources
@@ -399,13 +399,13 @@ EOF
 - [ ] **Step 3: 全量测试** `./scripts/dev.sh st`（带上面的 CARGO_TARGET_DIR），0 失败。
 
 - [ ] **Step 4: 目视**：在 mock 下截这一屏两张图（跟随态、勾选态）：
-  `cd /home/dufeng/develop/windinput/wt-auxsrc/wind-setting && WIND_RPC_MOCK=1 CARGO_TARGET_DIR=/home/dufeng/.cache/wi-tgt-setting-auxsrc cargo xwin run --target x86_64-pc-windows-msvc -- <打开方案设置对话框到拼音族方案「方案自定义」页的参数> --screenshot /tmp/wct-auxsrc/aux-src-follow.png`
+  `cd ../wt-auxsrc/wind-setting && WIND_RPC_MOCK=1 CARGO_TARGET_DIR=$HOME/.cache/wi-tgt-setting-auxsrc cargo xwin run --target x86_64-pc-windows-msvc -- <打开方案设置对话框到拼音族方案「方案自定义」页的参数> --screenshot /tmp/wct-auxsrc/aux-src-follow.png`
   （参数以 `src/main.rs` 的截图 / 直达参数为准；若该对话框没有直达参数，报告里说明并改为给出人工验证判据。）用 Read 看图，确认：行在两行之间、跟随文字「跟随方案（笔画）」完整不截断、三行右侧控件左边界对齐。
 
 - [ ] **Step 5: 格式化并提交**
 
 ```bash
-cd /home/dufeng/develop/windinput/wt-auxsrc/wind-setting
+cd ../wt-auxsrc/wind-setting
 rustfmt --edition 2024 src/dialogs/schema_manager.rs src/search/index.rs
 git commit -F - --only -- src/dialogs/schema_manager.rs src/search/index.rs <<'EOF'
 feat(schema): 辅助码卡片加「辅助码来源」一行 —— 跟随方案或选一个输入方案 / 辅助码表

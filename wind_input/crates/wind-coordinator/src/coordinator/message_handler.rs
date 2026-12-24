@@ -32,6 +32,34 @@ impl Coordinator {
         }
     }
 
+    /// 空闲 Esc 落到透传时，让宿主侧顺带收掉残留的组合 / 候选状态，再把键重放给应用。
+    ///
+    /// `host_gates_keys`：宿主侧有没有「无会话就不转发 Esc」的前置闸门（Windows 的 DLL 有）。
+    /// 有闸门而 Esc 仍到了这里，说明 DLL 以为会话还在、与服务端失步。裸 `PassThrough` 不清 DLL 的
+    /// 会话位与残留组合，此后每个 Esc 都要「吃了再吐」（部分宿主会因此丢键），直到下次组合或换焦点。
+    /// 没有闸门的平台每个空闲 Esc 都会到这里，保持裸透传。
+    pub(crate) fn resync_host_on_idle_escape(
+        &self,
+        data: &KeyEventData,
+        action: KeyAction,
+        host_gates_keys: bool,
+    ) -> KeyAction {
+        if !host_gates_keys
+            || data.key_code != keymap::VK_ESCAPE
+            || data.modifiers & MOD_SHORTCUT != 0
+            || !matches!(action, KeyAction::PassThrough)
+            || self.has_active_session()
+        {
+            return action;
+        }
+        debug!("空闲 Esc 被转发上来：宿主侧会话状态残留，收掉后重放");
+        // 热键会话位只能由推送清（DLL 不在本地清），一并对齐。
+        self.hotkey_session_force_push
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.push_hotkey_session_if_changed();
+        KeyAction::ClearCompositionThenPassThrough
+    }
+
     /// 当前焦点应用的上屏换行档位：per-app（compat `[[commit_newline]]`）→ 全局
     /// （`input.commit_newline`）→ 默认 [`NewlineStyle::Keep`]。
     ///
@@ -203,10 +231,10 @@ impl Coordinator {
 
 /// 宿主报来的屏幕坐标的钳制范围。±2^24 远超任何真实屏幕，又给菜单定位里的「坐标 + 宽高」
 /// 留足 i32 余量：任意 i32 原样进去，`popup_menu` 的定位加法在 dev 构建溢出 panic、release 回绕。
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 const HOST_COORD_LIMIT: i32 = 1 << 24;
 
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 fn clamp_host_coord(v: i32) -> i32 {
     v.clamp(-HOST_COORD_LIMIT, HOST_COORD_LIMIT)
 }
@@ -216,7 +244,7 @@ fn clamp_host_coord(v: i32) -> i32 {
 /// 工作区」（全 0）处理——菜单仍能弹，只是不做翻转，越界交给 addon 那边看得见的溢出。
 /// `lx`/`ly`（右键点在悬停提示位图内的坐标）只有悬停提示菜单带，缺了按 `None`。
 /// 坐标一律钳到 [`HOST_COORD_LIMIT`] 以内。
-#[cfg(ext_presenter)]
+#[cfg(any(ext_presenter, windows))]
 fn decode_menu_open(body: &[u8]) -> Option<crate::handle_menu::MenuOpenRequest> {
     use crate::handle_menu::MenuOpenRequest;
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -380,6 +408,8 @@ impl MessageHandler for Coordinator {
             // 必须先校正名字再刷规则：下一步是缓存优先的，缓存错了它照抄。新进程必连一次，
             // 这是 pid_names 唯一的自愈时机（见 revalidate_pid_name）。
             self.revalidate_pid_name(pid, &crate::coordinator::process_name(pid));
+            self.entry_state
+                .note_process_start(pid, wind_dict::build_guard::process_start_time(pid));
             self.apply_connected_pid_compat(pid, crate::foreground_pid());
         }
         // 新连接 = 新的 DLL 实例，它会在首次 BeginUIElement 时重报接管状态；
@@ -487,9 +517,14 @@ impl MessageHandler for Coordinator {
     /// （-1 上页 / -2 下页，对齐 Go HandleCandidateSelect 的分流），复用本地窗口
     /// 点击翻页的 `mouse_page` 路径（翻页后经 notify_ui_update 重推帧）。
     fn handle_candidate_select(&self, page_local_index: i32) {
+        // 同悬停：宿主里菜单开着时，这次点击是「点菜单外面」，只由菜单的指针轮询收掉菜单。
+        #[cfg(windows)]
+        if self.is_menu_open() {
+            return;
+        }
         match page_local_index {
-            -1 => self.mouse_page(-1),
-            -2 => self.mouse_page(1),
+            -1 => self.mouse_page(-1, true),
+            -2 => self.mouse_page(1, true),
             v if v >= 0 => self.mouse_select(v as usize),
             _ => {}
         }
@@ -556,6 +591,22 @@ impl MessageHandler for Coordinator {
             v if v >= 0 => v,
             _ => -1,
         };
+        // 菜单开着时候选窗不再响应悬停：宿主里菜单不是模态的，鼠标仍落在候选窗上，
+        // 高亮是「菜单作用于谁」，不能跟着动（本地菜单开着时候选窗本就收不到鼠标消息）。
+        #[cfg(windows)]
+        if self.is_menu_open() {
+            return;
+        }
+        // 按住 Ctrl 固定当前候选（本地候选窗在 `CandidateMouse::tip_pinned` 做同一件事；宿主里
+        // 鼠标事件由 DLL 转来、不经它）。
+        // 提示根本不会显示（总开关关 / 悬停提示关且不是按键开出的）时没有东西可固定，不冻结高亮。
+        #[cfg(windows)]
+        if (0..wind_ui_types::HOVER_PAGE_PREV).contains(&self.hover_target())
+            && self.tooltip_can_show()
+            && ctrl_down()
+        {
+            return;
+        }
         self.mouse_hover(target);
     }
 
@@ -688,8 +739,9 @@ impl MessageHandler for Coordinator {
                 Some((false, line)) => tracing::info!("{line}"),
                 None => tracing::warn!("diag.host_render_placed 载荷无法解析，忽略"),
             },
-            // Linux addon：右键候选 / 候选窗空白处 / Fcitx5 状态区入口请求打开自绘菜单。
-            #[cfg(ext_presenter)]
+            // 宿主请求打开自绘菜单：Linux addon（右键候选 / 候选窗空白处 / Fcitx5 状态区入口）、
+            // Windows host-render DLL（候选窗右键）。
+            #[cfg(any(ext_presenter, windows))]
             ext_kind::MENU_OPEN => match decode_menu_open(body) {
                 Some(req) => self.open_menu_from_host(req),
                 None => tracing::warn!("menu.open 载荷无法解析，忽略"),
@@ -707,8 +759,8 @@ impl MessageHandler for Coordinator {
         }
     }
 
-    /// Linux addon 报来的菜单指针事件（按键号：1 左 / 2 中 / 3 右）。菜单已关还收到事件 =
-    /// 两端认识错开（addon 还挂着上一帧），让 UI 收菜单、补推隐藏帧。
+    /// Linux addon 报来的菜单指针事件（按键号：1 左 / 2 中 / 3 右；滚轮时 `button` 是 delta）。
+    /// 菜单已关还收到事件 = 两端认识错开（addon 还挂着上一帧），让 UI 收菜单、补推隐藏帧。
     fn handle_menu_pointer(&self, event: u32, button: u32, x: i32, y: i32) {
         #[cfg(ext_presenter)]
         {
@@ -723,6 +775,7 @@ impl MessageHandler for Coordinator {
                 (MENU_POINTER_PRESS, 1) => E::LeftPress,
                 (MENU_POINTER_PRESS, 3) => E::RightPress,
                 (MENU_POINTER_PRESS, _) => E::OtherPress,
+                (MENU_POINTER_WHEEL, d) if d != 0 => E::Wheel(d as i32),
                 _ => return,
             };
             self.touch_menu();
@@ -864,6 +917,7 @@ impl MessageHandler for Coordinator {
     /// 再做 preedit 占位后处理。集中在此避免修改 40+ 个 commit 返回点（对齐旧 Go
     /// HandleKeyEvent 末尾的 recordCommitFallback 思路）。
     fn handle_key_event_policed(&self, data: &KeyEventData) -> KeyAction {
+        self.hook_before_key();
         // 上一按之后、这一按之前有键被透传给宿主 ⇒ 智能符号武装态失效。英文半角下 TSF 只吃
         // 标点键，中间的字母数字不产生按键事件，出口的「非同键解除武装」与 `smart_symbol_press2`
         // 的「缓冲非空」都看不见，只有 DLL 知道，经 `TOGGLE_PASSTHROUGH_KEY` 上报
@@ -967,7 +1021,8 @@ impl MessageHandler for Coordinator {
         // `OnKeyDown` / `DispatchHotkey` 重放，keyup 上改判会消费掉标记却不重放。
         let action = if data.event_type == EVENT_KEY_DOWN {
             let action = self.assoc_release_on_passthrough(data, action);
-            self.adopt_orphaned_placeholder(action)
+            let action = self.adopt_orphaned_placeholder(action);
+            self.resync_host_on_idle_escape(data, action, cfg!(windows))
         } else {
             action
         };
@@ -991,13 +1046,7 @@ impl MessageHandler for Coordinator {
         }
         // 扩展事件：取最终结果（上面两道改判之后），占位替换只是显示层加工，不影响它。
         self.hook_after_key(data, &action);
-        if self.preedit_uses_placeholder() {
-            action.with_composition_placeholder(self.composition_placeholder())
-        } else if let Some(sep) = self.syllable_separator() {
-            action.with_syllable_separator(&sep)
-        } else {
-            action
-        }
+        self.present_composition(data, action)
     }
 
     fn handle_key_event(&self, data: &KeyEventData) -> KeyAction {
@@ -1117,17 +1166,20 @@ impl MessageHandler for Coordinator {
         // 输入法期间切换大写时不会到达，镜像会陈旧——表现为 cancel_on_mode_switch 在
         // "英文+大写"场景读到 caps_lock=false 而跳过取消。服务进程自身 GetKeyState 的
         // toggle 位跨线程不可靠，故以事件快照为权威。
-        {
+        // 返回校准前的镜像，供下方 CapsLock keyup 判断这次是否真的切换了大写。
+        let caps_before = {
             let caps_now = (data.toggles & 0x01) != 0;
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.caps_lock != caps_now {
+            let before = s.caps_lock;
+            if before != caps_now {
                 debug!(
                     "CapsLock mirror recalibrated from key toggles: {}",
                     caps_now
                 );
                 s.caps_lock = caps_now;
             }
-        }
+            before
+        };
 
         // 〔K5 key_up：切换键与修饰键选词〕
         // ── key_up：toggle 模式键（Shift/Ctrl/CapsLock）直接切换 ──
@@ -1178,6 +1230,15 @@ impl MessageHandler for Coordinator {
                         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         s.caps_lock = caps_lock_on;
                     }
+                    self.push_state_update();
+                    self.show_status();
+                    self.notify_toolbar();
+                    return KeyAction::StatusUpdate(self.build_status());
+                }
+                // 按住 CapsLock 期间打过字时，那些键已把镜像校准成新状态，此刻的编码是切换之后
+                // 才打的，keyup 只是迟到的通知：只刷新指示，不按切换处置编码。
+                // 见 `caps_off_keyup_keeps_input_typed_while_held`。
+                if caps_before == caps_lock_on {
                     self.push_state_update();
                     self.show_status();
                     self.notify_toolbar();
@@ -2581,22 +2642,9 @@ impl MessageHandler for Coordinator {
         // 旧值必须在 `update_active_compat` 整体覆写之前取，否则「切出规则应用后模式恢复」
         // 会静默失效。
         let new_pid = (data.client_token >> 32) as u32;
-        // macOS：宿主名只能由 `.app` 告知（服务进程的 `process_name` 恒空）。必须先于
-        // update_active_compat 落进缓存，否则那边读到空名 → compat 规则匹配不上、per-app
-        // 记忆表查不到，整条按应用链路静默退化成全局行为。Windows 恒为空串，不进此分支。
-        if !data.bundle_id.is_empty() && new_pid != 0 {
-            let name = data.bundle_id.to_lowercase();
-            let prev = self
-                .pid_names
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(new_pid, name.clone());
-            // 名字变了（含首次落缓存）：按键路径预提取的值按新名字重算。下面的
-            // update_active_compat 在同 pid 同窗口时会早退，不会替它刷。
-            if prev.as_deref() != Some(name.as_str()) {
-                self.refresh_active_compat_lookups();
-            }
-        }
+        // 必须先于 update_active_compat 落进缓存（详见 note_host_proc_name）。同步段
+        // get_current_mode 通常已落过，这里是旧宿主不走同步段时的兜底，重复调用无副作用。
+        self.note_host_proc_name(new_pid, &data.bundle_id);
         // 取自 `mode_scope` 而非 `active_compat`：后者会被过渡窗口（任务栏）更新，
         // 拿它当「上一个模式归属宿主」会让紧随其后的桌面焦点被判成同进程、规则不再生效。
         // 详见 `mode_scope` 字段注释。
@@ -2920,13 +2968,7 @@ impl MessageHandler for Coordinator {
             let docmgr_noise = matches!(
                 reason,
                 FocusLostReason::DocChanged | FocusLostReason::NoEditCtx
-            ) && !self
-                .rt()
-                .config
-                .ui
-                .status
-                .display_mode
-                .eq_ignore_ascii_case("always");
+            ) && !self.status_always_on();
             if !docmgr_noise {
                 self.hide_tip();
             }
@@ -2941,6 +2983,7 @@ impl MessageHandler for Coordinator {
         client_token: u64,
         window_class: &str,
         window_title: &str,
+        bundle_id: &str,
     ) -> (bool, bool, bool) {
         // 回传三元组（中英 / 全半角 / 中英标点）。标点态不可省：DLL 的标点透传判据要按
         // 它在两份集合间二选一，漏了就会在焦点切换后的竞态窗口里误用英文态超集
@@ -2954,6 +2997,9 @@ impl MessageHandler for Coordinator {
         // 简化版：兜底层级（remember_last_state、配置默认）一漏，同步段就会回传上一个应用的
         // 模式，系统语言指示器闪一下，首键也按错的模式处理，而同步回传正是为消除这个竞态。
         let new_pid = (client_token >> 32) as u32;
+        // 宿主告知的程序名先落缓存，下面的 cached_proc_name 才查得到：否则每个应用第一次
+        // 切入都会走「进程名未知 → 跳过 per-app 重算」，回传上一个应用的模式。
+        self.note_host_proc_name(new_pid, bundle_id);
         let old_scope = self
             .mode_scope
             .lock()
@@ -4494,3 +4540,10 @@ mod menu_open_decode_tests {
 #[cfg(test)]
 #[path = "message_handler_shortcut_ownership_tests.rs"]
 mod shortcut_ownership_tests;
+
+/// Ctrl 此刻是否按着（物理键态，只取当前按着的 0x8000 位）。
+#[cfg(windows)]
+fn ctrl_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+    unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 }
+}

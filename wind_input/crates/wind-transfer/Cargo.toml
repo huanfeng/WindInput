@@ -7,6 +7,7 @@ edition.workspace = true
 wind-store = { path = "../wind-store" }
 wind-dict = { path = "../wind-dict" }
 wind-config = { path = "../wind-config" }
+wind-utils = { path = "../wind-utils" }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

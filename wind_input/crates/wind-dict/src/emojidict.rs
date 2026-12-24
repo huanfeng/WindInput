@@ -360,6 +360,22 @@ pub fn load_or_build(
     sections: &[String],
     normalize: Option<&dyn Fn(&str) -> String>,
 ) -> Option<std::sync::Arc<EmojiReader>> {
+    load_table(tables, fp_extra, cache_file, sections, normalize, false)
+}
+
+/// 显式保存用户表时强制解析，避免同一时间粒度内等长重排命中旧缓存。
+pub fn rebuild_user_table(path: &Path, cache_file: &Path) -> Option<std::sync::Arc<EmojiReader>> {
+    load_table(&[path.to_owned()], &[], cache_file, &[], None, true)
+}
+
+fn load_table(
+    tables: &[std::path::PathBuf],
+    fp_extra: &[std::path::PathBuf],
+    cache_file: &Path,
+    sections: &[String],
+    normalize: Option<&dyn Fn(&str) -> String>,
+    force: bool,
+) -> Option<std::sync::Arc<EmojiReader>> {
     use crate::{cache_fp, reader_pool};
     // 解析规则（rime-emoji / OpenCC）同样决定产出，并入 tag。
     let rule = if normalize.is_some() { "" } else { "~opencc" };
@@ -381,7 +397,8 @@ pub fn load_or_build(
     let lock = reader_pool::file_lock(cache_file);
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
 
-    if cache_fp::cache_is_fresh(cache_file, &fp_sources, tag)
+    if !force
+        && cache_fp::cache_is_fresh(cache_file, &fp_sources, tag)
         && let Ok(r) = reader_pool::open_emoji(cache_file)
     {
         return Some(r);

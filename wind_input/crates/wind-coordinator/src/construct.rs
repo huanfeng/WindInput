@@ -230,6 +230,7 @@ impl Coordinator {
         // 闲置清扫（每分钟一拍）：方案常驻策略关着时摘掉 30 分钟没用的方案引擎。
         // 与预热一样只在桌面构造器里起——移动端走 headless 构造，不受影响（设计 §9 D3）。
         coordinator.spawn_idle_sweeper();
+        coordinator.spawn_universal_derive();
 
         // 恢复持久化的工具栏位置（按前台窗口所在显示器的 key 查找）。
         // 与运行期换屏走同一个函数——判据分成两套迟早漂移。
@@ -272,9 +273,12 @@ impl Coordinator {
         ));
         // 候选窗尺寸下限（抗抖动）；热重载侧同样下发，见 Coordinator::apply_ui_config。
         coordinator.send_candidate_min_size();
+        let _ = coordinator.ui_tx.send(UiCommand::SetTooltipDelay(
+            rt0.config.ui.tooltip.effective_delay(),
+        ));
         let _ = coordinator
             .ui_tx
-            .send(UiCommand::SetTooltipDelay(rt0.config.ui.tooltip.delay));
+            .send(UiCommand::SetTooltipPinHint(rt0.config.ui.tooltip.pin_hint));
         // 快捷输入调整 / 拆字字根字体（PUA 字根渲染，路径 + DWrite 家族名取自主码表方案
         // [engine.chaizi]）/ 注释库 / emoji 的首次装载，见 `load_data_on_start`。
         coordinator.load_data_on_start();

@@ -129,7 +129,8 @@ public:
         std::function<void(int32_t delta)> scroll; // WHEEL_DELTA(120) 倍数，正 = 上滚
         /// 右键：target 同 `menu.open`；x y 是 popup 位图里的像素坐标。
         std::function<void(int32_t target, int32_t x, int32_t y)> contextMenu;
-        /// 菜单开着期间的指针事件（event 取 MENU_POINTER_*，button 左 1 中 2 右 3）。
+        /// 菜单开着期间的指针事件（event 取 MENU_POINTER_*，button 左 1 中 2 右 3；滚轮时是
+        /// 按位存的 delta）。
         std::function<void(uint32_t event, uint32_t button, int32_t x, int32_t y)> menuPointer;
         /// 状态气泡拖完：内容盒左上（输出坐标，位图像素）。同 X11 的 statusMoved。
         std::function<void(int32_t x, int32_t y)> statusMoved;
@@ -278,8 +279,17 @@ private:
     // 主 surface 左上在位图里的位置（位图像素）：裁切时指针坐标要加回它。
     int32_t mainOriginX_ = 0, mainOriginY_ = 0;
     WaylandSkinMode lastMode_ = WaylandSkinMode::Whole; // 只在贴法变了时记日志
-    // 指针此刻所在 surface 的原点在位图里的位置（逻辑坐标）：pointerX_/Y_ = 局部坐标 + 它。
+    // 候选窗左上在合成位图里的位置（位图像素）：悬停提示摆到候选上方时非 0。命中、菜单、输入区
+    // 都按候选窗坐标系（候选窗左上为原点）做，与合成位图之间差这么多。
+    int32_t candOffX_ = 0, candOffY_ = 0;
+    // 指针此刻所在 surface 的原点在候选窗坐标系里的位置（逻辑坐标）：pointerX_/Y_ = 局部坐标 + 它。
     double ptrOffX_ = 0, ptrOffY_ = 0;
+    bool ptrOnChild_ = false; // 指针在子 surface 上（贴新帧时按新的原点重算 ptrOff）
+    void updatePtrOffset();
+    // 合成器把 popup 翻到了光标上方（据 text_input_rectangle，v2 才有）：悬停提示改放候选上方。
+    bool popupFlipped_ = false;
+    int32_t mainLogicalH_ = 0; // 主 surface 最近一次提交的逻辑高
+    void onPopupTextRect(int32_t y, int32_t h);
     zwp_input_method_v2* im_ = nullptr;      // 当前 popup 挂在哪个输入法对象上
     zwp_input_popup_surface_v2* popup_ = nullptr;
     // surface 拿过哪种角色（角色一经指定终身不变，换另一种只能换 surface）。
@@ -354,6 +364,7 @@ private:
         char fakeUserData[1024] = {};
     };
     zwlr_layer_shell_v1* layerShell_ = nullptr;
+    bool kwin_ = false;
     uint32_t layerShellVersion_ = 0;
     LayerSurf statusLs_;
     LayerSurf toastLs_;
@@ -368,6 +379,8 @@ private:
     void showOnLayer(LayerSurf& ls, const SharedFrame& f, const OverlayFramePayload& geo);
     /// 按 ls 里已算好的锚点 / 边距 / 输出建角色（还没有的话）并贴图或走首次 configure。
     void mapLayer(LayerSurf& ls);
+    /// layer-shell 的 namespace：KWin 上统一报 `dock`。
+    const char* layerNamespace(const char* name) const;
     void hideLayer(LayerSurf& ls);
     void placeLayer(LayerSurf& ls); // 由 geo 算锚点与边距
     void commitLayer(LayerSurf& ls); // configure 之后：设几何 + 贴 buffer + 提交
@@ -508,6 +521,11 @@ private:
     uint32_t menuMaxMs_ = kDefaultMenuMaxGrabMs;
     double layerPtrX_ = 0, layerPtrY_ = 0;
     void reportMenuPointer(uint32_t event, uint32_t button);
+    /// 指针此刻在菜单上（屏幕菜单的底板 / 各级，或合成进 popup 的菜单）：滚轮归菜单。
+    bool menuWheelTarget() const;
+    /// 报出攒好的一帧菜单滚轮（没有就什么都不做），走与移动 / 按下同一条上报路。
+    void flushMenuWheel();
+    MenuWheelFrame menuWheel_;
     Callbacks cb_;
     std::vector<CandidateHitRect> rects_;
     bool pointerInside_ = false;

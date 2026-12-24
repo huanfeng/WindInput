@@ -187,6 +187,7 @@ impl Coordinator {
             | SessionAction::PageScreenPrev
             | SessionAction::PageScreenNext => Some("翻页键"),
             SessionAction::HighlightUp | SessionAction::HighlightDown => Some("高亮键"),
+            SessionAction::GridCategoryPrev | SessionAction::GridCategoryNext => Some("分类切换键"),
             SessionAction::Cancel => Some("取消键"),
             SessionAction::CommitHighlighted => Some("上屏键"),
             SessionAction::ToggleTip => Some("提示键"),
@@ -327,6 +328,9 @@ impl Coordinator {
             ) => Some("翻页键"),
             Some(SessionAction::AuxCode(AuxCodeShare::PageNext)) => Some("辅助码/翻页键"),
             Some(SessionAction::HighlightUp | SessionAction::HighlightDown) => Some("高亮键"),
+            Some(SessionAction::GridCategoryPrev | SessionAction::GridCategoryNext) => {
+                Some("分类切换键")
+            }
             Some(SessionAction::Cancel) => Some("取消键"),
             Some(SessionAction::CommitHighlighted) => Some("上屏键"),
             Some(SessionAction::ToggleTip) => Some("提示键"),

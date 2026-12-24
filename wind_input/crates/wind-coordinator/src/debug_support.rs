@@ -31,6 +31,12 @@ impl Coordinator {
         self.per_page(overlay.then_some(ModeKind::TempPinyin))
     }
 
+    /// 当前生效的展开开关与可见行数（测试/诊断用）：全局 ⊕ 活跃方案 `[candidate]` 补丁。
+    pub fn debug_grid_expand(&self) -> (bool, usize) {
+        let c = self.eff_candidate();
+        (c.grid_expand, c.grid_rows())
+    }
+
     /// 切换前是否有未上屏的编码/候选/独占模式缓冲（测试/诊断用，包一层 `has_pending_composition`）。
     pub fn debug_pending_composition(&self) -> bool {
         self.has_pending_composition()
@@ -63,6 +69,12 @@ impl Coordinator {
             wind_ui_types::ToastPosition::BottomCenter,
             wind_ui_types::ToastKind::Info,
         );
+    }
+
+    /// 执行命令短语的 `ime.reload()`（测试/诊断用）：直通生产装配的 `ImeController`。
+    pub fn debug_ime_reload(self: &std::sync::Arc<Self>) -> anyhow::Result<()> {
+        use wind_cmdbar::ImeController;
+        crate::handle_cmdbar::CoordIme(std::sync::Arc::downgrade(self)).reload_config()
     }
 
     /// 弹一条状态气泡（测试/诊断用）：直通生产入口 [`Self::show_tip`]。
@@ -172,6 +184,16 @@ impl Coordinator {
     pub fn debug_install_phrases(&self, records: Vec<wind_phrase::PhraseSeed>) {
         *self.phrases.write().unwrap_or_else(|e| e.into_inner()) =
             wind_phrase::PhraseLayer::from_records(records);
+    }
+
+    /// 同 [`Self::debug_install_phrases`]，带短语组规则（仅测试用）。
+    pub fn debug_install_grouped_phrases(
+        &self,
+        records: Vec<wind_phrase::PhraseSeed>,
+        rules: Vec<wind_phrase::PhraseGroupRule>,
+    ) {
+        *self.phrases.write().unwrap_or_else(|e| e.into_inner()) =
+            wind_phrase::PhraseLayer::from_records_grouped(records, rules);
     }
 
     /// 直接进入指定特殊方案（仅测试用；模拟热键直达：`key_code = 0`，不经 `try_activate_mode`）。
@@ -324,6 +346,8 @@ impl Coordinator {
         let host = wind_phrase::PhraseHost {
             clip: &clip,
             reverse: &reverse,
+            sync_clip: &|n| self.sync_clip_for_display(code, n),
+            sync_clip_on: &|| self.sync_clip_enabled(),
         };
         self.phrases
             .read()
@@ -331,6 +355,32 @@ impl Coordinator {
             // 诊断口径：看全部短语，不套方案级作用域——这个 API 回答的是「库里有什么」，
             // 不是「当前方案能用什么」。后者由候选路径自己过滤。
             .lookup(code, &[], &host, &wind_phrase::PhraseScope::ALL)
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    }
+
+    /// 同 [`Self::debug_phrase_texts`]，但只看某一分类（`""` = 未分类）的短语（仅测试）。
+    pub fn debug_phrase_texts_in(&self, code: &str, category: &str) -> Vec<String> {
+        let clip = |_n: i64| String::new();
+        let reverse = |_: &str, _: &str, _: usize| String::new();
+        let host = wind_phrase::PhraseHost {
+            clip: &clip,
+            reverse: &reverse,
+            sync_clip: &|_| None,
+            sync_clip_on: &|| false,
+        };
+        let cats = [category.to_string()];
+        let scope = wind_phrase::PhraseScope {
+            enabled: true,
+            categories: &cats,
+            exclude: &[],
+            schema: "",
+        };
+        self.phrases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .lookup(code, &[], &host, &scope)
             .into_iter()
             .map(|c| c.text)
             .collect()
@@ -400,6 +450,12 @@ impl Coordinator {
             self.password_suppress_enabled.load(Relaxed),
             self.password_suppress.load(Relaxed),
         )
+    }
+
+    /// 首显「上屏后」标记（余码新组合的首显是否要避开上屏前的旧坐标）。
+    pub fn debug_first_show_after_commit(&self) -> bool {
+        self.first_show_after_commit
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// 当前输入缓冲（测试/诊断用）。通配用例要断言「键进没进缓冲」，组合区文本会混入已上屏前缀。

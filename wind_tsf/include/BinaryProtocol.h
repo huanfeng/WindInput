@@ -582,8 +582,11 @@ enum HostWindowKind : uint32_t
     HOST_WINDOW_CANDIDATE = 0, // 候选框（含鼠标交互）
     HOST_WINDOW_TOOLTIP   = 1, // 候选悬停 tooltip（纯显示）
     HOST_WINDOW_STATUS    = 2, // 状态提示气泡（纯显示）
+    HOST_WINDOW_MENU      = 3, // 自绘菜单第 0 级（纯显示）；第 k 级子菜单是 HOST_WINDOW_MENU + k
 };
-constexpr uint32_t HOST_WINDOW_KIND_COUNT = 3;
+// 带内菜单的级数上限，与 wind-ipc protocol.rs 的 HOST_MENU_LEVELS 对齐。
+constexpr uint32_t HOST_MENU_LEVELS = 4;
+constexpr uint32_t HOST_WINDOW_KIND_COUNT = 3 + HOST_MENU_LEVELS;
 
 // Host render setup payload (from the service, response to CMD_HOST_RENDER_REQUEST).
 // Wire format: instanceId(4) + entryCount(4) + entryCount × { HostRenderSetupEntryHeader

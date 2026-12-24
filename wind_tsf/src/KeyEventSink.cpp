@@ -1566,10 +1566,24 @@ STDAPI CKeyEventSink::OnKeyDown(ITfContext* pContext, WPARAM wParam, LPARAM lPar
     // 之前：这是服务端显式声明的意图，hold 那条是本地推断，两者实际互斥。
     // 已知代价：联想态 + 待跳出配对时按 Tab/Enter 从这里 return，depth 不归零，下一次同键多一轮 IPC 才自愈；
     // 不丢键且有 TTL 兜底，故不特殊处理。
-    // Ctrl/Alt 组合不重放、按原生透传还给宿主：重放只补主键，Ctrl 先松开时宿主会收到普通字母。
+    // Ctrl/Alt 组合：修饰键仍按着时同样吃键重放（原生交还在微信等宿主里丢键），已松开才原生交还，
+    // 判据见 ShouldReplayAssocCombo。
     if (_pendingReplayToHost && isCtrlAltCleanup)
     {
         _pendingReplayToHost = FALSE;
+        if (wind::ctrlalt::ShouldReplayAssocCombo(
+                (modifiers & KEYMOD_CTRL) != 0, (modifiers & KEYMOD_ALT) != 0, (modifiers & KEYMOD_SHIFT) != 0,
+                (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0,
+                (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0))
+        {
+            _ReplayKeyToHost((WORD)wParam);
+            *pfEaten = TRUE;
+            _LogKeyDecision(L"down", _pTextService->GetFocusSessionId(), wParam, modifiers,
+                            CHotkeyManager::ClassifyInputKey(wParam, modifiers),
+                            isChineseMode, hasComposition, _hasCandidates, hasInputSession,
+                            TRUE, L"assoc_ctrl_alt_replay");
+            return S_OK;
+        }
     }
     else if (_pendingReplayToHost)
     {

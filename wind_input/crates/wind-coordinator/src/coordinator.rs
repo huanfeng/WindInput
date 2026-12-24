@@ -17,6 +17,7 @@ use crate::pipeline::{ModeKind, Rewind};
 // 不需要的放平级模块。
 mod app_schema;
 mod ctrl_space;
+mod entry_state;
 mod first_show;
 pub(crate) mod fullscreen_watch;
 mod langbar_icon;
@@ -728,6 +729,9 @@ pub(crate) struct State {
     /// 菜单目标候选（页内下标 + 文本），供候选词条操作/复制
     pub(crate) menu_target_page_local: usize,
     pub(crate) menu_target_text: String,
+    /// 展开态右键某一格时的全量绝对下标：菜单动作按它定位，不去动高亮与页（`Some` 时
+    /// `menu_target_page_local` 不用）。收起态与其它菜单为 `None`。
+    pub(crate) menu_target_abs: Option<usize>,
     /// 快捷加词模式（对齐 Go addWordState）：候选窗内从最近上屏字符选字组词加入用户词库。
     /// 与 `active`（独占输入模式）正交：加词模式不处理编码输入，仅 ↑↓ 调词长 / Enter 确认。
     pub(crate) add_word_active: bool,
@@ -943,8 +947,8 @@ pub(crate) struct ActiveLookups {
     pub(crate) assoc_placeholder: wind_config::app_compat::AssocPlaceholder,
     /// 拼音音节分隔符的应用级覆盖（`syllable_separator`）；`None` = 跟随全局。
     pub(crate) syllable_separator: Option<wind_config::app_compat::SyllableSeparator>,
-    /// per-app 候选窗定位 `(fixed, x, y)`；`None` = 规则没配定位方式，跟随全局。
-    pub(crate) candidate_pos: Option<(bool, i32, i32)>,
+    /// per-app 候选窗定位 `(方式, x, y)`；`None` = 规则没配定位方式，跟随全局。
+    pub(crate) candidate_pos: Option<(wind_config::app_compat::CandidatePositionMode, i32, i32)>,
     /// `host_drawn_candidates`（UIElement 推断收窗的 opt-in）。进程名未知时取 `"*"` 那条，
     /// 与 `uielement_host_draws_by_inference` 的口径一致。
     pub(crate) host_drawn_candidates: Option<bool>,
@@ -1304,9 +1308,10 @@ pub struct Coordinator {
     caps_press_claimed: std::sync::atomic::AtomicBool,
     /// 短语层（系统+用户，来自 store，仅 enabled）。变更后可 rebuild_phrases 重建。
     pub(crate) phrases: std::sync::RwLock<wind_phrase::PhraseLayer>,
-    /// 最近一次解析的系统短语条目（启动时填充；"恢复默认"重读文件成功后刷新）。
-    /// 作为重读失败（文件缺失/TOML 语法错误）时的回退，避免把库里系统短语清空。
-    pub(crate) system_phrase_entries: std::sync::RwLock<Vec<wind_phrase::SystemPhraseEntry>>,
+    /// 短语组规则（组开关、不生效的方案），最近一次加载短语组时定下，重建短语层沿用。
+    pub(crate) phrase_group_rules: std::sync::RwLock<Vec<wind_phrase::PhraseGroupRule>>,
+    /// 各组最近一次解析成功的条目：组文件改坏了（语法错误）时沿用，免得同步把它的修改行清掉。
+    pub(crate) phrase_group_cache: Mutex<PhraseGroupCache>,
     /// 智能联想「下一词」表的路径（`assoc/assoc_bigram.txt`，用户目录同名文件整体替代）；
     /// None = 数据缺失，Bigram 源不出、配额顺延。
     pub(crate) assoc_bigram_path: Option<std::path::PathBuf>,
@@ -1317,10 +1322,7 @@ pub struct Coordinator {
     >,
     /// 下一词表的后台加载已派出（只派一次）。
     pub(crate) assoc_bigram_loading: std::sync::atomic::AtomicBool,
-    /// system.phrases.toml 路径（None=无 data_dir，如 headless 测试）。
-    /// "恢复默认"据此重读文件，使手工编辑无需重启服务即可生效。
-    pub(crate) system_phrase_path: Option<std::path::PathBuf>,
-    /// `system.comments.toml`（内置注释模板与默认分配），启动时读一次。
+    /// `system.comments.toml`（内置注释模板与出厂分配），启动时读一次。
     pub(crate) system_comments: wind_config::comment_lib::SystemComments,
     /// 合并后的注释模板库，配置生效时重建，见 [`Self::rebuild_comment_lib`]。
     pub(crate) comment_lib: std::sync::RwLock<Arc<wind_config::comment_lib::CommentLibrary>>,
@@ -1481,6 +1483,9 @@ pub struct Coordinator {
     pub(crate) trigger_suppressed: std::sync::atomic::AtomicU32,
     /// 触摸数字按字面入临时英文缓冲、不当选词键（移动端）。见 [`Coordinator::set_touch_digits_literal`]。
     pub(crate) touch_digits_literal: std::sync::atomic::AtomicBool,
+    /// 进程内的 CLI 执行器（`wind.cli` 用）。电脑端留空：`wind.cli` 另起本程序的子进程；
+    /// 没有可执行文件可起的宿主（安卓）在构造后注入，见 [`Coordinator::set_cli_runner`]。
+    pub(crate) cli_runner: std::sync::OnceLock<crate::handle_cmdbar::CliRunner>,
     /// 启动时预热全部已装方案（桌面默认开；移动端关，见构造里的说明）
     pub(crate) eager_prewarm: std::sync::atomic::AtomicBool,
     /// 0=Idle 1=Preparing 2=Ready 3=Failed（见 [`Coordinator::readiness`]）
@@ -1515,6 +1520,9 @@ pub struct Coordinator {
     /// [`Coordinator::clear_hover`] 不需要 state 锁，才能放进有 40+ 调用点的
     /// [`Coordinator::notify_ui_hide`] 而不埋死锁。
     pub(crate) hover_index: std::sync::atomic::AtomicI32,
+    /// 当前的悬停目标是不是按键（`toggle_tip`）设的。`ui.tooltip.hover` 关着时只有它设的目标才弹提示；
+    /// 鼠标改了悬停目标、悬停清除时复位。
+    pub(crate) tip_by_key: std::sync::atomic::AtomicBool,
     /// 本轮组合的首显是否用了非权威坐标（fast 的试探采样 / instant 沿用的旧坐标）。
     /// 置位后，该轮第一次权威坐标到达时改用放宽的容差判断要不要校正——校正动作本身
     /// 才是抖动的观感来源，小偏差不动比「跳一下修正」更稳。组合结束时复位。
@@ -1780,6 +1788,8 @@ pub struct Coordinator {
     pub(crate) eff_candidate_cache: Mutex<Option<crate::schema_ui::EffCandidateCache>>,
     /// 候选窗隐藏开关（命令栏 ime.toggle("candwin") 切换；隐藏时 notify_ui_update 不显示候选）。
     hide_candidate_window: Mutex<bool>,
+    /// 嵌入高亮候选的出口记账：最近一次发给宿主的组合串，见 `inline_preview.rs`。
+    pub(crate) inline_preview: crate::inline_preview::InlinePreviewCell,
     /// 候选布局方向运行时态（命令栏 ime.toggle("layout") 切换；true=竖排，初值随配置，持久化）。
     ///
     /// 这是布局方向的基线真相源，模式级覆盖（`layout.rs`）在它之上叠加，不改写它。
@@ -1857,6 +1867,11 @@ pub struct Coordinator {
     pub(crate) sync_enabled: std::sync::atomic::AtomicBool,
     /// 同步进程报的本机未同步改动数：菜单里「立即同步」据此带上提示。
     pub(crate) sync_local_changes: std::sync::atomic::AtomicU32,
+    /// 同步来的剪贴板（只在内存），见 `clip_history`。
+    pub(crate) received_clips: Mutex<crate::clip_history::ReceivedClips>,
+    /// 用户选中同步来的图片时请宿主取原图（见 `set_clip_image_fetch`）。
+    #[allow(clippy::type_complexity)]
+    pub(crate) clip_image_fetch: std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>>,
     /// 「不可输入」呈现的迟滞闸门（判定本身见 [`Coordinator::input_block`]）。
     ///
     /// 两个方向不对称：恢复立即生效（误显「英」很刺眼）；进入延迟 [`INPUT_BLOCK_DELAY`]（晚一点
@@ -1894,6 +1909,8 @@ pub struct Coordinator {
     /// 按应用方案（compat.toml `schema`）的运行时态：全局方案、`@remember` 记忆表等，
     /// 见 `coordinator/app_schema.rs`。
     pub(crate) app_schema: app_schema::AppSchemaState,
+    /// 应用规则初始状态的记忆，见 `coordinator/entry_state.rs`。
+    pub(crate) entry_state: entry_state::EntryState,
 }
 
 /// 拆字资产当前生效状态：库的解析后绝对路径 + 已下发的字根字体（路径, DWrite 家族名）。
@@ -2238,6 +2255,17 @@ impl Coordinator {
 
     /// 触摸键盘的数字键：临时英文里按字面入缓冲（`D3`），不当选词键（电脑端数字选词，
     /// 手机端数字从来不选候选）。宿主在 `key_down` 前置位、之后立即清除，默认 false，桌面不调用。
+    /// 注入进程内 CLI 执行器：设置后 `wind.cli(...)` 不再起子进程，改在本进程里执行。
+    /// 只能设一次（重复设置忽略）。
+    pub fn set_cli_runner(&self, runner: crate::handle_cmdbar::CliRunner) {
+        let _ = self.cli_runner.set(runner);
+    }
+
+    /// 已注入的进程内 CLI 执行器；电脑端为 `None`。
+    pub fn cli_runner(&self) -> Option<crate::handle_cmdbar::CliRunner> {
+        self.cli_runner.get().cloned()
+    }
+
     pub fn set_touch_digits_literal(&self, on: bool) {
         self.touch_digits_literal
             .store(on, std::sync::atomic::Ordering::Relaxed);
@@ -2424,83 +2452,36 @@ impl Coordinator {
         // 模板引用 `${correct_pinyin}` 时拼音引擎要算提示（只翻开关，不重建引擎）。
         engine_mgr.set_correct_pinyin_in_templates(needs.correct_pinyin);
 
-        // 短语层（方案 B）：TOML 变更时同步进 store，再从 store（仅 enabled）建层。
-        // 启动解析的条目缓存进结构体，作为"恢复默认"重读文件失败时的回退。
-        let mut system_phrase_entries: Vec<wind_phrase::SystemPhraseEntry> = Vec::new();
         // 用户目录同名文件整体替代安装目录那份（覆盖替换，非合并）。
         // 解析在此一次定死，后续重读走同一路径：运行时新放的覆盖文件要下次启动才生效。
         let assoc_bigram_path = Config::resolve_data_file(data_dir, "assoc/assoc_bigram.txt");
-        let system_phrase_path = Config::resolve_data_file(data_dir, "system.phrases.toml");
-        if system_phrase_path.is_none() && data_dir.is_some() {
-            warn!("system.phrases.toml 缺失（用户/安装目录均未找到），系统短语将为空");
-        }
-        let phrases = {
-            if let Some(store) = store.as_ref() {
-                {
-                    // 没有 system.phrases.toml（定制版可能删掉）⇒ 系统短语为空，但照样交给 store：
-                    // 短语迁移要在这里触发，否则旧表里的用户短语永远迁不过来、看不见。
-                    let entries = system_phrase_path
-                        .as_ref()
-                        .map(|p| wind_phrase::PhraseLayer::parse_system_entries(p))
-                        .unwrap_or_default();
-                    // 内容哈希：条目稳定序列化后哈希
-                    let hash = phrase_entries_hash(&entries);
-                    let sys: Vec<wind_store::phrases::SystemPhrase> = entries
-                        .iter()
-                        .map(|e| wind_store::phrases::SystemPhrase {
-                            code: e.code.clone(),
-                            text: e.text.clone(),
-                            weight: e.weight,
-                            position: e.position,
-                            category: e.category.clone(),
-                            enabled: e.enabled,
-                        })
-                        .collect();
-                    // 系统短语只在内存（P3 叠加模型），每次启动都交给 store；首次还会触发旧表迁移。
-                    // 没有 TOML 时不动 store 里的系统条目，只确保旧表迁移照样做。
-                    let r = if system_phrase_path.is_some() {
-                        store.set_system_phrases(&sys)
-                    } else {
-                        store.migrate_phrases_now()
-                    };
-                    if let Err(e) = r {
-                        warn!("系统短语设定 / 短语迁移失败: {e}");
-                    }
-                    // 短语迁移刚完成就升版本：等到下次启动才升，中间回退的旧版本会继续往旧表写
-                    if let Some(dir) = store.path().parent()
-                        && dir.join("meta.toml").is_file()
-                    {
-                        crate::construct::finish_format_upgrade(store, dir);
-                    }
-                    // TOML 改了（哈希不一致）才同步：修改行回到新 TOML 值、已删条目的修改行清掉。
-                    if system_phrase_path.is_some()
-                        && store.phrase_sys_hash().ok().flatten().as_deref() != Some(hash.as_str())
-                        && let Ok(st) = store.sync_system_phrases(&sys)
-                    {
-                        info!(
-                            "Synced system phrases: +{} ~{} -{}",
-                            st.added, st.updated, st.removed
-                        );
-                        let _ = store.set_phrase_sys_hash(&hash);
-                    }
-                    system_phrase_entries = entries;
+        // 短语层：各短语组交给 store（内容变了才同步），再从 store（仅 enabled）按组规则建层。
+        let mut phrase_group_cache = PhraseGroupCache::new();
+        let (phrases, phrase_group_rules) = match store.as_ref() {
+            Some(store) => {
+                let loaded = collect_phrase_groups(store, data_dir, &mut phrase_group_cache);
+                if loaded.groups == 0 && data_dir.is_some() {
+                    warn!(
+                        "没有找到系统短语组（phrases/ 与旧版 system.phrases.toml 均无），系统短语将为空"
+                    );
                 }
-                let recs = store
-                    .enabled_phrases_for_input()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|p| wind_phrase::PhraseSeed {
-                        code: p.code,
-                        text: p.text,
-                        weight: p.weight,
-                        position: p.position,
-                        is_system: p.is_system,
-                        category: p.category,
-                    });
-                std::sync::RwLock::new(wind_phrase::PhraseLayer::from_records(recs))
-            } else {
-                std::sync::RwLock::new(wind_phrase::PhraseLayer::default())
+                apply_phrase_groups(store, &loaded, false);
+                // 短语迁移刚完成就升版本：等到下次启动才升，中间回退的旧版本会继续往旧表写
+                if let Some(dir) = store.path().parent()
+                    && dir.join("meta.toml").is_file()
+                {
+                    crate::construct::finish_format_upgrade(store, dir);
+                }
+                let layer = wind_phrase::PhraseLayer::from_records_grouped(
+                    phrase_seeds(store),
+                    loaded.rules.clone(),
+                );
+                (std::sync::RwLock::new(layer), loaded.rules)
             }
+            None => (
+                std::sync::RwLock::new(wind_phrase::PhraseLayer::default()),
+                Vec::new(),
+            ),
         };
 
         // 简繁转换器（解析规则见 `load_converter`）：只预载开着的方向。关着的方向在切换入口
@@ -2570,13 +2551,16 @@ impl Coordinator {
 
         // Shadow 规则已迁至 redb（self.store 的 SHADOW 表，事务持久），不再用 shadow.json。
         // 从 state.toml 加载工具栏位置（按显示器 key 独立存储）。
+        // 不写盘的实例（无 `store`）也不读：`state_dir()` 是进程外的全局路径，测试夹具读到的是本机
+        // 真实的「上次状态」。
+        // 在 `store` 被 move 进结构体之前取：字段字面量按书写顺序求值，`state_writer` 排在 `store` 之后。
+        let persists_state = store.is_some();
         let runtime_state = Config::state_dir()
+            .filter(|_| persists_state)
             .map(|d| wind_config::RuntimeState::load(&d))
             .unwrap_or_default();
         let toolbar_anchors_init = runtime_state.toolbar_anchors.clone();
         let softkeyboard_anchors_init = runtime_state.softkeyboard_anchors.clone();
-        // 在 `store` 被 move 进结构体之前取：字段字面量按书写顺序求值，`state_writer` 排在 `store` 之后。
-        let persists_state = store.is_some();
         // 全局方案初值取引擎解析后的活跃方案（含定制版隐藏降级），而不是 `schema.active` 原值。
         let global_schema_init = engine_mgr.active_schema_id();
         let app_schemas_init = runtime_state.app_schemas.clone();
@@ -2735,6 +2719,7 @@ impl Coordinator {
                 menu_touched_at: None,
                 menu_target_page_local: 0,
                 menu_target_text: String::new(),
+                menu_target_abs: None,
                 add_word_active: false,
                 add_word_chars: Vec::new(),
                 add_word_len: 0,
@@ -2764,8 +2749,8 @@ impl Coordinator {
             last_self_commit: Mutex::new(None),
             auto_phrase_writes: std::sync::atomic::AtomicUsize::new(0),
             phrases,
-            system_phrase_entries: std::sync::RwLock::new(system_phrase_entries),
-            system_phrase_path,
+            phrase_group_rules: std::sync::RwLock::new(phrase_group_rules),
+            phrase_group_cache: Mutex::new(phrase_group_cache),
             assoc_bigram_path,
             assoc_bigram: std::sync::Arc::new(std::sync::OnceLock::new()),
             assoc_bigram_loading: std::sync::atomic::AtomicBool::new(false),
@@ -2832,6 +2817,7 @@ impl Coordinator {
             quiet_reload_toast: std::sync::atomic::AtomicBool::new(false),
             trigger_suppressed: std::sync::atomic::AtomicU32::new(0),
             touch_digits_literal: std::sync::atomic::AtomicBool::new(false),
+            cli_runner: std::sync::OnceLock::new(),
             eager_prewarm: std::sync::atomic::AtomicBool::new(true),
             readiness_state: std::sync::atomic::AtomicU8::new(0),
             pending_first_show: Mutex::new(false),
@@ -2845,6 +2831,7 @@ impl Coordinator {
             caret_overlay_frame: Mutex::new(None),
             candidate_flipped: std::sync::atomic::AtomicBool::new(false),
             hover_index: std::sync::atomic::AtomicI32::new(-1),
+            tip_by_key: std::sync::atomic::AtomicBool::new(false),
             composition_start: Mutex::new((0, 0, false)),
             locked_rect_anchor: Mutex::new((0, 0, false)),
             last_pre_reflow_probe: Mutex::new((0, 0, false)),
@@ -2902,6 +2889,7 @@ impl Coordinator {
             preedit_display: Mutex::new(preedit_display_init),
             eff_candidate_cache: Mutex::new(None),
             hide_candidate_window: Mutex::new(hide_candidate_window_init),
+            inline_preview: Default::default(),
             candidate_orientation: Mutex::new(candidate_orientation_init),
             candidate_layout_sent: Mutex::new(candidate_orientation_init),
             candidate_font_sent: Mutex::new(String::new()),
@@ -2935,6 +2923,8 @@ impl Coordinator {
             sync_hook: std::sync::OnceLock::new(),
             sync_enabled: std::sync::atomic::AtomicBool::new(false),
             sync_local_changes: std::sync::atomic::AtomicU32::new(0),
+            received_clips: Mutex::new(Default::default()),
+            clip_image_fetch: std::sync::OnceLock::new(),
             password_suppress_enabled: std::sync::atomic::AtomicBool::new(
                 password_suppress_enabled_init,
             ),
@@ -2943,6 +2933,7 @@ impl Coordinator {
             input_diag_frozen: std::sync::atomic::AtomicBool::new(false),
             input_diag_topmost: std::sync::atomic::AtomicBool::new(true),
             app_schema: app_schema::AppSchemaState::new(global_schema_init, app_schemas_init),
+            entry_state: Default::default(),
         });
         // CapsLock 钩子的动作消费线程。钩子回调只做非阻塞投递（它超时会被系统静默移除且
         // 无从察觉），真正的动作在这里执行，可安全加锁。未装钩子时它一直阻塞在 channel 上。
@@ -3509,7 +3500,7 @@ impl Coordinator {
                     .unwrap_or_else(|| comp.into()),
                 rule.and_then(|r| {
                     let mode = r.candidate_position_mode?;
-                    Some((mode.is_fixed(), r.candidate_x, r.candidate_y))
+                    Some((mode, r.candidate_x, r.candidate_y))
                 }),
                 rule.and_then(|r| r.host_drawn_candidates),
                 rule.and_then(|r| r.syllable_separator),
@@ -3576,6 +3567,29 @@ impl Coordinator {
 
     /// 按 client_token 高 32 位的 PID 查已缓存的进程名（小写）。未缓存返回空串。
     /// 仅 HashMap 查询，可用于 DLL 同步阻塞路径。
+    /// 把宿主随焦点载荷告知的程序名（macOS bundle id / Linux Fcitx5 program）落进进程名缓存。
+    ///
+    /// 这类平台服务进程反查不到宿主名（`process_name` 恒空），名字只能靠载荷带来；不落缓存
+    /// compat 规则匹配不上、按应用记忆查不到，整条按应用链路静默退化成全局行为。
+    /// FocusGained 同步段与重型段都调本方法：同步段要靠它在首次切入时就查到名字。
+    /// 只做锁 + 表操作，满足同步段约束。名字为空（Windows）或 pid 为 0 时什么都不做。
+    pub(crate) fn note_host_proc_name(&self, pid: u32, name: &str) {
+        if name.is_empty() || pid == 0 {
+            return;
+        }
+        let name = name.to_lowercase();
+        let prev = self
+            .pid_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pid, name.clone());
+        // 名字变了（含首次落缓存）：按键路径预提取的值按新名字重算。重型段的
+        // update_active_compat 在同 pid 同窗口时会早退，不会替它刷。
+        if prev.as_deref() != Some(name.as_str()) {
+            self.refresh_active_compat_lookups();
+        }
+    }
+
     pub(crate) fn cached_proc_name(&self, client_token: u64) -> String {
         let pid = (client_token >> 32) as u32;
         if pid == 0 {
@@ -3857,6 +3871,7 @@ impl Coordinator {
     /// 规则表排在记忆表之前：Everything / Listary 这类常驻隐藏式窗口进程不退出，「首次进入」
     /// 只有一次，放在记忆表后面从第二次唤出起规则就不生效。配合 `apply_initial_mode` 的跨进程
     /// 守卫，语义是「每次从别的应用切进来都套用，停留期间尊重手切」——是初始值不是锁定。
+    /// `initial_timing = "first_entry"` 的应用第二次起不走这里，见 `coordinator/entry_state.rs`。
     ///
     /// 规则按 (进程, 窗口) 解析；per-app 记忆表仍按进程名（记忆是「这个应用」的，不分窗口）。
     fn initial_chinese_mode_for(&self, proc_name: &str, win: &FocusWindow) -> bool {
@@ -3896,6 +3911,7 @@ impl Coordinator {
             (s.chinese_mode, s.full_width, s.chinese_punct)
         };
         *self.runtime_last.lock().unwrap_or_else(|e| e.into_inner()) = (c, f, p);
+        self.note_entry_toggle((c, p));
         if self.rt().config.input.default.remember_last_state {
             self.state_writer.schedule("last_state", move |rs| {
                 rs.last_chinese_mode = c;
@@ -4053,7 +4069,17 @@ impl Coordinator {
         let bundle = self.rt();
         let d = &bundle.config.input.default;
         let proc = self.cached_proc_name(client_token);
-        let chinese = self.initial_chinese_mode_for(&proc, win);
+        let resolved = self.resolve_compat(&proc, win);
+        let rule = resolved.rule.as_ref();
+        let pid = (client_token >> 32) as u32;
+        // `initial_timing = "first_entry"`：这个进程已经套用过规则，恢复它离开前的状态。
+        let saved = self
+            .entry_state
+            .get(pid, &entry_window_key(&resolved), rule);
+        let chinese = match saved {
+            Some(s) if rule.is_some_and(|r| r.initial_mode.is_some()) => s.chinese_mode,
+            _ => self.initial_chinese_mode_for(&proc, win),
+        };
         // per-app：首次进入就把这个进程的中英态记进表。只在手动切换时记的话，没切过的进程下次
         // 回来会退回全局「前次状态」，被别的应用里的切换带走。有应用规则的进程不记（规则压过记忆表）。
         if d.per_app_scope() && !proc.is_empty() && self.rule_initial_mode(&proc, win).is_none() {
@@ -4063,9 +4089,20 @@ impl Coordinator {
                 .entry(proc.clone())
                 .or_insert(chinese);
         }
-        let rule_punct = self.rule_initial_punct(&proc, win);
+        let rule_punct = rule
+            .and_then(|r| r.initial_punct)
+            .map(|p| saved.map_or(p.is_chinese(), |s| s.chinese_punct));
         let follow = bundle.config.input.punct.follow_mode;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if rule_punct.is_some() {
+            // 方案覆盖着标点时记它底下的那个值，否则还原出来的是方案的意图。
+            self.entry_state
+                .enter_punct_rule(s.punct_before_schema.unwrap_or(s.chinese_punct));
+        } else if let Some(before) = self.entry_state.leave_punct_rule() {
+            // 离开标点规则应用：规则值不留给下一个应用。下面的激活重置与跟随仍可再改写。
+            let v = if follow { chinese } else { before };
+            self.set_punct_below_schema_intent(&mut s, v);
+        }
         if reset_aux && !d.remember_last_state {
             s.full_width = d.full_width;
             self.set_punct_below_schema_intent(&mut s, d.chinese_punct);
@@ -4089,7 +4126,14 @@ impl Coordinator {
         // per-app 标点规则最后落地，压过 follow_mode 的推导与 reset_aux 的重置；顺序反了，
         // 配了 initial_punct 又开着 follow_mode 时规则会被静默覆盖。
         if let Some(p) = rule_punct {
-            s.chinese_punct = p.is_chinese();
+            s.chinese_punct = p;
+        }
+        let now = (s.chinese_mode, s.chinese_punct);
+        drop(s);
+        // 已有记忆时此刻的状态就是它，不必重写。
+        if saved.is_none() {
+            self.entry_state
+                .put(pid, entry_window_key(&resolved), rule, now);
         }
     }
 
@@ -4467,6 +4511,14 @@ impl Coordinator {
     /// 三种结局分开处置：功能关（记录，置 None）、加载成功（记录）、加载失败（不记录）。失败不记录
     /// 让下次 sync 重试，用户补跑 `gen-data` 后不必改配置就能生效。
     pub(crate) fn sync_emoji_dict(&self) {
+        self.refresh_emoji_tables(None);
+    }
+
+    /// 保存后只强制重建指定用户表，其余表仍复用索引。返回该表是否实际挂载。
+    pub(crate) fn refresh_emoji_tables(&self, target: Option<&str>) -> bool {
+        // 编辑表和重载配置都可能刷新索引。先串行化再取配置，避免旧索引最后发布。
+        // 按键路径只读 emoji_dict，不需要等待这把锁。
+        let mut current = self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner());
         let (enabled, categories, modules) = {
             let rt = self.rt();
             let e = &rt.config.input.emoji;
@@ -4510,18 +4562,15 @@ impl Coordinator {
             modules.iter().map(|m| m.id.clone()).collect(),
             files,
         );
-        {
-            let cur = self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner());
-            if cur.as_ref() == Some(&spec) {
-                return;
-            }
+        if target.is_none() && current.as_ref() == Some(&spec) {
+            return false;
         }
         // 关闭：连数据文件都不打开。
         if !enabled {
             *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = None;
-            *self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
+            *current = Some(spec);
             info!("emoji 扩展已关闭");
-            return;
+            return false;
         }
         // 一表一缓存之前是主表 + 分类表合建的一份 `emoji.wemj`，现已无人读它
         if let Some(dir) = Config::cache_dir() {
@@ -4534,12 +4583,12 @@ impl Coordinator {
         // 回来，像是偶发）。池里只存 Weak（见 `reader_pool`），本字段是唯一强引用；写锁会等正在
         // `apply_emoji_suggestions` 里的读者退出，之后旧映射即释放。
         *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = None;
-        let loaded = Self::load_emoji_dict(categories, &modules);
-        let ok = loaded.is_some();
+        let mut mounted = false;
+        let loaded = Self::load_emoji_dict(categories, &modules, target, &mut mounted);
+        let ok = loaded.is_some() && (target.is_none() || mounted);
         *self.emoji_dict.write().unwrap_or_else(|e| e.into_inner()) = loaded;
-        if ok {
-            *self.emoji_spec.lock().unwrap_or_else(|e| e.into_inner()) = Some(spec);
-        }
+        *current = ok.then_some(spec);
+        mounted
     }
 
     /// 本次会加载的各 emoji 源文件的 `(相对路径, 修改时间+大小)`（缺失为 None）。
@@ -4575,6 +4624,8 @@ impl Coordinator {
     fn load_emoji_dict(
         categories: bool,
         modules: &[wind_config::EmojiModuleEntry],
+        target: Option<&str>,
+        mounted: &mut bool,
     ) -> Option<EmojiTables> {
         let data_dir = Config::data_dir();
         let dd = data_dir.as_deref();
@@ -4628,13 +4679,15 @@ impl Coordinator {
             } else {
                 m.id.clone()
             };
-            if let Some(r) = wind_dict::emojidict::load_or_build(
-                &[src],
-                &[],
-                &cache_of(&cache_id),
-                &m.sections,
-                None,
-            ) {
+            let cache = cache_of(&cache_id);
+            let selected = m.user && target == Some(m.id.as_str());
+            let reader = if selected {
+                wind_dict::emojidict::rebuild_user_table(&src, &cache)
+            } else {
+                wind_dict::emojidict::load_or_build(&[src], &[], &cache, &m.sections, None)
+            };
+            if let Some(r) = reader {
+                *mounted |= selected;
                 readers.push(r);
             }
         }
@@ -4670,6 +4723,15 @@ impl Coordinator {
         Some((norm, norm_path))
     }
 
+    /// 解析 rime-emoji 词表供浏览：键按加载时的同一张表归一；归一表缺失时原样返回繁体键。
+    pub(crate) fn parse_rime_emoji(text: &str) -> Vec<(String, Vec<String>)> {
+        let norm = Self::load_emoji_norm(Config::data_dir().as_deref());
+        wind_dict::emojidict::parse_upstream(text, |s| match &norm {
+            Some((d, _)) => d.convert_once(s),
+            None => s.to_string(),
+        })
+    }
+
     /// 辅助码来源缓存失效：方案切换后置 `None`，下次进入辅助码时按新方案的 `[engine.aux_code]`
     /// 重建（顺带重读磁盘上改过的码表）。缓存全局共享一份、不区分方案，切方案不清会让双拼
     /// 仍在用拼音那份表。
@@ -4683,28 +4745,37 @@ impl Coordinator {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// 候选窗定位参数 `(fixed, fixed_x, fixed_y)`，随每次 `UpdateCandidates` 下发。
+    /// 生效中的候选窗定位 `(方式, x, y)`，随每次 `UpdateCandidates` 下发。
     ///
-    /// fixed 时 UI 侧忽略光标坐标，改用 `custom_x/custom_y`；`(0,0)` 表示「已开启固定但还没拖过」，
-    /// 由 UI 落到屏幕默认锚点。快捷加词面板复用同一个候选窗实例，也走这里，否则同一个窗口会在
-    /// 加词时跟随、打字时固定之间来回跳。
+    /// fixed 时 UI 侧忽略光标坐标，改用 `x/y`；`(0,0)` 表示「已开启固定但还没拖过」，由 UI 落到
+    /// 屏幕默认锚点。follow_toolbar 时坐标无意义，工具栏位置由 UI 侧现取。快捷加词面板复用同一个
+    /// 候选窗实例，也走这里，否则同一个窗口会在加词时跟随、打字时固定之间来回跳。
     ///
     /// per-app 规则整条压过全局：坐标必须与定位方式同层取，不能「模式取 per-app、坐标回落全局」，
     /// 否则还没为这个应用拖过的固定窗会用上别的应用摆的坐标。per-app 层读
     /// [`ActiveCompat::lookups`] 预提取的值，与 [`Self::rule_candidate_fixed_pos`] 现查同值。
-    pub(crate) fn candidate_fixed_pos(&self) -> (bool, i32, i32) {
+    pub(crate) fn candidate_position(
+        &self,
+    ) -> (wind_config::app_compat::CandidatePositionMode, i32, i32) {
         let rule = self
             .active_compat
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .lookups
             .candidate_pos;
-        if let Some((fixed, x, y)) = rule {
-            return (fixed, x, y);
+        if let Some(pos) = rule {
+            return pos;
         }
         let rt = self.rt();
         let c = &rt.config.ui.candidate;
-        (c.is_fixed_position(), c.custom_x, c.custom_y)
+        (c.position(), c.custom_x, c.custom_y)
+    }
+
+    /// [`Self::candidate_position`] 折成 `(是否固定, x, y)`，测试断言用。
+    #[cfg(test)]
+    pub(crate) fn candidate_fixed_pos(&self) -> (bool, i32, i32) {
+        let (mode, x, y) = self.candidate_position();
+        (mode.is_fixed(), x, y)
     }
 
     /// 查 `compat.toml` 中该进程（该窗口）的候选窗定位规则；`None` = 未配置（跟随全局）。
@@ -4757,6 +4828,25 @@ impl Coordinator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+    }
+
+    /// 引擎重建 / 换双拼布局后丢弃进行中的输入会话，并让宿主收掉组合。返回先前是否有会话。
+    ///
+    /// 这不是按键触发的，没有应答可搭载，必须主动推送：否则候选窗没了而嵌入的编码还留在
+    /// 应用里，DLL 也仍以为会话在进行。
+    pub(crate) fn drop_session_on_engine_change(&self) -> bool {
+        let had_session = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let had = Self::has_input_session(&s);
+            self.reset_exclusive_modes(&mut s);
+            // 直接辅助码的前缀快照是旧引擎 / 旧布局下的候选，一并丢弃。
+            s.direct_aux_prev = None;
+            had
+        };
+        if had_session {
+            self.push_end_composition();
+        }
+        had_session
     }
 
     /// 热重载用户配置：从磁盘重读 Config 并原子替换 bundle，方案相关项变了才重建引擎
@@ -4829,14 +4919,7 @@ impl Coordinator {
                     // 主码表可能变更：拆字库/字根字体由下面 `apply_data_needs` 统一切换，它必须排在
                     // `reload_from_config` 之后。注释库不需要在这里复核：它只跟 `[[ui.comment_dicts]]`
                     // 走，已在上面同步过（`schemas` 是查询期判据）。
-                    {
-                        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                        s.input_buffer.clear();
-                        s.candidates.clear();
-                        s.preedit.clear();
-                        // 引擎换了：直接辅助码的前缀快照是旧引擎的候选，一并丢弃。
-                        s.direct_aux_prev = None;
-                    }
+                    self.drop_session_on_engine_change();
                     self.notify_ui_hide();
                     self.push_state_update();
                     self.notify_toolbar(); // 方案名变化 → 刷新工具栏标签
@@ -5350,6 +5433,7 @@ impl Coordinator {
         let _ = self.ui_tx.send(UiCommand::SetPagerDisplay {
             h: pager_h.to_string(),
             v: pager_v.to_string(),
+            grid: cand.grid_pager_display.clone(),
         });
         let (num_h, num_v) = cand.page_number_display.both_str();
         let _ = self.ui_tx.send(UiCommand::SetPageNumberDisplay {
@@ -5366,6 +5450,10 @@ impl Coordinator {
         let _ = self
             .ui_tx
             .send(UiCommand::SetPagerInPreedit(cand.pager_in_preedit));
+        // 候选文字按宽度截断的省略位置（字数截断在下发前已按同一项做过）
+        let _ = self.ui_tx.send(UiCommand::SetCandidateTruncateKeepTail(
+            u32::try_from(cand.truncate_keep_tail).unwrap_or(u32::MAX),
+        ));
         // 用户偏移 / 主题阴影覆盖（ui.candidate.offset_x/y、shadow）
         let _ = self.ui_tx.send(UiCommand::SetCandidateOffset {
             x: cand.offset_x,
@@ -5381,9 +5469,12 @@ impl Coordinator {
         // 候选窗尺寸下限（ui.candidate.min_window_width_* / min_window_height_* / min_rows，抗抖动）
         self.send_candidate_min_size();
         // 悬停提示延迟（ui.tooltip.delay）
-        let _ = self
-            .ui_tx
-            .send(UiCommand::SetTooltipDelay(bundle.config.ui.tooltip.delay));
+        let _ = self.ui_tx.send(UiCommand::SetTooltipDelay(
+            bundle.config.ui.tooltip.effective_delay(),
+        ));
+        let _ = self.ui_tx.send(UiCommand::SetTooltipPinHint(
+            bundle.config.ui.tooltip.pin_hint,
+        ));
         // 工具栏自动隐藏（ui.toolbar.auto_hide / auto_hide_delay 秒→毫秒；下限 1 秒防误设 0 即隐）。
         let tb = &bundle.config.ui.toolbar;
         let _ = self.ui_tx.send(UiCommand::SetToolbarAutoHide {
@@ -5430,6 +5521,12 @@ impl Coordinator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .chinese_punct
+    }
+
+    /// (全角, 中文标点)。
+    pub fn width_and_punct(&self) -> (bool, bool) {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (s.full_width, s.chinese_punct)
     }
 
     /// 当前是否中文模式（测试/诊断用）
@@ -5545,6 +5642,8 @@ impl Coordinator {
         };
         self.hover_index
             .store(target, std::sync::atomic::Ordering::Relaxed);
+        self.tip_by_key
+            .store(target >= 0, std::sync::atomic::Ordering::Relaxed);
         self.notify_ui_update(state);
         KeyAction::Consumed
     }
@@ -5605,6 +5704,16 @@ impl Coordinator {
                 // 绑定的取消键（Tab = "cancel" / "clear" 等）展开态下也直接放弃输入，
                 // 不像 Esc 先收起：两段式只属于 Esc（见 `grid_key`），清码键各司其职。
                 return Some(self.cancel_session(state));
+            }
+            // 展开候选切分类：与展开态 Tab 臂同一个出口（`grid_key_action`），收起态放行。
+            wind_config::SessionAction::GridCategoryPrev
+            | wind_config::SessionAction::GridCategoryNext => {
+                let forward = action == wind_config::SessionAction::GridCategoryNext;
+                let changed = self.grid_category_key(state, forward)?;
+                if changed && let Some(act) = self.after_nav_changed(state) {
+                    return Some(act);
+                }
+                return Some(KeyAction::Consumed);
             }
             // 选词 / 以词定字刻意不在这里执行，返回 None 让键落到各自的既有消费点
             // （`select_char_index` 在本函数之前、`select_key_offset` 在数字选词臂之后）：它们带
@@ -6053,12 +6162,18 @@ impl Coordinator {
         //
         // 短语候选必须再问一次短语层：它们的 `code` 恒为空串，前缀命中与精确命中在候选上同形。
         // 不加这道判据，5 码短语 `zzsfz` 在打 `zzsfa` 时会被顶出，而正确行为是落进空码。
-        let pre_display_first = state.candidates.first().cloned().filter(|c| {
-            // 通配结果不参与顶码：混输下通配串 +1 键时显示首选就是通配结果，在此剔除，与通配关闭 /
-            // 纯码表的行为一致。
-            (c.source == CandidateSource::CodeTable && !c.is_wildcard)
-                || ((c.is_phrase || c.is_command) && self.phrase_has_exact_code(state, &pre_buf))
-        });
+        // 取高亮项而非第一项：用户用方向键停在重码的另一项上再续打，顶出的是它（空码顶功的约定，
+        // 顶码同口径）。没动过高亮时二者相同。
+        let pre_display_first = self
+            .highlight_for_top_commit(state)
+            .map(|(_, c)| c)
+            .filter(|c| {
+                // 通配结果不参与顶码：混输下通配串 +1 键时显示首选就是通配结果，在此剔除，与通配关闭 /
+                // 纯码表的行为一致。
+                (c.source == CandidateSource::CodeTable && !c.is_wildcard)
+                    || ((c.is_phrase || c.is_command)
+                        && self.phrase_has_exact_code(state, &pre_buf))
+            });
         // 在光标处插入。后续顶码/候选刷新一律按整串缓冲判定，光标不参与引擎查询。
         preedit_cursor::BufEdit::new_cased(
             &mut state.input_buffer,
@@ -6750,7 +6865,7 @@ impl Coordinator {
                 .find(|m| m.id == id)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "没有 id 为 {id:?} 的 emoji 模块（见设置 → Emoji/OpenCC → 附加模块）"
+                        "没有 id 为 {id:?} 的 emoji 模块（见设置 → Emoji/OpenCC → 附加词表）"
                     )
                 })?;
             let cur = self.rt().config.input.emoji.module_enabled(id);
@@ -6833,6 +6948,25 @@ impl Coordinator {
         }
     }
 
+    /// `ime.set` 的「已是目标态」判定（`ime_state_set` 的早退闸）。
+    ///
+    /// `cn-en` 单列：CapsLock 开着时 `chinese_mode` 的镜像与用户看到的状态不一致——有效中文是
+    /// `chinese_mode && !caps_lock`（见 [`Self::mode_icon_label`]），大写态下无论镜像为何都表现为
+    /// 大写英文。此时用户按左/右 Shift 都期望「切换并取消大写」：若按镜像值早退，
+    /// `ime.set("cn-en","on")` 切不回中文，`ime.set("cn-en","off")` 在镜像已是英文时也毫无反应
+    /// （左 Shift 表现为失灵）。故镜像相等时两个方向都放行，由 `cancel_caps_on_switch` 取消大写。
+    /// 只有 `input.capslock.cancel_on_mode_switch` 开着才放行：关着时继续执行也取消不了大写，
+    /// 早退可避免把待编码无谓收走。
+    pub(crate) fn ime_set_already_target(
+        target: &str,
+        on: bool,
+        current: bool,
+        caps_lock: bool,
+        cancel_on_mode_switch: bool,
+    ) -> bool {
+        current == on && !(target == "cn-en" && caps_lock && cancel_on_mode_switch)
+    }
+
     /// 把输入状态开关设为 `on`；返回是否真的改动。
     ///
     /// 已是目标状态时不动作，`notify_unchanged` 决定要不要弹「已是…」——命令栏要（短语没有
@@ -6844,7 +6978,18 @@ impl Coordinator {
         on: bool,
         notify_unchanged: bool,
     ) -> anyhow::Result<bool> {
-        if self.ime_state_get(target)? == on {
+        let current = self.ime_state_get(target)?;
+        let caps_lock = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.caps_lock
+        };
+        if Self::ime_set_already_target(
+            target,
+            on,
+            current,
+            caps_lock,
+            self.rt().config.input.capslock.cancel_on_mode_switch,
+        ) {
             if notify_unchanged {
                 let text = crate::handle_cmdbar::state_unchanged_text(target, on);
                 self.notify_set_unchanged(target, &text);
@@ -7109,6 +7254,8 @@ impl Coordinator {
         // CapsLock 钩子闸门：本函数是候选/编码状态变化后的必经出口，挂在这里覆盖面最大。
         // 放在最前面，使下方的 early return（无候选无编码 → 隐藏）也走得到。
         self.sync_capslock_gate(state);
+        // 扩展事件同理挂在最前：候选窗被隐藏、被宿主压住时，候选状态照样在变。
+        self.hook_view(state);
         // 模式指示标记（拼/双/快/英/符）：仅在候选为空时显示，一旦有候选即隐藏。必须纳入下方「空则
         // 隐藏」守卫，否则进入模式时缓冲为空会直接隐藏、标记发不出。联想候选就住在 `candidates`
         // 里，这条原样适用，不必为联想加判据（加了会让联想态候选窗被直接收掉）。
@@ -7162,6 +7309,10 @@ impl Coordinator {
         self.sync_candidate_layout(state);
         // 方案级候选字体：归属是数据方案，随临英/快符叠加逐次按键变化，故与布局同处重算。
         self.sync_candidate_font(state);
+        // 应用窗口被拖到另一块屏而焦点没变时，没有焦点事件触发工具栏换屏，打字是第一个时机。
+        // 同屏时按显示器 key 去重、零下发；必须先于 UpdateCandidates，跟随工具栏的候选窗才在
+        // 同一轮里拿到换屏后的工具栏位置。
+        self.sync_toolbar_monitor();
         // 延迟首次显示：新组合首帧若非经授权（reflow 后权威坐标 / 兜底 timer）则不立即显示，改 arm
         // 兜底 timer，避免先在 reflow 前的陈旧坐标处显示再跳。
         // 例外①：仅显示模式标记（无候选/无编码）时跳过延迟，此时没有 reflow 跳动风险。
@@ -7248,6 +7399,14 @@ impl Coordinator {
         // 展开态一帧有好几页候选，悬停气泡只为鼠标下的那一格渲染：UI 本来只显示那一格，逐格渲染
         // 会把持锁热路径的开销放大成行数倍。
         let hover_now = self.hover_target();
+        // 悬停提示关着（`ui.tooltip.hover`）时只有按键开出来的那一格渲染提示，鼠标悬停不弹气泡。
+        let tip_by_hover = self.rt().config.ui.tooltip.hover;
+        let tip_target_now =
+            if tip_by_hover || self.tip_by_key.load(std::sync::atomic::Ordering::Relaxed) {
+                hover_now
+            } else {
+                -1
+            };
         // 展开态带序号的格子（平铺下标区间）：从高亮行行首起，按 `grid_index_fill` 往下顺延，
         // 与数字键的选择范围 `select_range` 同源。
         let grid_index = self.grid_index_of(state, grid_range);
@@ -7335,7 +7494,8 @@ impl Coordinator {
             .map(|(i, c)| {
                 let full = self.cand_display_text(state, c);
                 let disp = truncate(&full);
-                let tip_skipped = grid_range.is_some() && i as i32 != hover_now;
+                let tip_skipped =
+                    (grid_range.is_some() || !tip_by_hover) && i as i32 != tip_target_now;
                 let rendered = if tip_skipped {
                     Default::default()
                 } else {
@@ -7480,7 +7640,8 @@ impl Coordinator {
         // 编码区恒下发，谁来画由 `preedit_host_owned` 表达：in_app 就发空串等于把渲染策略焊进数据
         // 通道，自绘编码栏的宿主拿不到数据。
         let (preedit, preedit_caret) = self.display_preedit(state);
-        let (cand_fixed, cand_fixed_x, cand_fixed_y) = self.candidate_fixed_pos();
+        let (cand_mode, cand_fixed_x, cand_fixed_y) = self.candidate_position();
+        let cand_fixed = cand_mode.is_fixed();
         // mode_label 已在顶部计算（纳入空则隐藏守卫）：作为候选窗内联标记随候选窗一并显示。
         let _ = self.ui_tx.send(UiCommand::UpdateCandidates {
             preedit,
@@ -7501,6 +7662,7 @@ impl Coordinator {
             fixed: cand_fixed,
             fixed_x: cand_fixed_x,
             fixed_y: cand_fixed_y,
+            follow_toolbar: cand_mode.follows_toolbar(),
         });
         self.push_overlay_frame((caret_x, caret_y), anchor_source);
         // 记下候选窗实际用的位置基准，供后续非坐标重绘复用（见上面 `hold_anchor`）。只在首显和坐标
@@ -7548,6 +7710,7 @@ impl Coordinator {
         // 悬停归零同理。UI 侧 `CandidateMouse::reset_hover` 清的只是防抖闸门，高亮与 tooltip 读的是
         // 本值，不清则窗口再次弹出时带着上次的悬停高亮。
         self.clear_hover();
+        self.hook_view_closed();
         self.emit_hide();
         self.reset_first_show();
         // Linux：候选收起 ⇒ 候选右键菜单失去操作对象，一并收掉（主菜单可以在没有候选时打开，不收）。
@@ -7576,7 +7739,8 @@ impl Coordinator {
     pub(crate) fn handle_ui_event(&self, ev: UiEvent) {
         match ev {
             UiEvent::CandidateSelect(i) => self.mouse_select(i),
-            UiEvent::Page(dir) => self.mouse_page(dir),
+            UiEvent::Page(dir) => self.mouse_page(dir, false),
+            UiEvent::PageClick(dir) => self.mouse_page(dir, true),
             UiEvent::Hover(i) => self.mouse_hover(i),
             UiEvent::Toolbar(a) => self.mouse_toolbar(a),
             UiEvent::ToolbarMoved { right, bottom } => self.save_toolbar_anchor(right, bottom),
@@ -7990,25 +8154,51 @@ impl Coordinator {
         }
     }
 
-    /// 滚轮翻页：dir<0 上一页，dir>0 下一页；仅重绘候选窗，不上屏。
+    /// 鼠标翻页：dir<0 上一页，dir>0 下一页；仅重绘候选窗，不上屏。`click` 区分翻页箭头与滚轮。
     ///
-    /// 展开态下滚一行（翻页箭头同此）；收起态往下翻与翻页键同语义——先试展开。
-    fn mouse_page(&self, dir: i32) {
+    /// 展开态下滚一行；收起态往下翻与翻页键同语义——先试展开。往上到第一行：滚轮停住（滚过头是
+    /// 常事），箭头则收起——展开态的「上一页」不该是个点了没反应的禁用按钮。
+    ///
+    /// 点箭头后候选窗会重绘（页变了、甚至整体展开 / 收起），按钮可能换位置，也会清掉悬停：
+    /// 通知 UI 让光标跟着按钮、恢复它的高亮（见 `UiCommand::FollowPager`）。
+    fn mouse_page(&self, dir: i32, click: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.candidates.is_empty() {
             return;
         }
+        let hover_before = self.hover_target();
         let changed = if Self::grid_active(&state) {
-            // 鼠标往上滚到第一行就停住，不像 ↑ 那样收起：滚轮滚过头是常事。
-            self.grid_scroll(&mut state, dir > 0)
+            if dir > 0 {
+                self.grid_scroll(&mut state, true)
+            } else {
+                self.grid_scroll(&mut state, false) || (click && self.collapse_grid(&mut state))
+            }
         } else if dir < 0 {
             self.page_prev(&mut state)
         } else {
             self.expand_on_page_next(&mut state) || self.page_next(&mut state)
         };
-        if changed {
-            self.notify_ui_update(&state);
+        if !changed {
+            // `page_prev` / `page_next` 不论翻没翻成都清了悬停，没重绘就得还回去，
+            // 否则协调器与屏上的高亮对不上。
+            self.hover_index
+                .store(hover_before, std::sync::atomic::Ordering::Relaxed);
+            return;
         }
+        #[cfg(windows)]
+        if click {
+            let tag = if dir < 0 {
+                wind_ui_types::HOVER_PAGE_PREV
+            } else {
+                wind_ui_types::HOVER_PAGE_NEXT
+            };
+            // 先于重绘发出：UI 线程按序处理，渲染那一帧时据此落位。
+            let _ = self.ui_tx.send(UiCommand::FollowPager {
+                tag,
+                warp: self.rt().config.ui.candidate.pager_follow_cursor,
+            });
+        }
+        self.notify_ui_update(&state);
     }
 
     /// 悬停高亮：设置独立的悬停目标（候选或翻页器），不改键盘选中项，重绘。
@@ -8043,6 +8233,8 @@ impl Coordinator {
             .swap(new_hover, std::sync::atomic::Ordering::Relaxed)
             != new_hover
         {
+            self.tip_by_key
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             self.notify_ui_update(&state);
         }
     }
@@ -8151,7 +8343,7 @@ impl Coordinator {
         // Linux：托盘图标按主字运行时渲染，文件必须先于带这个标签的状态帧落盘（见子模块头）。
         #[cfg(all(target_os = "linux", ext_presenter, not(test)))]
         self.ensure_tray_icons((chinese_mode && !caps_lock).then_some(icon_label.as_str()));
-        self.hook_mode(chinese_mode, full_width);
+        self.hook_mode(chinese_mode, full_width, chinese_punct);
         StatusUpdateData {
             chinese_mode,
             full_width,
@@ -8333,7 +8525,7 @@ impl Coordinator {
         // resolve 照调：它顺带刷新 last_valid_caret，兜底 `last` 依赖这份记录。
         let (x, y, caret_height, _valid) = self.resolve_caret_for_ui(raw_x, raw_y, raw_h);
         // 常驻(always)→ duration_ms=0(UI 不自动隐藏);否则按 duration 自动隐藏。对齐 Go display_mode。
-        let duration_ms = if si.display_mode.eq_ignore_ascii_case("always") {
+        let duration_ms = if self.status_always_on() {
             0
         } else {
             si.duration.max(1) as u64
@@ -8392,7 +8584,7 @@ impl Coordinator {
     /// 常驻(always)模式且启用时,显示当前合成状态(激活/获焦时调用)。temp 模式不在此显示。
     pub(crate) fn show_persistent_status_if_always(&self) {
         let si = &self.rt().config.ui.status;
-        if si.enabled && si.display_mode.eq_ignore_ascii_case("always") {
+        if si.enabled && self.status_always_on() {
             self.show_tip(&self.status_indicator_text());
         }
     }
@@ -8456,7 +8648,7 @@ impl Coordinator {
         }
         // always 模式已由 show_persistent_status_if_always 在同一处焦点回调里显示过，
         // 这里再来一次只会重复下发同一帧。
-        if si.display_mode.eq_ignore_ascii_case("always") {
+        if self.status_always_on() {
             return;
         }
         // fixed / 锚点不读 caret，不受可信度闸门约束，直接显示。清掉可能残留的上一次挂起，
@@ -9770,7 +9962,9 @@ impl Coordinator {
     /// 注册表。用户词与 Shadow 由引擎 / 按键路径直接读表，不用重建。
     pub(crate) fn apply_user_text_changes(&self, changed: &[String]) {
         let has = |k: &str| changed.iter().any(|c| c == k);
-        if has("phrases") {
+        if has(wind_store::user_words::PHRASE_GROUPS_CHANGED) {
+            self.reload_phrase_groups(PhraseReload::IfChanged);
+        } else if has("phrases") {
             self.rebuild_phrases();
         }
         if has("quick_format") {
@@ -9782,6 +9976,9 @@ impl Coordinator {
         if has("charsets") {
             self.reload_charsets();
         }
+        if has(wind_store::user_words::UNIVERSAL_CHANGED) {
+            self.engine_mgr.invalidate_universal();
+        }
         for c in changed {
             if let Some(ds) = c.strip_prefix(wind_store::user_words::USER_DICTS_CHANGED) {
                 self.engine_mgr.invalidate_user_dicts(ds);
@@ -9789,156 +9986,234 @@ impl Coordinator {
         }
     }
 
-    /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效）。
+    /// 从 store 重建短语层（短语类 RPC 改动后调用，使输入期即时生效），组规则沿用最近一次加载的。
     pub(crate) fn rebuild_phrases(&self) {
-        let recs: Vec<wind_phrase::PhraseSeed> = match self.store.as_ref() {
-            Some(store) => store
-                .enabled_phrases_for_input()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| wind_phrase::PhraseSeed {
-                    code: p.code,
-                    text: p.text,
-                    weight: p.weight,
-                    position: p.position,
-                    is_system: p.is_system,
-                    category: p.category,
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let recs = self.store.as_deref().map(phrase_seeds).unwrap_or_default();
+        let mut rules = self
+            .phrase_group_rules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // 用户短语分库：开关与不生效的方案是它的组规则（条目见 `phrase_seeds`）
+        if let Some(store) = self.store.as_deref() {
+            rules.extend(store.phrase_lib_rules());
+        }
         let mut g = self.phrases.write().unwrap_or_else(|e| {
             warn!("phrases 写锁中毒，恢复后重建");
             e.into_inner()
         });
-        *g = wind_phrase::PhraseLayer::from_records(recs);
+        *g = wind_phrase::PhraseLayer::from_records_grouped(recs, rules);
     }
 
-    /// 当前有效的系统短语条目：重读 system.phrases.toml，为空则回退启动缓存。
-    ///
-    /// 重读使手工编辑 TOML 后无需重启服务。`parse_system_entries` 对「文件缺失」与「TOML 语法错误」
-    /// 同样返回空，故重读为空时回退到启动缓存，否则一个语法错误就会让 sync 把库里系统短语全部删除。
-    pub(crate) fn current_system_phrase_entries(
-        &self,
-        reason: &str,
-    ) -> Vec<wind_phrase::SystemPhraseEntry> {
-        let reread = self
-            .system_phrase_path
-            .as_ref()
-            .map(|p| wind_phrase::PhraseLayer::parse_system_entries(p))
-            .unwrap_or_default();
-
-        if reread.is_empty() {
-            if self.system_phrase_path.is_some() {
-                warn!(
-                    "{reason}：重读 system.phrases.toml 为空（文件缺失或语法错误），沿用启动缓存"
-                );
-            }
-            self.system_phrase_entries
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        } else {
-            // 重读成功：刷新缓存，后续回退以最新文件内容为准。
-            let mut g = self
-                .system_phrase_entries
-                .write()
+    /// 短语组加载的统一入口（启动另走同一组函数）：枚举全部组（含未启用的）→ 带组 id 交给 store
+    /// （内容哈希变了才同步；恢复默认则先认领、强制同步、开关回到出厂值）→ 定下组规则 → 重建短语层。
+    /// 重读组文件使手工编辑无需重启服务。返回系统条目数与「恢复默认」改动条数中较大者。
+    pub(crate) fn reload_phrase_groups(&self, mode: PhraseReload) -> usize {
+        let Some(store) = self.store.as_ref() else {
+            return 0;
+        };
+        let loaded = {
+            let mut cache = self
+                .phrase_group_cache
+                .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            *g = reread.clone();
-            reread
+            collect_phrase_groups(store, self.compat_dirs.0.as_deref(), &mut cache)
+        };
+        let mut n = 0;
+        match mode {
+            PhraseReload::IfChanged => apply_phrase_groups(store, &loaded, false),
+            PhraseReload::RestoreDefaults => {
+                // 先认领：`add_phrase`/wdict 导入撞键时会把系统行降级成用户行，此后 sync 永远跳过它，
+                // 「恢复默认」是显式动作，在此把归属改回去。必须排在 sync 之前，认领后的行才能被刷新
+                // weight/position。
+                match store.reclaim_system_phrases(&loaded.sys) {
+                    Ok(n) if n > 0 => info!("恢复默认：认领回 {n} 条被降级的系统短语"),
+                    Err(e) => warn!("恢复默认：系统短语认领失败: {e}"),
+                    _ => {}
+                }
+                apply_phrase_groups(store, &loaded, true);
+                n = store.reset_system_enabled().unwrap_or(0);
+            }
         }
+        *self
+            .phrase_group_rules
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = loaded.rules;
+        self.rebuild_phrases();
+        loaded.sys.len().max(n)
     }
 
-    /// 把缺失的系统短语条目补回库里（不动任何已存在的行）。
+    /// 把缺失的系统短语条目补回来（不动任何已存在的行）。
     ///
     /// 用户短语遮蔽同键系统条目时该行归属用户（`is_system=false`，见 `Store::add_phrase`），「清空
-    /// 用户短语」会把它连同遮蔽关系一起删掉，系统条目也随之不见，而 sync 平时只在 TOML 哈希变化或
-    /// 恢复默认时才跑。两个调用点漏一个就等于那条路上的系统短语静默丢失：设置页「清空用户短语」、
-    /// 备份还原的 replace 模式（`restore_backup` 内部会先 `reset_user_phrases`）。
-    ///
-    /// 走 `ensure_system_phrases` 而非 `sync_system_phrases`：后者会用 TOML 值覆盖已存在系统行的
-    /// weight/position，把用户改过的权重一并重置。
+    /// 用户短语」会把它连同遮蔽关系一起删掉；系统条目总在叠加视图里，重新加载一次即重新呈现。
+    /// 两个调用点：设置页「清空用户短语」、备份还原的 replace 模式（`restore_backup` 内部会先
+    /// `reset_user_phrases`）。不强制同步：那会用文件值覆盖用户改过的权重。
     pub(crate) fn restore_missing_system_phrases(&self, reason: &str) {
-        let Some(store) = self.store.as_ref() else {
-            return;
-        };
-        let entries = self.current_system_phrase_entries(reason);
-        if entries.is_empty() {
-            return;
-        }
-        let sys: Vec<wind_store::phrases::SystemPhrase> = entries
-            .iter()
-            .map(|e| wind_store::phrases::SystemPhrase {
-                code: e.code.clone(),
-                text: e.text.clone(),
-                weight: e.weight,
-                position: e.position,
-                category: e.category.clone(),
-                enabled: e.enabled,
-            })
-            .collect();
-        match store.ensure_system_phrases(&sys) {
-            Ok(n) if n > 0 => info!("{reason}：补回 {n} 条缺失的系统短语"),
-            Err(e) => warn!("{reason}：系统短语补齐失败: {e}"),
-            _ => {}
-        }
+        let n = self.reload_phrase_groups(PhraseReload::IfChanged);
+        debug!("{reason}：重新加载短语组（{n} 条系统短语）");
     }
 
-    /// 恢复默认系统短语：重读 system.phrases.toml → 强制同步入库 + 全部启用 + 重建输入层。
+    /// 恢复默认系统短语：重读各组 → 认领、强制同步、开关回到出厂值 → 重建输入层。
     pub(crate) fn restore_system_phrases(&self) -> usize {
-        let Some(store) = self.store.as_ref() else {
-            return 0;
-        };
-
-        let entries = self.current_system_phrase_entries("恢复默认");
-        if entries.is_empty() {
-            return 0;
-        }
-
-        let sys: Vec<wind_store::phrases::SystemPhrase> = entries
-            .iter()
-            .map(|e| wind_store::phrases::SystemPhrase {
-                code: e.code.clone(),
-                text: e.text.clone(),
-                weight: e.weight,
-                position: e.position,
-                category: e.category.clone(),
-                enabled: e.enabled,
-            })
-            .collect();
-        // 先认领：`add_phrase`/wdict 导入撞键时会把系统行降级成用户行，此后 sync 永远跳过它，「恢复
-        // 默认」是显式动作，在此把归属改回去。必须排在 sync 之前，认领后的行才能被刷新
-        // weight/position。
-        match store.reclaim_system_phrases(&sys) {
-            Ok(n) if n > 0 => info!("恢复默认：认领回 {n} 条被降级的系统短语"),
-            Err(e) => warn!("恢复默认：系统短语认领失败: {e}"),
-            _ => {}
-        }
-        if let Err(e) = store.sync_system_phrases(&sys) {
-            warn!("恢复默认：系统短语同步失败: {e}");
-            return 0;
-        }
-        // 哈希随之更新，否则下次启动会因哈希不符再同步一次（无害但多余）。
-        let _ = store.set_phrase_sys_hash(&phrase_entries_hash(&entries));
-
-        let n = store.reset_system_enabled().unwrap_or(0);
-        self.rebuild_phrases();
-        entries.len().max(n)
+        self.reload_phrase_groups(PhraseReload::RestoreDefaults)
     }
 }
 
-/// 对 SystemPhraseEntry 列表做稳定内容哈希（用于启动时判断 TOML 是否有变更）。
-/// 使用标准库 DefaultHasher，无新依赖。
-fn phrase_entries_hash(entries: &[wind_phrase::SystemPhraseEntry]) -> String {
+/// [`Coordinator::reload_phrase_groups`] 的方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhraseReload {
+    /// 内容变了才同步修改行。
+    IfChanged,
+    /// 「恢复默认」：认领被降级的系统行、强制同步、开关回到出厂值。
+    RestoreDefaults,
+}
+
+/// 各组最近一次解析成功的条目，按组 id。
+pub(crate) type PhraseGroupCache =
+    std::collections::HashMap<String, Vec<wind_phrase::SystemPhraseEntry>>;
+
+/// 一次短语组加载的结果。
+pub(crate) struct LoadedPhraseGroups {
+    /// 各组条目的并集，带组 id；同 (编码, 文字) 出现在多个组按枚举序先到先得。
+    sys: Vec<wind_store::phrases::SystemPhrase>,
+    rules: Vec<wind_phrase::PhraseGroupRule>,
+    /// 各组条目的内容哈希（判断哪些组要同步）。
+    hashes: std::collections::BTreeMap<String, String>,
+    /// 有组读不了或解析失败：不做同步，免得把那组的修改行当成「条目已删」清掉。
+    complete: bool,
+    groups: usize,
+}
+
+/// 枚举全部短语组（随包按资源层，旧版单文件优先；用户层归 store）并解析。未启用的组照样收：
+/// 它们的条目也要交给 store，关掉再打开，单条调整还在。
+fn collect_phrase_groups(
+    store: &wind_store::Store,
+    data_dir: Option<&Path>,
+    cache: &mut PhraseGroupCache,
+) -> LoadedPhraseGroups {
+    store.set_builtin_phrase_groups(
+        wind_phrase::groups::builtin_group_files(data_dir)
+            .into_iter()
+            .map(|(id, path)| wind_store::phrase_groups::BuiltinGroupFile { id, path })
+            .collect(),
+    );
+    let mut groups = store.load_phrase_groups();
+    // 同键先到先得：启用的组排前，关着的组不该挡住启用组里的同款条目
+    groups.sort_by_key(|g| !g.enabled);
+    let n = groups.len();
+    let mut seen = std::collections::HashSet::new();
+    let mut sys = Vec::new();
+    let mut rules = Vec::with_capacity(n);
+    let mut complete = true;
+    for g in groups {
+        let entries = if g.broken {
+            complete = false;
+            let kept = cache.get(&g.id).cloned().unwrap_or_default();
+            warn!("短语组 {} 解析失败，沿用上次的 {} 条", g.id, kept.len());
+            kept
+        } else {
+            cache.insert(g.id.clone(), g.entries.clone());
+            g.entries
+        };
+        for e in entries {
+            if seen.insert((e.code.clone(), e.text.clone())) {
+                sys.push(wind_store::phrases::SystemPhrase {
+                    code: e.code,
+                    text: e.text,
+                    weight: e.weight,
+                    position: e.position,
+                    category: e.category,
+                    enabled: e.enabled,
+                    group: g.id.clone(),
+                });
+            }
+        }
+        rules.push(wind_phrase::PhraseGroupRule {
+            id: g.id,
+            enabled: g.enabled,
+            off_schemas: g.off_schemas,
+        });
+    }
+    let hashes = rules
+        .iter()
+        .map(|r| (r.id.clone(), system_phrases_hash(&sys, &r.id)))
+        .collect();
+    LoadedPhraseGroups {
+        sys,
+        rules,
+        hashes,
+        complete,
+        groups: n,
+    }
+}
+
+/// 交给 store：设定系统条目（只在内存，首次还会触发旧表迁移）；各组都读成功时，内容哈希变了的组
+/// （`force` 则全部）同步——它们的修改行回到文件值；已删条目的修改行清掉。只看变了的组：装一个
+/// 市场短语组不该把用户对随包短语的改动重置掉。
+fn apply_phrase_groups(store: &wind_store::Store, loaded: &LoadedPhraseGroups, force: bool) {
+    // 一个组都没有（定制版可能全删）时不动 store 里的系统条目，只确保旧表迁移照样做：
+    // 迁移要在这里触发，否则旧表里的用户短语永远迁不过来、看不见。
+    let r = if loaded.groups == 0 {
+        store.migrate_phrases_now()
+    } else {
+        store.set_system_phrases(&loaded.sys)
+    };
+    if let Err(e) = r {
+        warn!("系统短语设定 / 短语迁移失败: {e}");
+    }
+    if loaded.groups == 0 || !loaded.complete {
+        return;
+    }
+    // 记的是「组 id → 哈希」的 JSON；旧版只记一个总哈希，解析不了就当全部变了
+    let prev: std::collections::BTreeMap<String, String> = store
+        .phrase_sys_hash()
+        .ok()
+        .flatten()
+        .and_then(|h| serde_json::from_str(&h).ok())
+        .unwrap_or_default();
+    if !force && prev == loaded.hashes {
+        return;
+    }
+    let changed: std::collections::HashSet<String> = loaded
+        .hashes
+        .iter()
+        .filter(|(id, h)| force || prev.get(*id) != Some(*h))
+        .map(|(id, _)| id.clone())
+        .collect();
+    match store.sync_system_phrases_in(&loaded.sys, Some(&changed)) {
+        Ok(st) => {
+            info!(
+                "Synced system phrases ({} groups): +{} ~{} -{}",
+                changed.len(),
+                st.added,
+                st.updated,
+                st.removed
+            );
+            if let Ok(h) = serde_json::to_string(&loaded.hashes) {
+                let _ = store.set_phrase_sys_hash(&h);
+            }
+        }
+        Err(e) => warn!("系统短语同步失败: {e}"),
+    }
+}
+
+/// 一个组的系统条目的内容哈希（判断要不要同步）。按 (编码, 文字) 排序后算：与条目在文件里的
+/// 次序、组的开关无关。
+fn system_phrases_hash(entries: &[wind_store::phrases::SystemPhrase], group: &str) -> String {
     use std::hash::{Hash, Hasher};
+    let mut v: Vec<&wind_store::phrases::SystemPhrase> =
+        entries.iter().filter(|e| e.group == group).collect();
+    v.sort_by(|a, b| (&a.code, &a.text).cmp(&(&b.code, &b.text)));
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    entries.len().hash(&mut h);
-    for e in entries {
+    v.len().hash(&mut h);
+    for e in v {
         e.code.hash(&mut h);
         e.text.hash(&mut h);
         e.weight.hash(&mut h);
         e.position.hash(&mut h);
         e.enabled.hash(&mut h);
+        e.category.hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
@@ -10639,4 +10914,41 @@ pub(crate) fn pick_index_label(
         return s;
     }
     wind_ui_types::theme_index_label(theme_labels, i)
+}
+
+/// 短语层的输入：store 里启用的短语（系统条目带组 id，组规则建层时再判）与用户短语分库里启用的
+/// 条目（用户短语，组 id 是 `wind_store::phrase_libs::group_id`）。
+pub(crate) fn phrase_seeds(store: &wind_store::Store) -> Vec<wind_phrase::PhraseSeed> {
+    let libs = store
+        .phrase_lib_input_entries()
+        .into_iter()
+        .map(|(name, e)| wind_phrase::PhraseSeed {
+            code: e.code,
+            text: e.text,
+            weight: e.weight,
+            position: e.position,
+            is_system: false,
+            category: String::new(),
+            group: wind_store::phrase_libs::group_id(&name),
+        });
+    store
+        .enabled_phrases_for_input()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| wind_phrase::PhraseSeed {
+            code: p.code,
+            text: p.text,
+            weight: p.weight,
+            position: p.position,
+            is_system: p.is_system,
+            category: p.category,
+            // 主用户短语是「默认」库：并进库的组规则，才有整体开关与按方案关闭
+            group: if p.is_system || !p.group.is_empty() {
+                p.group
+            } else {
+                wind_store::phrase_libs::group_id("")
+            },
+        })
+        .chain(libs)
+        .collect()
 }

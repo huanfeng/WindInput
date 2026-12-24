@@ -441,6 +441,7 @@ fn aux_base(keys: &str, eng: &PinyinEngine, table: &FakeAux) -> super::RawBase {
         edges_all: &all,
         lookup: table,
         tail_partial: partial.as_deref(),
+        max_len: 2,
     };
     eng.raw_base_lattice(keys, &edges, Some(aux)).expect("底图")
 }

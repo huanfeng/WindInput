@@ -142,6 +142,10 @@ const ALLOWED: &[(&str, &str)] = &[
 /// 它们拿到的已是上游入口规整过的文本。「谁负责」只有人能判断，调用链变了要回来核对这份清单。
 const DELEGATED: &[(&str, &str)] = &[
     (
+        "generate.rs::surname_reading",
+        "读内嵌的姓氏表常量，不是用户文件",
+    ),
+    (
         "charset_def.rs::parse_docs",
         "第一步就是 split_head_body，它归一化",
     ),
@@ -174,6 +178,33 @@ const DELEGATED: &[(&str, &str)] = &[
     (
         "misread.rs::head_has_entries",
         "入参来自 MisreadTable::parse 已 normalize_input 的全文",
+    ),
+    // 互传记录是本程序按行追加的 JSON Lines，逐行 serde 解析，lines() 已吃掉 CRLF；
+    // 孤立 \r 只会让那一行解析失败而被跳过，不会拖垮整份文件。
+    (
+        "transfers.rs::recorded_states",
+        "自写 JSON Lines，逐行解析、坏行跳过",
+    ),
+    ("record.rs::valid", "同上"),
+    // 系统生成的 user-dirs.dirs（xdg-user-dirs-update 写，LF），只取一行 XDG_DOWNLOAD_DIR。
+    (
+        "dir.rs::parse_user_dirs",
+        "系统生成文件，只 find 一行键值，不存在整份吞成一行的注释头",
+    ),
+    // 通用词库：导入时数的是本函数刚 render 出的正文（只含 \n），不是用户原文。
+    (
+        "universal.rs::import_universal",
+        "数的是 render 产出的正文，用户原文已在 parse / parse_wordlist 归一",
+    ),
+    // 派生文件由 render_derived 写出（\n 行尾），这里只读前 8 行取键与统计。
+    (
+        "derive.rs::read_derived_meta",
+        "读本程序 render_derived 写的派生文件头，不是用户文件",
+    ),
+    // 只取剪贴板正文第一行做列表预览，不是文件解析。
+    (
+        "value.rs::fn_sync_clip_label",
+        "展示用的首行预览，不解析文件",
     ),
 ];
 

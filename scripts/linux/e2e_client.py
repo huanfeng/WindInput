@@ -2913,7 +2913,7 @@ async def stall_cases(bus, im):
 
 
 async def extension_cases(a):
-    """扩展程序通道：假扩展（e2e.sh 装进 extensions/echo）应收到按键与上屏。
+    """扩展程序通道：假扩展（e2e.sh 装进 extensions/echo）应收到按键、上屏、编码与候选。
 
     握手完成前的事件按设计丢弃，所以先等扩展握手，再自己打一遍字。"""
     import json
@@ -2937,13 +2937,16 @@ async def extension_cases(a):
     await a.key(" ")
     a.take()
     await wait_until(got_commit, 5)
+    # 编码收尾排在上屏之后，再等它一下。
+    await wait_until(lambda: [m.get("code") for m in msgs() if m.get("t") == "composition"][-1:] == [""], 3)
     ms = msgs()
     welcome = next((m for m in ms if m.get("t") == "welcome"), None)
     check("扩展握手：授予 key.detail / commit / mode",
           welcome is not None
           and {"key.detail", "commit", "mode"} <= set(welcome.get("granted", [])),
           f"welcome={welcome}")
-    check("扩展收到模式事件", any(m.get("t") == "mode" for m in ms), f"共 {len(ms)} 条")
+    modes = [m for m in ms if m.get("t") == "mode"]
+    check("扩展收到模式事件，带中英标点", bool(modes) and all("chinese_punct" in m for m in modes), f"modes={modes}")
     commits = [m for m in ms if m.get("t") == "commit" and m.get("text") == "你好"]
     check("扩展收到上屏「你好」", bool(commits), f"commits={[m for m in ms if m.get('t') == 'commit']}")
     if commits:
@@ -2951,6 +2954,14 @@ async def extension_cases(a):
         keys = [m.get("key") for m in ms if m.get("t") == "key" and m.get("sid") == sid]
         check("同一组合会话的按键依次是 n i h a o space（带具体键名）",
               sid and keys == ["n", "i", "h", "a", "o", "space"], f"sid={sid} keys={keys}")
+        codes = [m.get("code") for m in ms if m.get("t") == "composition" and m.get("sid") == sid]
+        check("同一组合会话的编码逐键增长，上屏后为空",
+              codes == ["n", "ni", "nih", "niha", "nihao", ""], f"codes={codes}")
+        cands = [m for m in ms if m.get("t") == "candidates" and m.get("sid") == sid and m.get("items")]
+        check("候选事件的首项就是空格上屏的词，且停在首页首项",
+              bool(cands) and cands[-1]["items"][0] == "你好"
+              and (cands[-1].get("page"), cands[-1].get("selected")) == (0, 0),
+              f"cands={cands[-1:]}")
 
 
 async def wait_ready(c):
@@ -2981,6 +2992,12 @@ async def main():
         await skin_cases(bus, im)
         await candidate_drag_cases(bus, im)
         await skin_motion_cases(bus, im)
+        ok = all(results)
+        print(f"{'PASS' if ok else 'FAIL'} 总计 {sum(results)}/{len(results)}", flush=True)
+        return 0 if ok else 1
+
+    if os.environ.get("WIND_E2E_ONLY") == "extension":
+        await extension_cases(a)
         ok = all(results)
         print(f"{'PASS' if ok else 'FAIL'} 总计 {sum(results)}/{len(results)}", flush=True)
         return 0 if ok else 1

@@ -1,0 +1,76 @@
+# 姓氏读音（人名模式下词首按此取音）。字<TAB>无调拼音，复姓音节以空格分隔。
+# 依据《现代汉语词典》姓氏读音与 pinyin-data（MIT，github.com/mozillazg/pinyin-data）核对。
+单	shan
+区	ou
+仇	qiu
+解	xie
+曾	zeng
+朴	piao
+缪	miao
+褚	chu
+盖	ge
+查	zha
+华	hua
+任	ren
+乐	yue
+秘	bi
+种	chong
+繁	po
+句	gou
+那	na
+覃	qin
+员	yun
+能	nai
+召	shao
+祭	zhai
+隗	wei
+翟	zhai
+宁	ning
+冼	xian
+莘	shen
+薄	bo
+柏	bai
+黑	he
+过	guo
+阚	kan
+纪	ji
+盛	sheng
+尉	wei
+车	che
+曲	qu
+折	she
+沈	shen
+隽	juan
+粘	nian
+么	yao
+厍	she
+乜	nie
+佴	nai
+郇	huan
+郗	xi
+炅	gui
+啜	chuai
+朝	chao
+调	diao
+贾	jia
+相	xiang
+重	chong
+石	shi
+行	xing
+尉迟	yu chi
+万俟	mo qi
+单于	chan yu
+长孙	zhang sun
+澹台	tan tai
+令狐	ling hu
+鲜于	xian yu
+宇文	yu wen
+欧阳	ou yang
+司马	si ma
+诸葛	zhu ge
+上官	shang guan
+皇甫	huang fu
+东方	dong fang
+公孙	gong sun
+慕容	mu rong
+夏侯	xia hou

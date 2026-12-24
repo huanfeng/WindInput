@@ -18,6 +18,9 @@ pub enum CryptoError {
     Decrypt,
     #[error("格式错误: {0}")]
     Format(String),
+    /// 用户指定的密钥太规律（[`Dek::from_user_key`]）；文案可直接给用户看。
+    #[error("{0}")]
+    WeakKey(String),
     /// 对象由更新版本写出，本机不认识：提示更新，不当作损坏。
     #[error("{}", crate::error::UPDATE_REQUIRED)]
     TooNew,
@@ -30,6 +33,8 @@ pub const META_FORMAT: u32 = 2;
 pub const FORMAT_LEVEL: u32 = 2;
 /// 启用 blob 压缩所需的远端级别。
 pub const LEVEL_DEFLATE: u32 = 2;
+/// 用户指定的密钥太规律时的提示。
+pub const WEAK_KEY_MSG: &str = "这把密钥太规律，请用随机生成的";
 /// 32 字节的 base32 无填充长度。
 const KEY_CHARS: usize = 52;
 /// 对象版本字节：1 明文直接加密；2 明文先 deflate（AAD 加 [`DEFLATE_AAD`] 后缀）。
@@ -94,6 +99,24 @@ impl Dek {
             .try_into()
             .map_err(|_| CryptoError::Format("同步密钥长度不对".into()))?;
         Ok(Dek(a))
+    }
+    /// 用户粘贴 / 指定的密钥：先按 [`Self::from_key_string`] 解析，再拒绝明显不随机的
+    /// （全同字节、周期不超过 4 的重复、单调递增 / 递减、32 字节里不同取值少于 16 种）。
+    /// 只用于「指定密钥」的入口；配对、导入配置文本、已有同步库的密钥仍走 `from_key_string`，不加此限制。
+    pub fn from_user_key(s: &str) -> Result<Self, CryptoError> {
+        let dek = Self::from_key_string(s)?;
+        if dek.is_weak() {
+            return Err(CryptoError::WeakKey(WEAK_KEY_MSG.into()));
+        }
+        Ok(dek)
+    }
+
+    fn is_weak(&self) -> bool {
+        let b = &self.0;
+        let repeating = (1..=4).any(|p| (p..b.len()).all(|i| b[i] == b[i - p]));
+        let step = |d: u8| b.windows(2).all(|w| w[1].wrapping_sub(w[0]) == d);
+        let distinct = b.iter().collect::<std::collections::HashSet<_>>().len();
+        repeating || step(1) || step(255) || distinct < 16
     }
     /// 本机保存用的 base64（密钥库内部格式，不面向用户）。
     pub fn from_base64(s: &str) -> Result<Self, CryptoError> {

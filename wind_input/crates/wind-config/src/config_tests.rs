@@ -461,19 +461,24 @@ fn select_ordinals_are_range_checked() {
 }
 
 /// page 组优先于 highlight 组，复现 `NavKeys::classify` 的 `.find()` 语义：两组都声明
-/// `tab` 时 Tab 仍是翻页，否则用户什么都没改 Tab 就变成移高亮。
+/// `tab`（或都声明 `arrows` 的 ↑↓）时仍是翻页，否则用户什么都没改 Tab 就变成移高亮。
 #[test]
 fn nav_fold_gives_page_group_priority_over_highlight() {
-    let mut c = Config::default();
-    c.keys.page_keys = vec!["shift_tab".into()];
-    c.keys.highlight_keys = vec!["tab".into()];
-    let sa = c.keys.effective_session_actions();
-    assert_eq!(
-        sa.get("tab").map(String::as_str),
-        Some("page_next"),
-        "tab 两组都配时 page 组应赢"
-    );
-    assert_eq!(sa.get("shift+tab").map(String::as_str), Some("page_prev"));
+    for (page_group, highlight_group, prev, next) in [
+        ("shift_tab", "tab", "shift+tab", "tab"),
+        ("arrows", "arrows", "up", "down"),
+    ] {
+        let mut c = Config::default();
+        c.keys.page_keys = vec![page_group.into()];
+        c.keys.highlight_keys = vec![highlight_group.into()];
+        let sa = c.keys.effective_session_actions();
+        assert_eq!(
+            sa.get(next).map(String::as_str),
+            Some("page_next"),
+            "{next} 两组都配时 page 组应赢"
+        );
+        assert_eq!(sa.get(prev).map(String::as_str), Some("page_prev"));
+    }
 }
 
 /// 用户显式写在 `session_actions` 里的键不被折算覆盖：新配置优先于存量迁移。
@@ -594,6 +599,7 @@ fn nav_group_names_resolve() {
         "brackets",
         "comma_period",
         "shift_tab",
+        "arrows",
     ] {
         assert_eq!(
             page_key_group_binds(g).len(),
@@ -601,7 +607,7 @@ fn nav_group_names_resolve() {
             "page 组 {g} 应展开出两个键"
         );
     }
-    for g in ["arrows", "tab"] {
+    for g in ["arrows", "left_right", "tab"] {
         assert_eq!(
             highlight_key_group_binds(g).len(),
             2,
@@ -665,6 +671,29 @@ fn commit_highlighted_round_trips_and_requires_candidates() {
         Some(SessionAction::CommitHighlighted)
     );
     assert!(a.requires_candidates(), "无候选时无高亮可上屏，须放行按键");
+}
+
+/// 展开候选切分类的两个动词：解析与回写互逆，且要候选——没有候选就没有可展开的标签栏。
+#[test]
+fn grid_category_verbs_round_trip_and_require_candidates() {
+    for (raw, want) in [
+        (" Grid_Category_Next ", SessionAction::GridCategoryNext),
+        ("grid_category_prev", SessionAction::GridCategoryPrev),
+    ] {
+        let a = SessionAction::parse(raw);
+        assert_eq!(a, want);
+        assert_eq!(
+            SessionAction::parse(&a.to_string()),
+            a,
+            "Display 与 parse 须互逆"
+        );
+        assert!(a.requires_candidates());
+    }
+    assert_eq!(
+        SessionAction::parse_checked("grid_category"),
+        None,
+        "没有裸形式"
+    );
 }
 
 /// `commit_code`：解析与回写互逆，且不要候选——空码上屏原码正是它的用处。
@@ -2312,6 +2341,49 @@ fn test_truncate_display_counts_graphemes() {
     assert_eq!(c.truncate_display("中a文"), "中a文", "恰好等长不截");
 }
 
+/// 中间省略：头尾合计 max_chars 簇，尾段整簇保留；头部至少一簇，尾巴配多了夹到 max_chars - 1。
+#[test]
+fn test_truncate_display_keep_tail() {
+    let mut c = merged_with("[ui.candidate]\nmax_chars = 4\ntruncate_keep_tail = 1\n")
+        .ui
+        .candidate;
+    assert_eq!(c.truncate_display("一二三四五六"), "一二三…六");
+    assert_eq!(c.truncate_display("一二三四"), "一二三四", "恰好等长不截");
+    let family = "👨\u{200D}👩\u{200D}👧";
+    assert_eq!(
+        c.truncate_display(&format!("一二三四五{family}")),
+        format!("一二三…{family}"),
+        "尾段是整个 ZWJ 序列"
+    );
+    c.truncate_keep_tail = 2;
+    assert_eq!(c.truncate_display("一二三四五六"), "一二…五六");
+    c.truncate_keep_tail = 9;
+    assert_eq!(c.truncate_display("一二三四五六"), "一…四五六");
+    c.max_chars = 1;
+    assert_eq!(c.truncate_display("一二三"), "一…", "只能放一簇时没有尾段");
+    c.max_chars = 0;
+    assert_eq!(c.truncate_display("一二三"), "一二三", "0 = 不限");
+    // 展开态格宽同样走中间省略。
+    c.max_chars = 16;
+    c.grid_cell_max_chars = 3;
+    c.truncate_keep_tail = 1;
+    assert_eq!(c.truncate_grid_cell("一二三四五"), "一二…五");
+}
+
+/// 显示文本拆回头尾：末尾 / 中间省略都认得，未截断或对不上原文返回 None；原文自带 `…` 不误拆。
+#[test]
+fn test_split_truncated() {
+    use crate::config::split_truncated;
+    assert_eq!(split_truncated("一二三四", "一二…"), Some(("一二", "")));
+    assert_eq!(split_truncated("一二三四", "一…四"), Some(("一", "四")));
+    assert_eq!(split_truncated("一二三四", "一二三四"), None);
+    assert_eq!(split_truncated("一二三四", "甲…"), None);
+    // 原文含 `…`：保留在头部的那个不是截断标记。
+    assert_eq!(split_truncated("a…bcdef", "a…b…f"), Some(("a…b", "f")));
+    // 末尾省略恰好落在原文自带的 `…` 前：尾为空的拆法优先。
+    assert_eq!(split_truncated("ab…cd", "ab…"), Some(("ab", "")));
+}
+
 #[test]
 fn test_user_index_label_optional() {
     // 用户显式设置：已配槽位返回 Some，越界返回 None（主题层可接手）。
@@ -3875,4 +3947,12 @@ fn fuzzy_rides_into_engine_config_and_survives_scheme_fold() {
     let (folded, _) = base.for_scheme(&spec.engine.pinyin);
     assert_eq!(folded.sentence_count, 3);
     assert!(folded.fuzzy.enabled && folded.fuzzy.ch_c);
+}
+
+#[test]
+fn tooltip_delay_is_zero_when_hover_is_off() {
+    let mut t = Config::default().ui.tooltip;
+    assert_eq!(t.effective_delay(), t.delay);
+    t.hover = false;
+    assert_eq!(t.effective_delay(), 0);
 }

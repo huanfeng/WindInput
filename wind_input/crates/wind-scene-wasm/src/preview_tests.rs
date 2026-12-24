@@ -64,6 +64,25 @@ fn default_theme_renders_sample_candidates() {
     assert_eq!(f.next_ms, None, "无皮肤无动画");
 }
 
+/// 实机形态（`exact`）：没有候选就只画编码，不补示例候选。
+#[test]
+fn exact_empty_candidates_draw_no_samples() {
+    let (mut p, c) = preview();
+    let f = p
+        .render(&RenderOpts {
+            exact: true,
+            preedit: Some("hi".into()),
+            ..RenderOpts::default()
+        })
+        .unwrap();
+    assert!(f.width > 0 && f.height > 0);
+    font_of(&c, "hi");
+    assert!(
+        !c.draws.borrow().iter().any(|(t, _, _)| t == "你好"),
+        "不应补示例候选"
+    );
+}
+
 #[test]
 fn candidates_take_comment_above_and_pinyin_hint() {
     let (mut p, c) = preview();
@@ -78,6 +97,31 @@ fn candidates_take_comment_above_and_pinyin_hint() {
         serde_json::from_str(r#"{"candidates":[{"text":"中文","hint":[1,3]}]}"#).unwrap();
     let e = p.render(&bad).err().unwrap();
     assert!(e.contains("字符边界"), "{e}");
+}
+
+/// 命中矩形：每条候选一块（tag = 页内序号），有多页时还有翻页两块；都落在帧内。
+#[test]
+fn frame_carries_hit_rects_for_items_and_pager() {
+    let (mut p, _) = preview();
+    let f = p
+        .render(&RenderOpts {
+            page: 1,
+            total_pages: 3,
+            ..RenderOpts::default()
+        })
+        .unwrap();
+    let tags: Vec<i32> = f.hits.iter().map(|h| h.tag).collect();
+    for i in 0..7 {
+        assert!(tags.contains(&i), "缺候选 {i}：{tags:?}");
+    }
+    assert!(tags.contains(&wind_ui_types::HOVER_PAGE_NEXT), "{tags:?}");
+    for h in &f.hits {
+        assert!(h.x >= 0.0 && h.y >= 0.0 && h.w > 0.0 && h.h > 0.0, "{h:?}");
+        assert!(
+            h.x + h.w <= f.width as f32 + 0.5 && h.y + h.h <= f.height as f32 + 0.5,
+            "{h:?}"
+        );
+    }
 }
 
 #[test]

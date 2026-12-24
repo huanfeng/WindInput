@@ -2,6 +2,7 @@
 #include "FileLogger.h"
 #include "HostBandPolicy.h"
 #include "HostClickPolicy.h"
+#include "HostMenuPolicy.h"
 #include "HostPassLayerPolicy.h"
 #include "IPCClient.h"
 #include <climits>
@@ -25,6 +26,12 @@
 #ifndef WS_EX_TRANSPARENT
 #define WS_EX_TRANSPARENT 0x00000020
 #endif
+
+// HostMenuPolicy.h 不含 Win32、自带一份 kind 值域，这里与协议枚举对账。
+static_assert(wind::hostmenu::kCandidate == HOST_WINDOW_CANDIDATE, "HostMenuPolicy kind drift");
+static_assert(wind::hostmenu::kMenuBase == HOST_WINDOW_MENU, "HostMenuPolicy kind drift");
+static_assert(wind::hostmenu::kMenuLevels == HOST_MENU_LEVELS, "HostMenuPolicy kind drift");
+static_assert(HOST_WINDOW_KIND_COUNT == HOST_WINDOW_MENU + HOST_MENU_LEVELS, "kind count drift");
 
 static const wchar_t* HOST_WND_CLASS = L"WindInputHostCandidateWnd";
 // Accessed only on the UI thread (STA). No synchronization needed.
@@ -183,9 +190,9 @@ LRESULT CALLBACK CHostWindow::_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
     if (msg == WM_MOUSEACTIVATE)
         return MA_NOACTIVATE;
 
-    // Mouse interaction is candidate-only. Tooltip/status are pure-display band windows
-    // (their occlusion fix is z-order, not interaction), so they fall through to
-    // DefWindowProc for all mouse messages.
+    // Mouse interaction is candidate-only. Tooltip/status/menu are pure-display band windows
+    // (tooltip/status: their occlusion fix is z-order, not interaction; menu: the service polls the
+    // cursor and buttons itself), so they fall through to DefWindowProc for all mouse messages.
     if (self != nullptr && self->_windowKind == HOST_WINDOW_CANDIDATE)
     {
         switch (msg)
@@ -193,6 +200,9 @@ LRESULT CALLBACK CHostWindow::_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_LBUTTONDOWN:
             // Client coords (window is sized to the bitmap → coords match panel-local rects).
             self->_OnMouseDown((int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
+            return 0;
+        case WM_RBUTTONDOWN:
+            self->_OnRightClick((int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
             return 0;
         case WM_LBUTTONUP:
             self->_OnMouseUp((int)(short)LOWORD(lParam), (int)(short)HIWORD(lParam));
@@ -294,6 +304,19 @@ void CHostWindow::_OnMouseUp(int clientX, int clientY)
 
     int32_t idx = (int32_t)hit; // >=0 candidate, -1 page up, -2 page down
     _pIPCClient->SendAsync(CMD_CANDIDATE_SELECT, &idx, sizeof(idx));
+}
+
+// 右键：请服务端在光标处弹菜单（命中候选 → 候选菜单，其余 → 主菜单）。菜单画进带内菜单窗口，
+// 不由本窗口处理。fire-and-forget；服务端判不出就忽略（旧服务不认 menu.open）。
+void CHostWindow::_OnRightClick(int clientX, int clientY)
+{
+    if (_pIPCClient == nullptr || !IsWindowVisible(_hwnd))
+        return;
+    POINT pt = { clientX, clientY };
+    ClientToScreen(_hwnd, &pt);
+    std::vector<uint8_t> payload = wind::hostband::EncodeExt(
+        wind::hostmenu::kMenuOpenKind, wind::hostmenu::MenuOpenBody(_HitTest(clientX, clientY), pt.x, pt.y));
+    _pIPCClient->SendAsync(CMD_EXT, payload.data(), (uint32_t)payload.size());
 }
 
 void CHostWindow::_OnMouseMove(int clientX, int clientY)
@@ -412,6 +435,8 @@ BOOL CHostWindow::_CreateBandWindow(DWORD band)
         wc.lpfnWndProc = _WndProc;
         wc.hInstance = g_hInstance;
         wc.lpszClassName = HOST_WND_CLASS;
+        // 箭头光标：菜单窗口之上的光标不能沿用宿主窗口留下的形状（可能是文本 I 形）。
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
         s_hostWndClassAtom = RegisterClassExW(&wc);
         if (s_hostWndClassAtom == 0)
         {

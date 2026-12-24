@@ -254,6 +254,14 @@ pub struct AuxCodeSpec {
     /// 见 `docs/design/aux-code-continuous.md` §5.4。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuous: Option<bool>,
+    /// 本方案直接辅助码每个字最多几位（1 或 2）。`None` = 回落全局
+    /// `[schema.pinyin.aux_code].direct_max_len`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_max_len: Option<usize>,
+    /// 本方案引导键筛选时词组是否任意位置匹配。`None` = 回落全局
+    /// `[schema.pinyin.aux_code].any_position`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_position: Option<bool>,
     /// 内部项（不进设置页、无全局键）：编码栏里辅码前插的分隔符，连续辅助码的辅码候选
     /// （`ni hn'hc`）与串尾直接辅助（`ui'du p`）共用。`None` = 空格；可设空串，或由空格、`·`、
     /// `-`、`_`、`|` 组成的串，其余值不用（日志告警一次，退回空格）。

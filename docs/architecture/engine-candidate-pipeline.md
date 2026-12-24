@@ -283,6 +283,7 @@ DAT 从已排序编码列表 BFS 直接构建，峰值内存仅 base/check 两�
   `henihejiele → he+ni+he+jie+le`）。
 - 分隔符 `'`：硬边界。`segment_with_separators()` 按 `'` 分段各段独立切分；
   `map_consumed_over_separators()` 把 consumed_length 补偿回原始输入空间（mod.rs:325-343）。
+  换位纠错召回同样按 `'` 分段切分、不跨分隔符纠错，见 docs/design/pinyin-correction-and-hints.md §5.5。
 - 模糊音（fuzzy.rs）：`FuzzyConfig` 13 个开关（zh_z/ch_c/sh_s/n_l/f_h/r_l + an_ang/en_eng/in_ing/
   ian_iang/uan_uang/un_ong/eng_ong；`ong` 同属后两组，只按直接成对展开、不传递），`lookup_with_fuzzy()` 对各音节变体做笛卡尔积扩展查询
   （`expand_syllables` 组合数上限 64：超预算时逐级降低「可同时模糊的音节数」，不是整体跳过），

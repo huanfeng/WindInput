@@ -291,3 +291,17 @@ fn aux_continuous_global_default_and_override() {
     let g: AuxCodeGlobal = toml::from_str("direct = true\n").unwrap();
     assert!(g.continuous, "全局段不写 continuous = 连续（serde 默认）");
 }
+
+/// 位数与任意位置：默认 2 位、逐字对位；方案写了压过全局，不写回落全局。
+#[test]
+fn aux_len_and_position_default_and_override() {
+    use crate::config::AuxCodeGlobal;
+    let d: AuxCodeGlobal = toml::from_str("enabled = true\n").unwrap();
+    assert_eq!((d.direct_max_len, d.any_position), (2, false));
+    let spec: crate::schema::AuxCodeSpec =
+        toml::from_str("direct_max_len = 1\nany_position = true\n").unwrap();
+    let r = d.resolved(Some(&spec));
+    assert_eq!((r.direct_max_len, r.any_position), (1, true));
+    let kept = r.resolved(Some(&crate::schema::AuxCodeSpec::default()));
+    assert_eq!((kept.direct_max_len, kept.any_position), (1, true));
+}

@@ -57,9 +57,17 @@ pub enum UiCommand {
         /// 固定位置的内容左上屏幕坐标；(0,0) 表示尚未设定，由 UI 侧落到屏幕默认锚点。
         fixed_x: i32,
         fixed_y: i32,
+        /// 跟随工具栏模式（position_mode=follow_toolbar，与 `fixed` 互斥）：贴在工具栏旁边。
+        /// 工具栏在哪只有 UI 侧知道；它没显示（或该平台没有工具栏）时 UI 回退跟随光标。
+        follow_toolbar: bool,
     },
     /// 隐藏候选窗口
     HideCandidates,
+    /// 点翻页箭头之后：下一帧里 `tag`（`HOVER_PAGE_PREV/NEXT`）那个按钮若挪了位置，`warp` 为真就把
+    /// 光标移到它上面；光标落在按钮上则恢复它的悬停高亮（翻页重绘清掉了协调器侧的悬停）。
+    /// 光标移动只有 Windows 做得到，别的平台不发、也不认。
+    #[cfg(windows)]
+    FollowPager { tag: i32, warp: bool },
     /// 一次性通知 toast（方案切换/词库就绪/错误等）；duration_ms 后自动隐藏。
     ShowToast {
         text: String,
@@ -187,6 +195,8 @@ pub enum UiCommand {
     },
     /// 悬停提示激活延迟（毫秒）。来自 ui.tooltip.delay。
     SetTooltipDelay(i32),
+    /// 展开态气泡末尾是否附「按住 Ctrl 键固定此窗口」提示行。来自 ui.tooltip.pin_hint。
+    SetTooltipPinHint(bool),
     /// 候选窗在光标上方时反转候选顺序。来自 ui.candidate.flip_when_above。
     SetCandidateFlipWhenAbove(bool),
     /// 候选窗在光标上方时交换编码栏与候选栏位置。来自 ui.candidate.swap_preedit_when_above。
@@ -201,11 +211,14 @@ pub enum UiCommand {
     SkinSignal(SkinSignal),
     /// 翻页栏并入编码所在行右对齐显示（独立编码栏 / 内联编码两种落点）。来自 ui.candidate.pager_in_preedit。
     SetPagerInPreedit(bool),
+    /// 候选文字按宽度截断时保留末尾几个字、省略号移到中间（0=省略号在末尾）。
+    /// 来自 ui.candidate.truncate_keep_tail。
+    SetCandidateTruncateKeepTail(u32),
     /// 翻页栏显示覆盖（""跟随主题/"hide"/"auto"/"always"）。来自 ui.candidate.pager_bar_display。
     ///
     /// 横竖各下发一份，由渲染端按自己的排布取：排布是渲染端的状态，协调器下发时不知道
-    /// 稍后用哪一档。
-    SetPagerDisplay { h: String, v: String },
+    /// 稍后用哪一档。`grid` = 展开态（ui.candidate.grid_pager_display，"" 沿用 h / v）。
+    SetPagerDisplay { h: String, v: String, grid: String },
     /// 页码文字显示覆盖（""跟随主题/"show"/"hide"）。来自 ui.candidate.page_number_display。
     /// 同样横竖各一份，理由见上。
     SetPageNumberDisplay { h: String, v: String },

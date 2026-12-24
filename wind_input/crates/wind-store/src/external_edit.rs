@@ -25,6 +25,8 @@ pub enum EditKind {
     Common,
     Charsets,
     UserDicts,
+    /// 用户短语分库与其登记。
+    PhraseLibs,
     /// 临时词（`<数据方案>/temp.dict.yaml`）。
     Temp,
     /// 词频（`<数据方案>/freq.table.yaml`）。
@@ -45,6 +47,7 @@ impl EditKind {
             EditKind::Common => "common_chars",
             EditKind::Charsets => "charsets",
             EditKind::UserDicts => "user_dicts",
+            EditKind::PhraseLibs => "phrase_libs",
             EditKind::Temp => "temp",
             EditKind::Freq => "freq",
             EditKind::Assoc => "assoc",
@@ -61,11 +64,16 @@ impl EditKind {
             TextPath::Common => Some(EditKind::Common),
             TextPath::Charsets(_) => Some(EditKind::Charsets),
             TextPath::UserDicts(_) => Some(EditKind::UserDicts),
+            TextPath::PhraseLibs => Some(EditKind::PhraseLibs),
             TextPath::Learned(Target::Temp, _) => Some(EditKind::Temp),
             TextPath::Learned(Target::Freq, _) => Some(EditKind::Freq),
             TextPath::Learned(Target::Assoc, _) => Some(EditKind::Assoc),
             TextPath::Completion => Some(EditKind::Completion),
-            TextPath::Learned(..) | TextPath::Stats | TextPath::Misread => None,
+            TextPath::Learned(..)
+            | TextPath::Stats
+            | TextPath::Misread
+            | TextPath::Universal
+            | TextPath::PhraseGroups => None,
         }
     }
 }
@@ -108,6 +116,30 @@ pub struct EditResult {
     pub reloaded: Vec<String>,
     /// 该文件当前的解析问题（坏行 / 隔离）。
     pub issues: Vec<crate::issues::FileIssue>,
+}
+
+/// 路径指向哪个用户短语分库；登记文件（`libs.toml`）为 None。
+fn phrase_lib_of(path: &Path) -> Option<String> {
+    let file = path.file_name()?.to_string_lossy();
+    crate::phrase_libs::lib_name(&file, cfg!(windows)).map(String::from)
+}
+
+/// 分库类文件开始编辑前须在场：登记文件（给了 `banner`）没有就建一份只带说明行的，分库文件没有
+/// 就拒绝。
+fn ensure_lib_file(path: &Path, file: &str, banner: Option<&str>) -> anyhow::Result<()> {
+    use wind_userdata::text::fold;
+    if path.is_file() {
+        return Ok(());
+    }
+    let Some(banner) = banner else {
+        anyhow::bail!("{file} 不存在");
+    };
+    fold::commit_text(
+        path,
+        format!("{banner}\n").as_bytes(),
+        Some(&fold::fingerprint(None)),
+    )?;
+    Ok(())
 }
 
 impl Store {
@@ -162,6 +194,13 @@ impl Store {
                     _ => crate::user_dicts::meta_path(root, s),
                 }
             }
+            TextPath::PhraseLibs => {
+                let root = self.user_text_dir();
+                match phrase_lib_of(&abs) {
+                    Some(name) => crate::phrase_libs::lib_path(root, &name),
+                    None => crate::phrase_libs::meta_path(root),
+                }
+            }
             TextPath::Learned(t @ (Target::Temp | Target::Freq | Target::Assoc), s) => {
                 wind_userdata::engine::check_schema_id(s)?;
                 self.learned_path(*t, s)
@@ -172,6 +211,9 @@ impl Store {
             }
             TextPath::Misread => {
                 anyhow::bail!("{} 直接编辑即可，应用设置时生效", self.data_rel(&abs))
+            }
+            TextPath::Universal | TextPath::PhraseGroups => {
+                anyhow::bail!("{} 请在词库窗里编辑", self.data_rel(&abs))
             }
         };
         Ok((path, tp))
@@ -225,29 +267,32 @@ impl Store {
                 }
             }
             TextPath::UserDicts(_) => {
-                if path.file_name().and_then(|n| n.to_str()) == Some(crate::user_dicts::META_FILE) {
-                    if !path.is_file() {
-                        let empty = format!("{}\n", wind_userdata::text::banner::USER_DICTS_META);
-                        wind_userdata::text::fold::commit_text(
-                            &path,
-                            empty.as_bytes(),
-                            Some(&wind_userdata::text::fold::fingerprint(None)),
-                        )?;
-                    }
-                } else if !path.is_file() {
-                    anyhow::bail!("{file} 不存在");
-                }
+                let meta =
+                    path.file_name().and_then(|n| n.to_str()) == Some(crate::user_dicts::META_FILE);
+                ensure_lib_file(
+                    &path,
+                    &file,
+                    meta.then_some(wind_userdata::text::banner::USER_DICTS_META),
+                )?;
+            }
+            TextPath::PhraseLibs => {
+                let meta = phrase_lib_of(&path).is_none();
+                ensure_lib_file(
+                    &path,
+                    &file,
+                    meta.then_some(wind_userdata::text::banner::PHRASE_LIBS_META),
+                )?;
             }
             TextPath::Learned(t, s) => self.prepare_learned_edit(*t, s)?,
             TextPath::Completion => self.begin_completion_hold()?,
-            TextPath::Stats | TextPath::Misread => {}
+            TextPath::Stats | TextPath::Misread | TextPath::Universal | TextPath::PhraseGroups => {}
         }
         sessions.insert(
             path.clone(),
             EditEntry {
                 active: SystemTime::now(),
                 generation: next_generation(),
-                fp: matches!(tp, TextPath::UserDicts(_))
+                fp: matches!(tp, TextPath::UserDicts(_) | TextPath::PhraseLibs)
                     .then(|| crate::user_dicts::file_fingerprint(&path)),
                 tp: tp.clone(),
             },
@@ -362,6 +407,15 @@ impl Store {
                     Vec::new()
                 } else {
                     vec![format!("{}{ds}", crate::user_words::USER_DICTS_CHANGED)]
+                }
+            }
+            TextPath::PhraseLibs => {
+                self.reread_phrase_lib_file(phrase_lib_of(path).as_deref());
+                // 编辑期间界面列分库时表可能已按新内容重读，不能拿「这次有没有换内容」判
+                if begun_fp.is_some_and(|f| f == crate::user_dicts::file_fingerprint(path)) {
+                    Vec::new()
+                } else {
+                    vec![crate::user_words::PHRASE_GROUPS_CHANGED.to_string()]
                 }
             }
             // 租约中按文件重载失败 ⇒ end 失败，会话与暂停保留，留给重试 / 租约到期兜底

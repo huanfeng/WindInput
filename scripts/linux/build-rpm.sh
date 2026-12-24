@@ -19,7 +19,8 @@ command -v rpmbuild >/dev/null || { echo "需要 rpmbuild（在 rpm 系容器里
 [[ -d "$STAGE_DIR/usr/lib/windinput" ]] || { echo "STAGE_DIR 不是安装树: $STAGE_DIR" >&2; exit 1; }
 mkdir -p "$OUT_DIR" "$TOP_DIR"/{BUILD,RPMS,SPECS,SRPMS}
 
-RPM_VERSION="${APP_VERSION/-/"~"}"     # 预发布后缀用 ~，排在同号正式版之前（与 deb 同理）
+RPM_VERSION="${APP_VERSION//-/"~"}"    # 预发布后缀用 ~，排在同号正式版之前（与 deb 同理）
+# 全部替换而非只换第一个：手动构建的占位版本 x.y.z-beta.N-dev.<sha> 有两个 -，rpm Version 不许有 -
 rpmbuild -bb "$SRC_DIR/scripts/linux/pkg/windinput.spec" \
     --define "_topdir $TOP_DIR" \
     --define "wind_version $RPM_VERSION" \

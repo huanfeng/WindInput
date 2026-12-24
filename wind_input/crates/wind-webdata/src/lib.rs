@@ -8,6 +8,11 @@
 
 mod theme_render;
 pub use theme_render::set_preview_build_id;
+pub use wind_transfer::backup::{SECTIONS as BACKUP_SECTIONS, read_sync_config};
+mod emoji_table;
+mod phrase_groups;
+mod phrase_libs;
+mod universal;
 mod user_dicts;
 
 use serde_json::{Value, json};
@@ -231,10 +236,59 @@ const FULL_SCAN_METHODS: &[&str] = &[
 /// 放在分发出口而非各 handler 里，免得新增分支漏掉。`schema.delete` 级联清六张表，量级同 `dict.clear`。
 const BULK_WRITE_METHODS: &[&str] = &[
     "backup.restore",
+    "backup.applyReset",
     "dict.clear",
     "dict.import",
     "schema.delete",
 ];
+
+/// 可选的还原段列表；缺省为全部。
+fn section_list(params: &Value) -> Option<Vec<String>> {
+    params.get("sections")?.as_array().map(|a| {
+        a.iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect()
+    })
+}
+
+/// 整机备份涉及的各文件位置。
+struct BackupPaths {
+    config: Option<std::path::PathBuf>,
+    compat: Option<std::path::PathBuf>,
+    schemas: Option<std::path::PathBuf>,
+    schema_overrides: Option<std::path::PathBuf>,
+    themes: Option<std::path::PathBuf>,
+    state: Option<std::path::PathBuf>,
+    user_dir: Option<std::path::PathBuf>,
+}
+
+impl BackupPaths {
+    fn current() -> Self {
+        let user_dir = wind_config::Config::user_config_dir();
+        let at = |name: &str| user_dir.as_ref().map(|d| d.join(name));
+        Self {
+            config: at("config.toml"),
+            compat: at("compat.toml"),
+            schemas: user_dir.as_ref().map(|d| d.join("schemas")),
+            schema_overrides: at("schema_overrides"),
+            themes: user_dir.as_ref().map(|d| d.join("themes")),
+            state: wind_config::Config::state_dir().map(|d| d.join("state.toml")),
+            user_dir,
+        }
+    }
+
+    fn targets(&self) -> wind_transfer::backup::RestoreTargets<'_> {
+        wind_transfer::backup::RestoreTargets {
+            user_config_file: self.config.as_deref(),
+            compat_file: self.compat.as_deref(),
+            user_schemas_dir: self.schemas.as_deref(),
+            user_schema_overrides_dir: self.schema_overrides.as_deref(),
+            user_themes_dir: self.themes.as_deref(),
+            state_file: self.state.as_deref(),
+            user_dir: self.user_dir.as_deref(),
+        }
+    }
+}
 
 /// 可选的 `ids` 字符串数组：缺省 / `null` 为 `None`，类型不对报错。
 fn optional_ids(p: &Value) -> anyhow::Result<Option<Vec<String>>> {
@@ -548,6 +602,8 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "backup.inspect" => h.web_backup_inspect(params),
         // 批量写：成功后立即回收页缓存，见 `BULK_WRITE_METHODS`。
         "backup.restore" => h.web_backup_restore(params),
+        // 只给宿主的 `backup.reset` 用：它负责先建备份、断开同步。宿主不把它放给外部调用方。
+        "backup.applyReset" => h.web_backup_apply_reset(params),
 
         // ── dict.*（用户词库）────────────────────
         "comment.sources" => h.web_comment_sources(),
@@ -555,6 +611,13 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         // 带 `comment`（未保存的 `[ui.comment]` 草稿）时按草稿算。
         "comment.library" => h.web_comment_library(params),
         "emoji.modules" => h.web_emoji_modules(),
+        "emoji.tables" => emoji_table::tables(h),
+        "emoji.deleteTable" => emoji_table::delete_table(h, params),
+        "emoji.createTable" => emoji_table::create(h, params),
+        "emoji.exportTable" => emoji_table::export(params),
+        "emoji.readTable" => emoji_table::read(h, params),
+        "emoji.saveEntry" => emoji_table::save(h, params),
+        "emoji.deleteEntry" => emoji_table::delete(h, params),
         "dict.listPaged" => h.web_dict_list_paged(params),
         "dict.search" => h.web_dict_search(params),
         "dict.add" => h.web_dict_add(params),
@@ -641,6 +704,36 @@ fn web_data_dispatch<H: WebDataRpc + ?Sized>(
         "userDicts.delete" => user_dicts::delete(h, params),
         "userDicts.importAs" => user_dicts::import_as(h, params),
         "userDicts.setEnabled" => user_dicts::set_enabled(h, params),
+        "universal.list" => universal::list(h, params),
+        "universal.import" => universal::import(h, params),
+        "universal.update" => universal::update(h, params),
+        "universal.entries" => universal::entries(h, params),
+        "universal.saveEntries" => universal::save_entries(h, params),
+        "universal.setEnabled" => universal::set_enabled(h, params),
+        "universal.setScope" => universal::set_scope(h, params),
+        "universal.delete" => universal::delete(h, params),
+        "universal.status" => universal::status(h, params),
+        "phraseGroups.list" => phrase_groups::list(h, params),
+        "phraseGroups.setEnabled" => phrase_groups::set_enabled(h, params),
+        "phraseGroups.setScope" => phrase_groups::set_scope(h, params),
+        "phraseGroups.reset" => phrase_groups::reset(h, params),
+        "phraseGroups.preview" => phrase_groups::preview(h, params),
+        "phraseGroups.import" => phrase_groups::import(h, params),
+        "phraseGroups.update" => phrase_groups::update(h, params),
+        "phraseGroups.delete" => phrase_groups::delete(h, params),
+        "phraseLibs.list" => phrase_libs::list(h, params),
+        "phraseLibs.defaults" => phrase_libs::defaults(h, params),
+        "phraseLibs.create" => phrase_libs::create(h, params),
+        "phraseLibs.rename" => phrase_libs::rename(h, params),
+        "phraseLibs.delete" => phrase_libs::delete(h, params),
+        "phraseLibs.setEnabled" => phrase_libs::set_enabled(h, params),
+        "phraseLibs.setScope" => phrase_libs::set_scope(h, params),
+        "phraseLibs.entries" => phrase_libs::entries(h, params),
+        "phraseLibs.add" => phrase_libs::add(h, params),
+        "phraseLibs.update" => phrase_libs::update(h, params),
+        "phraseLibs.remove" => phrase_libs::remove(h, params),
+        "phraseLibs.setEntryEnabled" => phrase_libs::set_entry_enabled(h, params),
+        "phraseLibs.clear" => phrase_libs::clear(h, params),
         // 删除一个方案的全部用户数据（数据方案目录、它的备份、方案覆盖）；共用数据的拒绝。
         "userdata.purgeSchema" => h.web_userdata_purge_schema(params),
 
@@ -967,6 +1060,9 @@ pub trait WebDataRpc: WebDataHost {
                     "hidden": self.engine_mgr().schema_is_hidden(id),
                     // 方案角色（空 / "aux"）：aux = 辅助码专用码表方案，默认不进方案管理常规区。
                     "role": info.map(|i| i.role.clone()).unwrap_or_default(),
+                    // 方案是否加载短语（`[phrases] enabled`，含 override）：设置页短语的「生效方案」
+                    // 据此把不加载短语的方案（英文）置灰。
+                    "phrasesEnabled": merged.as_ref().is_none_or(|s| s.phrases.enabled),
                     // 是否为 overlay 方案（带 `[overlay]` 段，可由引导键/直达热键临时叠加进入）：
                     // 设置页据此枚举 `special:<id>` 的可选项、决定是否显示 overlay 配置。
                     // 与 `hidden` 正交不可互推：隐藏的码表方案可能只是 mix 成员，overlay 方案也可不隐藏。
@@ -1103,7 +1199,7 @@ pub trait WebDataRpc: WebDataHost {
 
     /// emoji 附加模块清单（内置 + 用户放进 `emoji/` 的 OpenCC 表），供设置页对话框列出。
     ///
-    /// 只给清单与默认值，不给开关状态：设置端按 `input.emoji.modules ?? defaultOn` 自己算，
+    /// editable 表示用户目录中可供词表编辑器打开的文件。不给开关状态：设置端按 `input.emoji.modules ?? defaultOn` 自己算，
     /// 否则未保存的勾选会被这里的旧值盖掉。
     fn web_emoji_modules(&self) -> anyhow::Result<Value> {
         let items: Vec<Value> =
@@ -1116,6 +1212,7 @@ pub trait WebDataRpc: WebDataHost {
                         "description": m.description,
                         "file": m.file,
                         "user": m.user,
+                        "editable": wind_config::emoji_table::user_path(&m).is_some(),
                         "defaultOn": m.default_on,
                     })
                 })
@@ -1254,7 +1351,8 @@ pub trait WebDataRpc: WebDataHost {
 
     /// 外部编辑的目标文件：`{path}`，或 `{schemaId, kind: words|shadow|temp|freq|user_dicts}`、
     /// `{schemaId, kind: user_dict, name}`（按数据方案换算，拼音族折叠到 "pinyin"），或
-    /// `{kind: phrases|quick_format|common_chars}`、`{kind: charsets, key}`。
+    /// `{kind: phrases|quick_format|common_chars|phrase_libs}`、`{kind: phrase_lib, name}`、
+    /// `{kind: charsets, key}`。
     fn edit_target_param(
         &self,
         store: &wind_store::Store,
@@ -1280,6 +1378,10 @@ pub trait WebDataRpc: WebDataHost {
                 str_param(params, "name")?,
             ),
             "user_dicts" => wind_store::user_dicts::meta_path(store.user_text_dir(), &schema()?),
+            "phrase_lib" => {
+                wind_store::phrase_libs::lib_path(store.user_text_dir(), str_param(params, "name")?)
+            }
+            "phrase_libs" => wind_store::phrase_libs::meta_path(store.user_text_dir()),
             "charsets" => store.charset_path(str_param(params, "key")?)?,
             "temp" => store.user_text_dir().join(schema()?).join("temp.dict.yaml"),
             "freq" => store
@@ -2128,7 +2230,7 @@ pub trait WebDataRpc: WebDataHost {
     }
 
     fn web_backup_create(&self, params: &Value) -> anyhow::Result<Value> {
-        use wind_transfer::backup::{BackupOptions, BackupSources, create_backup};
+        use wind_transfer::backup::{BackupOptions, BackupSources, SyncConfig, create_backup};
         let out = str_param(params, "path")?;
         let include_stats = params
             .get("includeStats")
@@ -2138,23 +2240,27 @@ pub trait WebDataRpc: WebDataHost {
             .get("includeState")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // 同步配置由服务进程备好放进来（见 service 的 `RpcCore::create_backup`）
+        let sync = params.get("syncConfig").map(Value::to_string);
         let store = self
             .user_store()
             .ok_or_else(|| anyhow::anyhow!("无持久化存储"))?;
-        let user_dir = wind_config::Config::user_config_dir();
-        let cfg_file = user_dir.as_ref().map(|d| d.join("config.toml"));
-        let compat_file = user_dir.as_ref().map(|d| d.join("compat.toml"));
-        let schemas_dir = user_dir.as_ref().map(|d| d.join("schemas"));
-        let schema_overrides_dir = user_dir.as_ref().map(|d| d.join("schema_overrides"));
-        let themes_dir = user_dir.as_ref().map(|d| d.join("themes"));
-        let state_file = wind_config::Config::state_dir().map(|d| d.join("state.toml"));
+        let p = BackupPaths::current();
+        let exe = std::env::current_exe().ok();
+        let skip_dirs: Vec<std::path::PathBuf> = exe
+            .iter()
+            .filter_map(|e| e.parent().map(|d| d.to_path_buf()))
+            .chain(wind_config::Config::local_dir())
+            .collect();
         let src = BackupSources {
-            user_config_file: cfg_file.as_deref(),
-            compat_file: compat_file.as_deref(),
-            user_schemas_dir: schemas_dir.as_deref(),
-            user_schema_overrides_dir: schema_overrides_dir.as_deref(),
-            user_themes_dir: themes_dir.as_deref(),
-            state_file: state_file.as_deref(),
+            user_config_file: p.config.as_deref(),
+            compat_file: p.compat.as_deref(),
+            user_schemas_dir: p.schemas.as_deref(),
+            user_schema_overrides_dir: p.schema_overrides.as_deref(),
+            user_themes_dir: p.themes.as_deref(),
+            state_file: p.state.as_deref(),
+            user_dir: p.user_dir.as_deref(),
+            skip_dirs: &skip_dirs,
         };
         let r = create_backup(
             store,
@@ -2166,9 +2272,17 @@ pub trait WebDataRpc: WebDataHost {
             &BackupOptions {
                 include_stats,
                 include_state,
+                sync: sync.as_deref().map(|s| SyncConfig {
+                    data: s.as_bytes(),
+                    encrypted: params["syncConfig"]["encrypted"] == true,
+                }),
             },
         )?;
-        let manifest = wind_transfer::bundle::read_manifest(&r.path)?;
+        let manifest = if params.get("verify").and_then(|v| v.as_bool()) == Some(true) {
+            wind_transfer::bundle::verify_bundle(&r.path)?
+        } else {
+            wind_transfer::bundle::read_manifest(&r.path)?
+        };
         Ok(json!({
             "path": r.path.to_string_lossy(),
             "manifest": serde_json::to_value(&manifest)?,
@@ -2178,11 +2292,14 @@ pub trait WebDataRpc: WebDataHost {
     fn web_backup_inspect(&self, params: &Value) -> anyhow::Result<Value> {
         let path = str_param(params, "path")?;
         let manifest = wind_transfer::bundle::read_manifest(std::path::Path::new(path))?;
-        Ok(json!({ "manifest": serde_json::to_value(&manifest)? }))
+        Ok(json!({
+            "sections": wind_transfer::backup::section_counts(&manifest),
+            "manifest": serde_json::to_value(&manifest)?,
+        }))
     }
 
     fn web_backup_restore(&self, params: &Value) -> anyhow::Result<Value> {
-        use wind_transfer::backup::{RestoreTargets, restore_backup};
+        use wind_transfer::backup::restore_backup;
         use wind_transfer::merge::Strategy;
         let path = str_param(params, "path")?;
         let strategy = Strategy::from_param(
@@ -2191,31 +2308,12 @@ pub trait WebDataRpc: WebDataHost {
                 .and_then(|v| v.as_str())
                 .unwrap_or(""),
         );
-        let sections: Option<Vec<String>> = params.get("sections").and_then(|v| {
-            v.as_array().map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-        });
+        let sections = section_list(params);
         let store = self
             .user_store()
             .ok_or_else(|| anyhow::anyhow!("无持久化存储"))?;
-        let user_dir = wind_config::Config::user_config_dir();
-        let cfg_file = user_dir.as_ref().map(|d| d.join("config.toml"));
-        let compat_file = user_dir.as_ref().map(|d| d.join("compat.toml"));
-        let schemas_dir = user_dir.as_ref().map(|d| d.join("schemas"));
-        let schema_overrides_dir = user_dir.as_ref().map(|d| d.join("schema_overrides"));
-        let themes_dir = user_dir.as_ref().map(|d| d.join("themes"));
-        let state_file = wind_config::Config::state_dir().map(|d| d.join("state.toml"));
-        let targets = RestoreTargets {
-            user_config_file: cfg_file.as_deref(),
-            compat_file: compat_file.as_deref(),
-            user_schemas_dir: schemas_dir.as_deref(),
-            user_schema_overrides_dir: schema_overrides_dir.as_deref(),
-            user_themes_dir: themes_dir.as_deref(),
-            state_file: state_file.as_deref(),
-        };
+        let p = BackupPaths::current();
+        let targets = p.targets();
         // 还原期间挂起统计收集器：后台 flush 若落在「还原写完、resume 之前」，会把还原前的
         // 今天与总计写回去。还原失败也要解除挂起。
         let collector = self.stat_collector();
@@ -2237,15 +2335,63 @@ pub trait WebDataRpc: WebDataHost {
                 return Err(e);
             }
         };
+        self.refresh_after_bulk_change("备份还原", store, &r.restored, &r.schemas_touched);
+        Ok(json!({
+            "restored": r.restored,
+            "conflicts": r.conflicts,
+            "schemasTouched": r.schemas_touched,
+        }))
+    }
+
+    /// 按刚建好的备份包 `path` 把 `sections`（缺省全部）恢复默认。
+    fn web_backup_apply_reset(&self, params: &Value) -> anyhow::Result<Value> {
+        let path = str_param(params, "path")?;
+        let sections = section_list(params);
+        let store = self
+            .user_store()
+            .ok_or_else(|| anyhow::anyhow!("无持久化存储"))?;
+        let manifest = wind_transfer::bundle::read_manifest(std::path::Path::new(path))?;
+        let paths = BackupPaths::current();
+        // 挂起理由同还原：后台写盘不能把清掉的今天与总计写回去
+        if let Some(c) = self.stat_collector() {
+            c.suspend();
+        }
+        let r = wind_transfer::backup::reset_to_defaults(
+            &manifest,
+            store,
+            &paths.targets(),
+            sections.as_deref(),
+        );
+        self.refresh_after_bulk_change("恢复默认", store, &r.removed, &r.schemas_touched);
+        Ok(json!({ "removed": r.removed, "skipped": r.skipped }))
+    }
+
+    /// 整批改过用户数据（还原 / 恢复默认）后让运行时跟上，并解除统计收集器的挂起。
+    /// `items` 为动过的备份条目名，`schemas` 为数据域动过的方案。
+    fn refresh_after_bulk_change(
+        &self,
+        why: &str,
+        store: &std::sync::Arc<wind_store::Store>,
+        items: &[String],
+        schemas: &[String],
+    ) {
+        let collector = self.stat_collector();
         // 刷新:config 域生效、短语重建、涉及方案失效缓存(未加载时安全 no-op)。
-        let touched_config = r.restored.iter().any(|p| p.starts_with("config/"));
-        let touched_phrase = r.restored.iter().any(|p| p == "userdata/phrases.wdict");
+        // 原样还原的文件里，emoji、注释词库、误读表等随配置重载一并重读。
+        let touched_config = items.iter().any(|p| {
+            p.starts_with("config/")
+                || (p.starts_with("user/") && !p.starts_with("user/extensions/"))
+                || p.strip_prefix("data/") == Some(wind_store::MISREAD_FILE)
+        });
+        let touched_phrase = items
+            .iter()
+            .any(|p| p == "userdata/phrases.wdict" || p == "userdata/system_phrases.wdict");
         // 字符类用户层进了库，运行时 registry 还是旧的——不重装就是「还原成功、判定没变」。
-        let touched_charsets = r.restored.iter().any(|p| p.starts_with("charsets/"));
-        for id in &r.schemas_touched {
+        let touched_charsets = items.iter().any(|p| p.starts_with("charsets/"));
+        for id in schemas {
             self.engine_mgr().invalidate_schema(id);
         }
-        for p in &r.restored {
+        for p in items {
             if let Some(rel) = p.strip_prefix("schemas/")
                 && let Some(id) = rel.strip_suffix(".schema.toml")
                 && !id.contains('/')
@@ -2263,14 +2409,13 @@ pub trait WebDataRpc: WebDataHost {
         if touched_phrase {
             // Replace 还原会先 `reset_user_phrases`，遮蔽系统条目的用户行被删时那些系统短语也一并消失，
             // 须补回（与设置页「清空用户短语」同一约束）。
-            self.restore_missing_system_phrases("备份还原");
+            self.restore_missing_system_phrases(why);
             self.rebuild_phrases();
         }
         // 方案文件 / 方案 override 变了：吃键集的跨方案并集随之过期。只看这两个前缀
         // （`r.schemas_touched` 是数据域，不进并集）。`reload_user_config` 成功时自带同一套重建，
         // 故二者择一；它返回 `true` 表示加载失败（bundle 未重建），那时仍要单独补一次。
-        let touched_schemas = r
-            .restored
+        let touched_schemas = items
             .iter()
             .any(|p| p.starts_with("schemas/") || p.starts_with("schema_overrides/"));
         let reload_failed = touched_config && self.reload_user_config();
@@ -2282,7 +2427,7 @@ pub trait WebDataRpc: WebDataHost {
         }
         // 常用字 / 快捷格式的内存镜像、统计收集器都要跟着还原后的数据重载：收集器不 resume 的话，
         // 它下一次写盘会把还原前的「今天」和总计写回去。
-        let touched = |p: &str| r.restored.iter().any(|x| x == p);
+        let touched = |p: &str| items.iter().any(|x| x == p);
         let mut changed = Vec::new();
         if touched("userdata/common_chars.jsonl") {
             changed.push("common_chars".to_string());
@@ -2290,16 +2435,26 @@ pub trait WebDataRpc: WebDataHost {
         if touched("userdata/quick_format.yaml") {
             changed.push("quick_format".to_string());
         }
-        // 用户分库（`data/<数据方案>/…`）写回了：失效用到该数据方案的方案
-        for p in &r.restored {
-            if let Some((ds, _)) = p.strip_prefix("data/").and_then(|r| r.split_once('/')) {
-                let k = format!("{}{ds}", wind_store::user_words::USER_DICTS_CHANGED);
-                if !changed.contains(&k) {
-                    changed.push(k);
-                }
-            }
+        // 原样写回的 `data/` 文件：要刷新什么由 store 按路径给出，与手工改文件后重载同一口径
+        let files: Vec<String> = items
+            .iter()
+            .filter_map(|p| p.strip_prefix("data/"))
+            .map(|rel| {
+                store
+                    .user_text_dir()
+                    .join(rel)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        match store.reload_user_text_paths(&files) {
+            Ok(v) => changed.extend(v),
+            Err(e) => tracing::warn!("{why}：重载数据文件失败：{e:#}"),
         }
         self.apply_user_text_changes(&changed);
+        if touched("user/system.softkeyboard.toml") {
+            self.softkeyboard_reload();
+        }
         if let Some(c) = collector {
             if touched("userdata/stats.jsonl") || touched("userdata/stats_meta.json") {
                 c.resume();
@@ -2307,11 +2462,6 @@ pub trait WebDataRpc: WebDataHost {
                 c.unsuspend();
             }
         }
-        Ok(json!({
-            "restored": r.restored,
-            "conflicts": r.conflicts,
-            "schemasTouched": r.schemas_touched,
-        }))
     }
 
     fn web_dict_encode(&self, params: &Value) -> anyhow::Result<Value> {
@@ -2342,13 +2492,46 @@ pub trait WebDataRpc: WebDataHost {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(json!({ "codes": self.encode_texts(schema, &texts) }))
+        let opts = wind_engine::pinyin::generate::ReadingOptions {
+            alternates: params
+                .get("polyphone")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            as_name: params
+                .get("asName")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        };
+        let all = self.encode_texts_all(schema, &texts, opts);
+        let codes: Vec<&str> = all
+            .iter()
+            .map(|v| v.first().map_or("", String::as_str))
+            .collect();
+        Ok(json!({ "codes": codes, "allCodes": all }))
     }
 
     /// 出码统一入口：拼音类方案出拼音码，其余（码表/混输）按方案 `[[encoder.rules]]` 出词组码，
     /// 单字直取其全码（词组公式不接受单字，见 `EngineManager::encode_words`）。
     /// 返回与 `texts` 同序等长，失败位置为空串。一次性准备在这一层之下完成，单元素切片无额外代价。
     fn encode_texts(&self, schema: &str, texts: &[String]) -> Vec<String> {
+        // 单条取码（加词）只要主读音，不必算备选。
+        let opts = wind_engine::pinyin::generate::ReadingOptions {
+            alternates: false,
+            as_name: false,
+        };
+        self.encode_texts_all(schema, texts, opts)
+            .into_iter()
+            .map(|v| v.into_iter().next().unwrap_or_default())
+            .collect()
+    }
+
+    /// 多码版 [`Self::encode_texts`]：码表方案给出全部构词码（首个为主码），失败位置为空列表。
+    fn encode_texts_all(
+        &self,
+        schema: &str,
+        texts: &[String],
+        opts: wind_engine::pinyin::generate::ReadingOptions,
+    ) -> Vec<Vec<String>> {
         if texts.is_empty() {
             return Vec::new();
         }
@@ -2361,12 +2544,14 @@ pub trait WebDataRpc: WebDataHost {
         if !is_pinyin {
             // 与自动造词/快捷加词同一取码入口（码源=码表词库自身，规则=方案声明的公式），
             // 见 docs/design/codetable-auto-phrase.md §2「码源统一」。
-            return self.engine_mgr().encode_words(schema, &refs);
+            return self.engine_mgr().encode_words_all(schema, &refs);
         }
         // 优先词级消歧（多音字按词典权重），引擎无果时回退逐字反查表。
         // 两条路都回带空格的音节码（与 word_item 同形）；写入侧 normalize_add_code 会拆回扁平 key，
         // 并把空格当作显式切分采信。
-        let generated = self.engine_mgr().generate_words_pinyin(schema, &refs);
+        let generated = self
+            .engine_mgr()
+            .generate_words_readings(schema, &refs, opts);
         // 反查表的读锁在循环外取一次：逐词加锁在万级批量上纯属浪费。
         let reverse = self
             .reverse_lookup()
@@ -2375,7 +2560,13 @@ pub trait WebDataRpc: WebDataHost {
         generated
             .into_iter()
             .zip(&refs)
-            .map(|(code, text)| code.unwrap_or_else(|| reverse.gen_pinyin(text)))
+            .map(|(codes, text)| {
+                if !codes.is_empty() {
+                    return codes;
+                }
+                let c = reverse.gen_pinyin(text);
+                if c.is_empty() { Vec::new() } else { vec![c] }
+            })
             .collect()
     }
 
@@ -2993,6 +3184,8 @@ pub trait WebDataRpc: WebDataHost {
                     "weight": p.weight,
                     "enabled": p.enabled,
                     "isSystem": p.is_system,
+                    // 系统条目所属的短语组 id（用户短语为空串）
+                    "group": p.group,
                 })
             })
             .collect();
@@ -3115,6 +3308,7 @@ pub trait WebDataRpc: WebDataHost {
                 json!({
                     "code": p.code, "text": ui_text(&p.text), "weight": p.weight,
                     "position": p.position, "enabled": p.enabled, "isSystem": true,
+                    "group": p.group,
                 })
             })
             .collect();
@@ -4828,7 +5022,8 @@ pub const READONLY_SIDECAR_FIELDS: &[&str] = &[
 ///
 /// - `layout`：与运行时同一裁决（`Orientation::from_layout_str`），只出 `horizontal`/`vertical`；
 /// - `fontFamily`：全局 `ui.font.family`，空（= 跟随主题）则取主题字体，再空为 `""`；
-/// - `auxEnabled` / `auxMaxPhraseLen` / `auxDirect` / `auxContinuous`：全局 `schema.pinyin.aux_code`。
+/// - `auxEnabled` / `auxMaxPhraseLen` / `auxDirect` / `auxContinuous` / `auxDirectMaxLen` /
+///   `auxAnyPosition`：全局 `schema.pinyin.aux_code`。
 fn followed_behavior_of(cfg: &wind_config::Config, theme_font: Option<String>) -> Value {
     let font = if cfg.ui.font.family.is_empty() {
         theme_font.unwrap_or_default()
@@ -4844,6 +5039,8 @@ fn followed_behavior_of(cfg: &wind_config::Config, theme_font: Option<String>) -
         "auxMaxPhraseLen": aux.max_phrase_len,
         "auxDirect": aux.direct,
         "auxContinuous": aux.continuous,
+        "auxDirectMaxLen": aux.direct_max_len,
+        "auxAnyPosition": aux.any_position,
     })
 }
 
@@ -5166,3 +5363,6 @@ mod theme_list_tests;
 // 声明在文件头会把整个生产代码截没。
 #[cfg(test)]
 mod batch_tests;
+
+#[cfg(test)]
+mod phrase_libs_tests;

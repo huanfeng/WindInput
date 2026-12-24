@@ -185,8 +185,17 @@ pub struct Store {
     pub(crate) common_good: crate::last_good::LastGood<std::collections::BTreeMap<String, bool>>,
     /// 字符集用户层目录的上次指纹（`None` = 还没取过）。
     pub(crate) charsets_fp: Mutex<Option<String>>,
-    /// 系统短语（来自 TOML，协调器交进来；P3 起不落库）。
+    /// 用户短语组目录的上次指纹（`None` = 还没取过）。
+    pub(crate) phrase_groups_fp: Mutex<Option<String>>,
+    /// 随包短语组文件（协调器按资源层枚举后交进来）。
+    pub(crate) phrase_builtin_groups:
+        std::sync::RwLock<Vec<crate::phrase_groups::BuiltinGroupFile>>,
+    /// 系统短语（各短语组的并集，协调器交进来；P3 起不落库）。
     pub(crate) phrase_sys: std::sync::RwLock<std::sync::Arc<Vec<crate::phrases::SystemPhrase>>>,
+    /// 用户短语分库的文件表（按分库名，首次访问时载入）。
+    pub(crate) phrase_lib_tables: Mutex<
+        std::collections::HashMap<String, std::sync::Arc<wind_userdata::text::table::TextTable>>,
+    >,
     /// 用户短语文件表（首次访问时载入）。
     pub(crate) phrase_table:
         std::sync::OnceLock<std::sync::Arc<wind_userdata::text::table::TextTable>>,
@@ -341,7 +350,10 @@ impl Store {
             quick_good: Default::default(),
             common_good: Default::default(),
             charsets_fp: Mutex::new(None),
+            phrase_groups_fp: Mutex::new(None),
+            phrase_builtin_groups: Default::default(),
             phrase_table: std::sync::OnceLock::new(),
+            phrase_lib_tables: Mutex::new(Default::default()),
             edit_sessions: Mutex::new(Default::default()),
             edit_expired_hook: Mutex::new(None),
             db: Mutex::new(db),

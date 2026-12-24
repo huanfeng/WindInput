@@ -6,6 +6,7 @@ fn mode() -> Msg {
         ts: 9,
         chinese: true,
         full_width: false,
+        chinese_punct: true,
         schema: "wubi86".into(),
     })
 }

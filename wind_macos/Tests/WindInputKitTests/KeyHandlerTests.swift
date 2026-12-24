@@ -78,4 +78,89 @@ final class KeyHandlerTests: XCTestCase {
         XCTAssertEqual(KeyHandler.toModifiers(.command), 0x0008)
         XCTAssertEqual(KeyHandler.toModifiers([.command, .shift]), 0x0009)
     }
+
+    // MARK: - 按布局字符折算按法
+
+    /// 美式 (ANSI + ISO §) 布局下各键 `characters` 的 (无 Shift, Shift) 取值。
+    private static let usChars: [UInt16: (String, String)] = {
+        var m: [UInt16: (String, String)] = [:]
+        let letters: [(UInt16, String)] = [
+            (0x00, "a"), (0x0B, "b"), (0x08, "c"), (0x02, "d"), (0x0E, "e"), (0x03, "f"), (0x05, "g"),
+            (0x04, "h"), (0x22, "i"), (0x26, "j"), (0x28, "k"), (0x25, "l"), (0x2E, "m"), (0x2D, "n"),
+            (0x1F, "o"), (0x23, "p"), (0x0C, "q"), (0x0F, "r"), (0x01, "s"), (0x11, "t"), (0x20, "u"),
+            (0x09, "v"), (0x0D, "w"), (0x07, "x"), (0x10, "y"), (0x06, "z"),
+        ]
+        for (kc, c) in letters { m[kc] = (c, c.uppercased()) }
+        let symbols: [(UInt16, String, String)] = [
+            (0x12, "1", "!"), (0x13, "2", "@"), (0x14, "3", "#"), (0x15, "4", "$"), (0x17, "5", "%"),
+            (0x16, "6", "^"), (0x1A, "7", "&"), (0x1C, "8", "*"), (0x19, "9", "("), (0x1D, "0", ")"),
+            (0x29, ";", ":"), (0x18, "=", "+"), (0x2B, ",", "<"), (0x1B, "-", "_"), (0x2F, ".", ">"),
+            (0x2C, "/", "?"), (0x32, "`", "~"), (0x21, "[", "{"), (0x2A, "\\", "|"), (0x1E, "]", "}"),
+            (0x27, "'", "\""), (0x0A, "\u{A7}", "\u{B1}"), (0x31, " ", " "),
+        ]
+        for (kc, b, s) in symbols { m[kc] = (b, s) }
+        return m
+    }()
+
+    /// 美式布局下折算结果必须与按位置映射逐键一致 (含各修饰组合), 否则改动波及了美式用户。
+    func testStrokeOnUSLayoutEqualsPhysicalMapping() {
+        let combos: [NSEvent.ModifierFlags] = [
+            [], .shift, .capsLock, [.shift, .capsLock], .command, .control, .option,
+            [.shift, .option], [.shift, .control], [.shift, .command],
+        ]
+        for kc in UInt16(0)...UInt16(0x7F) {
+            for flags in combos {
+                let chars = Self.usChars[kc].map { flags.contains(.shift) ? $0.1 : $0.0 }
+                let got = KeyHandler.stroke(keyCode: kc, flags: flags, characters: chars)
+                let want = KeyHandler.KeyStroke(vk: KeyHandler.toWindowsVK(kc),
+                                                modifiers: KeyHandler.toModifiers(flags))
+                XCTAssertEqual(got, want, "kVK 0x\(String(kc, radix: 16)) flags=\(flags.rawValue)")
+            }
+        }
+    }
+
+    private func jis(_ kc: UInt16, _ chars: String, shift: Bool = false) -> KeyHandler.KeyStroke {
+        KeyHandler.stroke(keyCode: kc, flags: shift ? .shift : [], characters: chars)
+    }
+
+    /// JIS 布局的符号键按实际字符折算成美式按法, Shift 位随之增删: 服务端按美式键面出字,
+    /// 按位置上报时 Shift+2 出的是 @ 而不是 "。
+    func testStrokeOnJISLayoutFollowsCharacters() {
+        XCTAssertEqual(jis(0x13, "\"", shift: true), .init(vk: 0xDE, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x1A, "'", shift: true), .init(vk: 0xDE, modifiers: 0))
+        XCTAssertEqual(jis(0x16, "&", shift: true), .init(vk: 0x37, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x1B, "=", shift: true), .init(vk: 0xBB, modifiers: 0))
+        XCTAssertEqual(jis(0x27, ":"), .init(vk: 0xBA, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x27, "*", shift: true), .init(vk: 0x38, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x29, "+", shift: true), .init(vk: 0xBB, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x18, "^"), .init(vk: 0x36, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x21, "@"), .init(vk: 0x32, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x2A, "]"), .init(vk: 0xDD, modifiers: 0))
+        XCTAssertEqual(jis(0x5E, "_"), .init(vk: 0xBD, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x5D, "|", shift: true), .init(vk: 0xDC, modifiers: 0x0001))
+    }
+
+    /// 美式键盘打不出的字符 (¥、ö) 不上报 (VK 0), 交系统按布局原样输入, 而不是出一个美式键面的字。
+    func testStrokeForCharacterAbsentOnUSKeyboardPassesThrough() {
+        XCTAssertEqual(jis(0x5D, "\u{A5}").vk, 0)
+        XCTAssertEqual(jis(0x29, "\u{F6}").vk, 0)
+    }
+
+    /// 无 Shift 的顶排数字键恒按位置上报数字: 它们是选词键, AZERTY 这类布局无 Shift 时出 & é "。
+    func testUnshiftedDigitRowStaysPositional() {
+        XCTAssertEqual(jis(0x12, "&"), .init(vk: 0x31, modifiers: 0))
+        XCTAssertEqual(jis(0x13, "\u{E9}"), .init(vk: 0x32, modifiers: 0))
+        XCTAssertEqual(jis(0x12, "1", shift: true), .init(vk: 0x31, modifiers: 0))
+    }
+
+    /// 带 ⌘/⌃/⌥ 的组合、死键 (characters 为空)、符号键位上的字母保持按位置映射:
+    /// 热键按位置匹配; 字母键整体不随布局折算, 这里单独折算会前后不一。
+    func testStrokeKeepsPhysicalMappingForShortcutsDeadKeysAndLetters() {
+        let ctrlShift = KeyHandler.stroke(keyCode: 0x13, flags: [.control, .shift], characters: "\"")
+        XCTAssertEqual(ctrlShift, .init(vk: 0x32, modifiers: 0x0003))
+        XCTAssertEqual(jis(0x18, ""), .init(vk: 0xBB, modifiers: 0))
+        XCTAssertEqual(jis(0x18, "", shift: true), .init(vk: 0xBB, modifiers: 0x0001))
+        XCTAssertEqual(jis(0x29, "m"), .init(vk: 0xBA, modifiers: 0))
+        XCTAssertEqual(jis(0x00, "q"), .init(vk: 0x41, modifiers: 0))
+    }
 }

@@ -43,11 +43,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod cli_inproc;
 pub mod config_api;
 mod schema_settings;
 mod scheme_form;
 pub mod sync;
 mod touch;
+mod touch_bindings;
 
 pub use schema_settings::{SchemaSetting, SchemaSettingGroup, SchemaSettingKind, SchemaSettings};
 pub use scheme_form::SchemeForm;
@@ -74,6 +76,10 @@ pub use wind_host::{EditOp, KeyOutcome, TimingHint};
 pub use wind_coordinator::candidate_pull::{CandidateWindow, MAX_WINDOW, TextSegment};
 /// 展开页「首单元读法」的数据类型，见 [`MobileCore::leading_readings`]。
 pub use wind_coordinator::leading_reading::LeadingReading;
+/// 电脑版候选窗渲染（`candidate-window` feature）：主题文本 + 候选 → RGBA，文字经宿主实现的
+/// [`candidate_window::canvas::Canvas`] 量宽、画字。绑定层经此引用，不另开一条通往核心的依赖。
+#[cfg(feature = "candidate-window")]
+pub use wind_scene_wasm as candidate_window;
 pub use wind_store::stats_report::StatsSummary;
 /// 方案包导入 / 预览 / 删除的实现（与桌面同一份）。绑定层经此引用，不另开一条通往核心的依赖。
 pub use wind_transfer;
@@ -206,6 +212,7 @@ fn phrase_preview(code: &str, text: &str, now: chrono::DateTime<chrono::Local>) 
         position: 0,
         is_system: false,
         category: String::new(),
+        group: String::new(),
     }]);
     let hits = layer
         .lookup_at(
@@ -430,6 +437,8 @@ pub struct MobileCore {
     auto_space: AtomicBool,
     /// 触摸键盘的 `;` 是否进快捷输入（宿主设置项，默认关），见 [`Self::set_touch_quick_trigger`]
     touch_quick_trigger: AtomicBool,
+    /// 触屏字符键的按键 → 动作绑定（手机专用，默认空），见 [`Self::set_touch_key_bindings`]
+    touch_bindings: std::sync::RwLock<touch_bindings::TouchKeyBindings>,
 }
 
 impl MobileCore {
@@ -509,14 +518,18 @@ impl MobileCore {
         // 拼音类方案：各声母第一次查询的一次性开销提前在后台付掉（见该函数说明）
         coord.prewarm_single_initials();
 
-        Arc::new(Self {
+        let core = Arc::new(Self {
             coord,
             warming,
             data_dir: data_dir.to_path_buf(),
             auto_spaced: AtomicBool::new(false),
             auto_space: AtomicBool::new(true),
             touch_quick_trigger: AtomicBool::new(false),
-        })
+            touch_bindings: Default::default(),
+        });
+        // `wind.cli(...)` 在手机上没有子进程可起：改在本进程里执行（见 cli_inproc）
+        cli_inproc::install(&core);
+        core
     }
 
     /// 按下键（`vk` = wind-keys VK 码，`modifiers` 见 [`wind_host::Modifiers`]）。
@@ -685,6 +698,19 @@ impl MobileCore {
     /// 与电脑版候选窗同一份模板。宿主开着「候选显示编码提示」才调这个——注释逐条求值，不要就别付。
     pub fn candidates_with_comments(&self, offset: usize, limit: usize) -> CandidateWindow {
         self.coord.candidate_window_growing(offset, limit, true)
+    }
+
+    /// 当前视图页的候选（与推送帧的 `page` / `selected` 同一页；`offset` 是页首的绝对下标）。
+    /// 按页画的电脑形态候选窗用它；`with_comments` 同 [`Self::candidates_with_comments`]。
+    /// 鼠标点候选窗的翻页箭头（鸿蒙 PC 的电脑形态候选窗）：与电脑版点箭头同一路径（收起态往下先试展开），
+    /// 只翻页不上屏，新的一页经候选帧推送。
+    pub fn page_click(&self, down: bool) {
+        self.coord
+            .inject_ui_event(UiEvent::PageClick(if down { 1 } else { -1 }));
+    }
+
+    pub fn page_candidates(&self, with_comments: bool) -> CandidateWindow {
+        self.coord.page_candidates(with_comments)
     }
 
     /// 按绝对下标选词，返回编辑指令流（与 [`Self::key_down`] 同一种形状）。

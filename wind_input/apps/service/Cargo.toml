@@ -13,6 +13,8 @@ winresource = "0.1"
 
 [features]
 default = []
+# 互传任意文件的开关（特性默认关，桌面测试版由构建脚本打开），转发给 wind-sync-ipc。
+any-file = ["wind-sync-ipc/any-file"]
 # Linux 发行形态：协调器/UI/桥接全部按外部宿主（Fcitx5 addon）呈现。
 linux-host = ["wind-coordinator/linux-host", "wind-ui/linux-host", "wind-bridge/linux-host"]
 
@@ -23,6 +25,7 @@ wind-webdata = { path = "../../crates/wind-webdata" }
 wind-bridge = { path = "../../crates/wind-bridge" }
 wind-config = { path = "../../crates/wind-config" }
 wind-store = { path = "../../crates/wind-store" }
+wind-phrase = { path = "../../crates/wind-phrase" }
 wind-dict = { path = "../../crates/wind-dict" }
 wind-engine = { path = "../../crates/wind-engine" }
 wind-ui = { path = "../../crates/wind-ui" }

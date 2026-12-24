@@ -466,3 +466,56 @@ fn missing_service_errors() {
         Err(CmdbarError::ServiceUnavailable { .. })
     ));
 }
+
+/// 按链上顺序执行、真的等够时长；不依赖任何宿主服务。
+#[test]
+fn key_sleep_waits_between_actions() {
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<(String, std::time::Instant)>>);
+    impl crate::services::KeyInjector for Rec {
+        fn tap(&self, combo: &str) -> anyhow::Result<()> {
+            let mut v = self.0.lock().unwrap();
+            v.push((combo.to_string(), std::time::Instant::now()));
+            Ok(())
+        }
+        fn sequence(&self, _: &[String]) -> anyhow::Result<()> {
+            unreachable!()
+        }
+        fn hold(&self, _: &str) -> anyhow::Result<()> {
+            unreachable!()
+        }
+        fn release(&self, _: &str) -> anyhow::Result<()> {
+            unreachable!()
+        }
+        fn type_text(&self, _: &str) -> anyhow::Result<()> {
+            unreachable!()
+        }
+    }
+    let rec = Arc::new(Rec::default());
+    let mut svc = Services::new();
+    svc.keys = Some(rec.clone());
+    let ctx = MemoryContext::new().with_services(svc);
+    let reg = crate::default_registry();
+    let src = r#"$CC("[x]", key.tap("Home"), key.sleep(40), key.tap("Enter"))"#;
+    let crate::PhraseEval::Single { actions, .. } = crate::evaluate_phrase(src, &ctx, reg).unwrap()
+    else {
+        panic!("应为单条命令")
+    };
+    for a in &actions {
+        a.run(&ctx, reg).unwrap();
+    }
+    let v = rec.0.lock().unwrap();
+    assert_eq!((v[0].0.as_str(), v[1].0.as_str()), ("Home", "Enter"));
+    assert!(v[1].1 - v[0].1 >= std::time::Duration::from_millis(40));
+}
+
+#[test]
+fn key_sleep_rejects_bad_and_oversized() {
+    let ctx = MemoryContext::new();
+    for (arg, want) in [("5001", "5000"), ("3秒", "毫秒数"), ("-1", "毫秒数")] {
+        let t = std::time::Instant::now();
+        let e = fn_key_sleep(&ctx, &[arg.to_string()]).unwrap_err();
+        assert!(e.to_string().contains(want), "{arg}: {e}");
+        assert!(t.elapsed().as_millis() < 1000, "报错时不该真的等");
+    }
+}

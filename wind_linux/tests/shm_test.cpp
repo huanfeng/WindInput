@@ -467,6 +467,29 @@ void TestWaylandSkinPlan()
     CHECK(!waylandSkinClipForced("true"));
 }
 
+void TestWaylandPopupTooltip()
+{
+    CASE("text_input_rectangle 在 popup 上方：没翻转；在下方：翻到了光标上方");
+    CHECK(!waylandPopupFlippedAbove(-20, 20, 60));
+    CHECK(waylandPopupFlippedAbove(60, 20, 60));
+    CHECK(!waylandPopupFlippedAbove(60, 20, 0)); // 还没贴过图
+
+    // 候选窗坐标系：服务端建议候选窗落在 (500, 900)，悬停行 (510,905)-(560,955)，窗体高 60。
+    const Rect wa{0, 0, 1920, 1080};
+    const OverlayFramePayload tip = overlay(OVERLAY_PLACE_FOLLOW_CANDIDATE, 510, 957, 510, 873);
+    CASE("没翻转：工作区原样，提示照常在行下方");
+    Rect r = placeOverlay(tip, waylandTooltipWorkArea(wa, 60, false), -500, -900);
+    CHECK(r.x == 10 - 8 && r.y == 57 - 4);
+    CASE("翻到光标上方：下沿收到窗体底边，提示改放行上方（候选窗坐标为负）");
+    const Rect up = waylandTooltipWorkArea(wa, 60, true);
+    CHECK(up.y + up.h == 60 && up.w == wa.w && up.h == wa.h);
+    r = placeOverlay(tip, up, -500, -900);
+    CHECK(r.x == 10 - 8 && r.y == -27 - 4);
+    CASE("翻到光标上方、竖排提示在窗口右侧：放得下照旧对齐行顶");
+    r = placeOverlay(overlay(OVERLAY_PLACE_FOLLOW_CANDIDATE, 904, 905, 376, 905), up, -500, -900);
+    CHECK(r.x == 404 - 8 && r.y == 5 - 4);
+}
+
 void TestAnimInPlace()
 {
     CASE("换帧照原位贴：带 ANIM 位且 SHM 就是通知的那一帧");
@@ -499,5 +522,6 @@ int main()
     TestContentBoxPlacement();
     TestAnchorBox();
     TestWaylandSkinPlan();
+    TestWaylandPopupTooltip();
     TEST_MAIN_END();
 }

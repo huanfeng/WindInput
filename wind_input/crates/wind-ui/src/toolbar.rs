@@ -65,6 +65,9 @@ pub struct Toolbar {
     auto_hide: AutoHide,
     /// 纵向排列（ui.toolbar.vertical，非主题——见 `bar_layout`）。
     vertical: bool,
+    /// 当前的隐藏是自动隐藏淡出造成的（不是 `HideToolbar` 那类真隐藏）。下次 `render` 或真隐藏时清掉。
+    /// 跟随工具栏的候选窗据此区分「用户暂时看不见它，但它还在那儿」与「它不该出现」，见 [`Self::anchor_rect`]。
+    auto_hidden: bool,
 
     /// 显示哪些格、按什么顺序（`ui.toolbar.items`，经 `SetToolbarLayout` 下发）。
     /// 初值取全集：`UpdateToolbar` 可能先于 `SetToolbarLayout` 到达，初值为空会先闪一帧空条。
@@ -350,6 +353,7 @@ impl Toolbar {
             rendered_hover: -1,
             auto_hide: AutoHide::new(),
             vertical: false,
+            auto_hidden: false,
             layout: wind_ui_types::DEFAULT_TOOLBAR_ITEMS.to_vec(),
             pending_corner: None,
             drag_rect: Rect::default(),
@@ -741,25 +745,15 @@ impl Toolbar {
             m.vertical = self.vertical;
             // 优先级见 [`Placement`]。记忆锚点每帧按「右下角 - 当前尺寸」现算：横纵切换、增删格子只改尺寸，
             // 右下角不动；存左上角的话每次尺寸变化都会被顶出工作区再拉回。
-            let raw = match at {
-                Placement::PendingCorner {
-                    work_right,
-                    work_bottom,
-                } => Self::corner_in_work_area(work_right, work_bottom, w, h),
-                Placement::Anchor { right, bottom } => {
-                    Self::origin_from_anchor(right, bottom, w, h)
-                }
-                Placement::LastPos { x, y } => (x, y),
-                Placement::PrimaryCorner => Self::corner_position(w, h),
-            };
+            let clamped = Self::origin_for(at, w, h);
             // 换屏请求用掉之后才清。`at` 不是 `PendingCorner` 说明它本来就是 `None`，无条件清空等价于 `.take()`。
             self.pending_corner = None;
-            let clamped = clamp_to_work_area(raw.0, raw.1, w, h);
             m.pos = Some(clamped);
             clamped
         };
         self.window.show(px, py);
         self.visible = true;
+        self.auto_hidden = false;
         self.rendered_hover = hover_idx;
         // render 是所有显示路径的单点，在此重置自动隐藏计时；window.update() 以 alpha=255 提交，天然恢复不透明。
         self.auto_hide.on_shown(std::time::Instant::now());
@@ -772,6 +766,17 @@ impl Toolbar {
             return None;
         }
         self.auto_hide.next_deadline(now)
+    }
+
+    /// 关掉菜单的那次菜单外按下（见 `CandidateWindow::menu_outside_press`）：右键落在工具栏上就
+    /// 合成一次工具栏右键——菜单开着时工具栏收不到鼠标消息，「关旧开新」只能由这里补。
+    pub fn menu_outside_press(&mut self, x: i32, y: i32, right: bool) {
+        if !right || !self.visible || !crate::window::window_at(self.window.hwnd(), x, y) {
+            return;
+        }
+        let m = self.mouse.borrow();
+        let (l, t, ..) = m.rect();
+        m.request_cell_menu((x - l) as f32, (y - t) as f32);
     }
 
     /// UI 循环每轮调用：消费悬停脏标记（仅悬停格变化时本地重绘），并推进自动隐藏。
@@ -812,7 +817,10 @@ impl Toolbar {
                         tracing::warn!("Toolbar fade restore: {}", e);
                     }
                 }
-                AutoHideAction::Hide => self.hide(),
+                AutoHideAction::Hide => {
+                    self.hide();
+                    self.auto_hidden = true;
+                }
                 // 假隐藏：窗口留在原位、`visible` 仍为 true，只把整窗 alpha 压到几乎不可见；光标移入时由 Restore 亮回来。
                 AutoHideAction::Ghost => {
                     if let Err(e) = self.window.update_with_alpha(crate::auto_hide::GHOST_ALPHA) {
@@ -854,6 +862,27 @@ impl Toolbar {
         self.visible
     }
 
+    /// 跟随工具栏的候选窗该贴着的矩形（屏幕坐标 `(左, 上, 右, 下)`）；`None` = 让候选窗回退跟随光标。
+    ///
+    /// 工具栏不画阴影，可见矩形就是窗口矩形。判据见 [`follow_anchor`]。
+    ///
+    /// 显示中取实际落点。自动隐藏期间不重排（`set_anchor` / `set_corner` 受 `visible` 门控），
+    /// 上一帧的落点可能还在换屏前那块屏上，所以按待落的位置意图现算——显出来时会落在哪就贴哪。
+    pub fn anchor_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let (pos, size) = {
+            let m = self.mouse.borrow();
+            (m.pos, m.size)
+        };
+        let pos = if self.visible {
+            pos
+        } else if self.auto_hidden {
+            Some(Self::origin_for(self.placement(), size.0, size.1))
+        } else {
+            None
+        };
+        follow_anchor(self.visible, self.auto_hidden, pos, size)
+    }
+
     /// 将当前渲染帧保存为 PNG 文件（截图用）。
     pub fn capture_to_file(&self, path: &std::path::Path) -> Result<(), String> {
         self.window.capture_to_file(path)
@@ -868,6 +897,7 @@ impl Toolbar {
     pub fn hide(&mut self) {
         self.window.hide();
         self.visible = false;
+        self.auto_hidden = false;
         self.rendered_hover = -1; // 重新显示时按光标位置重算悬停
         self.auto_hide.on_hidden();
     }
@@ -876,6 +906,20 @@ impl Toolbar {
     fn placement(&self) -> Placement {
         let m = self.mouse.borrow();
         Placement::pick(self.pending_corner, m.anchor_br, m.pos)
+    }
+
+    /// 按 [`Placement`] 与尺寸算左上角落点并钳进工作区。`render` 与隐藏期间的 `anchor_rect` 共用。
+    fn origin_for(at: Placement, w: u32, h: u32) -> (i32, i32) {
+        let raw = match at {
+            Placement::PendingCorner {
+                work_right,
+                work_bottom,
+            } => Self::corner_in_work_area(work_right, work_bottom, w, h),
+            Placement::Anchor { right, bottom } => Self::origin_from_anchor(right, bottom, w, h),
+            Placement::LastPos { x, y } => (x, y),
+            Placement::PrimaryCorner => Self::corner_position(w, h),
+        };
+        clamp_to_work_area(raw.0, raw.1, w, h)
     }
 
     /// 记忆锚点（窗口右下角）→ 本帧落点（左上角）。必须每帧用当前 `w`/`h` 现算，不能存结果复用。
@@ -937,6 +981,24 @@ impl Toolbar {
             1.0
         }
     }
+}
+
+/// 候选窗跟随工具栏时的锚点判据（纯函数）。
+///
+/// 显示中（含悬停唤回的假隐藏）与自动隐藏淡出后都给出位置：工具栏还在那儿、只是暂时看不见，
+/// 候选窗不该因为闲置计时到点就跳去光标处。真隐藏（关掉工具栏 / 英文态 / 全屏 / 失焦）给 `None`，
+/// 回退跟随光标。还没排过版（尺寸为 0）也给 `None`。
+pub(crate) fn follow_anchor(
+    visible: bool,
+    auto_hidden: bool,
+    pos: Option<(i32, i32)>,
+    size: (u32, u32),
+) -> Option<(i32, i32, i32, i32)> {
+    if !(visible || auto_hidden) || size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let (x, y) = pos?;
+    Some((x, y, x + size.0 as i32, y + size.1 as i32))
 }
 
 /// 工具栏鼠标处理器：点击单元格切换；非单元格区（拖动柄）按下拖动整条工具栏。
@@ -1038,6 +1100,15 @@ impl ToolbarMouse {
         } else {
             MenuAnchor::above_rect(l, t, b)
         }
+    }
+
+    /// 右键 `(x, y)`（窗口内坐标）→ 该格的快捷菜单。认不认得这一格由协调器判断，认不得就回落
+    /// 主菜单；这里只报点在哪一格。
+    fn request_cell_menu(&self, x: f32, y: f32) {
+        let _ = self.events.send(UiEvent::RequestToolbarMenu {
+            action: self.cell_at(x, y),
+            anchor: self.cell_menu_anchor(x, y),
+        });
     }
 
     fn cell_at(&self, x: f32, y: f32) -> Option<ToolbarAction> {
@@ -1269,11 +1340,7 @@ impl WindowMouse for ToolbarMouse {
                 Some(LRESULT(0))
             }
             WM_RBUTTONDOWN => {
-                // 右键 → 该格的快捷菜单。认不认得这一格由协调器判断，认不得就回落主菜单；这里只报点在哪一格。
-                let _ = self.events.send(UiEvent::RequestToolbarMenu {
-                    action: self.cell_at(cx, cy),
-                    anchor: self.cell_menu_anchor(cx, cy),
-                });
+                self.request_cell_menu(cx, cy);
                 Some(LRESULT(0))
             }
             // 中键点中英格 = 直接切到下一个方案。只认这一格：中键没有视觉提示，绑在管方案的格上才猜得到，

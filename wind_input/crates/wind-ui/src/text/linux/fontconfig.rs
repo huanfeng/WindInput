@@ -144,10 +144,12 @@ pub(crate) fn available() -> bool {
     api().is_some()
 }
 
-/// 一个候选字体：文件 + 集合内序号 + 覆盖字符集。
+/// 一个候选字体：文件 + 集合内序号 + 可变字体命名实例号 + 覆盖字符集。
 pub(crate) struct Candidate {
     pub path: PathBuf,
     pub index: u32,
+    /// 命名实例号（从 1 起），0 = 默认坐标或非可变字体，见 [`super::variation`]。
+    pub instance: u16,
     charset: Ptr,
 }
 
@@ -280,9 +282,11 @@ fn sort_query(a: &Api, query: &str) -> Option<Vec<Candidate>> {
             } else {
                 std::ptr::null_mut()
             };
+            let (index, instance) = super::variation::split_fc_index(index);
             out.push(Candidate {
                 path: PathBuf::from(path),
-                index: index.max(0) as u32,
+                index,
+                instance,
                 charset,
             });
         }

@@ -3793,3 +3793,23 @@ fn mixed_retry_does_not_pick_up_uncleared_shared_english() {
     assert!(published, "混输 B 应已建好发布");
     assert!(!stale_alive, "重来那一轮的混输捧着已失效的旧英文引擎");
 }
+
+#[test]
+fn dict_header_has_stem_reads_only_header() {
+    let dir = std::env::temp_dir().join(format!("wi-stemhead-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let with = dir.join("a.dict.yaml");
+    std::fs::write(
+        &with,
+        "---\nname: a\ncolumns:\n  - text\n  - code\n  - stem\n...\n的\tu\tun\n",
+    )
+    .unwrap();
+    let without = dir.join("b.dict.yaml");
+    std::fs::write(&without, "---\nname: b\n...\n的\tu\n").unwrap();
+    assert!(EngineManager::dict_header_has_stem(&with));
+    assert!(!EngineManager::dict_header_has_stem(&without));
+    assert!(!EngineManager::dict_header_has_stem(
+        &dir.join("missing.dict.yaml")
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}

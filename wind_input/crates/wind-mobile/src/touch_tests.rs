@@ -43,6 +43,7 @@ fn core(
         auto_spaced: AtomicBool::new(false),
         auto_space: AtomicBool::new(true),
         touch_quick_trigger: AtomicBool::new(false),
+        touch_bindings: Default::default(),
     };
     Some((m, rx))
 }
@@ -1088,4 +1089,130 @@ fn touch_digit_in_temp_english_is_input_not_selection() {
     );
     assert!(m.coord.is_composing(), "仍在临时英文缓冲里");
     assert_eq!(m.coord.debug_preedit(), "D3");
+}
+
+/// 当前页候选：与推送帧同一页，翻页后起点随之后移，内容与绝对下标窗口一致。
+#[test]
+fn page_candidates_follow_the_view_page() {
+    let Some((m, _rx)) = core("pagecands", "wubi86", |c| {
+        no_assoc(c);
+        c.ui.candidate.per_page = 5;
+    }) else {
+        return;
+    };
+    type_str(&m, "w");
+    let p1 = m.page_candidates(false);
+    assert_eq!(p1.offset, 0);
+    assert_eq!(p1.items.len(), 5, "{p1:?}");
+    assert_eq!(p1.items, m.candidates(0, 5).items);
+    assert!(p1.total > 5, "前提：w 不止一页");
+    m.press(ch('='), KeySource::Physical);
+    let p2 = m.page_candidates(false);
+    assert_eq!(p2.offset, 5, "翻到第二页：{p2:?}");
+    assert_eq!(p2.items, m.candidates(5, 5).items);
+}
+
+/// 鼠标点翻页箭头（鸿蒙 PC 候选窗）：与电脑版点箭头同一路径，翻到下一页再回来。
+#[test]
+fn page_click_turns_the_view_page() {
+    let Some((m, _rx)) = core("pageclick", "wubi86", |c| {
+        no_assoc(c);
+        c.ui.candidate.per_page = 5;
+    }) else {
+        return;
+    };
+    type_str(&m, "w");
+    m.page_click(true);
+    assert_eq!(m.page_candidates(false).offset, 5, "下一页");
+    m.page_click(false);
+    assert_eq!(m.page_candidates(false).offset, 0, "回第一页");
+    assert!(m.page_candidates(false).total > 5, "翻页不上屏：候选还在");
+}
+
+// ── 触屏按键绑定（逗号 / 句号选候选）──────────────────────────────
+
+/// 打 `ni`：拼音下候选一定不止三个
+fn composing_ni(
+    tag: &str,
+    spec: &str,
+) -> Option<(MobileCore, std::sync::mpsc::Receiver<SessionEvent>)> {
+    let (m, rx) = core(tag, "pinyin", no_assoc)?;
+    m.set_touch_key_bindings(spec);
+    type_str(&m, "ni");
+    assert!(m.coord.is_composing());
+    Some((m, rx))
+}
+
+#[test]
+fn bound_comma_selects_second_candidate_without_punct() {
+    let Some((m, _rx)) = composing_ni("bind_comma", ",=select:2 .=select:3") else {
+        return;
+    };
+    let items = m.candidates(0, 5).items;
+    let out = m.press(ch(','), KeySource::Touch);
+    assert!(out.consumed);
+    assert_eq!(out.ops, vec![commit(&items[1])], "只上屏次选，不带逗号");
+    assert!(!m.coord.is_composing());
+}
+
+#[test]
+fn bound_period_selects_third_candidate() {
+    let Some((m, _rx)) = composing_ni("bind_period", ",=select:2 .=select:3") else {
+        return;
+    };
+    let items = m.candidates(0, 5).items;
+    let out = m.press(ch('.'), KeySource::Touch);
+    assert_eq!(out.ops, vec![commit(&items[2])]);
+}
+
+/// 没绑：逗号照旧是标点——首选上屏再出标点，不会只上屏次选
+#[test]
+fn unbound_comma_still_punctuates() {
+    let Some((m, _rx)) = composing_ni("bind_none", "") else {
+        return;
+    };
+    let items = m.candidates(0, 5).items;
+    let out = m.press(ch(','), KeySource::Touch);
+    assert_eq!(
+        out.ops,
+        vec![commit(&format!("{}，", items[0]))],
+        "首选 + 逗号一次上屏"
+    );
+}
+
+/// 候选数够不到绑定的位次：不吞键，退回普通标点行为（标点键不能失灵）
+#[test]
+fn bound_key_falls_back_when_not_enough_candidates() {
+    let Some((m, _rx)) = composing_ni("bind_overflow", ",=select:999") else {
+        return;
+    };
+    let items = m.candidates(0, 5).items;
+    let out = m.press(ch(','), KeySource::Touch);
+    assert_eq!(out.ops, vec![commit(&format!("{}，", items[0]))], "{out:?}");
+}
+
+/// 外接键盘不受触屏绑定影响
+#[test]
+fn physical_source_ignores_touch_bindings() {
+    let Some((m, _rx)) = composing_ni("bind_phys", ",=select:2") else {
+        return;
+    };
+    let items = m.candidates(0, 5).items;
+    let out = m.press(ch(','), KeySource::Physical);
+    assert_ne!(out.ops, vec![commit(&items[1])], "{out:?}");
+}
+
+/// 没在组码：绑定不介入，逗号走原来的标点路径
+#[test]
+fn binding_is_ignored_when_not_composing() {
+    let Some((m, _rx)) = core("bind_idle", "pinyin", no_assoc) else {
+        return;
+    };
+    m.set_touch_key_bindings(",=select:2");
+    let out = m.press(ch(','), KeySource::Touch);
+    assert!(
+        !out.ops
+            .iter()
+            .any(|o| matches!(o, EditOp::Commit(t) if t.chars().any(|c| c.is_alphabetic())))
+    );
 }

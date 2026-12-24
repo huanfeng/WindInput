@@ -61,6 +61,7 @@ fn phrases_do_not_split_english_block() {
         position: 0,
         is_system: true,
         category: String::new(),
+        group: String::new(),
     }]);
     for c in "da".chars() {
         coord.handle_key_event(&key((c.to_ascii_uppercase() as u32) & 0xFF));

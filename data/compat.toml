@@ -22,9 +22,11 @@
 #   composition_start_pair_guard 把组合起点与插入点交替上报的两帧视作同一次采样（逐宿主开启）
 #   pin_anchor_when_start_drifts 组合起点随插入点漂移时，把锚点钉在首帧起点（逐宿主开启）
 #   first_show_mode              候选框首显策略："fast" | "wait" | "instant"
-#   candidate_position_mode      "follow_caret" | "fixed"；candidate_x / _y 为 fixed 时的屏幕物理像素位置
+#   candidate_position_mode      "follow_caret" | "fixed" | "follow_toolbar"；candidate_x / _y 为 fixed 时的屏幕物理像素位置
+#   status_display_mode          状态气泡显示模式："temp"（显示一会儿）| "always"（常驻）
 #   status_position_mode / status_x / status_y / status_fallback_position   状态气泡定位
 #   initial_mode / initial_punct 进入本应用时的初始中英状态 / 标点："english" | "chinese"
+#   initial_timing               上面两项何时套用："every_entry"（默认，每次切入）| "first_entry"（软件启动后首次切入，之后沿用离开前的状态）
 #   password_force_english       密码框是否强制英文
 #   schema                       固定使用的方案 id；"@remember" = 记住上次用的方案
 #   host_render                  加入 HostRender 白名单：候选窗由服务渲染、经共享内存交宿主 DLL 上屏
@@ -41,7 +43,7 @@
 #
 # 右键菜单「应用独立配置」可改 first_show_mode / initial_mode / initial_punct / auto_pair /
 # candidate_position_mode / ignore_host_ime_switch，写入用户层而非本文件。
-# initial_mode / initial_punct 是「初始值」而非锁定：每次焦点从别的应用切入时套用一次。
+# initial_mode / initial_punct 是「初始值」而非锁定：每次焦点从别的应用切入时套用一次（可用 initial_timing 改为仅首次）。
 # first_show_settle_ratio / fast_typing_window_ms / fast_first_show_fallback_ms 在 config.toml 的 [ui.candidate]。
 
 [[apps]]

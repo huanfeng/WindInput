@@ -205,6 +205,7 @@ fn events_are_trimmed_to_granted_and_wanted_tiers() {
         ts: 2,
         chinese: true,
         full_width: false,
+        chinese_punct: true,
         schema: String::new(),
     }));
     core.send(Msg::Commit(CommitEvent {
@@ -306,6 +307,7 @@ fn late_extension_receives_current_mode_after_handshake() {
         ts: 1,
         chinese: false,
         full_width: true,
+        chinese_punct: true,
         schema: "wubi86".into(),
     }));
     let lines = read_lines(&out, Duration::from_secs(5), |l| {
@@ -478,6 +480,7 @@ fn options_are_validated_sent_after_handshake_and_updated_without_restart() {
         ts: 9,
         chinese: true,
         full_width: false,
+        chinese_punct: true,
         schema: String::new(),
     }));
     let lines = read_lines(&out, Duration::from_secs(5), |l| {
@@ -499,6 +502,7 @@ fn extension_without_options_gets_no_options_message() {
         ts: 1,
         chinese: true,
         full_width: false,
+        chinese_punct: true,
         schema: String::new(),
     }));
     let lines = read_lines(&out, Duration::from_secs(5), |l| {

@@ -6,7 +6,8 @@ import WindInputKit
 // 设计要点 (与 rime/squirrel SquirrelPanel.m 对齐):
 //   - styleMask: [.borderless, .nonactivatingPanel] — 无标题栏, 不抢键盘焦点
 //   - level = .popUpMenu — 浮在普通窗上, 不抢全屏窗
-//   - collectionBehavior 含 .canJoinAllSpaces — 跟随用户切 Space
+//   - collectionBehavior 含 .moveToActiveSpace + .fullScreenAuxiliary — 每次显示落到当前 Space,
+//     可叠在全屏窗口上 (不用 .canJoinAllSpaces 的原因见 init)
 //   - isOpaque=false + backgroundColor=clear — 让候选框 RGBA alpha 走起
 //   - hidesOnDeactivate=false — 切到别的 .app 时不消失 (IME 全局)
 //
@@ -291,7 +292,11 @@ final class CandidatePanel: NSPanel {
         // `.popUpMenu`; floating 压不住 Spotlight / Alfred 这类高层宿主, 候选窗会被整个盖住。
         // Tooltip / StatusBubble / Toast 同理。
         self.level = .popUpMenu
-        self.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        // 不用 .canJoinAllSpaces: 这类窗口在全屏 Space 间来回切换并 orderOut 过之后, WindowServer
+        // 不再把它放进当前 Space, orderFront 只改排序, 窗口停在别的 Space 上不可见。
+        // .moveToActiveSpace 让每次显示都落到当前活跃 Space; .fullScreenAuxiliary 允许叠在全屏窗口上。
+        // 光栅浮层 / 菜单捕获窗 / Demo 面板同此。
+        self.collectionBehavior = [.moveToActiveSpace, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         self.hidesOnDeactivate = false
         self.becomesKeyOnlyIfNeeded = true
         self.contentView = content

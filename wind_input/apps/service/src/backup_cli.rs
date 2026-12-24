@@ -9,38 +9,24 @@
 use serde_json::{Value, json};
 
 use crate::cli_util::{resolve_path, rpc_online};
+use wind_webdata::BACKUP_SECTIONS;
 
-/// 还原可选的域名。backup.rs 的 `section_of` 只重映射 schema_file/theme_file/
-/// stats_meta 三类，其余条目 type（config/state/dict/temp/freq/shadow/phrase/
-/// common_chars/charset/completion/stats）原样即域名——白名单须覆盖备份包实际写入的
-/// 全部 type，否则对应域无法单独还原（`--sections` 里写了也会被静默丢弃）。
-///
-/// ⚠️ 这张表与 `backup.rs::create_backup` 实际写入的 type 集合**没有编译期约束**，
-/// 漏一个不报错、只是那个域从此单独还原不了。`common_chars` 与 `charset` 曾这样漏了
-/// 一段时间，本次补齐并连同新增的 `completion` 一起登记。
-const RESTORE_SECTIONS: &[&str] = &[
-    "config",
-    "dict",
-    "temp",
-    "freq",
-    "shadow",
-    "phrase",
-    "common_chars",
-    "quick_format",
-    "charset",
-    "completion",
-    "schemas",
-    "themes",
-    "state",
-    "stats",
-];
+/// 同步配置的口令从这里取：写在命令行参数里会留在历史记录与进程列表中。
+const PASSPHRASE_ENV: &str = "WIND_BACKUP_PASSPHRASE";
+
+fn add_sync(params: &mut Value) {
+    params["includeSync"] = json!(true);
+    if let Ok(p) = std::env::var(PASSPHRASE_ENV) {
+        params["syncPassphrase"] = json!(p);
+    }
+}
 
 /// 子命令入口。`args` 为 `backup` 之后的参数。返回进程退出码。
 pub fn run(args: &[String]) -> i32 {
     let r = match args.first().map(String::as_str) {
         Some("create") => match args.get(1) {
             Some(file) => cmd_create(file, &args[2..]),
-            None => return usage_err("create <文件.zip> [--stats] [--state]"),
+            None => return usage_err("create <文件.zip> [--stats] [--state] [--sync]"),
         },
         Some("inspect") => match args.get(1) {
             Some(file) => cmd_inspect(file),
@@ -48,7 +34,9 @@ pub fn run(args: &[String]) -> i32 {
         },
         Some("restore") => match args.get(1) {
             Some(file) => cmd_restore(file, &args[2..]),
-            None => return usage_err("restore <文件.zip> [--replace] [--sections a,b,...]"),
+            None => {
+                return usage_err("restore <文件.zip> [--replace] [--sections a,b,...] [--sync]");
+            }
         },
         Some("help") | Some("--help") | Some("-h") | None => {
             print_usage();
@@ -74,13 +62,17 @@ fn print_usage() {
         "用法: wind_input backup <命令>   （需要输入法服务在线）\n\
          \n\
          命令:\n  \
-         create <文件.zip> [--stats] [--state]      创建整机备份（可选包含统计/界面状态）\n  \
+         create <文件.zip> [--stats] [--state] [--sync]\n                                             \
+         创建整机备份（可选包含统计/界面状态/同步配置）\n  \
          inspect <文件.zip>                         查看备份包内容清单\n  \
-         restore <文件.zip> [--replace] [--sections a,b]\n                                             \
+         restore <文件.zip> [--replace] [--sections a,b] [--sync]\n                                             \
          还原（缺省合并；--replace 覆盖）\n\
          \n\
-         还原域: {}",
-        RESTORE_SECTIONS.join(" / ")
+         还原域: {}\n\
+         \n\
+         --sync 带上或还原数据同步的配置（含存储密码与同步密钥）；口令经环境变量\n\
+         {PASSPHRASE_ENV} 给出（至少 8 位），不给则不加密，请妥善保管备份包。",
+        BACKUP_SECTIONS.join(" / ")
     );
 }
 
@@ -92,18 +84,22 @@ fn usage_err(form: &str) -> i32 {
 fn cmd_create(file: &str, rest: &[String]) -> anyhow::Result<i32> {
     let mut include_stats = false;
     let mut include_state = false;
+    let mut sync = false;
     for a in rest {
         match a.as_str() {
             "--stats" => include_stats = true,
             "--state" => include_state = true,
+            "--sync" => sync = true,
             other => anyhow::bail!("未知参数: {other}"),
         }
     }
     let path = resolve_path(file)?;
-    let v = rpc_online(
-        "backup.create",
-        json!({ "path": path, "includeStats": include_stats, "includeState": include_state }),
-    )?;
+    let mut params =
+        json!({ "path": path, "includeStats": include_stats, "includeState": include_state });
+    if sync {
+        add_sync(&mut params);
+    }
+    let v = rpc_online("backup.create", params)?;
     let out = v.get("path").and_then(Value::as_str).unwrap_or(&path);
     let entries = manifest_entry_count(&v);
     match entries {
@@ -144,11 +140,13 @@ fn cmd_inspect(file: &str) -> anyhow::Result<i32> {
 
 fn cmd_restore(file: &str, rest: &[String]) -> anyhow::Result<i32> {
     let mut replace = false;
+    let mut sync = false;
     let mut sections: Option<Vec<String>> = None;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--replace" => replace = true,
+            "--sync" => sync = true,
             "--sections" => {
                 let raw = it
                     .next()
@@ -160,8 +158,8 @@ fn cmd_restore(file: &str, rest: &[String]) -> anyhow::Result<i32> {
                     .map(String::from)
                     .collect();
                 for k in &keys {
-                    if !RESTORE_SECTIONS.contains(&k.as_str()) {
-                        anyhow::bail!("未知还原域: {k}（可选: {}）", RESTORE_SECTIONS.join(" / "));
+                    if !BACKUP_SECTIONS.contains(&k.as_str()) {
+                        anyhow::bail!("未知还原域: {k}（可选: {}）", BACKUP_SECTIONS.join(" / "));
                     }
                 }
                 if keys.is_empty() {
@@ -180,6 +178,9 @@ fn cmd_restore(file: &str, rest: &[String]) -> anyhow::Result<i32> {
     if let Some(s) = &sections {
         params["sections"] = json!(s);
     }
+    if sync {
+        add_sync(&mut params);
+    }
     let v = rpc_online("backup.restore", params)?;
     let restored = v
         .get("restored")
@@ -195,6 +196,12 @@ fn cmd_restore(file: &str, rest: &[String]) -> anyhow::Result<i32> {
         println!("✓ 已还原 {restored} 项（{conflicts} 项已存在跳过；用 --replace 覆盖）");
     } else {
         println!("✓ 已还原 {restored} 项");
+    }
+    if v["syncRestored"] == true {
+        println!("✓ 已还原同步配置，请到设置的「同步」页确认本机身份后开始同步");
+        if let Some(w) = v["syncWarning"].as_str() {
+            println!("  其余同步设置没有还原: {w}");
+        }
     }
     println!("提示: 部分改动（如配置/方案）已即时刷新，若显示异常可重启输入法");
     Ok(0)

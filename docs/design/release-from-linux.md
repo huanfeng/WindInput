@@ -233,6 +233,14 @@ scp "$TMP"/WindInput-Stage-*.zip "$BUILD_HOST":"$BUILD_ROOT/dist/"
 # 3. 对齐 VM 的 docs/VERSION（unstage 的硬校验要它等于 tag 版本）
 printf '%s\n' "$V" > /tmp/VERSION
 scp /tmp/VERSION "$BUILD_HOST":"$BUILD_ROOT/docs/VERSION"
+
+# 4. 对齐 VM 的打包脚本与清单基底（sign 9s 在 VM 上重新生成清单并打包，旧脚本会打出旧内容，
+#    而签名、验签都照样通过）。release.sh 会自动做这一步
+for f in scripts/dev.ps1 scripts/sign.ps1 scripts/pe_tool.py config/app.toml; do
+    git show "v$V:$f" > /tmp/sync.tmp && scp /tmp/sync.tmp "$BUILD_HOST":"$BUILD_ROOT/$f"
+done
+git -C ../wind-installer show "v$V:scripts/pack.ps1" > /tmp/sync.tmp &&
+    scp /tmp/sync.tmp "$BUILD_HOST":"$(dirname "$BUILD_ROOT")/wind-installer/scripts/pack.ps1"
 ```
 
 ⚠️ **同步 VERSION 必须用 `scp`，别拼 PowerShell 写文件** —— bash 单引号里的 `\"` 和 `''`

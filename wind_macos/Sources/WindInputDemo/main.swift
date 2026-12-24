@@ -94,7 +94,7 @@ final class DemoCandidatePanel: NSPanel {
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isOpaque = false; backgroundColor = .clear; hasShadow = true
         level = .popUpMenu // 勿再设 isFloatingPanel：会把 level 冲回 3
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        collectionBehavior = [.moveToActiveSpace, .stationary, .ignoresCycle, .fullScreenAuxiliary] // 同 CandidatePanel
         hidesOnDeactivate = false; becomesKeyOnlyIfNeeded = true
         contentView = view
     }

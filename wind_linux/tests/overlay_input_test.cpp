@@ -365,6 +365,29 @@ int main()
         CHECK_EQ(outputIndexAt({}, 0, 0), -1);
     }
 
+    CASE("nearestOutputIndex：不在任何输出上时归最近的一块");
+    {
+        const std::vector<Rect> outs{{0, 0, 1920, 1080}, {1920, 0, 2560, 1440}};
+        CHECK_EQ(nearestOutputIndex(outs, 1919, 1079), 0);
+        CHECK_EQ(nearestOutputIndex(outs, 1920, 0), 1);
+        CHECK_EQ(nearestOutputIndex(outs, 400, 1090), 0); // 左屏下方的空洞
+        CHECK_EQ(nearestOutputIndex(outs, 3000, 1500), 1);
+        CHECK_EQ(nearestOutputIndex(outs, -50, 100), 0);
+        CHECK_EQ(nearestOutputIndex({}, 0, 0), -1);
+    }
+
+    CASE("两屏不等高、顶部对齐：矮屏底部的候选窗翻到光标上方，不伸进屏幕下方的空洞");
+    {
+        const std::vector<Rect> outs{{0, 0, 1920, 1080}, {1920, 0, 2560, 1440}};
+        const int32_t x = 400, y = 1000, h = 300;
+        const Rect wa = outs[size_t(nearestOutputIndex(outs, x, y))];
+        const Rect r = placePanel(x, y, 600, h, wa, false);
+        CHECK(r.y + r.h <= y && r.y >= 0);
+        // 高屏同一高度放得下，照旧在下方
+        const Rect tall = outs[size_t(nearestOutputIndex(outs, 2400, y))];
+        CHECK_EQ(placePanel(2400, y, 600, h, tall, false).y, y);
+    }
+
     CASE("scaleRect：Wayland 输出的逻辑矩形折成面板屏幕坐标（位图像素 = 逻辑 × 缩放）");
     {
         Rect r = scaleRect(Rect{1920, 0, 1280, 720}, 1.5);

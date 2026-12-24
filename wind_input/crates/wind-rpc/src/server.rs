@@ -51,12 +51,22 @@ pub fn events_endpoint(suffix: &str) -> String {
     }
 }
 
-/// unix socket 路径：`$XDG_RUNTIME_DIR/wind_input{suffix}_{kind}.sock`，回退 /tmp。
-/// macOS 无 XDG_RUNTIME_DIR，落到 /tmp（接线点：如需改用 ~/Library，在此调整）。
+/// unix socket 路径：`$XDG_RUNTIME_DIR/wind_input{suffix}_{kind}.sock`，没有该变量（或为空）回退 /tmp。
+///
+/// macOS 恒用 /tmp、不看该变量：系统不提供它，但用户可能在 shell 里自己设；服务由 launchd 拉起、
+/// 拿不到，两头各算各的，命令行就连不上服务。设置程序的 `rpc.rs` 有同一份规则，要一起改。
 #[cfg(unix)]
 fn unix_endpoint(suffix: &str, kind: &str) -> String {
-    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
-    format!("{}/wind_input{}_{}.sock", dir, suffix, kind)
+    let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+    let dir = unix_endpoint_dir(xdg.as_deref(), cfg!(target_os = "macos"));
+    format!("{dir}/wind_input{suffix}_{kind}.sock")
+}
+
+#[cfg(unix)]
+fn unix_endpoint_dir(xdg_runtime_dir: Option<&str>, macos: bool) -> &str {
+    xdg_runtime_dir
+        .filter(|d| !macos && !d.is_empty())
+        .unwrap_or("/tmp")
 }
 
 /// RPC server 句柄：持有 dispatch 状态 + 事件广播句柄 + 变体后缀。
@@ -137,6 +147,10 @@ pub(crate) fn handle_frame(state: &DispatchState, frame: &[u8], trusted: bool) -
 // ──────────────────────────────────────────────
 // 传输实现：按平台二选一
 // ──────────────────────────────────────────────
+
+#[cfg(all(test, unix))]
+#[path = "server_tests.rs"]
+mod tests;
 
 #[cfg(windows)]
 #[path = "transport_windows.rs"]

@@ -2,7 +2,7 @@
 //!
 //! 线路帧统一为 wind-ipc 的 4 字节大端长度前缀 + JSON 载荷（与 windows pipe 一致）。
 //!
-//! macOS 接线点：socket 路径由 `server::unix_endpoint` 计算（XDG_RUNTIME_DIR 回退 /tmp）；
+//! macOS 接线点：socket 路径由 `server::unix_endpoint` 计算（Linux 取 XDG_RUNTIME_DIR，macOS 恒 /tmp）；
 //! 若 macOS 需放到 ~/Library/Application Support，在该函数调整即可，传输逻辑无需改动。
 
 use std::io::{Read, Write};

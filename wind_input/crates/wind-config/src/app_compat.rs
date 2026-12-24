@@ -482,6 +482,9 @@ pub enum CandidatePositionMode {
     FollowCaret,
     /// 固定在 `candidate_x/candidate_y`（该应用自己的一份坐标）。
     Fixed,
+    /// 跟随工具栏：贴在工具栏旁边，按可见边对齐。工具栏没显示时回退跟随光标。
+    /// 见 docs/design/candidate-follow-toolbar.md。
+    FollowToolbar,
 }
 
 impl CandidatePositionMode {
@@ -491,6 +494,7 @@ impl CandidatePositionMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "follow_caret" => Some(Self::FollowCaret),
             "fixed" => Some(Self::Fixed),
+            "follow_toolbar" => Some(Self::FollowToolbar),
             _ => None,
         }
     }
@@ -499,11 +503,16 @@ impl CandidatePositionMode {
         match self {
             Self::FollowCaret => "follow_caret",
             Self::Fixed => "fixed",
+            Self::FollowToolbar => "follow_toolbar",
         }
     }
     /// 是否固定位置。
     pub fn is_fixed(self) -> bool {
         matches!(self, Self::Fixed)
+    }
+    /// 是否跟随工具栏。
+    pub fn follows_toolbar(self) -> bool {
+        matches!(self, Self::FollowToolbar)
     }
 }
 
@@ -607,6 +616,36 @@ impl StatusPositionMode {
             Self::FollowCaret => "follow_caret",
             Self::Fixed => "fixed",
             Self::Anchor(a) => a.as_config(),
+        }
+    }
+}
+
+/// 状态气泡的显示模式：全局 `ui.status.display_mode` 与按应用 `status_display_mode` 共用取值
+/// （见 [`STATUS_DISPLAY_MODES`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusDisplayMode {
+    /// 显示一段时间后自动隐藏（默认）。
+    Temp,
+    /// 获焦期间一直显示，失焦隐藏。
+    Always,
+}
+
+/// [`StatusDisplayMode`] 的全部配置串，同时是配置注册表 `ui.status.display_mode` 的值域。
+pub const STATUS_DISPLAY_MODES: [&str; 2] = ["temp", "always"];
+
+impl StatusDisplayMode {
+    pub fn from_config(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "temp" => Some(Self::Temp),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Self::Temp => "temp",
+            Self::Always => "always",
         }
     }
 }
@@ -715,6 +754,40 @@ where
     D: serde::Deserializer<'de>,
 {
     de_opt_str_enum(d, "status_fallback_position", StatusFallback::from_config)
+}
+
+fn de_status_display_mode<'de, D>(d: D) -> Result<Option<StatusDisplayMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_opt_str_enum(d, "status_display_mode", StatusDisplayMode::from_config)
+}
+
+/// 初始状态规则何时套用（`initial_timing`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialTiming {
+    /// 每次从别的应用切入都套用。不写即此行为。
+    EveryEntry,
+    /// 软件启动后第一次切入时套用，之后切回来沿用离开前的状态，软件重启后重新开始。
+    FirstEntry,
+}
+
+impl InitialTiming {
+    pub fn from_config(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "every_entry" => Some(Self::EveryEntry),
+            "first_entry" => Some(Self::FirstEntry),
+            _ => None,
+        }
+    }
+}
+
+fn de_initial_timing<'de, D>(d: D) -> Result<Option<InitialTiming>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_opt_str_enum(d, "initial_timing", InitialTiming::from_config)
 }
 
 /// 容错反序列化 `Option<InitialMode>`：无法识别的值退化为 `None`（＝不干预）。
@@ -932,6 +1005,13 @@ pub struct AppCompatRule {
         skip_serializing_if = "Option::is_none"
     )]
     pub initial_punct: Option<InitialMode>,
+    /// 上面两项何时套用；`None` = 每次切入。
+    #[serde(
+        default,
+        deserialize_with = "de_initial_timing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub initial_timing: Option<InitialTiming>,
     /// 该进程加入 HostRender 白名单（受限宿主如 Win11 开始菜单 SearchHost.exe，候选窗由
     /// 服务进程渲染后经共享内存转交宿主进程内的 DLL 上屏，绕开普通窗口盖不过的 Band 层级）。
     ///
@@ -1067,6 +1147,14 @@ pub struct AppCompatRule {
         skip_serializing_if = "is_zero_i32"
     )]
     pub candidate_y: i32,
+    /// 该应用的状态气泡显示模式；`None` = 跟随全局 `ui.status.display_mode`。
+    /// 消费点在协调器 `status_always_on`。
+    #[serde(
+        default,
+        deserialize_with = "de_status_display_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_display_mode: Option<StatusDisplayMode>,
     /// 该应用的状态气泡定位方式；`None` = 跟随全局 `ui.status.position_mode`。
     ///
     /// 与 [`Self::candidate_position_mode`] 同构；坐标 [`Self::status_x`]/[`Self::status_y`] 与它同层取，
@@ -1526,6 +1614,19 @@ pub fn set_user_ignore_host_ime_switch(
         user_dir,
         target,
         &[set_or_clear("ignore_host_ime_switch", enabled)],
+    )
+}
+
+/// 设置用户层 compat.toml 中指定进程的状态气泡显示模式（`None` = 清除，跟随全局）。
+pub fn set_user_status_display_mode(
+    user_dir: &Path,
+    target: impl Into<RuleKey>,
+    mode: Option<StatusDisplayMode>,
+) -> Result<(), std::io::Error> {
+    edit_user_apps(
+        user_dir,
+        target,
+        &[set_or_clear("status_display_mode", mode)],
     )
 }
 

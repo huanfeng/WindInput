@@ -11,8 +11,8 @@ use anyhow::{Context, bail};
 use tracing::info;
 use tracing::warn;
 use wind_ipc::protocol::{
-    HOST_RENDER_CAP_PASS_LAYER, HOST_WINDOW_CANDIDATE, HOST_WINDOW_KIND_COUNT, HOST_WINDOW_STATUS,
-    HOST_WINDOW_TOOLTIP, HostRenderSetupEntry, MAX_SHARED_RENDER_SIZE,
+    HOST_RENDER_CAP_PASS_LAYER, HOST_WINDOW_CANDIDATE, HOST_WINDOW_KIND_COUNT, HOST_WINDOW_MENU,
+    HOST_WINDOW_STATUS, HOST_WINDOW_TOOLTIP, HostRenderSetupEntry, MAX_SHARED_RENDER_SIZE,
 };
 
 use crate::named_event::NamedEvent;
@@ -20,11 +20,17 @@ use crate::shared_memory_windows::WindowsSharedMemory;
 use crate::shared_render_frame::FrameParams;
 
 // kind → SHM/Event 名称后缀
-const KIND_SUFFIXES: [&str; HOST_WINDOW_KIND_COUNT] = ["", "_TIP", "_STS"];
+// 菜单各级（`_MN0`…）的数组长度由 `HOST_WINDOW_KIND_COUNT` 约束，改级数时这里编译不过。
+const KIND_SUFFIXES: [&str; HOST_WINDOW_KIND_COUNT] =
+    ["", "_TIP", "_STS", "_MN0", "_MN1", "_MN2", "_MN3"];
 const ALL_KINDS: [u32; HOST_WINDOW_KIND_COUNT] = [
     HOST_WINDOW_CANDIDATE,
     HOST_WINDOW_TOOLTIP,
     HOST_WINDOW_STATUS,
+    HOST_WINDOW_MENU,
+    HOST_WINDOW_MENU + 1,
+    HOST_WINDOW_MENU + 2,
+    HOST_WINDOW_MENU + 3,
 ];
 
 /// HostRender 渲染目标（活跃实例）
@@ -196,8 +202,9 @@ impl HostRenderManager {
         // 丢弃旧 events（同 conn_id 重连）
         inner.clients.remove(&conn_id);
 
-        let mut events: HashMap<u32, Arc<NamedEvent>> = HashMap::with_capacity(3);
-        let mut entries: Vec<HostRenderSetupEntry> = Vec::with_capacity(3);
+        let mut events: HashMap<u32, Arc<NamedEvent>> =
+            HashMap::with_capacity(HOST_WINDOW_KIND_COUNT);
+        let mut entries: Vec<HostRenderSetupEntry> = Vec::with_capacity(HOST_WINDOW_KIND_COUNT);
 
         for &kind in &ALL_KINDS {
             // 懒建全局 SHM
@@ -447,7 +454,7 @@ impl HostRenderManager {
         info!("cleanup_client: 已清理 conn_id={conn_id}");
     }
 
-    /// Shutdown 用：三 kind 各 hide 一次（幂等）
+    /// Shutdown 用：各 kind 各 hide 一次（幂等）
     pub fn hide_all(&self) {
         for &kind in &ALL_KINDS {
             self.hide_kind(kind);
@@ -470,18 +477,22 @@ mod tests {
     }
 
     #[test]
-    fn setup_returns_three_entries_with_instance_id() {
+    fn setup_returns_all_kind_entries_with_instance_id() {
         let mgr = make_mgr("S1");
         let pid = std::process::id();
         let (instance_id, entries) = mgr.setup(1, pid, 0).expect("setup should succeed");
         assert_eq!(instance_id, 1);
-        assert_eq!(entries.len(), 3, "should return entries for all 3 kinds");
+        assert_eq!(
+            entries.len(),
+            HOST_WINDOW_KIND_COUNT,
+            "should return entries for every kind"
+        );
         let mut kinds: Vec<u32> = entries.iter().map(|e| e.window_kind).collect();
         kinds.sort_unstable();
         assert_eq!(
             kinds,
-            vec![0, 1, 2],
-            "should cover CANDIDATE/TOOLTIP/STATUS"
+            (0..HOST_WINDOW_KIND_COUNT as u32).collect::<Vec<_>>(),
+            "should cover CANDIDATE/TOOLTIP/STATUS/MENU levels"
         );
         for entry in &entries {
             assert!(

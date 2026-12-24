@@ -237,6 +237,10 @@ function Get-CargoTargetDir ([string]$projDir) {
     return $d
 }
 
+# 是否编进「互传任意文件」(feature any-file): dev 变体, 或版本号带预发布后缀 (x.y.z-beta.N)。
+# 服务、同步进程与设置程序须同开同关。规则同 dev.sh 的 any_file_on。
+function Test-AnyFile ([string]$profile) { return ($profile -eq "dev") -or $Version.Contains("-") }
+
 # ---------- 构建: 核心 exe ----------
 # dev 变体 = dev-variant profile（继承 dev + 关断言）:
 #   ① debug_assertions 关闭 → windows_subsystem="windows" 生效, 无控制台窗口;
@@ -249,7 +253,9 @@ function Build-Core ([string]$profile = "release", [string]$outdir = $null) {
     Say "`n[core] 构建 wind_input ($prof)..."
     Push-Location $ProjectRoot
     try {
-        cargo build @CargoTargetArgs --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host
+        # 互传任意文件（feature any-file）：dev 变体与测试版开，正式版不开
+        $feat = @(); if (Test-AnyFile $profile) { $feat = @("--features", "wind_service/any-file,wind_sync_host/any-file") }
+        cargo build @CargoTargetArgs --profile $prof -p wind_service -p wind_extension_host -p wind_sync_host @feat
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_input 构建失败!"; return $false }
     } finally { Pop-Location }
     if ($Arch -eq "arm64") {
@@ -404,7 +410,8 @@ function Build-Setting ([string]$profile = "release", [string]$outdir = $null) {
     $env:WIND_APP_VERSION = $Version   # 版本注入: docs/VERSION → wind-setting (与主仓统一)
     Push-Location $SettingDir
     try {
-        if ($profile -eq "dev") { cargo build @CargoTargetArgs } else { cargo build @CargoTargetArgs --release }
+        $feat = @(); if (Test-AnyFile $profile) { $feat = @("--features", "any-file") }   # 须与服务一致
+        if ($profile -eq "dev") { cargo build @CargoTargetArgs @feat } else { cargo build @CargoTargetArgs --release @feat }
         if ($LASTEXITCODE -ne 0) { ErrMsg "wind_setting 构建失败!"; return $false }
     } finally { Pop-Location }
     $exe = Join-Path (Get-CargoTargetDir $SettingDir) "$TargetSub$targetDir\wind_setting.exe"
@@ -1937,6 +1944,31 @@ function Set-TomlKeysInSection ([string]$text, [string]$section, [hashtable]$kv)
     return ($out -join "`r`n")
 }
 
+# 核对生成的清单没有丢掉基底里的行: 除 $overrides 列出的键外, 基底每一行都须原样出现在同一段里。
+# 丢键不会让打包失败, 安装器只会按缺省值运行, 装出来才看得出, 故在这里直接中止。
+function Assert-TomlKeysInherited ([string]$baseText, [string]$genText, [hashtable]$overrides) {
+    $collect = {
+        param([string]$text)
+        $sec = ""; $rows = New-Object System.Collections.Generic.List[string]
+        foreach ($line in ($text -split "`r?`n")) {
+            $t = $line.Trim()
+            if ($t -eq "" -or $t.StartsWith("#")) { continue }
+            if ($t.StartsWith("[")) { $sec = $t.Split("#")[0].Trim().Trim("[", "]"); $rows.Add("[$sec]"); continue }
+            if ($t -match '^([A-Za-z0-9_]+)\s*=' -and $overrides[$sec] -and $overrides[$sec].ContainsKey($Matches[1])) { continue }
+            $rows.Add("[$sec] $t")
+        }
+        return ,$rows
+    }
+    $want = & $collect $baseText
+    $got  = & $collect $genText
+    $lost = @($want | Where-Object { -not $got.Contains($_) })
+    if ($lost.Count -gt 0) {
+        ErrMsg "生成的安装清单丢了 config\app.toml 里的内容:"
+        $lost | ForEach-Object { ErrMsg "  $_" }
+        throw "安装清单与 config\app.toml 不一致"
+    }
+}
+
 # ---------- 安装包打包 (调用兄弟项目 wind-installer, app.toml 驱动) ----------
 # wind-installer 是「通用安装器生成器」: 同一预编译 stub 配不同 app.toml 即生成不同安装包。
 # 安装目录由 app.toml 的 [app] id 派生 (ProgramFiles\<id>), 故 dev=WindInputDev、release=WindInput
@@ -1987,7 +2019,7 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
     $logoFwd = (Join-Path $assetsDir "logo.png").Replace('\', '/')
     $iconFwd = (Join-Path $assetsDir "installer.ico").Replace('\', '/')
 
-    # 单一真相: 读 config\app.toml, 仅把 [app]/[ime]/[package] 替换为变体/机器相关值;
+    # 单一真相: 读 config\app.toml, 只改写 [app]/[ime] 里随变体而异的键, [package] 按机器生成;
     # [[font]]/[autostart]/[[shortcut]]/[startup]/[datadir]/[strings]/[ui] 等能力与文案段原样继承。
     # 快捷方式用 {setting_exe}/{main_exe}/{display_name} 占位符, 安装器运行期按 [app] 字段替换,
     # 故一份 config 对 dev/release 通用; {setting_exe} 为空 (无设置程序) 时安装器自动跳过该快捷方式。
@@ -1996,23 +2028,21 @@ function New-InstallerConfig ([string]$profile, [string]$outdir, [string]$cfgPat
     if (-not (Test-Path $baseCfg)) { ErrMsg "未找到清单基底: $baseCfg"; throw "缺少 config\app.toml" }
     $base = Get-Content $baseCfg -Raw
 
-    $appSec = @"
-[app]
-id                = "$id"
-display_name      = "$disp"
-version           = "$Version"
-publisher         = "清风输入法 项目"
-description       = "轻量开源输入法"
-main_exe          = "$mainExe"
-setting_exe       = "$settingExe"
-launcher_exe      = "$launcherExe"
-start_menu_folder = "$menu"
-window_title      = "$title"
-url_protocol      = "$proto"
-portable_marker   = "portable_mode"
-process_names     = $procs
-acl_dlls          = $acl
-"@
+    # [app] 随变体而异的键，其余键 (agreement_url / legacy_files / portable_marker…) 从 config 原样继承。
+    # ⛔ 别改回整段替换: 那样协议链接与升级清理名单都曾被静默丢掉。
+    $appKeys = @{
+        id                = "`"$id`""
+        display_name      = "`"$disp`""
+        version           = "`"$Version`""
+        main_exe          = "`"$mainExe`""
+        setting_exe       = "`"$settingExe`""
+        launcher_exe      = "`"$launcherExe`""
+        start_menu_folder = "`"$menu`""
+        window_title      = "`"$title`""
+        url_protocol      = "`"$proto`""
+        process_names     = $procs
+        acl_dlls          = $acl
+    }
     # [ime] 随变体而异的键。⛔ 别改回整段替换 (@"[ime] …"@ + regex 覆盖整段):
     # 那样 config\app.toml 里本脚本没列出的键会被静默丢掉 —— sweep_residue = true
     # 就这么丢过, 打出的清单里根本没有它, 安装器一路按缺省 false 走, 悬空注册清扫
@@ -2034,13 +2064,14 @@ output_dir  = "$outDirFwd"
 logo        = "$logoFwd"
 icon        = "$iconFwd"
 "@
-    # 砍掉 config 的 [package] 及之后 (打包参数按机器生成), 再替换 [app]/[ime] 段。
-    # 用 MatchEvaluator 回调返回字面串, 避免 -replace 把替换文本里的 $ 当分组引用。
+    # 砍掉 config 的 [package] 及之后 (打包参数按机器生成), 再就地改写 [app]/[ime] 里随变体而异的键。
     $head = ($base -split '(?m)^\[package\]', 2)[0]
-    $head = [regex]::Replace($head, '(?ms)^\[app\]\r?\n.*?(?=^\[)', { param($x) $appSec + "`r`n`r`n" })
+    $baseHead = $head
+    $head = Set-TomlKeysInSection $head "app" $appKeys
     $head = Set-TomlKeysInSection $head "ime" $imeKeys
+    Assert-TomlKeysInherited $baseHead $head @{ app = $appKeys; ime = $imeKeys }
     $ai = $head.IndexOf("[app]"); if ($ai -gt 0) { $head = $head.Substring($ai) }
-    $gen = "# 本文件由 dev.ps1 自动生成 —— $profile 变体; [app]/[ime]/[package] 为变体/机器值, 其余段继承 config\app.toml。请勿手工编辑。`r`n"
+    $gen = "# 本文件由 dev.ps1 自动生成 —— $profile 变体; [app]/[ime] 的变体键与 [package] 为生成值, 其余继承 config\app.toml。请勿手工编辑。`r`n"
     $toml = $gen + $head.TrimEnd() + "`r`n`r`n" + $pkgSec + "`r`n"
 
     # 无 BOM UTF-8 写出 (Rust toml 解析器对前置 BOM 会报错; PS5.1 的 Set-Content -Encoding UTF8 带 BOM)。

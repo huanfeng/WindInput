@@ -96,6 +96,50 @@ fn plan_present(
     }
 }
 
+/// 主层与穿透装饰层（同尺寸的预乘 BGRA）按屏上叠放顺序合成的整张位图；`below` = 装饰垫在主层
+/// 下面。截图要的是用户看到的样子，而穿透装饰画在另一层上，主层里没有它们。
+fn compose_pass_layer(main: &[u8], pass: Option<(&[u8], bool)>) -> Vec<u8> {
+    let mut out = main.to_vec();
+    match pass {
+        Some((p, true)) => scene::composite_under(&mut out, p),
+        Some((p, false)) => scene::composite_over(&mut out, p),
+        None => {}
+    }
+    out
+}
+
+/// 最近一次成功交给宿主显示的候选帧（Windows host-render）：主层 + 穿透装饰层（同尺寸，`bool` =
+/// 垫在主层下面）。宿主显示期间本地窗口是隐藏的，缓冲停在上一次本地显示的样子，截图得取这一帧。
+#[cfg_attr(not(windows), allow(dead_code))]
+struct HostShownFrame {
+    buf: Vec<u8>,
+    width: u32,
+    height: u32,
+    pass: Option<(Vec<u8>, bool)>,
+}
+
+/// 截图取的像素 `(预乘 BGRA, 宽, 高)`：宿主正显示着候选帧就取它，否则取本地窗口（主层 + 正显示的
+/// 穿透窗口）。两边都按屏上叠放顺序合成穿透装饰层。
+fn shown_pixels(
+    host: Option<&HostShownFrame>,
+    local: &[u8],
+    local_size: (u32, u32),
+    local_pass: Option<(&[u8], bool)>,
+) -> (Vec<u8>, u32, u32) {
+    match host {
+        Some(f) => (
+            compose_pass_layer(&f.buf, f.pass.as_ref().map(|(p, b)| (p.as_slice(), *b))),
+            f.width,
+            f.height,
+        ),
+        None => (
+            compose_pass_layer(local, local_pass),
+            local_size.0,
+            local_size.1,
+        ),
+    }
+}
+
 use crate::window::{LayeredWindow, WindowMouse};
 use scene::{CandidateScene, CandidateSceneInput, CandidateSceneOptions};
 use std::time::{Duration, Instant};
@@ -142,15 +186,12 @@ pub struct RenderedFrame {
 impl RenderedFrame {
     /// 主层与穿透装饰层合成后的整张位图（截图用）。没拆层时就是 `buf`。
     pub fn composed(&self) -> Vec<u8> {
-        let mut out = self.buf.clone();
-        if let Some((pass, below)) = &self.pass_layer {
-            if *below {
-                scene::composite_under(&mut out, pass);
-            } else {
-                scene::composite_over(&mut out, pass);
-            }
-        }
-        out
+        compose_pass_layer(
+            &self.buf,
+            self.pass_layer
+                .as_ref()
+                .map(|(p, below)| (p.as_slice(), *below)),
+        )
     }
 }
 
@@ -371,8 +412,8 @@ pub struct CandidateWindow {
     mouse: Rc<RefCell<CandidateMouse>>,
     /// 悬停编码反查气泡
     tooltip: Option<crate::tooltip::Tooltip>,
-    /// 气泡此刻跟着哪个候选（页内下标；-1 = 无），与 [`CandidateMouse`] 共享，悬停宽限据此
-    /// 判「移开的正是气泡所属的候选」。本地显示与宿主渲染两路都在这里记。
+    /// 气泡此刻跟着哪个候选（页内下标；-1 = 无），与 [`CandidateMouse`] 共享，按住 Ctrl 固定气泡据此
+    /// 判有没有可固定的气泡。本地显示与宿主渲染两路都在这里记。
     tip_for: Rc<Cell<i32>>,
     /// 「屏幕点处最上层是不是这个窗口」，默认 [`crate::window::window_at`]；测试换桩。
     window_at: fn(HWND, i32, i32) -> bool,
@@ -401,9 +442,14 @@ pub struct CandidateWindow {
     /// 穿透窗口当前的屏上几何 (x, y, w, h)；None = 未显示。
     #[cfg(windows)]
     pass_presented: Option<(i32, i32, u32, u32)>,
+    /// 穿透窗口当前是否叠在主窗口下面（随最近一次调整 z 序时的帧，截图按它合成）。
+    #[cfg(windows)]
+    pass_below: bool,
     /// 穿透窗口建不出来：之后不再拆，穿透装饰回落到主窗口（按 block）。
     #[cfg_attr(not(windows), allow(dead_code))]
     pass_window_failed: bool,
+    /// 宿主正显示着的候选帧（截图用）；本地窗口显示或候选窗收起时清掉。
+    host_shown: Option<HostShownFrame>,
     /// 系统是否允许界面动画，默认 [`system_allows_animation`]；测试换桩。
     motion_allowed: fn() -> bool,
     /// `ui.theme.animation`（缺省开）。
@@ -421,6 +467,15 @@ pub struct CandidateWindow {
     anim_start: Instant,
     /// 换帧到期，待 UI 循环取走后重绘一帧。
     anim_due: bool,
+    /// host-render 的气泡在等首次显示延时（见 [`Self::host_tip_gate_open`]）。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    host_tip_waiting: bool,
+    /// 首次显示延时到了，待 UI 循环取走后补推气泡帧。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    host_tip_due: bool,
+    /// 最近一帧候选窗的屏幕原点（补推气泡帧用）。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    last_origin: (i32, i32),
     /// 正在为换帧重绘：不重置悬停、不重摆气泡。
     anim_repaint: bool,
     /// 限帧闸门（外部宿主推帧用，见 [`Self::set_anim_gate`]）：换帧到期不早于它。None = 不限。
@@ -482,9 +537,16 @@ pub struct CandidateWindow {
     /// 来自 ui.candidate.position_mode + custom_x/custom_y，每次 UpdateCandidates 同步。
     /// `Some((0, 0))` 是"已开启固定但尚未设定位置"，定位时落到屏幕默认锚点。
     fixed_pos: Option<(i32, i32)>,
+    /// 跟随工具栏模式下工具栏的可见矩形；`None` = 不跟随工具栏，或工具栏没显示（回退跟随光标）。
+    /// 每次 UpdateCandidates 由 UI 线程按当时的工具栏状态同步，优先级低于 `fixed_pos`。
+    toolbar_anchor: Option<toolbar_follow::ScreenRect>,
+    /// 跟随工具栏时上一帧选中的方位（粘滞用），组合结束清空。
+    toolbar_placement: Option<toolbar_follow::Placement>,
     /// 展开态（多行网格）的版式；`None` = 普通单行 / 单列。每次 UpdateCandidates 同步。
     /// 设计见 `docs/design/candidate-grid-expand.md`。
     grid: Option<wind_ui_types::CandidateGrid>,
+    /// 展开态气泡是否附 Ctrl 固定提示行（`ui.tooltip.pin_hint`）。
+    pin_hint_on: bool,
     /// 展开态这一帧内容区的 `(左, 右, 顶)`（窗口内坐标，与命中矩形同一坐标系）。
     /// 悬停气泡据此停靠在整个窗口外侧的顶端，见 [`Self::tip_anchor`]。
     grid_box: Cell<(f32, f32, f32)>,
@@ -511,6 +573,7 @@ impl CandidateWindow {
             engaged: false,
             engage_at: None,
             pending_raw: -1,
+            release_at: None,
             engage_delay_ms: 60,
             hwnd: window.hwnd(),
             dragging: false,
@@ -524,11 +587,9 @@ impl CandidateWindow {
             tip_hold: TipHold::Off,
             tip_released: false,
             tip_for: tip_for.clone(),
-            deferred: None,
-            tip_rect: None,
             tip_visible: None,
-            tip_best: None,
-            last_pos: None,
+            ctrl_down: ctrl_pressed,
+            follow: None,
         }));
         window.register_mouse(mouse.clone());
         let tooltip = crate::tooltip::Tooltip::new(tooltip_events).ok();
@@ -572,7 +633,10 @@ impl CandidateWindow {
             pass_window: None,
             #[cfg(windows)]
             pass_presented: None,
+            #[cfg(windows)]
+            pass_below: false,
             pass_window_failed: false,
+            host_shown: None,
             motion_allowed: system_allows_animation,
             theme_animation: true,
             anim_allowed: system_allows_animation(),
@@ -581,6 +645,9 @@ impl CandidateWindow {
             anim_reported: None,
             anim_start: Instant::now(),
             anim_due: false,
+            host_tip_waiting: false,
+            host_tip_due: false,
+            last_origin: (0, 0),
             anim_repaint: false,
             anim_gate: None,
             user_font_family: String::new(),
@@ -605,7 +672,10 @@ impl CandidateWindow {
             user_offset: (0, 0),
             theme_shadow: true,
             fixed_pos: None,
+            toolbar_anchor: None,
+            toolbar_placement: None,
             grid: None,
+            pin_hint_on: true,
             grid_box: Cell::new((0.0, 0.0, 0.0)),
         })
     }
@@ -695,19 +765,16 @@ impl CandidateWindow {
 
     /// 候选窗所在显示器的工作区 `(宽, 高)`（设备像素），交给场景算文字预算与屏幕安全上限。
     ///
-    /// Windows 按固定点（固定位置模式）或光标点查——固定位置可能落在与光标不同缩放/不同显示器
-    /// 的另一块屏上，取点与 DPI 探测一致。其它平台本地服务进程查不到显示器几何，给 None，
-    /// 场景退化为保守的兜底常量（见 [`CandidateSceneInput::screen_safety_max_width_px`]）。
+    /// Windows 按 [`Self::placement_probe`] 的点查（固定点 / 工具栏 / 光标），取点与 DPI 探测一致。
+    /// 其它平台本地服务进程查不到显示器几何，给 None，场景退化为保守的兜底常量（见
+    /// [`CandidateSceneInput::screen_safety_max_width_px`]）。
     ///
     /// 每帧只在渲染入口开头查一次，存进 [`Self::screen_extent`]（见 [`Self::layout_frame`]），
     /// 场景输入一律读存下的值。
     fn query_screen_extent(&self) -> Option<(u32, u32)> {
         #[cfg(windows)]
         {
-            let (px, py) = match self.fixed_pos {
-                Some(f) if f != (0, 0) => f,
-                _ => (self.x, self.y),
-            };
+            let (px, py) = self.placement_probe();
             let extent = crate::sys::monitor_work_area_width_at(px, py)
                 .zip(crate::sys::monitor_work_area_height_at(px, py));
             if extent.is_none() {
@@ -1020,9 +1087,16 @@ impl CandidateWindow {
         self.scene_opts.pager_in_preedit = on;
     }
 
-    /// 设置翻页栏显示覆盖（横排档、竖排档）。来自 ui.candidate.pager_bar_display。
-    pub fn set_pager_display(&mut self, h: String, v: String) {
+    /// 设置候选文字截断时保留的末尾字数（0=省略号在末尾）。来自 ui.candidate.truncate_keep_tail。
+    pub fn set_truncate_keep_tail(&mut self, n: u32) {
+        self.scene_opts.truncate_keep_tail = n;
+    }
+
+    /// 设置翻页栏显示覆盖（横排档、竖排档、展开态）。来自 ui.candidate.pager_bar_display /
+    /// grid_pager_display。
+    pub fn set_pager_display(&mut self, h: String, v: String, grid: String) {
         self.scene_opts.pager_display = (h, v);
+        self.scene_opts.grid_pager_display = grid;
     }
 
     /// 设置页码文字显示覆盖（横排档、竖排档）。来自 ui.candidate.page_number_display。
@@ -1033,6 +1107,11 @@ impl CandidateWindow {
     /// 设置悬停提示激活延迟（毫秒）。来自 ui.tooltip.delay。
     pub fn set_tooltip_delay(&mut self, delay_ms: i32) {
         self.mouse.borrow_mut().engage_delay_ms = delay_ms.max(0) as u64;
+    }
+
+    /// 展开态气泡末尾的「按住 Ctrl 键固定此窗口」提示行开关。来自 ui.tooltip.pin_hint。
+    pub fn set_tooltip_pin_hint(&mut self, on: bool) {
+        self.pin_hint_on = on;
     }
 
     /// 设置拆字字根字体（TTF 路径 + DWrite 家族名）。两个渲染器都要收到。
@@ -1268,6 +1347,50 @@ impl CandidateWindow {
         self.fixed_pos = pos;
     }
 
+    /// 设置跟随工具栏的锚点：`Some(rect)`=贴在这块工具栏可见矩形旁边，`None`=不跟随工具栏。
+    pub fn set_toolbar_anchor(&mut self, rect: Option<toolbar_follow::ScreenRect>) {
+        self.toolbar_anchor = rect;
+    }
+
+    /// 定位所在屏的取点（DPI 与工作区查询共用）：固定点 > 工具栏 > 光标。
+    ///
+    /// 固定位置或工具栏可能落在与光标不同缩放 / 不同显示器的另一块屏上，按光标算会让窗口用错误
+    /// 的 DPI 渲染（字号忽大忽小）。
+    #[cfg_attr(not(any(windows, ext_presenter)), allow(dead_code))]
+    fn placement_probe(&self) -> (i32, i32) {
+        match (self.fixed_pos, self.toolbar_anchor) {
+            (Some(f), _) if f != (0, 0) => f,
+            (None, Some((l, t, _, _))) => (l, t),
+            _ => (self.x, self.y),
+        }
+    }
+
+    /// 跟随工具栏的落点，返回内容左上（与跟随光标分支的 `(px, py)` 同义）。
+    ///
+    /// `content` / `margin` / `keep_in` 须与 `toolbar` 同一坐标系（外部宿主路径先换成逻辑点）。
+    /// 记下方位供下一帧粘滞；间距默认 0（可见边直接相接），见 docs/design/candidate-follow-toolbar.md。
+    #[cfg_attr(not(any(windows, ext_presenter)), allow(dead_code))]
+    fn place_toolbar(
+        &mut self,
+        toolbar: toolbar_follow::ScreenRect,
+        content: (i32, i32),
+        margin: (i32, i32, i32, i32),
+        keep_in: (i32, i32, i32, i32),
+    ) -> (i32, i32) {
+        let (l, t, r, b) = toolbar;
+        let out = toolbar_follow::place_beside_toolbar(&toolbar_follow::Input {
+            toolbar,
+            content,
+            margin,
+            keep_in,
+            work: toolbar_work_area((l + r) / 2, (t + b) / 2),
+            gap: 0,
+            sticky: self.toolbar_placement,
+        });
+        self.toolbar_placement = Some(out.placement);
+        out.content
+    }
+
     /// 当前候选窗内容左上屏幕坐标（窗口左上 + 阴影扩边）。
     /// 供「定位方式」切到 fixed 时把当前实际位置落盘成 custom_x/custom_y。
     pub fn content_origin(&self) -> (i32, i32) {
@@ -1281,11 +1404,61 @@ impl CandidateWindow {
         &self.hit_rects
     }
 
+    /// 点翻页箭头之后：翻页重绘会让按钮换位置、协调器也清掉了悬停。记下 `tag`，下一帧定了窗口
+    /// 位置再落实——`warp` 为真且按钮挪开了光标就把光标带到按钮上；光标在按钮上就恢复它的悬停。
+    #[cfg(windows)]
+    pub fn follow_pager(&mut self, tag: i32, warp: bool) {
+        self.mouse.borrow_mut().follow = Some(PagerFollow {
+            tag,
+            warp,
+            until: Instant::now() + PAGER_FOLLOW_TTL,
+        });
+    }
+
+    /// 一帧渲染完、窗口屏幕原点 `(wx, wy)` 已定：落实 [`Self::follow_pager`] 记下的待办。
+    #[cfg(windows)]
+    fn apply_pager_follow(&mut self, wx: i32, wy: i32) {
+        let Some(f) = self.mouse.borrow_mut().follow.take() else {
+            return;
+        };
+        if Instant::now() > f.until {
+            return;
+        }
+        let Some(r) = self
+            .hit_rects
+            .iter()
+            .find(|(t, _)| *t == f.tag)
+            .map(|(_, r)| *r)
+        else {
+            return; // 翻完页这个按钮没了（单页 / 翻页栏隐藏）
+        };
+        let (mut cx, mut cy) = cursor_pos();
+        if !r.contains((cx - wx) as f32, (cy - wy) as f32) {
+            if !f.warp {
+                return;
+            }
+            let (nx, ny) = (wx + (r.x + r.w / 2.0) as i32, wy + (r.y + r.h / 2.0) as i32);
+            if unsafe { crate::sys::SetCursorPos(nx, ny) }.is_err() {
+                return;
+            }
+            (cx, cy) = (nx, ny);
+        }
+        // 光标挪过了：把「上次光标位置」基线同步到新位置，否则随之而来的那次 WM_MOUSEMOVE
+        // 会被当成真实移动。悬停高亮由这里直接补发，协调器侧已清空。
+        let mut m = self.mouse.borrow_mut();
+        m.last_cursor = (cx, cy);
+        m.engaged = true;
+        m.engage_at = None;
+        m.last_hover = f.tag;
+        let _ = m.events.send(UiEvent::Hover(f.tag));
+    }
+
     /// Windows：show 直接复用 render_frame() 渲染结果，blit 到本地 LayeredWindow。
     /// 与 host-render 路径共用单一渲染逻辑，确保几何完全一致。
     #[cfg(windows)]
     pub fn show(&mut self) {
         let t_start = Instant::now();
+        self.host_shown = None;
         self.split_pass_decor = !self.pass_window_failed;
         let frame = self.render_frame();
         self.split_pass_decor = false;
@@ -1473,13 +1646,8 @@ impl CandidateWindow {
             return None;
         }
 
-        // DPI：按光标所在屏取缩放（Retina=2），几何/字号由 self.scale 派生。
-        // 固定位置模式按固定点取——固定位置可能落在与光标不同缩放的另一块屏上，
-        // 按光标算会让窗口用错误的 DPI 渲染（字号忽大忽小）。与 Windows 分支同一判据。
-        let (dpi_x, dpi_y) = match self.fixed_pos {
-            Some(f) if f != (0, 0) => f,
-            _ => (self.x, self.y),
-        };
+        // DPI：按定位所在屏取缩放（Retina=2），几何/字号由 self.scale 派生。取点见 placement_probe。
+        let (dpi_x, dpi_y) = self.placement_probe();
         let new_scale = crate::dpi::scale_for_point(dpi_x, dpi_y);
         if (new_scale - self.scale).abs() > 0.01 {
             self.scale = new_scale;
@@ -1495,13 +1663,13 @@ impl CandidateWindow {
         let (content_w, content_h) = (frame.content_w, frame.content_h);
         let (width, height) = frame.size();
 
-        // ── 定位：fixed_pos（用户固定位置）> place_window（跟随光标）──
+        // ── 定位：fixed_pos（用户固定位置）> toolbar_anchor（跟随工具栏，仅 Linux 有）> place_window（跟随光标）──
         //
         // Windows 那边还有第三级 `drag_pin`（本次组合内冻结拖动落位）。macOS 的拖动发生在
         // `.app` 侧的 NSPanel 上，服务进程这边的 mouse handler 是不产生事件的 mock，
         // `drag_pin` 恒为 None——会话内的落位冻结由 `.app` 自己记（见 CandidatePanel.dragPin）。
-        let (px, py, absolute, above_xy, clamp) = match self.fixed_pos {
-            Some(f) => {
+        let (px, py, absolute, above_xy, clamp) = match (self.fixed_pos, self.toolbar_anchor) {
+            (Some(f), _) => {
                 // 固定位置下窗口不随光标上下移动，"上翻"随之失去意义：placed_above 必须归 false，
                 // 否则 flip_when_above / swap_preedit_when_above 会让内容在一个不动的窗口里倒序。
                 self.placed_above = false;
@@ -1522,7 +1690,23 @@ impl CandidateWindow {
                 let (cx, cy) = (wx + lg(ml), wy + lg(mt));
                 (cx, cy, true, (cx, cy), (0, 0, 0, 0))
             }
-            None => {
+            // 跟随工具栏：工具栏矩形是宿主坐标，内容尺寸与扩边同固定分支一样先换成逻辑点。
+            // 坐标由服务端算定，按绝对位置交宿主（宿主只做越界夹回）。
+            (None, Some(tb)) => {
+                self.placed_above = false;
+                self.last_content_pos = None;
+                let s = self.scale.max(1.0);
+                let lg = |v: u32| (v as f32 / s).round() as i32;
+                let (kl, kt, kr, kb) = self.scene.skin_place_anchor(1.0 / s, self.scale).clamp;
+                let (cx, cy) = self.place_toolbar(
+                    tb,
+                    (lg(content_w), lg(content_h)),
+                    (lg(ml), lg(mt), lg(mr), lg(mb)),
+                    (kl, kt, kr, kb),
+                );
+                (cx, cy, true, (cx, cy), (0, 0, 0, 0))
+            }
+            (None, None) => {
                 // place_window 约定 caret_y 为光标【底端】（下方锚点=底端+gap），但 macOS .app 的
                 // caretRectToWire 发的是光标行【顶端】(top-left)，故这里把行高补上传光标底端 =
                 // self.y + self.caret_height，候选窗才落在光标行下方、不遮挡输入。
@@ -1710,12 +1894,8 @@ impl CandidateWindow {
             return None;
         }
 
-        // DPI 探测点：固定位置模式按固定点取缩放，而不是光标点——固定位置可能落在
-        // 与光标不同缩放的另一块屏上，按光标算会让窗口用错误的 DPI 渲染（字号忽大忽小）。
-        let (dpi_x, dpi_y) = match self.fixed_pos {
-            Some(f) if f != (0, 0) => f,
-            _ => (self.x, self.y),
-        };
+        // DPI 探测点见 placement_probe（固定点 / 工具栏 / 光标）。
+        let (dpi_x, dpi_y) = self.placement_probe();
         let new_scale = crate::dpi::scale_for_point(dpi_x, dpi_y);
         if (new_scale - self.scale).abs() > 0.01 {
             self.scale = new_scale;
@@ -1743,7 +1923,7 @@ impl CandidateWindow {
             );
         }
 
-        // ── 定位：三级优先级 drag_pin > fixed_pos > place_window(跟随光标) ──
+        // ── 定位：四级优先级 drag_pin > fixed_pos > toolbar_anchor > place_window(跟随光标) ──
         // 用户已手动拖动过本次组合的候选窗 → 冻结落位：位置固定、上/下方排列也不再翻转，
         // 否则窗口停在原处但内容突然倒序，视觉上会"自己变了个样"。
         // 落位按写入时的扩边记；换算到本帧扩边（无皮肤时两者相等，原样不变）。
@@ -1756,33 +1936,47 @@ impl CandidateWindow {
                 )
             })
         };
-        let mut screen_xy: Option<(i32, i32)> = match (drag_pin, self.fixed_pos) {
-            // 拖动落定：placed_above 保持不变（同上，避免窗口不动而内容倒序）。
-            (Some(p), _) => Some(p),
-            // 固定位置模式：窗口不再随光标上下移动，"上翻"随之失去意义 —— placed_above
-            // 必须归 false，否则 flip_when_above / swap_preedit_when_above 会让内容
-            // 在一个位置固定的窗口里莫名倒序。
-            (None, Some(f)) => {
-                self.placed_above = false;
-                self.last_content_pos = None;
-                Some(Self::place_fixed(
-                    f,
-                    self.x,
-                    self.y,
-                    width,
-                    height,
-                    (ml as i32, mt as i32, mr as i32, mb as i32),
-                ))
-            }
-            // 换帧重绘：内容没变，沿用上一帧落位（拖动中走上面的 drag_pin 分支）。
-            (None, None) if self.anim_repaint && self.visible => self
-                .last_content_pos
-                .map(|(px, py)| (px - ml as i32, py - mt as i32)),
-            (None, None) => None,
-        };
+        let mut screen_xy: Option<(i32, i32)> =
+            match (drag_pin, self.fixed_pos, self.toolbar_anchor) {
+                // 拖动落定：placed_above 保持不变（同上，避免窗口不动而内容倒序）。
+                (Some(p), _, _) => Some(p),
+                // 固定位置模式：窗口不再随光标上下移动，"上翻"随之失去意义 —— placed_above
+                // 必须归 false，否则 flip_when_above / swap_preedit_when_above 会让内容
+                // 在一个位置固定的窗口里莫名倒序。
+                (None, Some(f), _) => {
+                    self.placed_above = false;
+                    self.last_content_pos = None;
+                    Some(Self::place_fixed(
+                        f,
+                        self.x,
+                        self.y,
+                        width,
+                        height,
+                        (ml as i32, mt as i32, mr as i32, mb as i32),
+                    ))
+                }
+                // 跟随工具栏：与固定位置同理不再「上翻」。按可见内容盒对齐，扩边只用来换算窗口左上；
+                // 主题 / 用户偏移是相对光标的微调，这里不叠加。
+                (None, None, Some(tb)) => {
+                    self.placed_above = false;
+                    self.last_content_pos = None;
+                    let (cx, cy) = self.place_toolbar(
+                        tb,
+                        (content_w as i32, content_h as i32),
+                        (ml as i32, mt as i32, mr as i32, mb as i32),
+                        self.scene.skin_place_anchor(1.0, self.scale).clamp,
+                    );
+                    Some((cx - ml as i32, cy - mt as i32))
+                }
+                // 换帧重绘：内容没变，沿用上一帧落位（拖动中走上面的 drag_pin 分支）。
+                (None, None, None) if self.anim_repaint && self.visible => self
+                    .last_content_pos
+                    .map(|(px, py)| (px - ml as i32, py - mt as i32)),
+                (None, None, None) => None,
+            };
         if screen_xy.is_none() {
             // Windows 的 self.y 已是光标底端（与 show() 语义一致），直接传入。
-            // 主题位置偏移只在这条「跟随光标」分支叠加——上面两个分支是用户显式定位。
+            // 主题位置偏移只在这条「跟随光标」分支叠加——上面几个分支是用户显式定位。
             let offset = self.position_offset_px();
             let (px0, py0, above) = Self::place_window(
                 self.x,
@@ -1824,10 +2018,12 @@ impl CandidateWindow {
         let shadow = frame.shadow;
 
         self.mark_visible();
-        // 上方三级定位分支穷尽，此处必为 Some；debug 下断言，release 兜底到光标处而非
+        // 上方各定位分支穷尽，此处必为 Some；debug 下断言，release 兜底到光标处而非
         // (0,0)——真出现逻辑漏洞时窗口至少还在光标附近，不会莫名飞到屏幕左上角。
-        debug_assert!(screen_xy.is_some(), "定位三分支必有其一赋值 screen_xy");
+        debug_assert!(screen_xy.is_some(), "定位各分支必有其一赋值 screen_xy");
         let (screen_x, screen_y) = screen_xy.unwrap_or((self.x, self.y));
+        self.apply_pager_follow(screen_x, screen_y);
+        self.last_origin = (screen_x, screen_y);
         // 鼠标层记录阴影扩边，两处要用：
         // 1. 拖动落定时把窗口左上换算回内容左上再上报落盘，否则每次「拖动→保存→
         //    重显」都会多减一次阴影，窗口逐次漂移；
@@ -1868,11 +2064,18 @@ impl CandidateWindow {
 
     /// 气泡该跟哪个悬停目标：候选右键压制期间一律「无」（高亮照旧，只是不弹气泡）。
     fn tooltip_hover(&self) -> i32 {
-        if self.mouse.borrow().tip_hold.active() {
+        // 带内菜单（host-render）不经本地的右键压制，靠菜单可见本身压。
+        if self.mouse.borrow().tip_hold.active() || crate::popup_menu::menu_visible() {
             -1
         } else {
             self.hover
         }
+    }
+
+    /// 气泡末尾要不要附「按住 Ctrl 键固定此窗口」：只有展开态（鼠标得穿过别的候选才到得了气泡）
+    /// 且平台有 Ctrl 固定（Windows）时才附。
+    fn pin_hint(&self) -> bool {
+        cfg!(windows) && self.pin_hint_on && self.grid.is_some()
     }
 
     /// 悬停时在该候选下方显示其编码（反查）；无悬停或无编码则隐藏。
@@ -1899,7 +2102,9 @@ impl CandidateWindow {
         };
         // 锚点先算好：下面要可变借用气泡，`tip_anchor` 读的是窗口自身的状态。
         let anchor = info.as_ref().map(|(_, r)| self.tip_anchor(r));
+        let pin_hint = self.pin_hint();
         if let Some(tip) = self.tooltip.as_mut() {
+            tip.set_footer(pin_hint);
             match info {
                 Some((code, r)) => {
                     // 旋转态一并走「侧边」：它的候选项是又高又窄的一列，
@@ -1933,9 +2138,6 @@ impl CandidateWindow {
                             wy + (r.y + r.h) as i32,
                         );
                     }
-                    self.mouse.borrow_mut().tip_rect = tip
-                        .content_rect()
-                        .map(|(l, t, r, b)| (l - wx, t - wy, r - wx, b - wy));
                 }
                 None => {
                     self.tip_for.set(-1);
@@ -1969,6 +2171,40 @@ impl CandidateWindow {
         info
     }
 
+    /// host-render 的气泡首次显示闸门：与本地候选窗同一个窗口级一次性防抖（`engage_*`，延时取自
+    /// `ui.tooltip.delay`），开过之后到本次组合结束都即时显示。没开时登记到期时刻，到期由
+    /// [`Self::take_host_tip_due`] 通知 UI 循环补推。
+    #[cfg(windows)]
+    fn host_tip_gate_open(&mut self) -> bool {
+        let now = Instant::now();
+        let mut m = self.mouse.borrow_mut();
+        if m.engaged {
+            return true;
+        }
+        let delay = Duration::from_millis(m.engage_delay_ms);
+        let at = *m.engage_at.get_or_insert(now + delay);
+        if now >= at {
+            m.engaged = true;
+            m.engage_at = None;
+            return true;
+        }
+        drop(m);
+        self.host_tip_waiting = true;
+        false
+    }
+
+    /// 取走「气泡首次显示延时到了」：为 true 时 UI 循环补推一帧气泡（host-render）。
+    #[cfg(windows)]
+    pub fn take_host_tip_due(&mut self) -> bool {
+        std::mem::take(&mut self.host_tip_due)
+    }
+
+    /// 最近一帧候选窗的屏幕原点。
+    #[cfg(windows)]
+    pub fn last_origin(&self) -> (i32, i32) {
+        self.last_origin
+    }
+
     /// host-render 专用：渲染当前悬停 tooltip 到 BGRA buffer。
     /// `(wx, wy)` 为候选窗口屏幕原点（与 render_frame 的 screen_x/y 一致）。
     /// 返回 `(bgra, w, h, screen_x, screen_y, software_shadow)`；无悬停/无文本返回 None。
@@ -1978,10 +2214,17 @@ impl CandidateWindow {
         wx: i32,
         wy: i32,
     ) -> Option<(Vec<u8>, u32, u32, i32, i32, bool)> {
-        let info = self.tooltip_target();
+        let mut info = self.tooltip_target();
+        // 宿主里鼠标事件由 DLL 转来、不经本进程的鼠标处理器，首次显示延时（避免误触）得在这里补。
+        if info.is_some() && !self.host_tip_gate_open() {
+            info = None;
+            self.tip_for.set(-1);
+        }
         // 判据见 `tip_anchor`（与 `update_tooltip` 同源）；先于可变借用气泡算好。
         let anchor = info.as_ref().map(|(_, r, _)| self.tip_anchor(r));
+        let pin_hint = self.pin_hint();
         let tip = self.tooltip.as_mut()?;
+        tip.set_footer(pin_hint);
         match info {
             Some((code, r, hover)) => {
                 let (beside, x0, x1, y0, y1) =
@@ -2404,6 +2647,7 @@ impl CandidateWindow {
                 );
             },
             _ => unsafe {
+                self.pass_below = below;
                 let insert_after = if below { main } else { HWND_TOPMOST };
                 let _ = SetWindowPos(
                     pw.hwnd(),
@@ -2434,6 +2678,7 @@ impl CandidateWindow {
     pub fn hide(&mut self) {
         self.window.hide();
         self.hide_pass_window();
+        self.host_shown = None;
         #[cfg(windows)]
         {
             self.presented = None;
@@ -2449,6 +2694,7 @@ impl CandidateWindow {
         self.content_rect = None;
         self.last_content_pos = None; // 组合结束，下次显示重新落位
         self.placed_above = false; // 清除上方粘滞，下次组合按下方默认重新判定
+        self.toolbar_placement = None;
         self.report_flip_state(); // 粘滞一清，反转随之失效，须立刻让协调器跟上
         {
             let mut m = self.mouse.borrow_mut();
@@ -2478,6 +2724,23 @@ impl CandidateWindow {
         }
     }
 
+    /// host-render 写帧成功后登记宿主正显示的那一帧（主层 + 穿透装饰层），截图按它出图。
+    #[cfg(windows)]
+    pub fn record_host_frame(
+        &mut self,
+        buf: Vec<u8>,
+        width: u32,
+        height: u32,
+        pass: Option<(Vec<u8>, bool)>,
+    ) {
+        self.host_shown = Some(HostShownFrame {
+            buf,
+            width,
+            height,
+            pass,
+        });
+    }
+
     /// UI 循环每轮调用：推进悬停防抖（稳定后才发出 Hover 事件），并推进候选右键对气泡的
     /// 压制（见 [`TipHold`]）。
     pub fn tick(&mut self) {
@@ -2485,16 +2748,15 @@ impl CandidateWindow {
         if self.release_idle_pixels_at(now) {
             tracing::debug!("UI: 候选窗隐藏已久，释放像素缓冲");
         }
-        // 悬停宽限：光标已进入气泡就撤掉待发的悬停变化，到期未进则照发（见 [`hover_move`]）。
-        if self.mouse.borrow().deferred.is_some() {
-            let on_tip = self.tooltip.as_ref().is_some_and(|t| t.cursor_on_tip_now());
-            self.mouse.borrow_mut().resolve_deferred(now, on_tip);
-        }
         let (hold, released) = {
             let mut m = self.mouse.borrow_mut();
             m.flush(now, self.hover);
             (m.tip_hold.active(), std::mem::take(&mut m.tip_released))
         };
+        if self.host_tip_waiting && self.mouse.borrow().engaged {
+            self.host_tip_waiting = false;
+            self.host_tip_due = true;
+        }
         // 右键那一刻已显示的气泡就在这里收掉：消息泵刚派发完 WM_RBUTTONDOWN，本轮即生效，
         // 赶在菜单弹出之前。hide 幂等，压制期间每轮调用也只是一次判断。
         if hold && let Some(t) = self.tooltip.as_mut() {
@@ -2562,8 +2824,8 @@ impl CandidateWindow {
         };
         [
             m.engage_deadline(),
+            m.release_at,
             hold,
-            m.deferred,
             self.pixel_release.deadline(),
             // 装饰换帧：只在可见时登记；事件切了画面待重绘时立即醒。
             self.anim_next_at().filter(|_| self.visible),
@@ -2601,14 +2863,35 @@ impl CandidateWindow {
         self.window.hwnd()
     }
 
+    /// 屏上看到的候选窗像素 `(预乘 BGRA, 宽, 高)`，取法见 [`shown_pixels`]。
+    fn capture_pixels(&self) -> (Vec<u8>, u32, u32) {
+        let size = self.window.size();
+        #[cfg(windows)]
+        let local_pass = self
+            .pass_window
+            .as_ref()
+            .filter(|pw| self.pass_presented.is_some() && pw.size() == size)
+            .map(|pw| (pw.buffer(), self.pass_below));
+        #[cfg(not(windows))]
+        let local_pass = None;
+        shown_pixels(
+            self.host_shown.as_ref(),
+            self.window.buffer(),
+            size,
+            local_pass,
+        )
+    }
+
     /// 将当前渲染帧保存为 PNG 文件（截图用）。
     pub fn capture_to_file(&self, path: &std::path::Path) -> Result<(), String> {
-        self.window.capture_to_file(path)
+        let (buf, w, h) = self.capture_pixels();
+        crate::screenshot::save_bgra_to_png(&buf, w, h, path)
     }
 
     /// 将当前渲染帧复制到剪贴板（截图用）。
     pub fn capture_to_clipboard(&self) -> Result<(), String> {
-        self.window.capture_to_clipboard()
+        let (buf, w, h) = self.capture_pixels();
+        crate::screenshot::copy_bgra_to_clipboard(&buf, w, h)
     }
 }
 
@@ -2639,6 +2922,9 @@ pub struct CandidateMouse {
     engage_at: Option<Instant>,
     /// 最近一次命中目标（激活瞬间据此发出首个悬停）。
     pending_raw: i32,
+    /// 右键压制进入「等重新移动」后，真实移动再走完一次延迟才解除气泡压制的时刻。只管气泡：
+    /// 窗口已激活时高亮不等它，菜单一关就即时跟随光标。
+    release_at: Option<Instant>,
     /// 悬停激活延迟（毫秒）。来自 ui.tooltip.delay；默认 60。
     engage_delay_ms: u64,
     /// 本窗口句柄（拖动时 SetCapture / SetWindowPos 用）
@@ -2670,112 +2956,34 @@ pub struct CandidateMouse {
     tip_released: bool,
     /// 气泡此刻跟着哪个候选（与 [`CandidateWindow`] 共享，见其同名字段）。
     tip_for: Rc<Cell<i32>>,
-    /// 悬停宽限：待发的悬停变化（`pending_raw`）到期时刻，见 [`hover_move`]。
-    deferred: Option<Instant>,
-    /// 气泡内容盒（窗口内坐标 `(left, top, right, bottom)`），显示气泡时由候选窗写入。
-    /// 只在 `tip_for` 指着当前悬停时才有人读，见 [`heading_to_tip`]。
-    tip_rect: Option<(i32, i32, i32, i32)>,
-    /// 气泡此刻是否显示（与气泡共享）。气泡自己收起时 `tip_rect` 不会跟着清，读它前先问这个。
+    /// 气泡此刻是否显示（与气泡共享）。按住 Ctrl 固定气泡时据此判断有没有可固定的。
     tip_visible: Option<Rc<Cell<bool>>>,
-    /// 本次宽限里离气泡最近的距离（[`tip_gap`]）。只有刷新到新的最小值才顺延：指针停着抖动时
-    /// 一来一回刷不出新低，不会把切换无限拖住。
-    tip_best: Option<i32>,
-    /// 上一次真实移动的窗口内坐标，判这一步的方向用。
-    last_pos: Option<(i32, i32)>,
+    /// Ctrl 是否按着。取物理键态；做成字段是为了测试能替换。
+    ctrl_down: fn() -> bool,
+    /// 点翻页箭头后待办的「光标跟随按钮」，下一帧渲染时落实，见 [`CandidateWindow::follow_pager`]。
+    #[cfg_attr(not(windows), allow(dead_code))]
+    follow: Option<PagerFollow>,
 }
 
-/// 光标离开气泡所属候选、去往「无」（空隙 / 内边距 / 翻页器）的宽限：与气泡那侧的
-/// [`crate::tooltip::LEAVE_GRACE_MS`] 同值——从候选行穿过空隙进入气泡要这么久。
-const TIP_GRACE: Duration = Duration::from_millis(crate::tooltip::LEAVE_GRACE_MS as u64);
+/// 点翻页箭头后等重绘的最长时间：这次点击没翻成页（末页再点「下一页」）就不会有重绘，别把
+/// 待办留到后面不相干的一帧去。
+#[cfg(windows)]
+const PAGER_FOLLOW_TTL: Duration = Duration::from_millis(800);
 
-/// 气泡显示中、光标移到另一个候选的切换延迟。气泡在旁侧时，从候选 A 斜着去 A 的气泡
-/// 会擦过相邻行 B；立刻切到 B，A 的气泡就被换掉、永远够不着。150ms 够手速正常地穿过一行
-/// （三四十像素），而在候选间正常移动时高亮只慢这么一点，不显得迟钝。比宽限短：去往另一个
-/// 候选多半是真想看它。
-const TIP_SWITCH: Duration = Duration::from_millis(150);
-
-/// 光标从 `prev` 移到 `now` 这一步是不是朝着气泡 `tip`（`(left, top, right, bottom)`）去。
-///
-/// 是的话悬停宽限按 [`TIP_SWITCH`] 往后顺延：展开态的气泡停靠在窗口外侧，过去要横穿同一行
-/// 好几格，固定的 150ms 只够穿过一格。停下来、往回走或偏离气泡，都照常在 150ms 内切换。
-///
-/// 不用严格的「安全三角」：气泡停在顶端时，从靠下几行水平滑向它并不指向气泡本身。判据是
-/// 沿气泡所在那一侧的位移在靠近，且横向偏离气泡跨度的位移不比靠近的快。
-fn heading_to_tip(prev: (i32, i32), now: (i32, i32), tip: (i32, i32, i32, i32)) -> bool {
-    let (l, t, r, b) = tip;
-    let (dx, dy) = (now.0 - prev.0, now.1 - prev.1);
-    let (toward, lateral, lo, hi, pos) = if l >= prev.0 {
-        (dx, dy, t, b, now.1)
-    } else if r <= prev.0 {
-        (-dx, dy, t, b, now.1)
-    } else if t >= prev.1 {
-        (dy, dx, l, r, now.0)
-    } else if b <= prev.1 {
-        (-dy, dx, l, r, now.0)
-    } else {
-        return false;
-    };
-    let away = if pos > hi {
-        lateral
-    } else if pos < lo {
-        -lateral
-    } else {
-        0
-    };
-    toward > 0 && away <= toward
+/// 点翻页箭头后待办的光标跟随：`tag` 是点的那个箭头，`warp` 为真时按钮挪了位置就把光标带过去。
+/// 过了 `until` 还没等到重绘（这次点击没翻成页）就作废。
+#[cfg_attr(not(windows), allow(dead_code))]
+struct PagerFollow {
+    tag: i32,
+    warp: bool,
+    until: Instant,
 }
 
-/// 点 `p` 到气泡 `tip` 的距离（沿气泡所在那一侧的轴；在气泡上为 0）。
-fn tip_gap(p: (i32, i32), (l, t, r, b): (i32, i32, i32, i32)) -> i32 {
-    if l >= p.0 {
-        l - p.0
-    } else if r <= p.0 {
-        p.0 - r
-    } else if t >= p.1 {
-        t - p.1
-    } else if b <= p.1 {
-        p.1 - b
-    } else {
-        0
-    }
-}
-
-/// 悬停从 `last` 变到 `raw` 时是即时发出还是延后（设计 §7.6 C）。只有 `last` 的气泡正显示
-/// （`tip_for == last`）时才延后：去往「无」按 [`TIP_GRACE`]，去往另一个候选按 [`TIP_SWITCH`]。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HoverMove {
-    Now,
-    Defer(Duration),
-}
-
-fn hover_move(last: i32, raw: i32, tip_for: i32) -> HoverMove {
-    let tip_up = (0..TAG_PAGE_PREV).contains(&last) && tip_for == last;
-    if !tip_up {
-        HoverMove::Now
-    } else if (0..TAG_PAGE_PREV).contains(&raw) {
-        HoverMove::Defer(TIP_SWITCH)
-    } else {
-        HoverMove::Defer(TIP_GRACE)
-    }
-}
-
-/// 待发的悬停变化此刻该怎么办：光标进了气泡 → 撤掉（悬停留在原候选，气泡自己的离开跟踪
-/// 接手）；到期 → 发出；否则再等。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Deferred {
-    Wait,
-    Cancel,
-    Fire,
-}
-
-fn resolve_deferred(now: Instant, until: Instant, on_tip: bool) -> Deferred {
-    if on_tip {
-        Deferred::Cancel
-    } else if now >= until {
-        Deferred::Fire
-    } else {
-        Deferred::Wait
-    }
+/// 按住 Ctrl 才固定的是气泡：光标要穿过别的候选才到得了气泡，不固定的话高亮与气泡会一路跟着换。
+pub(crate) fn ctrl_pressed() -> bool {
+    use crate::sys::{GetAsyncKeyState, VK_CONTROL};
+    // 只取 0x8000 位（当前按着），低位是「上次查询以来按过」，别的进程按过也会置位。
+    unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 }
 }
 
 /// 「等菜单」阶段的兜底超时（取值理由见 `popup_menu::MENU_REPLY_TIMEOUT`）：超时按「菜单已
@@ -2849,7 +3057,21 @@ impl CandidateMouse {
             // 进入「等菜单 / 菜单中」前武装的闸门一律作废（迟到的菜单从 AwaitMove 进来时
             // 闸门可能已在走）。
             self.engage_at = None;
+            self.release_at = None;
             return;
+        }
+        if let Some(at) = self.release_at
+            && now >= at
+        {
+            self.release_at = None;
+            self.tip_hold = TipHold::Off;
+            self.last_hover = self.pending_raw;
+            if self.pending_raw == drawn_hover {
+                // UI 画着的就是它：协调器不会重绘，由窗口本地补显示气泡。
+                self.tip_released = true;
+            } else {
+                let _ = self.events.send(UiEvent::Hover(self.pending_raw));
+            }
         }
         if self.engaged {
             return; // 已激活：悬停在 on_message 内即时发出
@@ -2875,34 +3097,23 @@ impl CandidateMouse {
         }
     }
 
-    /// 推进悬停宽限（见 [`resolve_deferred`]）。`on_tip` = 光标此刻在气泡上。
-    fn resolve_deferred(&mut self, now: Instant, on_tip: bool) {
-        let Some(until) = self.deferred else {
-            return;
-        };
-        match resolve_deferred(now, until, on_tip) {
-            Deferred::Wait => {}
-            Deferred::Cancel => self.deferred = None,
-            Deferred::Fire => {
-                self.deferred = None;
-                if self.pending_raw != self.last_hover {
-                    self.last_hover = self.pending_raw;
-                    let _ = self.events.send(UiEvent::Hover(self.pending_raw));
-                }
-            }
-        }
-    }
-
     /// 候选窗上右键（候选菜单 / 空白处主菜单）：进入压制「等菜单」阶段，并把激活闸门打回
     /// 未激活，见 [`TipHold`]。
     fn hold_tooltip(&mut self, now: Instant) {
-        self.deferred = None;
         self.tip_hold = TipHold::AwaitMenu {
             until: now + HOLD_MENU_TIMEOUT,
         };
         self.tip_released = false;
-        self.engaged = false;
+        // 只撤销尚未到期的激活；已激活的窗口保持激活，菜单关后高亮即时跟随（压制的只是气泡）。
         self.engage_at = None;
+        self.release_at = None;
+    }
+
+    /// 气泡是否被 Ctrl 固定：气泡显示着、跟着某个候选，且 Ctrl 按着。
+    fn tip_pinned(&self) -> bool {
+        (self.ctrl_down)()
+            && self.tip_for.get() >= 0
+            && self.tip_visible.as_ref().is_some_and(|v| v.get())
     }
 
     /// 候选窗右键：客户区 `(x, y)` 定命中，屏幕 `screen` 定菜单位置。命中候选 → 词条菜单，
@@ -2910,7 +3121,8 @@ impl CandidateMouse {
     fn right_click(&mut self, x: f32, y: f32, (sx, sy): (i32, i32)) {
         let i = self.hit(x, y);
         self.hold_tooltip(Instant::now());
-        if i >= 0 {
+        // 翻页箭头的命中 tag 也是非负数，但它不是候选：右键走空白处的主菜单。
+        if (0..TAG_PAGE_PREV).contains(&i) {
             let _ = self.events.send(UiEvent::RequestCandidateMenu {
                 page_local: i as usize,
                 x: sx,
@@ -2928,11 +3140,10 @@ impl CandidateMouse {
     /// 两个调用点：[`CandidateWindow::mark_visible`]（基线在这里才有意义，见该函数）；
     /// [`CandidateWindow::hide`]（清掉闸门与残留悬停，它顺带采的基线不能当作来源）。
     fn reset_hover(&mut self) {
-        self.deferred = None;
-        self.last_pos = None;
         self.last_hover = -1;
         self.engaged = false;
         self.engage_at = None;
+        self.release_at = None;
         self.pending_raw = -1;
         self.tip_hold = TipHold::Off;
         self.tip_released = false;
@@ -3145,8 +3356,8 @@ impl WindowMouse for CandidateMouse {
                     self.release_decor(x, y, cursor_pos());
                     if let Some(p) = click_on_release(self.pressed.take(), self.hit(x, y)) {
                         let ev = match p {
-                            TAG_PAGE_PREV => UiEvent::Page(-1),
-                            TAG_PAGE_NEXT => UiEvent::Page(1),
+                            TAG_PAGE_PREV => UiEvent::PageClick(-1),
+                            TAG_PAGE_NEXT => UiEvent::PageClick(1),
                             i => UiEvent::CandidateSelect(i as usize),
                         };
                         let _ = self.events.send(ev);
@@ -3208,52 +3419,24 @@ impl WindowMouse for CandidateMouse {
                 let (x, y) = mouse_pos(lparam);
                 let raw = self.hit(x, y);
                 self.pending_raw = raw;
-                let pos = (x as i32, y as i32);
-                let tip = self
-                    .tip_rect
-                    .filter(|_| self.tip_visible.as_ref().is_some_and(|v| v.get()));
-                let prev = self.last_pos.replace(pos);
-                let gap = tip.map(|t| tip_gap(pos, t));
-                let toward = prev
-                    .zip(tip)
-                    .is_some_and(|(prev, tip)| heading_to_tip(prev, pos, tip))
-                    && gap.zip(self.tip_best).is_some_and(|(g, best)| g < best);
                 // 先按此刻的菜单可见性推进压制阶段：菜单在上一次 tick 之后才收起时，关后的
                 // 第一次移动就该能武装闸门，不必再等一轮。
                 self.tip_hold = self
                     .tip_hold
                     .advance(Instant::now(), crate::popup_menu::menu_visible());
                 if self.engaged {
-                    // 已激活：即时高亮/显示 tooltip，无逐项延迟——除非正移开气泡所属的
-                    // 候选（悬停宽限，见 `hover_move`）。
-                    if raw == self.last_hover {
-                        // 回到原候选：待发的变化作废。
-                        self.deferred = None;
-                    } else {
-                        match hover_move(self.last_hover, raw, self.tip_for.get()) {
-                            HoverMove::Now => {
-                                self.deferred = None;
-                                self.last_hover = raw;
-                                let _ = self.events.send(UiEvent::Hover(raw));
-                            }
-                            HoverMove::Defer(d) => {
-                                // 取较早者：宽限里又移到另一个候选时按切换延迟收紧，不顺延；
-                                // 正朝气泡去则顺延，见 `heading_to_tip`。
-                                let now = Instant::now();
-                                let at = now + d;
-                                self.deferred = Some(match self.deferred {
-                                    Some(u) if toward => {
-                                        self.tip_best = gap;
-                                        u.max(now + TIP_SWITCH)
-                                    }
-                                    Some(u) => u.min(at),
-                                    None => {
-                                        self.tip_best = gap;
-                                        at
-                                    }
-                                });
-                            }
-                        }
+                    // 已激活：高亮 / 气泡即时跟随，无逐项延迟。按住 Ctrl 时固定在当前候选上，
+                    // 方便鼠标穿过别的候选移到气泡里。
+                    // 菜单等待 / 开着时高亮就是「菜单作用于谁」的提示，不能跟着动。
+                    if !self.tip_hold.blocks_gate() && raw != self.last_hover && !self.tip_pinned()
+                    {
+                        self.last_hover = raw;
+                        let _ = self.events.send(UiEvent::Hover(raw));
+                    }
+                    // 菜单已关：真实移动一次后再走完延迟，才让气泡回来（见 `release_at`）。
+                    if self.tip_hold == TipHold::AwaitMove && self.release_at.is_none() {
+                        self.release_at =
+                            Some(Instant::now() + Duration::from_millis(self.engage_delay_ms));
                     }
                 } else if self.engage_at.is_none() && !self.tip_hold.blocks_gate() {
                     // 首次真实移动：启动窗口级激活闸门（仅一次，~60ms）。
@@ -4886,11 +5069,32 @@ mod comment_above_tests;
 #[cfg(all(test, mock_text))]
 mod render_golden;
 
+/// 工具栏所在显示器的工作区（跟随工具栏定位用），取点为工具栏中心。
+#[cfg(windows)]
+fn toolbar_work_area(x: i32, y: i32) -> Option<toolbar_follow::ScreenRect> {
+    crate::sys::work_area_at(x, y)
+}
+
+/// Linux 外部宿主：屏幕几何只有 addon 拿得到，用它最近一次报来的那份（随打开菜单上报，整块根窗口、
+/// 不分显示器）；没报过为 `None`，落位取默认方位，越界由 addon 夹回。
+#[cfg(all(target_os = "linux", ext_presenter))]
+fn toolbar_work_area(_x: i32, _y: i32) -> Option<toolbar_follow::ScreenRect> {
+    crate::popup_menu::host_work_area()
+}
+
+/// 其它形态没有可跟随的工具栏（macOS 无悬浮工具栏、host 测试是 mock）。
+#[cfg(not(any(windows, all(target_os = "linux", ext_presenter))))]
+#[allow(dead_code)]
+fn toolbar_work_area(_x: i32, _y: i32) -> Option<toolbar_follow::ScreenRect> {
+    None
+}
+
 /// 场景已迁入 wind-scene；保留 `scene::` 这个路径名给本模块与子模块用。
 use wind_scene::candidate as scene;
 mod preview;
 pub use preview::PreviewQueue;
 mod skin_frame;
+mod toolbar_follow;
 
 /// 用户外观覆盖：阴影开关与位置偏移（ui.candidate.shadow / offset_x / offset_y）。
 ///

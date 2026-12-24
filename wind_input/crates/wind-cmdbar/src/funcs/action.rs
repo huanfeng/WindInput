@@ -26,6 +26,7 @@ pub fn specs() -> Vec<FuncSpec> {
         "key.hold"   : Key    (1, 1)  effect => fn_key_hold,    "按下并保持按键组合 (需与 key.release 成对)", "key.hold(\"Shift\")";
         "key.release": Key    (1, 1)  effect => fn_key_release, "抬起之前 key.hold 按下的组合", "key.release(\"Shift\")";
         "key.type"   : Key    (1, 1)  effect => fn_key_type,    "以 Unicode 扫描码直接输入文本, 不依赖键盘布局", "key.type(\"hello\")";
+        "key.sleep"  : Key    (1, 1)  effect => fn_key_sleep,   "等待若干毫秒再执行后面的动作 (单次最多 5000)", "key.sleep(300)";
         "clip.copy"  : Clip   (1, 1)  effect => fn_clip_copy,   "把文本写入系统剪贴板", "clip.copy(last())";
         "clip.paste" : Clip   (0, 0)  effect => fn_clip_paste,  "模拟 Ctrl+V 粘贴剪贴板内容", "clip.paste()";
         "web.search" : Web    (2, 2)  effect => fn_search,      "用搜索引擎搜索 (engine ∈ baidu/bing/google/zdic)", "web.search(\"baidu\", last())";
@@ -388,6 +389,27 @@ fn fn_key_type(ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
     let keys = keys(ctx, "key.type")?;
     keys.type_text(&args[0])
         .map_err(|e| runtime_err("key.type", e))?;
+    Ok(String::new())
+}
+
+/// `key.sleep` 单次上限：命令链期间没有别的办法中止它，写错一个零不该挂起半分钟。
+const KEY_SLEEP_MAX_MS: u64 = 5000;
+
+/// 动作链跑在独立线程上，睡眠不挡按键处理。超限报错而不是截断：静默截断只会让人以为等够了。
+fn fn_key_sleep(_ctx: &dyn EvalContext, args: &[String]) -> Result<String> {
+    let ms = args[0].trim().parse::<u64>().map_err(|_| {
+        runtime_err(
+            "key.sleep",
+            anyhow::anyhow!("需要毫秒数, 收到 {:?}", args[0]),
+        )
+    })?;
+    if ms > KEY_SLEEP_MAX_MS {
+        return Err(runtime_err(
+            "key.sleep",
+            anyhow::anyhow!("单次最多 {KEY_SLEEP_MAX_MS} 毫秒, 收到 {ms}"),
+        ));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(ms));
     Ok(String::new())
 }
 

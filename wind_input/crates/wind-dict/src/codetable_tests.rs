@@ -318,6 +318,7 @@ fn usable(text_col: usize, code_col: usize, weight_col: Option<usize>) -> Column
         text_col,
         code_col,
         weight_col,
+        stem_col: None,
         has_syllables: false,
     })
 }
@@ -341,9 +342,12 @@ fn columns_header_is_authoritative() {
     );
     // 声明里出现未支持的列名：占位并顺延后续列下标，不得错位
     let stem = "---\ncolumns:\n  - text\n  - code\n  - stem\n  - weight\n...\n";
+    let ColumnsDecl::Usable(spec) = parse_columns_header(stem) else {
+        panic!("应可用");
+    };
     assert_eq!(
-        parse_columns_header(stem),
-        usable(0, 1, Some(3)),
+        (spec.weight_col, spec.stem_col),
+        (Some(3), Some(2)),
         "stem 占一列，weight 应顺延到下标 3"
     );
     // columns 块后回到别的键，不应越界把后续键读成列名
@@ -1114,4 +1118,54 @@ fn rime_layout_exposes_body_columns_and_comment_cutoff() {
         (0, 1, Some(2)),
         "未声明 = librime 默认列序"
     );
+}
+
+fn stem_dict(body: &str) -> String {
+    format!("---\nname: t\ncolumns:\n  - text\n  - code\n  - weight\n  - stem\n...\n{body}")
+}
+fn stem_path() -> &'static Path {
+    Path::new("t.dict.yaml")
+}
+
+#[test]
+fn scan_stems_collects_single_char_rows_with_stem() {
+    let s = scan_stems(
+        &stem_dict("班\tpnaa\t100\n班\tnpaa\t50\tnpaa\n级\tjiaa\t100\n"),
+        stem_path(),
+    );
+    assert_eq!(s, vec![('班', vec!["npaa".to_string()])]);
+}
+
+#[test]
+fn scan_stems_keeps_all_distinct_stems_in_file_order() {
+    let s = scan_stems(
+        &stem_dict("的\tu\t9\tun\n的\tuni\t9\tud\n的\tud\t9\tun\n"),
+        stem_path(),
+    );
+    assert_eq!(s, vec![('的', vec!["un".to_string(), "ud".to_string()])]);
+}
+
+#[test]
+fn scan_stems_ignores_phrase_rows_and_empty_code() {
+    assert!(
+        scan_stems(
+            &stem_dict("班级\tnpji\t9\tnpji\n班\t\t9\tnpaa\n"),
+            stem_path()
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn scan_stems_without_columns_decl_is_empty() {
+    assert!(scan_stems("---\nname: t\n...\n班\tnpaa\t1\tnpaa\n", stem_path()).is_empty());
+}
+
+#[test]
+fn columns_header_locates_stem_col() {
+    let h = "---\nname: x\ncolumns: [text, code, weight, stem]\n...\n";
+    let ColumnsDecl::Usable(spec) = parse_columns_header(h) else {
+        panic!("应可用");
+    };
+    assert_eq!((spec.stem_col, spec.weight_col), (Some(3), Some(2)));
 }

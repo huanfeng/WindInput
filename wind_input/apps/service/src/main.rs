@@ -26,6 +26,7 @@ mod dict_cli;
 mod extensions;
 mod ime_cli;
 mod log_rotate;
+mod path_cli;
 mod phrase_cli;
 mod restart_cli;
 mod schema_cli;
@@ -57,6 +58,7 @@ fn print_root_usage() {
          ui        桌面提示：ui toast <文案>（需 core 在线）\n  \
          ime       输入状态：中英/全半角/简繁/工具栏的查看与切换（需 core 在线）\n  \
          sync      数据同步：sync now 立即同步、sync status 查看状态（需 core 在线）\n  \
+         path      目录变量 APP_DIR / USER_DATA / LOCAL_DATA 的实际路径（纯本地）\n  \
          system    系统集成：Dota 2 兼容等（写 HKLM，需管理员权限）\n  \
          help      显示本帮助；--version 显示版本\n\
          \n\
@@ -68,6 +70,7 @@ fn print_root_usage() {
 /// GUI 子系统（release profile，`windows_subsystem="windows"`）下进程不附着控制台，
 /// 故 CLI 子命令的 `println!` 无处可写。此函数把进程附着到**父控制台**（调用它的 cmd/PowerShell），
 /// 并把 `CONOUT$/CONIN$` 设回标准句柄，让 stdout/stderr/stdin 直达该终端。
+/// 已被调用方重定向到文件或管道的标准句柄原样保留（`> out.txt`、`for /f`、外部程序接管道取输出）。
 ///
 /// 注意：GUI 子系统进程不会让 shell 等待——提示符会先返回、输出随后插入（交错）。
 /// 需"等它跑完"时请重定向（`> out.txt 2>&1`）或 `start /wait`。
@@ -75,43 +78,66 @@ fn print_root_usage() {
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+        FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING,
     };
     use windows::Win32::System::Console::{
-        ATTACH_PARENT_PROCESS, AttachConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-        STD_OUTPUT_HANDLE, SetStdHandle,
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
     use windows::core::w;
 
     // GENERIC_READ | GENERIC_WRITE（用裸常量避免跨版本导入路径差异）。
     const GENERIC_RW: u32 = 0xC000_0000;
 
+    // 只认文件与管道：控制台句柄（FILE_TYPE_CHAR）与空句柄照旧改指 CONOUT$/CONIN$。
+    let redirected = |which: STD_HANDLE| unsafe {
+        GetStdHandle(which)
+            .ok()
+            .filter(|h| !h.is_invalid() && !h.0.is_null())
+            .is_some_and(|h| matches!(GetFileType(h), FILE_TYPE_DISK | FILE_TYPE_PIPE))
+    };
+    let keep_out = redirected(STD_OUTPUT_HANDLE);
+    let keep_err = redirected(STD_ERROR_HANDLE);
+    let keep_in = redirected(STD_INPUT_HANDLE);
+    if keep_out && keep_err && keep_in {
+        return;
+    }
+
     unsafe {
         if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
             return; // 没有父控制台
         }
         // 重新打开控制台读写设备并设为进程标准句柄；否则 GUI 子系统启动时标准句柄为空。
-        if let Ok(out) = CreateFileW(
-            w!("CONOUT$"),
-            GENERIC_RW,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        ) {
-            let _ = SetStdHandle(STD_OUTPUT_HANDLE, out);
-            let _ = SetStdHandle(STD_ERROR_HANDLE, out);
+        if !(keep_out && keep_err)
+            && let Ok(out) = CreateFileW(
+                w!("CONOUT$"),
+                GENERIC_RW,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        {
+            if !keep_out {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, out);
+            }
+            if !keep_err {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, out);
+            }
         }
-        if let Ok(inp) = CreateFileW(
-            w!("CONIN$"),
-            GENERIC_RW,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        ) {
+        if !keep_in
+            && let Ok(inp) = CreateFileW(
+                w!("CONIN$"),
+                GENERIC_RW,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        {
             let _ = SetStdHandle(STD_INPUT_HANDLE, inp);
         }
     }
@@ -141,6 +167,7 @@ fn main() {
                 | "ui"
                 | "ime"
                 | "sync"
+                | "path"
                 | "help"
                 | "--help"
                 | "-h"
@@ -166,6 +193,7 @@ fn main() {
             Some("ui") => ui_cli::run(&cli_args[2..]),
             Some("ime") => ime_cli::run(&cli_args[2..]),
             Some("sync") => sync_cli::run(&cli_args[2..]),
+            Some("path") => path_cli::run(&cli_args[2..]),
             #[cfg(windows)]
             Some("system") => system_cli::run(&cli_args[2..]),
             Some("help" | "--help" | "-h") => {
@@ -429,10 +457,21 @@ fn main() {
                 let kind = match n {
                     sync::SyncNotice::Failed(_)
                     | sync::SyncNotice::BackgroundFailed(_)
-                    | sync::SyncNotice::BackgroundConflict(_) => "error",
+                    | sync::SyncNotice::BackgroundConflict(_)
+                    | sync::SyncNotice::ClipImageFailed(_)
+                    | sync::SyncNotice::TransferFailed(_) => "error",
                     _ => "info",
                 };
                 toast(&weak, &sync::notice_text(&n), kind);
+            }
+        }));
+        // 有文件待确认：拉起设置端的确认小窗
+        sync_host.set_transfer_open_hook(Box::new({
+            let weak = weak.clone();
+            move |id| {
+                if let Some(c) = weak.upgrade() {
+                    c.open_transfer_window(id);
+                }
             }
         }));
         extensions.set_notify(Box::new({
@@ -452,6 +491,35 @@ fn main() {
             move |n| {
                 if let Some(c) = weak.upgrade() {
                     c.set_sync_local_changes(n);
+                }
+            }
+        }));
+        // 选中同步来的图片：交给同步进程去取（后台线程，不阻塞按键）
+        coordinator.set_clip_image_fetch(Box::new({
+            let sync = Arc::downgrade(&sync_host);
+            move |id| {
+                if let Some(s) = sync.upgrade() {
+                    s.fetch_clip_image(id);
+                }
+            }
+        }));
+        // 同步来的剪贴板进 core 内存历史（候选 `cojt`）；关掉剪贴板同步时清空
+        sync_host.set_clip_hook(Box::new({
+            let weak = weak.clone();
+            move |e| {
+                let Some(c) = weak.upgrade() else {
+                    return false;
+                };
+                match e {
+                    sync::ClipEvent::Received(entry) => c.push_received_clip(entry),
+                    sync::ClipEvent::Cleared => {
+                        c.clear_received_clips();
+                        true
+                    }
+                    sync::ClipEvent::Switch(on) => {
+                        c.set_sync_clip_enabled(on);
+                        true
+                    }
                 }
             }
         }));
@@ -652,12 +720,204 @@ struct RpcCore {
     sync: Arc<sync::SyncHost>,
 }
 
+impl RpcCore {
+    /// 创建备份；`includeSync` 时先向同步进程取同步配置（`syncPassphrase` 非空则加密其中的机密）。
+    fn create_backup(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        use anyhow::Context as _;
+        let mut p = params.clone();
+        if let Some(o) = p.as_object_mut() {
+            o.remove("syncConfig"); // 只由下面放入
+            o.remove("syncPassphrase");
+        }
+        if include_sync(params)? {
+            p["syncConfig"] = self
+                .sync
+                .export_for_backup(sync_passphrase(params))
+                .map_err(anyhow::Error::msg)
+                .context("同步配置没能加入备份，未创建备份")?;
+        }
+        self.coord.web_data_rpc("backup.create", &p)
+    }
+
+    /// 还原备份。`includeSync` 时先导入包里的同步配置：那一步要口令、要联网，最容易失败，失败就什么都不动。
+    /// 导入后须由用户确认本机身份才会同步，随后还原的数据不会抢先传出去。
+    fn restore_backup(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        use anyhow::Context as _;
+        let sync = if include_sync(params)? {
+            let path = params["path"].as_str().unwrap_or_default();
+            let raw = wind_webdata::read_sync_config(std::path::Path::new(path))?
+                .ok_or_else(|| anyhow::anyhow!("这份备份里没有同步配置"))?;
+            Some(serde_json::from_slice(&raw).context("备份里的同步配置已损坏")?)
+        } else {
+            None
+        };
+        run_restore(
+            sync.as_ref(),
+            |c| self.sync.import_from_backup(c, sync_passphrase(params)),
+            || self.restore_files(params),
+        )
+    }
+
+    /// 备份还原要替换扩展的文件：先停掉包里带的扩展，还原完（无论成败）再恢复。
+    fn restore_files(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        // 只要同步配置，不还原数据
+        if params["sections"].as_array().is_some_and(Vec::is_empty) {
+            return Ok(serde_json::json!({
+                "restored": [], "conflicts": [], "schemasTouched": [],
+            }));
+        }
+        let info = self.coord.web_data_rpc("backup.inspect", params)?;
+        let ids = backup_extension_ids(&info, params);
+        if ids.is_empty() {
+            return self.coord.web_data_rpc("backup.restore", params);
+        }
+        self.extensions.suspend(&ids);
+        let r = self.coord.web_data_rpc("backup.restore", params);
+        self.extensions.resume(&ids);
+        r
+    }
+
+    fn reset_to_defaults(&self, params: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        run_reset(
+            params,
+            wind_config::Config::user_config_dir().as_deref(),
+            |p| self.create_backup(p),
+            || self.sync.detach_for_reset(),
+            |p, made| {
+                let ids = backup_extension_ids(made, p);
+                self.extensions.suspend(&ids);
+                let r = self.coord.web_data_rpc("backup.applyReset", p);
+                self.extensions.resume(&ids);
+                r
+            },
+        )
+    }
+}
+
+/// 参数 `includeSync`；类型不对即错，不当作没勾。
+fn include_sync(params: &serde_json::Value) -> anyhow::Result<bool> {
+    match params.get("includeSync") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| anyhow::anyhow!("includeSync 须为 true / false")),
+    }
+}
+
+/// 参数 `syncPassphrase`；空串视为没设。
+fn sync_passphrase(params: &serde_json::Value) -> Option<&str> {
+    params["syncPassphrase"].as_str().filter(|p| !p.is_empty())
+}
+
+/// 先导入同步配置、再还原数据；导入失败时不动数据。
+fn run_restore(
+    sync: Option<&serde_json::Value>,
+    import: impl FnOnce(&serde_json::Value) -> Result<Option<String>, String>,
+    files: impl FnOnce() -> anyhow::Result<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::Context as _;
+    let Some(config) = sync else {
+        return files();
+    };
+    let warning = import(config)
+        .map_err(anyhow::Error::msg)
+        .context("同步配置没能还原，其他内容也未还原")?;
+    let mut r = files().context("同步配置已还原，但其他内容还原失败")?;
+    r["syncRestored"] = serde_json::json!(true);
+    r["syncWarning"] = serde_json::json!(warning);
+    Ok(r)
+}
+
+/// 重置为默认设置：完整备份到 `path` 并校验 → 清除本机同步配置 → 按 `sections` 清本机数据。
+/// 前两步任一失败都不动用户数据。
+///
+/// 同步必须先断开：留着的话，这里的删除会被同步到云端和其他设备。
+fn run_reset(
+    params: &serde_json::Value,
+    user_dir: Option<&std::path::Path>,
+    backup: impl FnOnce(&serde_json::Value) -> anyhow::Result<serde_json::Value>,
+    detach_sync: impl FnOnce() -> Result<bool, String>,
+    apply: impl FnOnce(&serde_json::Value, &serde_json::Value) -> anyhow::Result<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::Context as _;
+    let path = params
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("缺少参数 path（备份保存位置）"))?;
+    if user_dir.is_some_and(|d| is_inside(std::path::Path::new(path), d)) {
+        anyhow::bail!("请把备份保存到用户数据目录以外的位置");
+    }
+    let mut args = serde_json::json!({ "path": path });
+    // 类型不对或不认识的段当场报错：缺省是「全部」，写错了不能悄悄变成全清
+    match params.get("sections") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(v) => {
+            let known = |s: &serde_json::Value| {
+                s.as_str()
+                    .is_some_and(|s| wind_webdata::BACKUP_SECTIONS.contains(&s))
+            };
+            match v.as_array() {
+                Some(a) if a.is_empty() => anyhow::bail!("未选择重置范围"),
+                Some(a) if a.iter().all(known) => args["sections"] = v.clone(),
+                _ => anyhow::bail!("重置范围不对: {v}"),
+            }
+        }
+    }
+    // 备份总是完整的，与重置范围无关；同步配置含机密，带不带由用户定
+    let mut full = serde_json::json!({
+        "path": path, "includeStats": true, "includeState": true, "verify": true,
+    });
+    for k in ["includeSync", "syncPassphrase"] {
+        if let Some(v) = params.get(k) {
+            full[k] = v.clone();
+        }
+    }
+    let made = backup(&full).context("备份失败，未重置任何内容")?;
+    let sync_cleared = detach_sync()
+        .map_err(anyhow::Error::msg)
+        .context("未能断开本机的数据同步，未重置任何内容（备份已保存）")?;
+    let mut r = apply(&args, &made)?;
+    r["path"] = serde_json::json!(path);
+    r["syncCleared"] = serde_json::json!(sync_cleared);
+    Ok(r)
+}
+
+/// `path` 是否落在目录 `dir` 里（`path` 可以还不存在，按其上级目录判断）。
+fn is_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = real(dir);
+    path.ancestors().skip(1).any(|a| real(a) == dir)
+}
+
+/// 本次还原涉及的扩展 id（没勾「扩展」段则为空）。
+fn backup_extension_ids(info: &serde_json::Value, params: &serde_json::Value) -> Vec<String> {
+    let wanted = params
+        .get("sections")
+        .and_then(serde_json::Value::as_array)
+        .is_none_or(|a| a.iter().any(|s| s == "extensions"));
+    if !wanted {
+        return Vec::new();
+    }
+    let ids: std::collections::BTreeSet<String> = info["manifest"]["contents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["path"].as_str()?.strip_prefix("user/extensions/"))
+        .filter_map(|p| p.split_once('/').map(|(id, _)| id.to_string()))
+        .collect();
+    ids.into_iter().collect()
+}
+
 impl wind_rpc::CoreRpc for RpcCore {
     fn is_chinese_mode(&self) -> bool {
         self.coord.is_chinese_mode()
     }
     fn active_schema_id(&self) -> String {
         self.coord.active_schema_id()
+    }
+    fn width_and_punct(&self) -> (bool, bool) {
+        self.coord.width_and_punct()
     }
     fn apply_config(&self) -> bool {
         self.coord.reload_user_config()
@@ -669,6 +929,11 @@ impl wind_rpc::CoreRpc for RpcCore {
     ) -> anyhow::Result<serde_json::Value> {
         match method {
             "extensions.inventory" => Ok(self.extensions.inventory()),
+            "backup.create" => self.create_backup(params),
+            "backup.restore" => self.restore_backup(params),
+            "backup.reset" => self.reset_to_defaults(params),
+            // 内部步骤：不先备份、不断开同步，不放给外部
+            "backup.applyReset" => anyhow::bail!("unknown method: {method}"),
             m if m.starts_with("sync.") => self.sync.rpc(m, params),
             _ => self.coord.web_data_rpc(method, params),
         }
@@ -1204,7 +1469,7 @@ fn set_dpi_awareness() {
 
 #[cfg(test)]
 mod ext_ids_tests {
-    use super::parse_ext_ids;
+    use super::{backup_extension_ids, parse_ext_ids};
     use serde_json::json;
 
     #[test]
@@ -1217,4 +1482,28 @@ mod ext_ids_tests {
         assert!(parse_ext_ids(&json!({ "ids": "a" })).is_err());
         assert!(parse_ext_ids(&json!({ "ids": ["a", 1] })).is_err());
     }
+
+    #[test]
+    fn backup_extension_ids_follow_sections() {
+        let info = json!({ "manifest": { "contents": [
+            { "path": "user/extensions/k/extension.toml" },
+            { "path": "user/extensions/k/bin/k.exe" },
+            { "path": "user/extensions/loose.txt" },
+            { "path": "user/wind_setting.toml" },
+        ] } });
+        assert_eq!(backup_extension_ids(&info, &json!({})), ["k"]);
+        assert_eq!(
+            backup_extension_ids(&info, &json!({ "sections": ["extensions"] })),
+            ["k"]
+        );
+        assert!(backup_extension_ids(&info, &json!({ "sections": ["dict"] })).is_empty());
+    }
 }
+
+#[cfg(test)]
+#[path = "wind_cli_bat_tests.rs"]
+mod wind_cli_bat_tests;
+
+#[cfg(test)]
+#[path = "reset_tests.rs"]
+mod reset_tests;

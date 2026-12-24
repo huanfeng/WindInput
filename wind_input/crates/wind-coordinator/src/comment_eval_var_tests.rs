@@ -274,6 +274,89 @@ fn dict_all_obeys_comment_max_chars() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 五笔 / 拼音里混进的英文候选按「当前方案 + 英文方案」求注释库白名单：英文词库自带的注释只登记给
+/// 英文方案。中文候选不看英文方案的库；给当前方案单独挂的库照旧生效。
+#[test]
+fn english_candidate_also_sees_english_schema_comments() {
+    let dir = std::env::temp_dir().join(format!("wind_en_scope_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut specs = Vec::new();
+    for (name, schema, body) in [
+        ("wubi", "wubi86", "banana\t五笔专用\n"),
+        ("en", "english", "apple\tn. 苹果\nbanana\tn. 香蕉\n"),
+        ("other", "pinyin", "apple\t别的方案\n"),
+    ] {
+        let p = dir.join(format!("{name}.dict.yaml"));
+        std::fs::write(
+            &p,
+            format!("name: t\ncolumns:\n  - text\n  - comment\n...\n{body}"),
+        )
+        .unwrap();
+        specs.push((p, vec![schema.to_string()]));
+    }
+    let mut rl = wind_reverse::ReverseLookup::default();
+    rl.reload_comments(&specs, None);
+    let co = coord("wubi86");
+    let get = |tpl: &str, c: &Candidate, scope: &str| {
+        co.comment_for(c, &Template::parse(tpl), 0, &rl, scope)
+            .as_str()
+            .to_string()
+    };
+    assert_eq!(get("${dict}", &word("apple"), "wubi86"), "n. 苹果");
+    assert_eq!(
+        get("${dict_all}", &word("banana"), "wubi86"),
+        "五笔专用；n. 香蕉"
+    );
+    let mut zh = word("apple");
+    zh.source = CandidateSource::CodeTable;
+    assert_eq!(
+        get("${dict}", &zh, "wubi86"),
+        "",
+        "非英文候选不看英文方案的库"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `${orig}`：简繁转换改变了文字才有值，给转换前的原文。转换表是构建产物，没有就跳过。
+#[test]
+fn orig_var_gives_pre_conversion_text() {
+    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../build_dev/data");
+    if !data.join("opencc/STCharacters.octrie").exists() {
+        return;
+    }
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["pinyin".to_string()];
+    cfg.schema.active = "pinyin".to_string();
+    cfg.input.s2t.enabled = true;
+    let co = Coordinator::new_headless(cfg, Some(&data));
+    let mut han = nihao();
+    han.text = "汉字".into();
+    assert_eq!(eval(&co, "orig", &han).as_deref(), Some("汉字"));
+    assert_eq!(
+        eval(&co, "orig", &nihao()).as_deref(),
+        Some(""),
+        "简繁同形为空"
+    );
+    assert_eq!(
+        eval(&coord("pinyin"), "orig", &han).as_deref(),
+        Some(""),
+        "没开转换为空"
+    );
+}
+
+/// 一简对多繁的变体候选：与这条候选实际显示的字比，不看默认转换结果。
+#[test]
+fn orig_var_compares_with_the_shown_variant() {
+    let co = coord("pinyin");
+    let mut c = nihao();
+    c.text = "后".into();
+    c.s2t_override = Some("后".into());
+    assert_eq!(eval(&co, "orig", &c).as_deref(), Some(""));
+    c.s2t_override = Some("後".into());
+    assert_eq!(eval(&co, "orig", &c).as_deref(), Some("后"));
+}
+
 /// 双拼方案下 `${shuangpin}` 给出用户实际要敲的键。
 #[test]
 fn shuangpin_code_under_shuangpin_schema() {

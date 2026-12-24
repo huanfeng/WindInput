@@ -49,7 +49,12 @@ fn key(k: u32) -> KeyEventData {
 fn type_str(coord: &Coordinator, s: &str) -> KeyAction {
     let mut last = KeyAction::ClearComposition;
     for ch in s.chars() {
-        last = coord.handle_key_event(&key(ch.to_ascii_uppercase() as u32));
+        let vk = if ch == '\'' {
+            wind_keys::keymap::VK_QUOTE
+        } else {
+            ch.to_ascii_uppercase() as u32
+        };
+        last = coord.handle_key_event(&key(vk));
     }
     last
 }
@@ -133,6 +138,42 @@ fn preedit_keeps_typed_spelling_on_correction() {
         return;
     }
     assert_eq!(show("gognping").preedit, "gogn'ping");
+}
+
+/// 纠错音节嵌在句中：界面首选是带标记的纠错整句，编码栏仍是用户原文的切分。
+#[test]
+fn mid_sentence_correction_tops_with_typed_preedit() {
+    if !has_data() {
+        return;
+    }
+    let s = show("buchogntu");
+    assert_eq!(
+        texts(&s.items).first(),
+        Some(&"*不冲突"),
+        "{:?}",
+        texts(&s.items)
+    );
+    assert_eq!(s.preedit, "bu'chogn'tu");
+}
+
+/// 手动分隔符下纠错整句同样居首，编码栏保留用户打的 `'`。
+#[test]
+fn separator_correction_tops_with_typed_preedit() {
+    if !has_data() {
+        return;
+    }
+    let mut cfg = config("pinyin");
+    cfg.keys.select_key_groups.clear(); // 默认 `;'` 选二三候选，会把 `'` 吃掉
+    for input in ["bu'chogn'tu", "buchogn'tu"] {
+        let s = show_with(cfg.clone(), input);
+        assert_eq!(
+            texts(&s.items).first(),
+            Some(&"*不冲突"),
+            "{input}: {:?}",
+            texts(&s.items)
+        );
+        assert_eq!(s.preedit, "bu'chogn'tu", "{input}");
+    }
 }
 
 #[test]

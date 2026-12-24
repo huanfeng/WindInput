@@ -96,3 +96,50 @@ fn symbol_key_layouts_are_unsupported() {
     assert!(t9(&eng, "6442").candidates.is_empty());
     assert!(sp_engine("sp_xh", "xiaohe").keypad_supported());
 }
+
+fn readings(eng: &PinyinEngine, unit: &str) -> Vec<(String, String)> {
+    eng.keypad_readings(unit, &KeypadMap::t9())
+        .into_iter()
+        .map(|r| (r.label, r.head))
+        .collect()
+}
+
+/// 左栏读法：开头一对键的笛卡尔积过配对规则，label 是拼音、head 是击键字母，恒占两个键。
+#[test]
+fn readings_are_pairs_with_pinyin_label_and_key_head() {
+    let eng = sp_engine("sp_read", "xiaohe");
+    // 64 = {m,n,o}×{g,h,i}：小鹤 ni = ni、mi = mi
+    let r = readings(&eng, "64");
+    assert!(r.contains(&("ni".into(), "ni".into())), "{r:?}");
+    assert!(r.contains(&("mi".into(), "mi".into())), "{r:?}");
+    // 42 = {g,h,i}×{a,b,c}：hc = hao，head 是击键 hc 而不是拼音
+    let r = readings(&eng, "42");
+    assert!(r.contains(&("hao".into(), "hc".into())), "{r:?}");
+    assert!(r.iter().all(|(_, h)| h.len() == 2), "{r:?}");
+    // 只看开头两个键，后面的键不影响
+    assert_eq!(readings(&eng, "6442"), readings(&eng, "64"));
+}
+
+/// 落单的一个键没有完整音节：不给读法（锁一半会把后面的配对错开）。
+#[test]
+fn lone_key_has_no_readings() {
+    let eng = sp_engine("sp_read_lone", "xiaohe");
+    assert!(readings(&eng, "6").is_empty());
+}
+
+/// 同一个音节不重复列，没有声母以外的单字母读法。
+#[test]
+fn readings_are_distinct_and_have_no_initials() {
+    let eng = sp_engine("sp_read_dup", "xiaohe");
+    let r = readings(&eng, "25");
+    let mut labels: Vec<&String> = r.iter().map(|(l, _)| l).collect();
+    let n = labels.len();
+    labels.sort();
+    labels.dedup();
+    assert_eq!(labels.len(), n, "{r:?}");
+    assert!(
+        r.iter()
+            .all(|(l, _)| l.len() >= 2 || "aoe".contains(l.as_str())),
+        "{r:?}"
+    );
+}

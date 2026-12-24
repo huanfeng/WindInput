@@ -179,6 +179,8 @@ password_force_english = false
 ### 按应用与菜单
 
 规则字段 `status_position_mode` / `status_x` / `status_y` / `status_fallback_position`。
+显示模式另有 `status_display_mode`（`temp` / `always`），独立回落全局，读取只经 `status_always_on()`，
+气泡右键「常驻显示」命中规则时写规则。
 模式与坐标从**同一层**取（同 `rule_candidate_fixed_pos`）。
 
 - 读取：`status_position()` 先查规则再回落全局；`show_tip` 与 `show_focus_status_if_enabled`

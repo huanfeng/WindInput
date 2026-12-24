@@ -798,3 +798,68 @@ fn completion_end_read_failure_is_retryable() {
         "{txt}"
     );
 }
+
+/// 用户短语分库同样走会话：编辑期间界面改同一分库 / 改名 / 删除被挡；中途列分库把表重读过，结束
+/// 时仍要报「变了」；写坏的行带回，修好后消失。
+#[test]
+fn phrase_lib_session_blocks_ui_writes_and_reports_issues() {
+    let s = open("phrase_lib");
+    s.create_phrase_lib("工作").unwrap();
+    s.add_phrase_lib_entry("工作", "zza", "甲", 0, 1000)
+        .unwrap();
+    let rel = "phrases/工作.phrases.dict.yaml";
+    let sess = s.begin_edit(rel).unwrap();
+    assert_eq!(
+        (sess.kind.as_str(), sess.file.as_str()),
+        ("phrase_libs", rel)
+    );
+    let orig = std::fs::read_to_string(&sess.path).unwrap();
+    assert!(
+        orig.starts_with(wind_userdata::text::banner::PHRASE_LIB),
+        "{orig}"
+    );
+    assert!(
+        s.add_phrase_lib_entry("工作", "zzb", "乙", 0, 1000)
+            .is_err()
+    );
+    assert!(s.rename_phrase_lib("工作", "x").is_err());
+    assert!(s.delete_phrase_lib("工作").is_err());
+
+    std::fs::write(&sess.path, format!("{orig}zzb\t乙\t不是数\t0\t1\nzzc\n")).unwrap();
+    assert_eq!(s.list_phrase_libs()[0].entries, 2, "中途已按新内容重读");
+    let r = s.end_edit(rel).unwrap();
+    assert_eq!(r.reloaded, ["phrase_groups"]);
+    assert_eq!(r.issues.len(), 1);
+    assert_eq!(r.issues[0].kind, crate::issues::IssueKind::BadLines(2));
+
+    s.begin_edit(rel).unwrap();
+    std::fs::write(&sess.path, &orig).unwrap();
+    assert!(s.end_edit(rel).unwrap().issues.is_empty(), "修好后消失");
+    s.begin_edit(rel).unwrap();
+    assert!(!s.end_edit(rel).unwrap().changed, "没改不重建");
+    s.begin_edit(rel).unwrap();
+    std::fs::write(&sess.path, "没有文件头\n").unwrap();
+    let r = s.end_edit(rel).unwrap();
+    assert_eq!(r.issues[0].kind, crate::issues::IssueKind::Isolated);
+    assert!(s.begin_edit("phrases/无.phrases.dict.yaml").is_err());
+}
+
+/// 登记文件可编辑：没有就建一份带说明行的；编辑期间开关（含「默认」库的）被挡。
+#[test]
+fn phrase_libs_registry_is_editable() {
+    let s = open("phrase_libs_meta");
+    let sess = s.begin_edit("phrases/libs.toml").unwrap();
+    let text = std::fs::read_to_string(&sess.path).unwrap();
+    assert!(
+        text.starts_with(wind_userdata::text::banner::PHRASE_LIBS_META),
+        "{text}"
+    );
+    assert!(s.set_phrase_lib_enabled("", false).is_err());
+    std::fs::write(&sess.path, "[[lib]]\nid = \"\"\nenabled = false\n").unwrap();
+    assert_eq!(
+        s.end_edit("phrases/libs.toml").unwrap().reloaded,
+        ["phrase_groups"]
+    );
+    assert!(!s.phrase_default_scope().0);
+    s.set_phrase_lib_enabled("", true).unwrap();
+}

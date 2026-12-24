@@ -34,15 +34,24 @@ mkdir -p "$WORK_DIR"
 # 主仓升版本后锁文件可能没跟上，--locked 会让 Linux 一端单独在发版时失败。
 # 三端统一加回 --locked 前，先确认各仓锁文件在发版时都是最新的。
 
+# 互传任意文件（feature any-file）：测试版（版本号带预发布后缀）开，正式版不开；三个程序同开同关。
+# 规则同 scripts/dev.sh 的 any_file_on。
+ANY_FILE_ARGS=()
+SERVICE_FEATURES=linux-host
+if [[ "$APP_VERSION" == *-* ]]; then
+    ANY_FILE_ARGS=(--features any-file)
+    SERVICE_FEATURES=linux-host,any-file
+fi
+
 # ── 服务 ──
 (cd "$SRC_DIR/wind_input" && CARGO_TARGET_DIR="$SERVICE_TARGET" \
-    cargo build --release -p wind_service --features linux-host \
-    && cargo build --release -p wind_sync_host)
+    cargo build --release -p wind_service --features "$SERVICE_FEATURES" \
+    && cargo build --release -p wind_sync_host "${ANY_FILE_ARGS[@]}")
 
 # ── 设置程序 ──
 # 版本号与服务同源（docs/VERSION），不走 git——worktree 的 .git 指向宿主路径，容器里读不到。
 (cd "$SETTING_DIR" && WIND_APP_VERSION="$APP_VERSION" CARGO_TARGET_DIR="$SETTING_TARGET" \
-    cargo build --release)
+    cargo build --release "${ANY_FILE_ARGS[@]}")
 
 # ── addon ──
 # addon 的版本（fcitx5 输入法列表里的 `Version=`）与产品版本同源。不传就落回

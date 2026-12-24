@@ -112,10 +112,14 @@ pub struct ModeEvent {
     pub ts: u64,
     pub chinese: bool,
     pub full_width: bool,
+    /// 中文标点。旧核心不发这个字段，读作 `false`。
+    #[serde(default)]
+    pub chinese_punct: bool,
     #[serde(default)]
     pub schema: String,
 }
 
+/// 当前编码，变化时发。`code` 为空表示这次输入结束（上屏或取消）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompositionEvent {
     pub ts: u64,
@@ -126,6 +130,7 @@ pub struct CompositionEvent {
     pub code: String,
 }
 
+/// 当前页候选，变化时发。顺序与候选窗一致；`items` 为空表示候选已收起。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidatesEvent {
     pub ts: u64,
@@ -133,8 +138,10 @@ pub struct CandidatesEvent {
     pub sid: u64,
     #[serde(default)]
     pub app: String,
+    /// 当前页，从 0 起。
     #[serde(default)]
     pub page: u32,
+    /// 高亮项在本页内的下标，从 0 起。
     #[serde(default)]
     pub selected: u32,
     pub items: Vec<String>,

@@ -345,6 +345,41 @@ fn capslock_state_sync_still_takes_input_when_unbound() {
     assert!(s.input_buffer.is_empty(), "未绑定时维持既有的清空语义");
 }
 
+/// 大写开着时按住 CapsLock（系统在按下时已关大写）接着打字，松开时编码必须保留。
+///
+/// 按住期间的字母键已把镜像校准成「关」，keyup 只是迟到的状态通知；若仍按切回小写处置，
+/// 刚打的编码会被丢弃。
+#[test]
+fn caps_off_keyup_keeps_input_typed_while_held() {
+    let c = coord_cn();
+    set_caps_lock(&c, true);
+    for vk in [0x4E, 0x49, 0x48, 0x41, 0x4F] {
+        c.handle_key_event(&kev(vk, EVENT_KEY_DOWN));
+    }
+    assert_eq!(c.state.lock().unwrap().input_buffer, "nihao");
+    set_caps_lock(&c, false);
+    let s = c.state.lock().unwrap();
+    assert!(!s.caps_lock);
+    assert_eq!(
+        s.input_buffer, "nihao",
+        "松开 CapsLock 不得清空按住期间打的编码"
+    );
+}
+
+/// 对照：大写开着、已有编码时单击 CapsLock 关大写是真正的切换，不受上一条影响，
+/// 编码照旧按切回小写处置（丢弃）。
+#[test]
+fn caps_off_keyup_still_discards_input_on_real_switch() {
+    let c = coord_cn();
+    set_caps_lock(&c, true);
+    // 大写开着时编码只能来自别的路径（如开大写前遗留），这里直接注入。
+    c.state.lock().unwrap().input_buffer = "wps".to_string();
+    set_caps_lock(&c, false);
+    let s = c.state.lock().unwrap();
+    assert!(!s.caps_lock);
+    assert!(s.input_buffer.is_empty(), "真正的切换维持既有的丢弃语义");
+}
+
 /// 打字中按 CapsLock 开大写（`toggles` 置 1）的那一下 keyup，返回上屏文本。
 fn caps_on_commit(c: &Coordinator) -> String {
     let mut ev = kev(keymap::VK_CAPITAL, EVENT_KEY_UP);

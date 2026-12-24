@@ -9,7 +9,7 @@
 //!
 //! 设计见 `docs/design/compat-settings-ui.md`。
 
-use crate::app_compat::{STATUS_FALLBACK_POSITIONS, STATUS_POSITION_MODES};
+use crate::app_compat::{STATUS_DISPLAY_MODES, STATUS_FALLBACK_POSITIONS, STATUS_POSITION_MODES};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -79,7 +79,7 @@ pub const GROUPS: &[(&str, &str)] = &[
 const FIRST_SHOW_MODES: &[&str] = &["wait", "fast", "instant"];
 const INITIAL_MODES: &[&str] = &["english", "chinese"];
 const SMART_METHODS: &[&str] = &["delete_replace", "hold_composition"];
-const CANDIDATE_POSITION_MODES: &[&str] = &["follow_caret", "fixed"];
+const CANDIDATE_POSITION_MODES: &[&str] = &["follow_caret", "fixed", "follow_toolbar"];
 const NEWLINE_STYLES: &[&str] = &["keep", "cr", "lf", "crlf"];
 const PLACEHOLDER_CHARS: &[&str] = &["space", "zwsp", "blank"];
 const ASSOC_PLACEHOLDERS: &[&str] = &["space", "zwsp", "blank", "none"];
@@ -111,7 +111,7 @@ pub static COMPAT_FIELDS: &[FieldMeta] = &[
         kind: Kind::Enum,
         group: "position",
         label: "候选窗定位",
-        summary: "跟随光标，或固定在屏幕上你指定的位置。",
+        summary: "跟随光标、固定在屏幕上你指定的位置，或贴在工具栏旁边。",
         problem: "有些软件报不出可靠的光标位置，候选窗会乱跑。固定到一个你拖好的位置就不再受影响。\
                   不设置则跟随全局设置。",
         hosts: &[],
@@ -202,6 +202,21 @@ pub static COMPAT_FIELDS: &[FieldMeta] = &[
     // ── 状态提示 ──────────────────────────────────────────────────
     FieldMeta {
         section: "apps",
+        key: "status_display_mode",
+        kind: Kind::Enum,
+        group: "status",
+        label: "状态提示显示模式",
+        summary: "中英文等状态提示在这个软件里是显示一会儿就消失，还是一直显示。",
+        problem: "例如平时用临时显示，只在需要随时看清中英文状态的软件里常驻。不设置则跟随全局设置。\
+                  全局关闭了状态提示时不起作用。",
+        hosts: &[],
+        options: &STATUS_DISPLAY_MODES,
+        depends_on: None,
+        protocol: false,
+        advanced: false,
+    },
+    FieldMeta {
+        section: "apps",
         key: "status_position_mode",
         kind: Kind::Enum,
         group: "status",
@@ -290,6 +305,21 @@ pub static COMPAT_FIELDS: &[FieldMeta] = &[
         problem: "显式设置后优先于「标点跟随中英文」的推导；否则你配了它却恰好开着跟随时会完全无效且没有任何提示。",
         hosts: &[],
         options: INITIAL_MODES,
+        depends_on: None,
+        protocol: false,
+        advanced: false,
+    },
+    FieldMeta {
+        section: "apps",
+        key: "initial_timing",
+        kind: Kind::Enum,
+        group: "initial",
+        label: "初始状态套用时机",
+        summary: "每次切换到这个软件都套用上面的初始状态，或只在软件启动后第一次切换到时套用。",
+        problem: "选「仅启动后首次」时，你在这个软件里手动切换的中英文和标点会保留：切到别的软件再回来，仍是离开前的状态；\
+                  软件关闭后重新打开，再按初始状态来。只对设了「初始输入模式」或「初始标点模式」的那一项起作用，不影响「方案」。",
+        hosts: &[],
+        options: &["every_entry", "first_entry"],
         depends_on: None,
         protocol: false,
         advanced: false,
@@ -629,6 +659,7 @@ pub const OPTION_LABELS: &[(&str, &str)] = &[
     ("instant", "立即显示（最快，可能抖动）"),
     ("follow_caret", "跟随光标"),
     ("fixed", "固定位置"),
+    ("follow_toolbar", "跟随工具栏"),
     ("screen_center", "屏幕中央"),
     ("screen_top_left", "屏幕左上角"),
     ("screen_top_right", "屏幕右上角"),
@@ -638,6 +669,10 @@ pub const OPTION_LABELS: &[(&str, &str)] = &[
     ("window_bottom_left", "窗口左下角"),
     ("last", "上次位置"),
     ("hide", "不显示"),
+    ("temp", "临时显示"),
+    ("always", "常驻显示"),
+    ("every_entry", "每次切换到时"),
+    ("first_entry", "仅启动后首次"),
     ("english", "英文"),
     ("chinese", "中文"),
     ("delete_replace", "删除后替换"),

@@ -463,6 +463,9 @@ jobs:
           for a in x86_64 aarch64; do
             [ -f "dist/WindInput-${BUILD_VERSION}-linux-${a}.rpm" ] || echo "::warning::缺 linux-${a}.rpm(rpm 任务失败?Release 将不带该 rpm)"
           done
+          # 构建输入清单:缺了不拦发布(Windows / macOS 用户不受影响),但 nix-sync.yml 要靠它
+          # 把 Nix 打包同步到这次实际发出的邻仓与词库,缺了就只能手动同步。
+          [ -f dist/linux-build-inputs.json ] || echo "::warning::缺 linux-build-inputs.json —— Nix 打包将无法自动同步到本次发布"
 
       # Windows 产物在 CI 上【必然未签名】—— 云签名的会话要做二次验证、只活 2 小时、
       # 还需要一个本地客户端进程,托管 runner 上做不到。详见 docs/design/code-signing.md。

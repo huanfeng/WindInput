@@ -219,7 +219,7 @@ fn get_current_mode_uses_the_class_it_was_given() {
     let t = (300u64 << 32) | 1;
     c.handle_focus_gained(&focus(t, "AHK_A"));
     assert!(!chinese(&c));
-    let (cn, _, _) = c.get_current_mode(t, "AHK_B", "");
+    let (cn, _, _) = c.get_current_mode(t, "AHK_B", "", "");
     assert!(cn, "同步回传必须已按 B 的规则（中文）");
 }
 
@@ -447,7 +447,7 @@ initial_mode = "english"
     let t = (5u64 << 32) | 1;
     let caret_x = |c: &Coordinator| c.active_compat.lock().unwrap().caret_offset_x;
 
-    let (cn, _, _) = c.get_current_mode(t, "Main", "A - Doc");
+    let (cn, _, _) = c.get_current_mode(t, "Main", "A - Doc", "");
     assert!(!cn, "同步段：切进命中标题规则的窗口，按规则回英文");
     c.handle_focus_gained(&focus_titled(t, "Main", "A - Doc"));
     assert_eq!(caret_x(&c), 7, "持续类：标题规则命中");
@@ -455,7 +455,7 @@ initial_mode = "english"
     assert_eq!(c.active_focus_window().title, "A - Doc");
 
     c.state.lock().unwrap().chinese_mode = true; // 用户手切中文
-    let (cn, _, _) = c.get_current_mode(t, "Main", "Untitled");
+    let (cn, _, _) = c.get_current_mode(t, "Main", "Untitled", "");
     assert!(cn, "同步段：仅标题变化不重算");
     c.handle_focus_gained(&focus_titled(t, "Main", "Untitled"));
     assert_eq!(caret_x(&c), 0, "持续类：标题不命中即刻回落");
@@ -467,7 +467,7 @@ initial_mode = "english"
     // 换到别的进程再回来 = 切进来，标题规则的进入类字段随之生效。
     c.handle_focus_gained(&focus((100u64 << 32) | 1, "Notepad"));
     c.state.lock().unwrap().chinese_mode = true;
-    let (cn, _, _) = c.get_current_mode(t, "Main", "C - Doc");
+    let (cn, _, _) = c.get_current_mode(t, "Main", "C - Doc", "");
     assert!(!cn, "pid 跨越：按标题规则回英文");
     c.handle_focus_gained(&focus_titled(t, "Main", "C - Doc"));
     assert!(!chinese(&c));
@@ -510,14 +510,14 @@ initial_mode = "english"
     let t = (5u64 << 32) | 1;
 
     // 首焦：开关还没到，没带标题 ⇒ 标题规则不命中，按默认（中文）。
-    let (cn, _, _) = c.get_current_mode(t, "Main", "");
+    let (cn, _, _) = c.get_current_mode(t, "Main", "", "");
     assert!(cn);
     c.handle_focus_gained(&focus_titled(t, "Main", ""));
     assert!(chinese(&c));
     assert!(c.mode_scope.lock().unwrap().title_blind);
 
     // DLL 收到开关后补发：同 pid、同类名，带着标题 ⇒ 仍算切进来。
-    let (cn, _, _) = c.get_current_mode(t, "Main", "A - Doc");
+    let (cn, _, _) = c.get_current_mode(t, "Main", "A - Doc", "");
     assert!(!cn, "同步段：补发帧让标题规则的 initial_mode 生效");
     c.handle_focus_gained(&focus_titled(t, "Main", "A - Doc"));
     assert!(!chinese(&c), "重型段同上");

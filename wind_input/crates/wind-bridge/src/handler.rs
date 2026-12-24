@@ -248,6 +248,85 @@ impl KeyAction {
             other => other,
         }
     }
+
+    /// 嵌入高亮候选：把 `preview`（当前高亮候选）放进应用侧组合串，只是预览，不改变上屏语义。
+    ///
+    /// `keep_code = true`：编码后接预览；光标原在编码末尾时挪到预览之后，在编码中间（←→ 编辑过）
+    /// 则留在原处。`keep_code = false`：组合串整个换成 `preview`（编码或占位符都换掉），光标在末尾。
+    /// 改写范围与 [`Self::with_composition_placeholder`] 相同：三种带编码组合串的变体，空组合串不动。
+    pub fn with_inline_preview(self, preview: &str, keep_code: bool) -> KeyAction {
+        if preview.is_empty() {
+            return self;
+        }
+        let compose = |code: &str| -> String {
+            if keep_code {
+                format!("{code}{preview}")
+            } else {
+                preview.to_string()
+            }
+        };
+        match self {
+            KeyAction::UpdateComposition { text, caret_pos } if !text.is_empty() => {
+                let code_units = text.encode_utf16().count() as u32;
+                let composed = compose(&text);
+                let caret_pos = if keep_code && caret_pos < code_units {
+                    caret_pos
+                } else {
+                    composed.encode_utf16().count() as u32
+                };
+                KeyAction::UpdateComposition {
+                    text: composed,
+                    caret_pos,
+                }
+            }
+            KeyAction::InsertText {
+                text,
+                new_composition: Some(c),
+                mode_changed,
+                chinese_mode,
+                has_new_composition,
+            } if !c.is_empty() => KeyAction::InsertText {
+                text,
+                new_composition: Some(compose(&c)),
+                mode_changed,
+                chinese_mode,
+                has_new_composition,
+            },
+            KeyAction::CommitThenDeferComposition {
+                commit_text,
+                deferred_composition,
+                timeout_ms,
+            } if !deferred_composition.is_empty() => KeyAction::CommitThenDeferComposition {
+                commit_text,
+                deferred_composition: compose(&deferred_composition),
+                timeout_ms,
+            },
+            other => other,
+        }
+    }
+
+    /// 本动作留在宿主里的编码组合串与光标（UTF-16），没有则 `None`。
+    ///
+    /// 与 [`Self::with_inline_preview`] 的改写范围一一对应；后两种变体的光标在串尾。
+    pub fn composition_code(&self) -> Option<(&str, u32)> {
+        match self {
+            KeyAction::UpdateComposition { text, caret_pos } if !text.is_empty() => {
+                Some((text.as_str(), *caret_pos))
+            }
+            KeyAction::InsertText {
+                new_composition: Some(c),
+                ..
+            } if !c.is_empty() => Some((c.as_str(), c.encode_utf16().count() as u32)),
+            KeyAction::CommitThenDeferComposition {
+                deferred_composition,
+                ..
+            } if !deferred_composition.is_empty() => Some((
+                deferred_composition.as_str(),
+                deferred_composition.encode_utf16().count() as u32,
+            )),
+            _ => None,
+        }
+    }
 }
 
 /// 焦点数据
@@ -405,7 +484,8 @@ pub trait MessageHandler: Send + Sync {
     fn handle_client_disconnected(&self) {}
 
     /// Linux addon：自绘菜单打开期间的指针事件（[`wind_ipc::protocol::CMD_MENU_POINTER`]）。
-    /// `event` 见 `protocol::menu_pointer`；`button` 为 X11 按键号；`(x, y)` 为屏幕坐标。默认空。
+    /// `event` 见 `protocol::menu_pointer`；`button` 为 X11 按键号（滚轮时是按位存的 delta）；
+    /// `(x, y)` 为屏幕坐标。默认空。
     fn handle_menu_pointer(&self, _event: u32, _button: u32, _x: i32, _y: i32) {}
 
     /// Linux addon：工具栏 / 软键盘上的指针事件（[`wind_ipc::protocol::CMD_PANEL_POINTER`]）。
@@ -563,6 +643,10 @@ pub trait MessageHandler: Send + Sync {
     /// (进程, 类名, 标题) 解析，同步段与重型段必须拿同一个窗口算，否则带标题的规则会让两段的
     /// 初始模式各算各的（先回一个、再被推送改回来，即「闪」）。
     ///
+    /// `bundle_id`：宿主随焦点载荷告知的程序名（macOS bundle id / Linux Fcitx5 program），
+    /// 语义同 [`FocusData::bundle_id`]；Windows 恒为空串。进程名缓存要在本方法里先落，否则
+    /// 每个应用第一次切入时同步段查不到进程名，按应用记忆的状态要等重型段推送才生效。
+    ///
     /// 这是「按应用套用初始模式」的第二个落点，与重型段 `handle_focus_gained` 各算各的（本方法
     /// 先执行）。两处的门控条件必须同步改。
     fn get_current_mode(
@@ -570,6 +654,7 @@ pub trait MessageHandler: Send + Sync {
         _client_token: u64,
         _window_class: &str,
         _window_title: &str,
+        _bundle_id: &str,
     ) -> (bool, bool, bool) {
         (true, false, true)
     }
@@ -614,6 +699,10 @@ pub trait MessageHandler: Send + Sync {
 #[cfg(test)]
 #[path = "handler_placeholder_tests.rs"]
 mod placeholder_tests;
+
+#[cfg(test)]
+#[path = "handler_inline_preview_tests.rs"]
+mod inline_preview_tests;
 
 #[cfg(test)]
 mod focus_data_debug_tests {

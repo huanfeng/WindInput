@@ -214,5 +214,32 @@ fn per_app_status_position_menu_and_drag_routing() {
         Some(StatusTipPlacement::Fixed { x: 300, y: 400 })
     );
 
+    // ── 「常驻显示」同样分流：没规则写全局 ──
+    coord.debug_run_menu_cmd(MenuCmd::StatusToggleAlways);
+    assert_eq!(
+        string(global_key(&user, "display_mode")).as_deref(),
+        Some("always")
+    );
+    assert_eq!(rule_key(&user, "status_display_mode"), None);
+
+    // 规则里单独配了就改规则，全局不动。
+    std::fs::write(
+        user.join("compat.toml"),
+        format!("[[apps]]\nprocess = \"{PROC}\"\nstatus_display_mode = \"always\"\n"),
+    )
+    .unwrap();
+    drop(coord);
+    let (coord, _rx) = make();
+    focus(&coord);
+    coord.debug_run_menu_cmd(MenuCmd::StatusToggleAlways);
+    assert_eq!(
+        string(rule_key(&user, "status_display_mode")).as_deref(),
+        Some("temp")
+    );
+    assert_eq!(
+        string(global_key(&user, "display_mode")).as_deref(),
+        Some("always")
+    );
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

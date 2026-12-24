@@ -765,3 +765,71 @@ fn check_never_touches_the_user_layer() {
         );
     }
 }
+
+impl Fixture {
+    fn phrase_file(&self, rel: &str, text: &str) -> &Self {
+        let p = self.custom.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        self
+    }
+}
+
+const PHRASE: &str = "[[phrases]]\ncode = \"zza\"\ntext = \"甲\"\n";
+
+/// 随包预置短语组、或只放旧单文件，都是正常用法，不报。
+#[test]
+fn phrase_groups_or_legacy_file_alone_are_fine() {
+    let f = Fixture::new();
+    f.phrase_file(
+        "phrases/huma.phrases.toml",
+        &format!("name = \"虎码\"\noff_schemas = [\"pinyin\"]\n{PHRASE}"),
+    );
+    let rep = f.run();
+    assert!(rep.findings.is_empty(), "{}", dump(&rep));
+
+    let f = Fixture::new();
+    f.phrase_file("system.phrases.toml", PHRASE);
+    let rep = f.run();
+    assert!(rep.findings.is_empty(), "{}", dump(&rep));
+}
+
+/// 旧单文件在场时 `phrases/` 里的组全部不读：两样都放就是有一半白写。
+#[test]
+fn phrase_groups_masked_by_legacy_file_are_warned() {
+    let f = Fixture::new();
+    f.phrase_file("system.phrases.toml", PHRASE)
+        .phrase_file("phrases/huma.phrases.toml", PHRASE);
+    let rep = f.run();
+    assert_eq!((rep.errors(), rep.warns()), (0, 1), "{}", dump(&rep));
+    assert_eq!(rep.findings[0].file, "phrases/huma.phrases.toml");
+}
+
+/// 用户层才有的文件（分库、登记）放进定制包不起作用。
+#[test]
+fn user_only_phrase_files_in_custom_layer_are_warned() {
+    let f = Fixture::new();
+    f.phrase_file("phrases/工作.phrases.dict.yaml", "")
+        .phrase_file("phrases/libs.toml", "")
+        .phrase_file("phrases/index.toml", "");
+    let rep = f.run();
+    assert_eq!((rep.errors(), rep.warns()), (0, 3), "{}", dump(&rep));
+}
+
+#[test]
+fn broken_phrase_group_and_unknown_off_schema_are_reported() {
+    let f = Fixture::new();
+    f.manifest(
+        "[custom]\nid = \"d\"\nname = \"d\"\nversion = \"1\"\nbase_version = \"1.2.0\"\n\n[schemas]\nhide = [\"zzz_extra\"]\n",
+    )
+    .phrase_file("phrases/a.phrases.toml", "[[phrases]]\ncode = \"zza\"\n")
+    .phrase_file(
+        "phrases/b.phrases.toml",
+        &format!("off_schemas = [\"zzz_extra\", \"typo\", \"wubi86\"]\n{PHRASE}"),
+    );
+    let rep = f.run();
+    assert_eq!((rep.errors(), rep.warns()), (1, 2), "{}", dump(&rep));
+    assert_eq!(rep.findings[0].file, "phrases/a.phrases.toml");
+    one(&rep, Level::Warn, "off_schemas → zzz_extra");
+    one(&rep, Level::Warn, "off_schemas → typo");
+}

@@ -1,13 +1,55 @@
 //! 整机备份：config、compat 兼容规则、逐表用户数据（文本）、
 //! 用户方案/方案覆盖层/主题目录、可选 state，
 //! 组合 bundle/merge/store 导出原语打成 kind=backup 的自描述 zip。
+//!
+//! 没有专门导出形态的文件一律原样进包（[`RAW_FILE`]）：`data/` 下由 `wind_store::raw_files` 划分，
+//! 用户目录其余位置默认全收、只排除本机项（[`user_file_section`]），新增文件不必在这里登记。
 use crate::bundle::{BundleKind, BundleWriter, Manifest};
 use std::path::{Path, PathBuf};
 use wind_store::store::Store;
 
-pub struct BackupOptions {
+/// 原样进包的文件条目：`data/<相对数据目录>` 或 `user/<相对用户目录>`。
+pub const RAW_FILE: &str = "user_file";
+/// 对系统短语的修改（启停、位置、权重）。
+const SYSTEM_PHRASE_EDITS: &str = "phrase_system";
+/// 同步配置（可能含存储密码与同步密钥）。本 crate 只负责带进带出，导出与导入由持有同步进程的一方做，
+/// 故不在 [`SECTIONS`] 里，还原与恢复默认都略过它。
+const SYNC_CONFIG: &str = "sync";
+const SYNC_CONFIG_PATH: &str = "sync/config.json";
+const DATA_PREFIX: &str = "data/";
+const USER_PREFIX: &str = "user/";
+
+/// 全部还原段（[`section_of`] 的值域）。
+pub const SECTIONS: &[&str] = &[
+    "config",
+    "dict",
+    "temp",
+    "freq",
+    "shadow",
+    "phrase",
+    "common_chars",
+    "quick_format",
+    "charset",
+    "completion",
+    "schemas",
+    "themes",
+    "extensions",
+    "state",
+    "stats",
+];
+
+pub struct BackupOptions<'a> {
     pub include_stats: bool,
     pub include_state: bool,
+    pub sync: Option<SyncConfig<'a>>,
+}
+
+/// 随备份带上的同步配置，内容对本 crate 不透明。
+#[derive(Clone, Copy)]
+pub struct SyncConfig<'a> {
+    pub data: &'a [u8],
+    /// 机密是否用口令加密过（写进清单，还原前据此问口令）。
+    pub encrypted: bool,
 }
 
 pub struct BackupSources<'a> {
@@ -20,6 +62,10 @@ pub struct BackupSources<'a> {
     pub user_schema_overrides_dir: Option<&'a Path>,
     pub user_themes_dir: Option<&'a Path>,
     pub state_file: Option<&'a Path>,
+    /// 用户目录：上面各项之外的文件从这里原样收。
+    pub user_dir: Option<&'a Path>,
+    /// 恰好落在用户目录里、但不属于用户数据的目录（程序目录、本机目录）。
+    pub skip_dirs: &'a [PathBuf],
 }
 
 pub struct BackupResult {
@@ -52,7 +98,90 @@ fn walk_dir(dir: &Path, prefix: &str) -> anyhow::Result<Vec<(String, PathBuf)>> 
     Ok(out)
 }
 
+/// 用户目录下的文件（相对路径、`/` 分隔）原样进包时所属的还原段；另有专门条目的、只属于本机的为 `None`。
+fn user_file_section(rel: &str) -> Option<&'static str> {
+    if wind_utils::user_files::is_local_only(rel) {
+        return None;
+    }
+    match rel.split('/').collect::<Vec<_>>().as_slice() {
+        ["config.toml" | "compat.toml"]
+        | ["data" | "schemas" | "schema_overrides" | "themes", ..] => None,
+        // 旧版设置与本机界面状态
+        ["config.yaml" | "state.yaml" | "state.toml" | "wind_setting_state.toml"] => None,
+        // 存在用户目录里的旧备份包
+        [f] if f.ends_with(".zip") => None,
+        ["extensions", ..] => Some("extensions"),
+        // 移动端：皮肤 / 布局等在子目录，根下是设置
+        ["mobile", _, _, ..] => Some("themes"),
+        _ => Some("config"),
+    }
+}
+
+/// 用户目录下归 [`user_file_section`] 管的文件。
+fn walk_user_dir(dir: &Path, skip: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    fn walk(dir: &Path, rel: &str, skip: &[PathBuf], v: &mut Vec<(String, PathBuf)>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Some(name) = e.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let child = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let Ok(ft) = e.file_type() else { continue };
+            // 不跟符号链接；只属于本机的目录（日志、缓存）不进去
+            if ft.is_dir()
+                && !wind_utils::user_files::is_local_only(&child)
+                && !skip.contains(&e.path())
+            {
+                walk(&e.path(), &child, skip, v);
+            } else if ft.is_file() && user_file_section(&child).is_some() {
+                v.push((child, e.path()));
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(dir, "", skip, &mut v);
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn set_executable(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_to_owner(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_to_owner(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// 创建整机备份。schema 清单取 `store.list_data_schemas()`（覆盖有数据但未启用的方案）。
+/// 先写旁边的临时文件、成功后再换名：中途失败不留半个包，也不毁掉同名的旧备份。
 pub fn create_backup(
     store: &Store,
     src: &BackupSources,
@@ -62,8 +191,41 @@ pub fn create_backup(
     created_at: &str,
     opts: &BackupOptions,
 ) -> anyhow::Result<BackupResult> {
+    let mut name = out_path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = out_path.with_file_name(name);
     let manifest = Manifest::new(BundleKind::Backup, app_version, platform, created_at);
-    let mut w = BundleWriter::new(out_path, manifest)?;
+    let w = BundleWriter::new(&tmp, manifest)?;
+    let r = match opts.sync {
+        // 包里有机密：写内容之前先收紧到只有本人可读
+        Some(_) => restrict_to_owner(&tmp).map_err(anyhow::Error::from),
+        None => Ok(()),
+    }
+    .and_then(|()| write_backup(store, src, &[out_path, &tmp], w, opts))
+    .and_then(|entries| {
+        std::fs::rename(&tmp, out_path)?;
+        Ok(BackupResult {
+            path: out_path.to_path_buf(),
+            entries,
+        })
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// `own`：备份包自己（成品与临时文件），存在被收的目录里时不把自己打进去。
+fn write_backup(
+    store: &Store,
+    src: &BackupSources,
+    own: &[&Path],
+    mut w: BundleWriter,
+    opts: &BackupOptions,
+) -> anyhow::Result<Vec<String>> {
+    let created_at = w.created_at().to_string();
+    let created_at = created_at.as_str();
+    let not_own = |p: &Path| !own.contains(&p);
     let mut entries = Vec::new();
     let mut add = |w: &mut BundleWriter,
                    name: String,
@@ -109,6 +271,16 @@ pub fn create_backup(
             &std::fs::read(st)?,
             "state",
             serde_json::Value::Null,
+        )?;
+    }
+
+    if let Some(sync) = &opts.sync {
+        add(
+            &mut w,
+            SYNC_CONFIG_PATH.into(),
+            sync.data,
+            SYNC_CONFIG,
+            serde_json::json!({ "encrypted": sync.encrypted }),
         )?;
     }
 
@@ -169,6 +341,14 @@ pub fn create_backup(
         "phrase",
         serde_json::Value::Null,
     )?;
+    let edits = store.export_system_phrase_edits_wdict(created_at)?;
+    add(
+        &mut w,
+        "userdata/system_phrases.wdict".into(),
+        edits.as_bytes(),
+        SYSTEM_PHRASE_EDITS,
+        serde_json::Value::Null,
+    )?;
     // 常用字表的用户覆盖：键不带方案，故与 phrases 一样是全局段，不进上面的逐 schema 循环。
     // 这是用户在候选上一个个点出来的数据，不备份就意味着换机重来一遍。
     let common_chars = store.export_common_chars_jsonl()?;
@@ -193,9 +373,7 @@ pub fn create_backup(
     }
 
     // 补全学习数据（邮箱后缀词频 + 网址历史）：同样是键不带方案的全局段。
-    // 一个文件装两类（jsonl 每行自带 kind），而不是两个文件——备份包里多一个文件就多
-    // 一处要在 create / restore / RESTORE_SECTIONS 三处同步登记的地方，而 common_chars
-    // 漏登记 RESTORE_SECTIONS 的前科说明那是条真会被漏的路。
+    // 一个文件装两类（jsonl 每行自带 kind）。
     let completions = store.export_completions_jsonl()?;
     add(
         &mut w,
@@ -229,6 +407,9 @@ pub fn create_backup(
         && dir.is_dir()
     {
         for (name, path) in walk_dir(dir, "schemas/")? {
+            if !not_own(&path) {
+                continue;
+            }
             let data = std::fs::read(&path)?;
             add(&mut w, name, &data, "schema_file", serde_json::Value::Null)?;
         }
@@ -237,6 +418,9 @@ pub fn create_backup(
         && dir.is_dir()
     {
         for (name, path) in walk_dir(dir, "schema_overrides/")? {
+            if !not_own(&path) {
+                continue;
+            }
             let data = std::fs::read(&path)?;
             add(
                 &mut w,
@@ -251,6 +435,9 @@ pub fn create_backup(
         && dir.is_dir()
     {
         for (name, path) in walk_dir(dir, "themes/")? {
+            if !not_own(&path) {
+                continue;
+            }
             let data = std::fs::read(&path)?;
             add(&mut w, name, &data, "theme_file", serde_json::Value::Null)?;
         }
@@ -270,49 +457,41 @@ pub fn create_backup(
         )?;
     }
 
-    // 用户分库与开关文件：原样进包（`data/<数据方案>/…`），还原时写回同一位置。
-    let text_dir = store.user_text_dir();
-    let mut data_schemas: Vec<String> = std::fs::read_dir(text_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .filter(|n| !n.starts_with('.')) // `.backup/` 不进包
-        .collect();
-    data_schemas.sort();
-    for ds in &data_schemas {
-        let meta = serde_json::json!({ "schema": ds });
-        let switches = wind_store::user_dicts::meta_path(text_dir, ds);
-        if switches.is_file() {
-            add(
-                &mut w,
-                format!("data/{ds}/{}", wind_store::user_dicts::META_FILE),
-                &std::fs::read(&switches)?,
-                "user_dicts_meta",
-                meta.clone(),
-            )?;
-        }
-        for l in wind_store::user_dicts::scan(text_dir, ds) {
-            add(
-                &mut w,
-                format!(
-                    "data/{ds}/{}/{}.dict.yaml",
-                    wind_store::user_dicts::LIBS_DIR,
-                    l.name
-                ),
-                &std::fs::read(&l.path)?,
-                "user_dict_file",
-                meta.clone(),
-            )?;
+    // 其余文件原样进包
+    for rel in store.raw_files() {
+        let data = std::fs::read(store.user_text_dir().join(&rel))?;
+        add(
+            &mut w,
+            format!("{DATA_PREFIX}{rel}"),
+            &data,
+            RAW_FILE,
+            serde_json::Value::Null,
+        )?;
+    }
+    if let Some(dir) = src.user_dir
+        && dir.is_dir()
+    {
+        let mut skip = src.skip_dirs.to_vec();
+        skip.push(store.user_text_dir().to_path_buf()); // 已由上面的 `raw_files` 收
+        for (rel, path) in walk_user_dir(dir, &skip) {
+            if !not_own(&path) {
+                continue;
+            }
+            // 运行中的程序可能正占着某个文件：读不了的跳过，不让整个备份失败
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
+            let meta = if is_executable(&path) {
+                serde_json::json!({ "exec": true })
+            } else {
+                serde_json::Value::Null
+            };
+            add(&mut w, format!("{USER_PREFIX}{rel}"), &data, RAW_FILE, meta)?;
         }
     }
 
     w.finish()?;
-    Ok(BackupResult {
-        path: out_path.to_path_buf(),
-        entries,
-    })
+    Ok(entries)
 }
 
 pub struct RestoreTargets<'a> {
@@ -322,6 +501,7 @@ pub struct RestoreTargets<'a> {
     pub user_schema_overrides_dir: Option<&'a Path>,
     pub user_themes_dir: Option<&'a Path>,
     pub state_file: Option<&'a Path>,
+    pub user_dir: Option<&'a Path>,
 }
 
 pub struct RestoreResult {
@@ -330,33 +510,71 @@ pub struct RestoreResult {
     pub schemas_touched: Vec<String>,
 }
 
-/// 条目 type → section 名（sections 过滤用）。
-fn section_of(ty: &str) -> &str {
+/// 条目 → 还原段（按段勾选还原、备份摘要都用它）。
+pub fn section_of<'a>(ty: &'a str, path: &str) -> &'a str {
     match ty {
         "schema_file" | "schema_override_file" => "schemas",
         "theme_file" => "themes",
         "stats_meta" => "stats",
         "compat" => "config",
         "assoc_history" => "freq",
+        SYSTEM_PHRASE_EDITS => "phrase",
+        // 旧包里用户分库的两种条目
         "user_dict_file" | "user_dicts_meta" => "dict",
+        RAW_FILE => {
+            if let Some(rel) = path.strip_prefix(USER_PREFIX) {
+                user_file_section(rel).unwrap_or("config")
+            } else {
+                path.strip_prefix(DATA_PREFIX)
+                    .and_then(|r| wind_store::raw_files::raw_section(Path::new(""), r))
+                    .unwrap_or("dict")
+            }
+        }
         other => other,
     }
 }
 
-/// 分库条目只能落在 `<数据方案>/dicts/<名>.dict.yaml` 或 `<数据方案>/dicts.toml`（数据方案段须是合法方案 id）。
-fn is_user_dict_rel(rel: &str, ty: &str) -> bool {
-    use wind_store::user_dicts::{LIBS_DIR, META_FILE, validate_name};
-    let ds_ok = |ds: &str| wind_store::check_schema_id(ds).is_ok();
-    match (ty, rel.split('/').collect::<Vec<_>>().as_slice()) {
-        ("user_dicts_meta", [ds, f]) => ds_ok(ds) && *f == META_FILE,
-        ("user_dict_file", [ds, d, f]) => {
-            ds_ok(ds)
-                && *d == LIBS_DIR
-                && f.strip_suffix(".dict.yaml")
-                    .is_some_and(|n| validate_name(n).is_ok())
-        }
-        _ => false,
+/// 备份包里的同步配置；没带则为 `None`。
+pub fn read_sync_config(package: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    let m = crate::bundle::read_manifest(package)?;
+    if !m.contents.iter().any(|e| e.r#type == SYNC_CONFIG) {
+        return Ok(None);
     }
+    crate::bundle::BundleReader::open(package)?
+        .entry(SYNC_CONFIG_PATH)
+        .map(Some)
+}
+
+/// 各还原段的条目数。
+pub fn section_counts(m: &Manifest) -> std::collections::BTreeMap<String, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in &m.contents {
+        *out.entry(section_of(&e.r#type, &e.path).to_string())
+            .or_default() += 1;
+    }
+    out
+}
+
+/// 原样文件条目的落点。包来自外部：路径要过与创建时相同的划分，否则能借它改写别的文件。
+fn raw_target(path: &str, store: &Store, user_dir: Option<&Path>) -> Option<PathBuf> {
+    if path.starts_with(DATA_PREFIX) {
+        let rel = crate::bundle::validate_entry_rel(path, DATA_PREFIX).ok()?;
+        wind_store::raw_files::raw_section(store.user_text_dir(), &rel)?;
+        Some(store.user_text_dir().join(rel))
+    } else {
+        let rel = crate::bundle::validate_entry_rel(path, USER_PREFIX).ok()?;
+        user_file_section(&rel)?;
+        Some(user_dir?.join(rel))
+    }
+}
+
+/// 删掉文件；Windows 上运行中的程序删不掉但能改名，此时让路成隐藏文件。
+fn remove_or_set_aside(target: &Path) -> std::io::Result<()> {
+    if std::fs::remove_file(target).is_err() {
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        std::fs::rename(target, target.with_file_name(format!(".{name}.old")))?;
+    }
+    Ok(())
 }
 
 /// 写单个文件（tmp+rename；Merge 已存在→false 表示冲突跳过；Replace 先删旧）。
@@ -380,11 +598,14 @@ fn write_file(
         .then(|| wind_dict::reader_pool::replacing(target));
     let renamed = (|| {
         if target.exists() {
-            std::fs::remove_file(target)?;
+            remove_or_set_aside(target)?;
         }
         std::fs::rename(&tmp, target)
     })();
     drop(replacing);
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
     renamed?;
     Ok(true)
 }
@@ -401,10 +622,10 @@ pub fn restore_backup(
     if manifest.kind != BundleKind::Backup {
         anyhow::bail!("不是整机备份(kind={:?})", manifest.kind);
     }
-    let wanted = |ty: &str| -> bool {
+    let wanted = |ty: &str, path: &str| -> bool {
         match sections {
             None => true,
-            Some(ss) => ss.iter().any(|s| s == section_of(ty)),
+            Some(ss) => ss.iter().any(|s| s == section_of(ty, path)),
         }
     };
     let replace = strategy == crate::merge::Strategy::Replace;
@@ -414,18 +635,28 @@ pub fn restore_backup(
     // Replace 的数据域清库只做一次（phrases/stats 全局；四表按 schema 首次遇到时清）。
     let mut cleared: std::collections::HashSet<String> = Default::default();
 
-    for e in &manifest.contents {
-        if !wanted(&e.r#type) {
-            continue;
-        }
-        let bytes = crate::bundle::extract_entry(package, &e.path)?;
+    // 登记文件排在源文件之后：合并时只补本次还原了源文件的那些条目
+    let mut contents: Vec<_> = manifest
+        .contents
+        .iter()
+        .filter(|e| wanted(&e.r#type, &e.path))
+        .collect();
+    let registry = |p: &str| {
+        p.strip_prefix(DATA_PREFIX)
+            .filter(|r| wind_store::raw_files::is_registry(r))
+            .map(str::to_string)
+    };
+    contents.sort_by_key(|e| registry(&e.path).is_some());
+    let mut reader = crate::bundle::BundleReader::open(package)?;
+    for e in contents {
+        let bytes = reader.entry(&e.path)?;
         let text = || String::from_utf8_lossy(&bytes).into_owned();
         let schema = e.meta.get("schema").and_then(|v| v.as_str()).unwrap_or("");
         // 正在外部编辑的文件不整写（编辑器还开着，写了会被它的保存盖掉）：记为冲突跳过
         let editing = match e.r#type.as_str() {
             "dict" if !schema.is_empty() => store.user_words_held(schema),
             "shadow" if !schema.is_empty() => store.is_editing(&store.shadow_path(schema)),
-            "phrase" => store.is_editing(&store.phrases_path()),
+            "phrase" | SYSTEM_PHRASE_EDITS => store.is_editing(&store.phrases_path()),
             "common_chars" => store.is_editing(&store.common_chars_path()),
             "quick_format" => store.is_editing(&store.quick_format_path()),
             // 替换要先清空全部字符类：有一个在编辑就整段跳过，不清到一半
@@ -438,9 +669,8 @@ pub fn restore_backup(
                             .is_ok_and(|d| d.def.key == *k)
                 })
                 .any(|(k, _)| store.charset_path(k).is_ok_and(|p| store.is_editing(&p))),
-            "user_dict_file" | "user_dicts_meta" => {
-                crate::bundle::validate_entry_rel(&e.path, "data/")
-                    .is_ok_and(|rel| store.is_editing(&store.user_text_dir().join(rel)))
+            RAW_FILE | "user_dict_file" | "user_dicts_meta" => {
+                raw_target(&e.path, store, targets.user_dir).is_some_and(|p| store.is_editing(&p))
             }
             _ => false,
         };
@@ -529,6 +759,10 @@ pub fn restore_backup(
                 store.import_user_phrases_wdict(&text())?;
                 restored.push(e.path.clone());
             }
+            SYSTEM_PHRASE_EDITS => {
+                store.import_system_phrase_edits_wdict(&text(), replace)?;
+                restored.push(e.path.clone());
+            }
             "common_chars" => {
                 if replace && cleared.insert("common_chars".into()) {
                     store.clear_common_char_overrides()?;
@@ -603,11 +837,29 @@ pub fn restore_backup(
                     Err(_) => conflicts.push(e.path.clone()),
                 }
             }
-            "user_dict_file" | "user_dicts_meta" => {
-                let rel = crate::bundle::validate_entry_rel(&e.path, "data/")?;
-                if !is_user_dict_rel(&rel, &e.r#type) {
+            RAW_FILE | "user_dict_file" | "user_dicts_meta" => {
+                let Some(target) = raw_target(&e.path, store, targets.user_dir) else {
                     conflicts.push(e.path.clone());
-                } else if write_file(&store.user_text_dir().join(&rel), &bytes, strategy)? {
+                    continue;
+                };
+                let merged = registry(&e.path)
+                    .filter(|_| !replace && target.is_file())
+                    .and_then(|rel| {
+                        let local = std::fs::read_to_string(&target).ok()?;
+                        wind_store::raw_files::merge_registry(&rel, &local, &text(), &|src| {
+                            restored.contains(&format!("{DATA_PREFIX}{src}"))
+                        })
+                    });
+                // 单个文件写不了（被占用等）记为冲突，不中断整次还原
+                let wrote = match &merged {
+                    Some(m) => write_file(&target, m.as_bytes(), crate::merge::Strategy::Replace),
+                    None => write_file(&target, &bytes, strategy),
+                }
+                .unwrap_or(false);
+                if wrote {
+                    if e.meta.get("exec").and_then(|v| v.as_bool()) == Some(true) {
+                        let _ = set_executable(&target);
+                    }
                     restored.push(e.path.clone());
                 } else {
                     conflicts.push(e.path.clone());
@@ -631,6 +883,137 @@ pub fn restore_backup(
         conflicts,
         schemas_touched: schemas_touched.into_iter().collect(),
     })
+}
+
+pub struct ResetResult {
+    /// 已恢复默认的条目（取备份包里的条目名，与还原结果同一口径）。
+    pub removed: Vec<String>,
+    /// 没能清掉的条目（正在外部编辑、文件被占用等）。
+    pub skipped: Vec<String>,
+    pub schemas_touched: Vec<String>,
+}
+
+/// 恢复默认：把 `manifest` 登记的内容从本机清掉。只动备份里有的条目，所以清掉的都能还原回来。
+/// 调用方须先建好并校验过这份备份。`sections=None` 清全部。
+pub fn reset_to_defaults(
+    manifest: &Manifest,
+    store: &Store,
+    targets: &RestoreTargets,
+    sections: Option<&[String]>,
+) -> ResetResult {
+    let mut r = ResetResult {
+        removed: Vec::new(),
+        skipped: Vec::new(),
+        schemas_touched: Vec::new(),
+    };
+    let mut schemas: std::collections::BTreeSet<String> = Default::default();
+    // 字符类整段只清一次，各条目共用结果
+    let mut charsets: Option<bool> = None;
+    for e in &manifest.contents {
+        if e.r#type == SYNC_CONFIG {
+            continue;
+        }
+        if sections.is_some_and(|ss| !ss.iter().any(|s| s == section_of(&e.r#type, &e.path))) {
+            continue;
+        }
+        let schema = e.meta.get("schema").and_then(|v| v.as_str()).unwrap_or("");
+        let file = |dir: Option<&Path>, prefix: &str| -> anyhow::Result<()> {
+            let dir = dir.ok_or_else(|| anyhow::anyhow!("取不到目录"))?;
+            let rel = crate::bundle::validate_entry_rel(&e.path, prefix)?;
+            delete_file(&dir.join(rel), dir)
+        };
+        let single = |f: Option<&Path>| -> anyhow::Result<()> {
+            let f = f.ok_or_else(|| anyhow::anyhow!("取不到路径"))?;
+            delete_file(f, f.parent().unwrap_or(f))
+        };
+        let done: anyhow::Result<()> = (|| {
+            match e.r#type.as_str() {
+                "config" => single(targets.user_config_file),
+                "compat" => single(targets.compat_file),
+                "state" => single(targets.state_file),
+                "dict" if !schema.is_empty() => {
+                    if store.user_words_held(schema) {
+                        anyhow::bail!("正在外部编辑");
+                    }
+                    store.clear_user_words(schema).map(drop)
+                }
+                "temp" if !schema.is_empty() => store.clear_temp_words(schema).map(drop),
+                "freq" if !schema.is_empty() => store.clear_freq(schema).map(drop),
+                "assoc_history" if !schema.is_empty() => {
+                    store.clear_assoc_history(schema).map(drop)
+                }
+                "shadow" if !schema.is_empty() => store.clear_shadow(schema).map(drop),
+                // 两种条目在同一个文件里
+                "phrase" | SYSTEM_PHRASE_EDITS => store.reset_phrases().map(drop),
+                "common_chars" => store.clear_common_char_overrides().map(drop),
+                "quick_format" => store.import_quick_format_yaml("", true).map(drop),
+                "completion" => wind_store::completion::CompletionKind::ALL
+                    .into_iter()
+                    .try_for_each(|k| store.clear_completions(k).map(drop)),
+                "stats" | "stats_meta" => store.clear_stats().map(drop),
+                "charset" => {
+                    let ok = *charsets.get_or_insert_with(|| {
+                        let editing = store.list_charset_docs().is_ok_and(|v| {
+                            v.iter().any(|(k, _)| {
+                                store.charset_path(k).is_ok_and(|p| store.is_editing(&p))
+                            })
+                        });
+                        !editing && store.clear_charset_docs().is_ok()
+                    });
+                    if !ok {
+                        anyhow::bail!("字符类未清空");
+                    }
+                    Ok(())
+                }
+                "schema_file" => file(targets.user_schemas_dir, "schemas/"),
+                "schema_override_file" => {
+                    file(targets.user_schema_overrides_dir, "schema_overrides/")
+                }
+                "theme_file" => file(targets.user_themes_dir, "themes/"),
+                RAW_FILE => {
+                    let p = raw_target(&e.path, store, targets.user_dir)
+                        .ok_or_else(|| anyhow::anyhow!("不认识的位置"))?;
+                    if store.is_editing(&p) {
+                        anyhow::bail!("正在外部编辑");
+                    }
+                    let root = if e.path.starts_with(DATA_PREFIX) {
+                        Some(store.user_text_dir())
+                    } else {
+                        targets.user_dir
+                    };
+                    delete_file(&p, root.unwrap_or(&p))
+                }
+                other => anyhow::bail!("不认识的条目类型 {other}"),
+            }
+        })();
+        if done.is_err() {
+            r.skipped.push(e.path.clone());
+            continue;
+        }
+        if !schema.is_empty() {
+            schemas.insert(schema.to_string());
+        }
+        r.removed.push(e.path.clone());
+    }
+    r.schemas_touched = schemas.into_iter().collect();
+    r
+}
+
+/// 删一个文件，并收掉因此变空的上级目录（不含 `root` 本身）。已经不在的视为删好了。
+fn delete_file(target: &Path, root: &Path) -> anyhow::Result<()> {
+    if target.exists() {
+        let _guard = wind_dict::reader_pool::is_pooled(target)
+            .then(|| wind_dict::reader_pool::replacing(target));
+        remove_or_set_aside(target)?;
+    }
+    let mut dir = target.parent();
+    while let Some(d) = dir.filter(|d| *d != root && d.starts_with(root)) {
+        if std::fs::remove_dir(d).is_err() {
+            break; // 非空
+        }
+        dir = d.parent();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

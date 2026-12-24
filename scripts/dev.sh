@@ -242,6 +242,11 @@ cargo_target_dir() {
     printf '%s\n' "$d"
 }
 
+# 是否编进「互传任意文件」：dev 变体，或版本号带预发布后缀（x.y.z-beta.N）。服务、同步进程与设置
+# 程序须同开同关。同一规则另有几处：dev.ps1 的 Test-AnyFile、
+# mac/dev.sh、linux/stage-linux.sh、wind_linux/nix 的 service.nix 与 setting.nix。
+any_file_on() { [ "$1" = dev ] || [[ "$VERSION" == *-* ]]; }
+
 # 模块一：wind_input 核心 exe。
 # dev 变体 = dev-variant profile（继承 dev 优化 + 关 debug_assertions）；源码与 release 完全一致：
 #   ① debug_assertions 关闭 → windows_subsystem="windows" 生效，无控制台窗口；
@@ -252,7 +257,9 @@ build_core() {
     local suffix="" prof="release"
     [ "$profile" = dev ] && { prof="dev-variant"; suffix="_dev"; }
     say "\n[core] 交叉编译 wind_input ($prof, $TARGET)..."
-    cargo_xwin build --profile "$prof" --target "$TARGET" -p wind_service -p wind_extension_host -p wind_sync_host \
+    # 互传任意文件（feature any-file）：dev 变体与测试版开，正式版不开
+    local feat=(); any_file_on "$profile" && feat=(--features wind_service/any-file,wind_sync_host/any-file)
+    cargo_xwin build --profile "$prof" --target "$TARGET" -p wind_service -p wind_extension_host -p wind_sync_host "${feat[@]}" \
         || { err "wind_input 构建失败!"; return 1; }
     local src="$(cargo_target_dir "$PROJECT_ROOT")/$TARGET/$prof/wind_input.exe"
     [ -f "$src" ] || { err "未找到产物: $src"; return 1; }
@@ -289,6 +296,7 @@ build_setting() {
     else
         suffix="_dev"
     fi
+    any_file_on "$profile" && cargo_args+=(--features any-file)   # 须与服务一致，见 any_file_on
 
     mkdir -p "$outdir"; cd "$SETTING_DIR" || return 1
     say "\n[setting] 交叉编译 wind_setting ($profile, $TARGET)..."

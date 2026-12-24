@@ -381,6 +381,7 @@ impl Forwarder {
                 | UiCommand::SetCandidateFlipWhenAbove(_)
                 | UiCommand::SetCandidateSwapWhenAbove(_)
                 | UiCommand::SetPagerInPreedit(_)
+                | UiCommand::SetCandidateTruncateKeepTail(_)
                 | UiCommand::SetCandidateOffset { .. }
                 | UiCommand::SetCandidateShadow(_)
                 | UiCommand::SetPagerDisplay { .. }
@@ -395,6 +396,17 @@ impl Forwarder {
         if repaint && self.visible {
             self.push_current_frame();
         }
+    }
+
+    /// 跟随工具栏的锚点：Linux 取悬浮工具栏此刻的落位（判据见 `Toolbar::anchor_rect`）；macOS 没有
+    /// 悬浮工具栏，恒为 `None`，候选窗回退跟随光标。
+    fn toolbar_anchor(&self, follow: bool) -> Option<(i32, i32, i32, i32)> {
+        #[cfg(all(target_os = "linux", ext_presenter))]
+        if follow {
+            return self.panels.toolbar.as_ref().and_then(|t| t.anchor_rect());
+        }
+        let _ = follow;
+        None
     }
 
     fn handle_inner(&mut self, cmd: UiCommand) {
@@ -418,6 +430,7 @@ impl Forwarder {
                 fixed,
                 fixed_x,
                 fixed_y,
+                follow_toolbar,
             } => {
                 tracing::debug!(
                     "forwarder UpdateCandidates: n={} preedit={:?} caret=({},{},{}) valid={}",
@@ -452,6 +465,8 @@ impl Forwarder {
                 // 帧里带 FLAG_ABSOLUTE_POS 告诉 `.app` 照搬、别再按光标翻转。
                 self.win
                     .set_fixed_position(fixed.then_some((fixed_x, fixed_y)));
+                self.win
+                    .set_toolbar_anchor(self.toolbar_anchor(follow_toolbar));
                 self.push_current_frame();
             }
             UiCommand::HideCandidates => self.hide_frame(),
@@ -622,6 +637,7 @@ impl Forwarder {
                 rows,
             ),
             UiCommand::SetTooltipDelay(d) => self.win.set_tooltip_delay(d),
+            UiCommand::SetTooltipPinHint(_) => {}
             UiCommand::SetCandidateFlipWhenAbove(v) => self.win.set_flip_when_above(v),
             UiCommand::SetCandidateSwapWhenAbove(v) => self.win.set_swap_preedit_when_above(v),
             UiCommand::SetCandidateOffset { x, y } => self.win.set_user_offset(x, y),
@@ -631,7 +647,8 @@ impl Forwarder {
             UiCommand::SetThemeAnimation(on) => self.win.set_theme_animation(on),
             UiCommand::SkinSignal(sig) => self.win.skin_signal(sig),
             UiCommand::SetPagerInPreedit(v) => self.win.set_pager_in_preedit(v),
-            UiCommand::SetPagerDisplay { h, v } => self.win.set_pager_display(h, v),
+            UiCommand::SetCandidateTruncateKeepTail(n) => self.win.set_truncate_keep_tail(n),
+            UiCommand::SetPagerDisplay { h, v, grid } => self.win.set_pager_display(h, v, grid),
             UiCommand::SetPageNumberDisplay { h, v } => self.win.set_page_number_display(h, v),
             UiCommand::SetTooltipChaiziFont { path, family } => {
                 self.win.set_chaizi_font(&path, &family)
@@ -910,10 +927,12 @@ impl Forwarder {
         }
     }
 
-    /// 推进计时（主循环每轮一次）：候选窗的皮肤换帧，Linux 另有工具栏 / 软键盘的计时与鼠标动作。
+    /// 推进计时（主循环每轮一次）：候选窗的皮肤换帧、菜单滚动箭头的连续滚动，Linux 另有工具栏 /
+    /// 软键盘的计时与鼠标动作。
     fn tick(&mut self) {
         #[cfg(all(target_os = "linux", ext_presenter))]
         self.panels.tick();
+        self.menu.tick(&*self.sink);
         self.tick_candidate(std::time::Instant::now());
     }
 
@@ -945,7 +964,9 @@ impl Forwarder {
         let panels = self.panels.next_deadline(std::time::Instant::now());
         #[cfg(not(all(target_os = "linux", ext_presenter)))]
         let panels = None;
-        [cand, panels].into_iter().flatten().min()
+        // 菜单：指针停在滚动箭头上时的连续滚动
+        let menu = self.menu.next_deadline();
+        [cand, panels, menu].into_iter().flatten().min()
     }
 
     /// 把一条软键盘命令转运给主线程宿主。
@@ -1388,6 +1409,7 @@ mod tests {
             fixed: false,
             fixed_x: 0,
             fixed_y: 0,
+            follow_toolbar: false,
         });
         let v = cap.lock().unwrap();
         assert!(
@@ -1436,6 +1458,7 @@ mod tests {
             fixed,
             fixed_x: fx,
             fixed_y: fy,
+            follow_toolbar: false,
         });
     }
 
@@ -1540,6 +1563,7 @@ mod tests {
             fixed: false,
             fixed_x: 0,
             fixed_y: 0,
+            follow_toolbar: false,
         });
     }
 
@@ -1895,21 +1919,35 @@ mod tests {
         ))));
         show_two(&mut f);
         cap.lock().unwrap().clear();
-        drive_until(
-            &mut f,
-            std::time::Instant::now() + std::time::Duration::from_millis(500),
-            |_| {},
+        // 等到换满两帧，不按固定时长数帧：慢机器上单帧耗时不定。动画真停了由上限兜住。
+        let decor = || {
+            cap.lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, x)| {
+                    cmd_of(x) == CMD_OVERLAY_FRAME
+                        && u32::from_le_bytes(x[8..12].try_into().unwrap())
+                            == wind_ipc::protocol::overlay::OVERLAY_KIND_DECOR
+                })
+                .count()
+        };
+        let start = std::time::Instant::now();
+        while decor() < 2 && start.elapsed() < std::time::Duration::from_secs(10) {
+            drive_until(
+                &mut f,
+                std::time::Instant::now() + std::time::Duration::from_millis(100),
+                |_| {},
+            );
+        }
+        assert!(
+            decor() >= 2,
+            "穿透装饰层没在换帧：{} 帧，已等 {:?}，下次到期 {:?}",
+            decor(),
+            start.elapsed(),
+            f.next_deadline()
+                .map(|d| d.saturating_duration_since(std::time::Instant::now()))
         );
         let v = cap.lock().unwrap();
-        let decor = v
-            .iter()
-            .filter(|(_, x)| {
-                cmd_of(x) == CMD_OVERLAY_FRAME
-                    && u32::from_le_bytes(x[8..12].try_into().unwrap())
-                        == wind_ipc::protocol::overlay::OVERLAY_KIND_DECOR
-            })
-            .count();
-        assert!(decor >= 2, "穿透装饰层在换帧：{decor}");
         assert!(
             v.iter().all(|(_, x)| cmd_of(x) == CMD_OVERLAY_FRAME),
             "主层没变不推候选帧 / 命中矩形 / 皮肤区域"
@@ -2265,6 +2303,7 @@ mod tests {
             fixed: false,
             fixed_x: 0,
             fixed_y: 0,
+            follow_toolbar: false,
         });
         cap.lock().unwrap().clear();
         f.handle(UiCommand::HideCandidates);
@@ -3094,6 +3133,7 @@ mod tests {
                 fixed: false,
                 fixed_x: 0,
                 fixed_y: 0,
+                follow_toolbar: false,
             })
         }
 

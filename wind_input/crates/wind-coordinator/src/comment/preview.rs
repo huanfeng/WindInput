@@ -352,6 +352,9 @@ fn sample_value(
         "shuangpin" => s.shuangpin.into(),
         "pinyin" => s.pinyin.into(),
         "correct_pinyin" => s.correct_pinyin.into(),
+        // 预览不做简繁转换，按「已转换」演示；英文没有简繁之分。
+        "orig" if s.lang == SampleLang::Zh => s.text.into(),
+        "orig" => "".into(),
         // 逐字段取当前字；整段（注释）取首字，同旧样例。
         "chaizi" => this.or(s.chars.first()).map_or("", |x| x.chaizi).into(),
         "chaizi_code" => this

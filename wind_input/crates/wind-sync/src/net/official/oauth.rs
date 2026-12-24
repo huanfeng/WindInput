@@ -80,8 +80,10 @@ impl DeviceLabel {
     }
 }
 
+/// 授权请求里的 `platform`。服务端白名单只有 windows / macos / linux / android，鸿蒙暂报
+/// `android`（同为手机）；服务端收下 `harmonyos` 后再改。
 pub fn platform() -> &'static str {
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "android", target_env = "ohos")) {
         "android"
     } else if cfg!(windows) {
         "windows"
@@ -672,6 +674,18 @@ mod tests {
             parse_callback(&format!("{APP_REDIRECT}?error=access_denied&state=s"), "s"),
             Err(LoginError::Denied)
         );
+        // 同步已关闭时授权页「取消」的回跳：error_description 是 URL 编码的中文，解码后原样展示
+        assert_eq!(
+            parse_callback(
+                &format!(
+                    "{APP_REDIRECT}?error=sync_disabled&error_description=%E5%AE%98%E6%96%B9%E5%90%8C%E6%AD%A5%E5%B7%B2%E5%85%B3%E9%97%AD%EF%BC%8C%E8%AF%B7%E5%85%88%E5%9C%A8%E8%B4%A6%E5%8F%B7%E4%B8%AD%E5%BF%83%E3%80%8C%E5%AE%98%E6%96%B9%E5%90%8C%E6%AD%A5%E3%80%8D%E9%A1%B5%E5%BC%80%E5%90%AF%E5%90%8E%E5%86%8D%E4%BD%BF%E7%94%A8&state=s"
+                ),
+                "s"
+            ),
+            Err(server(
+                "官方同步已关闭，请先在账号中心「官方同步」页开启后再使用"
+            ))
+        );
         // 错误回跳的 state 不符同样拒绝
         assert_eq!(
             parse_callback("error=access_denied&state=x", "s"),
@@ -714,6 +728,11 @@ mod tests {
         assert_eq!(
             map_oauth_error("server_error", None),
             server("server_error")
+        );
+        // 同步已关闭：令牌端点或授权页「取消」回调都带说明，原样展示
+        assert_eq!(
+            map_oauth_error("sync_disabled", Some("官方同步已关闭")),
+            server("官方同步已关闭")
         );
     }
 

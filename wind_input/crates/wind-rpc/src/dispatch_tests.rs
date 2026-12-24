@@ -118,6 +118,9 @@ fn system_status_shape() {
     let r = resp.result.unwrap();
     assert_eq!(r["running"], json!(true));
     assert_eq!(r["mode"], json!("chinese"));
+    assert_eq!(r["fullWidth"], json!(false));
+    assert_eq!(r["chinesePunct"], json!(true));
+    assert_eq!(r["schema"], json!("wubi86"));
 }
 
 #[test]
@@ -165,9 +168,20 @@ fn untrusted_caller_cannot_reach_sync_methods() {
         "sync.status",
         "sync.now",
         "stats.replaceMonths",
+        "backup.reset",
     ] {
         let r = dispatch_as(&state(), req(m, json!({})), false);
         assert_eq!(r.error.as_deref(), Some(DENY_UNTRUSTED), "{m}");
+    }
+    for m in ["backup.create", "backup.restore"] {
+        for v in [json!(true), json!(1), Value::Null] {
+            let r = dispatch_as(&state(), req(m, json!({ "includeSync": v })), false);
+            assert_eq!(r.error.as_deref(), Some(DENY_UNTRUSTED), "{m}");
+        }
+        for p in [json!({}), json!({ "includeSync": false })] {
+            let r = dispatch_as(&state(), req(m, p), false);
+            assert_ne!(r.error.as_deref(), Some(DENY_UNTRUSTED), "{m}");
+        }
     }
     // 对照：可信调用方放行（假 core 对未知方法报 unknown method，说明确实转发了）。
     let r = dispatch_as(&state(), req("sync.status", json!({})), true);
@@ -175,6 +189,35 @@ fn untrusted_caller_cannot_reach_sync_methods() {
     // 非 sync 方法不受影响。
     let r = dispatch_as(&state(), req("dict.stats", json!({})), false);
     assert!(r.error.is_none());
+}
+
+// 未授权连接不能读写用户词表，授权调用交由数据层处理。
+#[test]
+fn user_emoji_table_requires_trusted_caller() {
+    for method in [
+        "emoji.readTable",
+        "emoji.saveEntry",
+        "emoji.deleteEntry",
+        "emoji.createTable",
+        "emoji.exportTable",
+        "emoji.tables",
+        "emoji.deleteTable",
+    ] {
+        let denied = dispatch_as(&state(), req(method, json!({})), false);
+        assert_eq!(denied.error.as_deref(), Some(DENY_UNTRUSTED));
+        let forwarded = dispatch_as(&state(), req(method, json!({})), true);
+        assert!(forwarded.error.unwrap().contains("unknown method"));
+    }
+}
+
+// 开关写入先验调用方和请求字段，缺失参数不可触碰磁盘。
+#[test]
+fn emoji_module_config_is_trusted_and_validated_before_disk_access() {
+    let request = || req("config.setEmojiModule", json!({}));
+    let denied = dispatch_as(&state(), request(), false);
+    assert_eq!(denied.error.as_deref(), Some(DENY_UNTRUSTED));
+    let invalid = dispatch_as(&state(), request(), true);
+    assert!(invalid.error.unwrap().contains("需要词表名"));
 }
 
 #[test]
@@ -649,6 +692,7 @@ fn schema_config_write_methods_and_ids() {
         ("scheme.importPackage", Some(None)),
         ("scheme.importText", Some(None)),
         ("backup.restore", Some(None)),
+        ("backup.reset", Some(None)),
         ("schema.reloadFiles", Some(None)),
         ("schema.getConfig", None),
         ("scheme.previewImport", None),

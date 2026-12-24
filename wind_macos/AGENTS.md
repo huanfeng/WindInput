@@ -35,7 +35,7 @@ Rust 核心跨平台，引擎/词库/候选/词频类改动 macOS 自动受益�
 
 ### 出厂短语的 `darwin` 条目
 
-`data/system.phrases.toml` 里 `cono` / `coca` / `cohm` / `codl` 按平台各写一份。`wind-phrase`
+`data/phrases/commands.phrases.toml` 里 `cono` / `coca` / `cohm` / `codl` 按平台各写一份。`wind-phrase`
 的过滤曾经写死只收 `windows`，所以 macOS 上出的一直是 `notepad.exe` / `calc.exe` 那一份，
 `darwin` 条目从未生效过。现已改为按编译目标选平台（`wind-phrase` 的 `CURRENT_PLATFORM`，
 `platform = 'macos'` 与 `'darwin'` 等价）。**macOS 行为因此变了**，以下四条从此生效、取代原来的
@@ -235,6 +235,18 @@ host-render DLL 一直在发这个帧、服务端收下什么也不做——两�
 
 ## 安装与 TIS 注册
 
+**安装位置：正式版在 `/Library/Input Methods/`，开发版在 `~/Library/Input Methods/`**
+（`dev.sh` 的 `ime_dir_for_app`）。有程序开着「安全输入」时，macOS 只放行系统自带的和
+`/Library/Input Methods/` 下的输入法（按路径前缀判断，不看签名），装在用户目录的会被换成别的
+输入源，菜单里重选也无效。开发版留在用户目录是为了部署不用管理员密码，代价就是这条限制，
+**验证安全输入相关行为要用正式版**。
+
+- 换位置后要重新登录一次：当前会话记着旧路径，菜单里有、点了弹回。`.pkg` 只在 `/Library` 下
+  原先没有本应用时提示注销，之后的升级不提示。
+- 新旧两处不能并存（同 bundleID，TIS 可能指错），安装时先放好新的再删旧的。
+- `.pkg` 分两步：`--place-only` 以 root 放文件，`--register-only` 回到登录用户注册。
+- 命令行入口 `/usr/local/bin/wind_input` 是按 `$HOME` 转发到服务二进制的脚本，仅正式版安装。
+
 `.app` 工程层的必要条件（缺一项就注册不上或切不过去）：
 
 - bundleID 含 `.inputmethod.` 字符串（Apple 第一步 filter，不含直接 skip）
@@ -351,9 +363,9 @@ SHM / socket / config 全部变体隔离（漏一处即冲突，如曾漏 SHM �
 | `Sources/WindInputKit/IPC/BridgeClient.swift` | UDS 阻塞客户端；`init(socketPath:, ioTimeoutMs:)` 可选 I/O 超时（`SO_RCVTIMEO`/`SO_SNDTIMEO`，0=不设）。request 连接设 2s——服务卡死/重启时同步 `readFrame` 超时抛错而非在 IMKit 主线程无限 hang（上层 catch → reconnect 自愈）；push 连接（PushClient）必须保持 0（长期空闲等服务端推送，否则被读超时误判断连）。**`connect()` 必设 `SO_NOSIGPIPE`**: 否则对端（Rust 服务）重启后向死连接 `write` 触发 SIGPIPE → 默认处置直接**杀死 .app 进程**（表现为服务重启后输入法彻底失灵、需强制重启前端）；设此项后 `write` 改返回 EPIPE 由 `send()` 抛错交上层重连。request/push/sendClient 都用此构造，一处覆盖 |
 | `Sources/WindInputKit/IPC/BridgeResponseRouter.swift` | 把响应帧路由到 `TextInputClient` 调用。**新增 cmd 必须在此显式接一臂**——`default` 是"消费按键但不出字"，漏接的表现是按键被吃掉、屏幕上什么都没有（历史案例：`commitThenDefer` 漏接导致码表顶码上屏丢字） |
 | `Sources/WindInputSmoke/main.swift` | `swift run wind-smoke` — 连 bridge + push，打印帧 |
-| `Sources/WindInputApp/main.swift` | `.app` 入口：默认启 IMKServer + NSApp.run; 也支持 `--register-input-source` / `--enable-input-source` / `--select-input-source` 子命令。`--register-input-source` **总是重注册、注册完立即退出**：不因「已注册」跳过（重新部署 .app 的 cdhash 变，必须重注册刷新否则无法切换）；不常驻（常驻进程占着 bundle 会让系统不再拉起控制器，见「安装与 TIS 注册」）。变体隔离：mode-id 检查用 `Bundle.main.bundleIdentifier + "."` 前缀精确匹配（避免 `WindInput`/`WindInputDev` 子串互串） |
+| `Sources/WindInputApp/main.swift` | `.app` 入口：默认启 IMKServer + NSApp.run; 也支持 `--register-input-source` / `--enable-input-source` / `--select-input-source` 子命令。`--register-input-source` **总是重注册、注册完立即退出**：不因「已注册」跳过（重新部署 .app 的 cdhash 变，必须重注册刷新否则无法切换）；不常驻（常驻进程占着 bundle 会让系统不再拉起控制器，见「安装与 TIS 注册」）；并调用 `IntlDataCacheCleaner` 清理沙盒应用（微信/Safari 等）下陈旧的 `com.apple.IntlDataCache.le*`（否则沙盒应用看不见新装/升级的输入法，已在运行的沙盒应用重启后生效）。变体隔离：mode-id 检查用 `Bundle.main.bundleIdentifier + "."` 前缀精确匹配（避免 `WindInput`/`WindInputDev` 子串互串） |
 | `Sources/WindInputApp/Controller/InputController.swift` | `IMKInputController` 子类，同步 KeyEvent roundtrip，路由 PassThrough/Consumed/CommitText/UpdateComposition; `activateServer`/`deactivateServer` 发 FocusGained/FocusLost（驱动协调器 imeActivated → 指示器）; **密码框适配**（对齐 Win 36614ae）: `activateServer` 用 `IsSecureEventInputEnabled()` 探测，命中则在帧 payload 携带 InputScope bitmask 的 IS_PASSWORD 位（bit31），协调器据此对密码框强制英文半角直通（模式图标不变）; `deactivateServer` 失焦时若仍有 marked text 先 `setMarkedText("")` 清残留 + 清本端 composition。`menu()` 重写：点系统输入源图标弹出统一菜单（复用 UnifiedMenuBuilder）; 选中项经 IMK `doCommandBySelector` → `imkMenuCommand:` 读 NSMenuItem.tag 回发 CmdMenuAction。**自愈重连**: bridge 连接持有在实例字段，`activateServer`/`handle` 入口 `ensureConnected()` 懒重连; `handle` 的 `send`/`readFrame` 经 `sendAndApply` 执行，失败 catch → `reconnect()` 后**用新连接重试当前键一次**（服务重启后第一个键就自愈，不丢字）; 连接用 `ioTimeoutMs=2000` + `SO_NOSIGPIPE`。**智能配对光标**: `router.moveHostCursor` 闭包把 kit 层的 `CursorMove` 意图用 `KeySynthesizer` 合成 ←/→ 方向键（主线程 async，排在 insertText 后）; 需辅助功能授权，未授权静默降级 |
-| `Sources/WindInputApp/Controller/KeyHandler.swift` | `NSEvent.keyCode` → Win VK 映射 + Modifier 编码 + KeyEvent 帧构造 |
+| `Sources/WindInputKit/IPC/KeyHandler.swift` | `NSEvent.keyCode` → Win VK 映射 + Modifier 编码 + KeyEvent 帧构造；符号键按当前布局字符折算成美式按法（`stroke`），非美式布局（JIS 等）下服务端才出对字 |
 | `Sources/WindInputApp/UI/CandidatePanelHost.swift` | 候选框承载层：订阅 push，收 CmdHostRenderFrame→SHM→NSPanel、CmdCandidateRects→hit-test、CmdModeStatus→ModeStatusController、CmdOverlayFrame→`OverlayHost`（悬停提示 / 状态气泡 / Toast / 自绘菜单）; 协调候选悬停与悬停提示的保持 / 宽限; 命令直通车按键：CmdKeyTap/Hold/Release/Seq→`KeySynthesizer` CGEvent 合成，CmdKeyType→`activeResponder.applyPushResponse`→router `insertText` 上屏; 鼠标选词回发。导出 `unifiedMenuItems()`/`sendMenuAction(_:)` 供菜单栏指示器 / 系统输入菜单复用同一 IPC 请求与回发路径 |
 | `Sources/WindInputApp/UI/KeySynthesizer.swift` | 命令直通车按键合成（key.tap/seq/hold/release）: canonical 键名→CGKeyCode + 修饰键→CGEventFlags 映射，经 `CGEvent.post(tap: .cgSessionEventTap)` 向聚焦应用注入; **需「辅助功能」授权**，`ensureTrusted()` 未授权时弹一次系统请求并放弃本次（ad-hoc 签名重部署 cdhash 变会使旧授权失效，须重授）。key.type / clip.paste 文本上屏不走此处，走 `client.insertText` 免授权 |
 | `Sources/WindInputApp/UI/CandidatePanel.swift` | 候选框 NSPanel（borderless 浮窗）+ 自绘 bitmap + 鼠标命中/悬停; 右键只报目标（候选下标 / −1 主菜单），菜单由服务端自绘; 空白处左键**拖动**整窗，松手回报 `pos.candidate`（见「浮窗拖动与位置固定」）|
@@ -408,7 +420,7 @@ swift run wind-smoke
 scripts/mac/dev.sh sign-setup   # 一次性：建自签证书 "WindInput Dev"
 scripts/mac/dev.sh gd           # 下载词库 + 生成 + 组装 data/ → build_mac/data
 scripts/mac/dev.sh 1            # release 全构建（service + app + 数据校验）
-scripts/mac/dev.sh p1           # 系统安装全部（service LaunchAgent + IME app + 设置 app）
+scripts/mac/dev.sh p1           # 系统安装全部（service LaunchAgent + IME app + 设置 app；写 /Library 时要管理员密码）
 scripts/mac/dev.sh m1           # 仅构建 .app        pm1  仅安装 .app
 scripts/mac/dev.sh status       # 诊断：service pid / socket / 签名 / 进程
 scripts/mac/dev.sh logs         # 跟踪 service + IME 日志

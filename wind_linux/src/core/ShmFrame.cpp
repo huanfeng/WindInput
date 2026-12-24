@@ -323,6 +323,22 @@ bool waylandSkinClipForced(const char* env)
     return env && std::strcmp(env, "1") == 0;
 }
 
+bool waylandPopupFlippedAbove(int32_t rectY, int32_t rectH, int32_t mainH)
+{
+    if (mainH <= 0) {
+        return false;
+    }
+    return 2 * int64_t(rectY) + rectH > int64_t(mainH);
+}
+
+Rect waylandTooltipWorkArea(const Rect& wa, int32_t anchorBottom, bool flipped)
+{
+    if (!flipped) {
+        return wa;
+    }
+    return Rect{wa.x, anchorBottom - wa.h, wa.w, wa.h};
+}
+
 Rect toLogicalCover(const Rect& r, double scale)
 {
     if (!(scale > 0)) {

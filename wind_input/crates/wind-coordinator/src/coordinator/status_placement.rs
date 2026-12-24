@@ -69,6 +69,25 @@ impl Coordinator {
         }
     }
 
+    /// 当前焦点应用的状态气泡是否常驻（规则优先回落全局）。
+    pub(crate) fn status_always_on(&self) -> bool {
+        use wind_config::app_compat::StatusDisplayMode as M;
+        self.rule_status_display_mode()
+            .or_else(|| M::from_config(&self.rt().config.ui.status.display_mode))
+            == Some(M::Always)
+    }
+
+    /// 当前焦点应用的规则单独配的显示模式；`None` = 跟随全局。
+    pub(crate) fn rule_status_display_mode(
+        &self,
+    ) -> Option<wind_config::app_compat::StatusDisplayMode> {
+        self.with_compat_rule(
+            &self.active_process_name(),
+            &self.active_focus_window(),
+            |r| r?.status_display_mode,
+        )
+    }
+
     /// 该进程在 compat 规则里配了气泡定位方式时返回 `(方式, x, y)`；`None` = 跟随全局。
     /// 落盘分流的判据（有规则写规则、否则写全局），与读取侧 [`Self::status_position_for`] 同源。
     pub(crate) fn rule_status_position(

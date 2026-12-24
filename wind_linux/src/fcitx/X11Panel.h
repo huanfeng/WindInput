@@ -39,7 +39,7 @@ public:
         /// 候选窗上右键：target ≥ 0 为命中的候选（页内下标），-1 为空白 / 翻页按钮（主菜单）；
         /// (x, y) 为根窗口坐标。
         std::function<void(int32_t target, int32_t x, int32_t y)> contextMenu;
-        /// 菜单打开期间的指针事件（MENU_POINTER_*、X11 按键号、根窗口坐标）→ CMD_MENU_POINTER。
+        /// 菜单打开期间的指针事件（MENU_POINTER_*、X11 按键号或滚轮 delta、根窗口坐标）→ CMD_MENU_POINTER。
         /// 上报失败时引擎就地 `closeMenu(nullptr)`——服务不响应，没人画菜单也没人收它，指针却
         /// 还被抓着，整个桌面的鼠标都会失灵。
         std::function<void(uint32_t event, uint32_t button, int32_t x, int32_t y)> menuPointer;
@@ -121,13 +121,13 @@ public:
     double textScaling();
     /// 工作区（根窗口，不分显示器）。还没连上 / 连接已坏时返回空（不在这里重连）。
     std::optional<Rect> screenWorkArea();
+    /// 屏幕点所在（或最近）那块输出的整块矩形；没有 RandR 时是整个根窗口。连接不可用时返回空。
+    std::optional<Rect> screenAreaAt(int32_t x, int32_t y);
     /// 当前指针位置（根窗口坐标）。还没连上 / 连接已坏时返回空（不在这里重连）。
     std::optional<std::pair<int32_t, int32_t>> pointerPosition();
     /// 屏幕点所在输出的 RandR 名字与工作区（输出矩形 ∩ `_NET_WORKAREA`）。没有 RandR、连接不可用、
     /// 点不在任何已点亮的输出上时返回空（调用方回落到 `screenWorkArea`、不报输出名）。
     std::optional<HostOutput> outputAt(int32_t x, int32_t y);
-    /// 当前活动窗口的几何（根坐标系，宽高有效）；未连上 / 无活动窗口 / 查询失败时返回空。
-    std::optional<Rect> activeWindowGeometry();
 
 private:
     /// 一个 override-redirect 窗口及其位图。候选窗与三层浮层各一个，共用一条 X 连接。
@@ -191,8 +191,12 @@ private:
     /// 哪一层浮层 / 哪块面板的窗口（都不是返回 0）。
     uint32_t overlayKindOf(xcb_window_t w) const;
     Rect workArea() const;
-    /// 候选窗应夹进的显示器工作区：按建议落点所在输出挑一块；没有 RandR 时退回整屏。
-    Rect candidateWorkArea(int32_t x, int32_t y);
+    /// 浮窗钳制 / 翻转用的边界：点所在（或最近）那块输出，没有 RandR 时退回 `workArea`。
+    /// 每帧都会问，输出矩形缓存着，RandR 通知布局变了才重查。
+    Rect areaAt(int32_t x, int32_t y);
+    /// 光标下方的候选窗该用哪块边界。`y` 是候选窗内容上沿，紧贴光标底，往上退半个光标高才落在
+    /// 光标所在那一行里——光标在屏幕最下一行时，上沿已经属于下面那块屏或空洞。
+    Rect candidateArea(int32_t x, int32_t y, uint32_t w, uint32_t h, bool absolute);
     static Rect rectOf(const Surface& s) { return Rect{s.x, s.y, int32_t(s.pixW), int32_t(s.pixH)}; }
     void onReadable();
     void handleEvent(xcb_generic_event_t* ev);
@@ -347,6 +351,9 @@ private:
     };
     std::optional<PanelMotion> pendingPanelMotion_;
     bool randrAvailable_ = false;
+    uint8_t randrEventBase_ = 0;
+    /// 点亮的输出矩形；空 = 该重查（没有 RandR 时每次都是空）。
+    std::vector<Rect> outputRects_;
 
     // 全屏检测用的原子（连上时取一次）与当前订阅着的活动窗口。
     xcb_atom_t atomActiveWindow_ = 0;

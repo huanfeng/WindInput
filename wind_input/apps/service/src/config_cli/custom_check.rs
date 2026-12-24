@@ -189,7 +189,10 @@ pub(super) fn check_layer(custom_dir: &Path, data_dir: Option<&Path>, app_versio
     // ④ 简繁数据：按名逐文件覆盖，只放一两本是**正常**的；名字对不上才是问题。
     check_opencc(custom_dir, data_dir, &mut rep);
 
-    // 错误排前面。**稳定**排序：各级别内部保持发现顺序（清单 → 配置 → 减法 → 简繁），
+    // ⑤ 系统短语组：解析、旧单文件遮蔽、放错地方的文件、指向不存在的方案。
+    check_phrases(custom_dir, data_dir, manifest.as_ref(), &mut rep);
+
+    // 错误排前面。**稳定**排序：各级别内部保持发现顺序（清单 → 配置 → 减法 → 简繁 → 短语），
     // 那个顺序本身就是「先看整层活不活、再看细节」的阅读顺序。
     rep.findings.sort_by_key(|f| f.level);
     rep
@@ -772,7 +775,7 @@ fn check_hide_lists(
     // hide 的目标在盘上存在吗？拼错的 id 完全无害地什么都不做，最难发现。
     match data_dir {
         Some(dd) => {
-            let schemas = scan_schema_ids(&[dd.join("schemas"), custom_dir.join("schemas")]);
+            let schemas = installed_schema_ids(dd, custom_dir);
             for id in &hidden_schemas {
                 if !schemas.contains(*id) {
                     rep.warn(
@@ -1108,6 +1111,103 @@ fn check_opencc(custom_dir: &Path, data_dir: Option<&Path>, rep: &mut Report) {
 }
 
 // ---------------------------------------------------------------------------
+// ⑤ 系统短语组
+// ---------------------------------------------------------------------------
+
+/// 定制层的系统短语：`phrases/<id>.phrases.toml`（一个文件一组，同名遮蔽默认的那组），或旧版单文件
+/// `system.phrases.toml`（在场就整体替代默认与本层的全部组）。规则见 `wind_phrase::groups`。
+fn check_phrases(
+    custom_dir: &Path,
+    data_dir: Option<&Path>,
+    manifest: Option<&wind_config::CustomManifest>,
+    rep: &mut Report,
+) {
+    use wind_phrase::groups::{DIR, LEGACY_FILE, SUFFIX, parse_group_doc};
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let legacy = custom_dir.join(LEGACY_FILE);
+    if legacy.is_file() {
+        files.push((LEGACY_FILE.to_string(), legacy));
+    }
+    let has_legacy = !files.is_empty();
+
+    let mut names: Vec<String> = std::fs::read_dir(custom_dir.join(DIR))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    for name in names {
+        let rel = format!("{DIR}/{name}");
+        if name.strip_suffix(SUFFIX).is_none_or(str::is_empty) {
+            rep.warn(
+                rel,
+                None,
+                format!(
+                    "定制层的 {DIR}/ 只读 `<id>{SUFFIX}`，这个文件不会被读取。用户自己的短语\
+                     （`.phrases.dict.yaml`）与开关（`index.toml` / `libs.toml`）只在用户目录里有效，\
+                     放进定制包不起作用。"
+                ),
+                format!(
+                    "要随包预置短语，写成 `{DIR}/<id>{SUFFIX}`；默认关闭或对某些方案关闭，\
+                     写在这个文件开头的 `enabled` / `off_schemas`。"
+                ),
+            );
+        } else if has_legacy {
+            rep.warn(
+                rel,
+                None,
+                format!(
+                    "同一层里还有 {LEGACY_FILE}：它在场时整体替代系统短语，默认的和本层 {DIR}/ \
+                     里的各组都不再读取，这个文件不起作用。"
+                ),
+                format!("二选一：把 {LEGACY_FILE} 里的内容拆进 {DIR}/ 后删掉它，或删掉这个文件。"),
+            );
+        } else {
+            files.push((rel, custom_dir.join(DIR).join(&name)));
+        }
+    }
+
+    let schemas = data_dir.map(|dd| {
+        let mut ids = installed_schema_ids(dd, custom_dir);
+        for id in manifest.iter().flat_map(|m| &m.schemas.hide) {
+            ids.remove(id.trim());
+        }
+        ids
+    });
+    for (rel, path) in files {
+        let doc = std::fs::read_to_string(&path)
+            .map_err(|e| format!("读不出来：{e}"))
+            .and_then(|s| parse_group_doc(&s));
+        let doc = match doc {
+            Ok(d) => d,
+            Err(e) => {
+                rep.error(
+                    rel,
+                    None,
+                    format!("{e}\n整个文件的短语都不会出现，程序照常启动。"),
+                    "按提示修正后重跑本命令；文件须是 UTF-8 编码。",
+                );
+                continue;
+            }
+        };
+        let Some(schemas) = &schemas else { continue };
+        for id in doc.off_schemas.iter().flatten() {
+            if !schemas.contains(id) {
+                rep.warn(
+                    rel.clone(),
+                    Some(format!("off_schemas → {id}")),
+                    format!("这个定制版里没有方案 `{id}`（不存在或已被 hide），这一项不起作用。"),
+                    format!("写方案 id。现有：{}。", join_preview(schemas)),
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 输出
 // ---------------------------------------------------------------------------
 
@@ -1258,6 +1358,11 @@ fn toml_type_name(v: &toml::Value) -> &'static str {
         toml::Value::Table(_) => "表",
         toml::Value::Datetime(_) => "日期",
     }
+}
+
+/// 默认层与定制层合起来的方案 id（未扣除 hide）。
+fn installed_schema_ids(data_dir: &Path, custom_dir: &Path) -> BTreeSet<String> {
+    scan_schema_ids(&[data_dir.join("schemas"), custom_dir.join("schemas")])
 }
 
 /// 各层 `schemas/` 目录里的方案 id（`<id>.schema.toml` 去掉后缀）。

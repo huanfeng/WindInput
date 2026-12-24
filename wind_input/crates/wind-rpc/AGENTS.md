@@ -59,3 +59,7 @@
 - `cargo fmt` 改完必跑。
 
 <!-- MANUAL: 此行以下为人工补充区，重新生成时保留 -->
+
+### 候选符号用户表
+
+emoji.readTable、emoji.saveEntry、emoji.deleteEntry、emoji.createTable、emoji.deleteTable 和 emoji.exportTable 读写用户词表，emoji.tables 列出全部词表及开关、条数，均仅向可信调用方开放，经 data_rpc 交给 wind-webdata。emoji.modules 仍只列清单。config.setEmojiModule 可开关任一附加模块（含系统词表），emoji_category 写 input.emoji.categories；在配置写锁下核对预期值，拒绝不可信调用与降级配置。全部配置写 RPC 与 config.reload 在发布运行时配置后放锁，再广播。宿主 apply_config 不能同步重入配置写 RPC。新增内容接口时同步更新 requires_trusted 和拒绝路径测试。

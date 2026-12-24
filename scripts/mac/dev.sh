@@ -137,6 +137,43 @@ apply_variant() {
 # 变体对应的 .app 目录名 (WindInput / WindInputDev)。
 app_name_for_variant() { [[ "$VARIANT" == dev ]] && echo "WindInputDev" || echo "WindInput"; }
 
+# IME .app 的安装目录。正式版必须在系统域: 任一程序占着「安全输入」时, macOS 只放行系统自带的
+# 和 /Library/Input Methods/ 下的输入法, 装在用户目录的会被直接换掉、菜单里也选不回来。
+# 开发版留在用户域, 免得每次部署都要管理员密码 (代价就是上面这条限制)。
+ime_dir_for_app() {
+    [[ "$1" == WindInputDev ]] && echo "$HOME/Library/Input Methods" || echo "/Library/Input Methods"
+}
+
+# 命令行入口: 服务二进制装后是中文名、又在带空格的目录里, 终端里不好敲。
+# 服务是每个用户各装一份, 所以入口是按 $HOME 转发的脚本, 不能是指向某个用户目录的软链接。
+CLI_SHIM="/usr/local/bin/wind_input"
+CLI_SHIM_MARK="# WindInput command line entry"
+
+# 需 root (或已有写权限)。已有同名文件不是我们写的就不动它。
+install_cli_shim() {
+    if [[ -e "$CLI_SHIM" || -L "$CLI_SHIM" ]] && ! grep -qF "$CLI_SHIM_MARK" "$CLI_SHIM" 2>/dev/null; then
+        warn "$CLI_SHIM 已存在且不是本程序创建的, 跳过命令行入口"
+        return 0
+    fi
+    local tmp; tmp="$(mktemp)"
+    cat > "$tmp" <<SHIM
+#!/bin/sh
+$CLI_SHIM_MARK
+exe="\$HOME/Library/Application Support/WindInput/service/清风输入法服务"
+if [ ! -x "\$exe" ]; then
+    echo "未找到清风输入法服务: \$exe" >&2
+    exit 127
+fi
+# 不带参数会启动服务本身, 它已由系统自动拉起, 这里改为显示帮助。
+[ \$# -eq 0 ] && set -- help
+exec "\$exe" "\$@"
+SHIM
+    "$@" mkdir -p "$(dirname "$CLI_SHIM")" \
+        && "$@" install -m 755 "$tmp" "$CLI_SHIM" \
+        && info "命令行入口: $CLI_SHIM"
+    rm -f "$tmp"
+}
+
 # 服务(重)启后踢掉本变体的 IME app 控制器进程，让 IMK 按需重拉新实例并重连到刚起的服务。
 # 背景: 服务重启会断开 app 侧的请求 socket; app 不会自动重连该通道 (仅 push 通道靠
 # SERVICE_READY 重连), 不重拉则表现为「装完/重启服务后按键无响应」。Windows 侧 TSF DLL
@@ -238,16 +275,28 @@ cargo_build_universal() {
     return 0
 }
 
+# 互传任意文件（feature any-file）：dev 变体与测试版（版本号带预发布后缀）开，正式版不开。
+# 服务、同步进程与设置程序须同开同关；规则同 scripts/dev.sh 的 any_file_on。
+# 结果放进 ANY_FILE_ARGS；展开时用 ${x[@]+...} 写法，bash 3.2 的 set -u 下空数组会报错。
+ANY_FILE_ARGS=()
+set_any_file_args() {
+    ANY_FILE_ARGS=()
+    if [[ "$VARIANT" == dev || "$(repo_version)" == *-* ]]; then
+        ANY_FILE_ARGS=(--features any-file)
+    fi
+}
+
 build_service() {
+    set_any_file_args
     if [[ $UNIVERSAL -eq 1 ]]; then
         bold "==> 编译 Rust service ($VARIANT, universal)"
         cargo_build_universal "$RUST_DIR" "$PROFILE_SUBDIR" wind_input \
-            "${CARGO_BUILD_ARGS[@]}" -p wind_service || return 1
+            "${CARGO_BUILD_ARGS[@]}" ${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"} -p wind_service || return 1
         cargo_build_universal "$RUST_DIR" "$PROFILE_SUBDIR" wind_input_sync \
-            "${CARGO_BUILD_ARGS[@]}" -p wind_sync_host || return 1
+            "${CARGO_BUILD_ARGS[@]}" ${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"} -p wind_sync_host || return 1
     else
         bold "==> 编译 Rust service ($VARIANT)"
-        ( cd "$RUST_DIR" && cargo build "${CARGO_BUILD_ARGS[@]}" -p wind_service -p wind_sync_host ) || return 1
+        ( cd "$RUST_DIR" && cargo build "${CARGO_BUILD_ARGS[@]}" ${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"} -p wind_service -p wind_sync_host ) || return 1
     fi
     return 0
 }
@@ -530,6 +579,8 @@ build_setting() {
         disp="清风输入法设置"; exe_name="wind_setting"
         bid="com.wails.wind_setting"; cargo_sub="release"; cargo_flags=(--release)
     fi
+    set_any_file_args
+    cargo_flags+=(${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"})
     local APP_BUNDLE="$MACOS_DIR/build/$disp.app"
 
     # 1. cargo build (wind_setting package → target/[universal/]<sub>/wind_setting)。
@@ -1123,8 +1174,8 @@ resolve_data() {
     exit 1
 }
 
-# ───────────── app_install (装 .app 到 ~/Library/Input Methods/) ─────────────
-# 用户域安装 (不需 sudo). 装完后系统设置 → 键盘 → 文本输入 → 编辑 → + → 简体中文 → 选 WindInput[开发版]。
+# ───────────── app_install (装 .app 到 Input Methods/, 目录见 ime_dir_for_app) ─────────────
+# 正式版装系统域 (写入时用 sudo), 开发版装用户域。装完后系统设置 → 键盘 → 文本输入 → 编辑 → + → 简体中文 → 选 WindInput[开发版]。
 #
 # 参数:
 #   (无)            装 release build
@@ -1132,6 +1183,7 @@ resolve_data() {
 #   --build         先 build 再装
 #   --uninstall     卸载
 #   --from <dir>    从指定目录装 (内含 <APP_NAME>.app), 供 .pkg postinstall 等离仓库场景.
+#   --place-only    只放文件 (root, 仅正式版); --register-only 只清旧位置并注册 (登录用户)
 app_install() {
     # 变体: release → WindInput; dev → WindInputDev (--dev)。两变体可作为独立输入法共存。
     # EXE_NAME 恒为 WindInput (= CFBundleExecutable): 两变体进程同名, 必须按 .app 路径定位进程,
@@ -1139,8 +1191,9 @@ app_install() {
     local APP_NAME="WindInput"
     local EXE_NAME="WindInput"
     local BUNDLE_ID="to.feng.inputmethod.WindInput"
-    local INSTALL_DIR="$HOME/Library/Input Methods"
+    local INSTALL_DIR
     local SRC_DIR=""
+    local STEP="all"     # all / place (只放文件, root) / register (只注册, 登录用户)
 
     local DO_BUILD=0
     local DO_UNINSTALL=0
@@ -1150,6 +1203,9 @@ app_install() {
             --build) DO_BUILD=1 ;;
             --dev) BUILD_ARGS+=("--dev"); APP_NAME="WindInputDev"; BUNDLE_ID="to.feng.inputmethod.WindInputDev" ;;
             --uninstall) DO_UNINSTALL=1 ;;
+            # .pkg 把安装拆成两步: 写系统目录要 root, TIS 注册必须在登录用户的会话里。
+            --place-only)    STEP="place" ;;
+            --register-only) STEP="register" ;;
             # --from <dir>: 从指定目录装 (内含 <APP_NAME>.app), 供 .pkg postinstall 等离仓库场景.
             --from) shift; SRC_DIR="${1:-}"; [[ -n "$SRC_DIR" ]] || { echo "[错误] --from 缺目录参数" >&2; exit 1; } ;;
             *) echo "[错误] 未知参数: $1" >&2; exit 1 ;;
@@ -1159,12 +1215,21 @@ app_install() {
 
     # 变体派生 (在 --dev/--from 解析后, 不依赖参数顺序)。
     local APP_BUNDLE="${SRC_DIR:-$MACOS_DIR/build}/$APP_NAME.app"
+    INSTALL_DIR="$(ime_dir_for_app "$APP_NAME")"
     local INSTALL_APP="$INSTALL_DIR/$APP_NAME.app"
+    # 旧版正式版装在用户域, 两处并存会让 TIS 指错, 注册前必须删掉。
+    local LEGACY_APP="$HOME/Library/Input Methods/$APP_NAME.app"
+    [[ "$LEGACY_APP" == "$INSTALL_APP" ]] && LEGACY_APP=""
+    # 写系统域时才提权; 本来就是 root (--place-only) 或装用户域则直接执行。
+    local PRIV=()
+    [[ -n "$LEGACY_APP" && $EUID -ne 0 ]] && PRIV=(sudo)
 
-    # 用户域安装一律以普通用户运行 (不要 sudo): ~/Library 归属当前用户, 用 sudo 反而会让
-    # .app / register 进程变成 root 拥有, 引发权限错乱.
-    if [[ $EUID -eq 0 ]]; then
-        err "请以普通用户运行 (用户域 ~/Library 安装, 不要 sudo)."
+    # 除 --place-only 外一律以普通用户运行: TIS 注册与 ~/Library 下的清理都归登录用户,
+    # 整个用 sudo 跑会让 register 进程和文件变成 root 拥有, 引发权限错乱。
+    if [[ "$STEP" == place ]]; then
+        [[ $EUID -eq 0 && -n "$LEGACY_APP" ]] || { err "--place-only 仅用于以 root 安装正式版"; exit 1; }
+    elif [[ $EUID -eq 0 ]]; then
+        err "请以普通用户运行 (不要 sudo; 写系统目录时脚本会自行请求授权)."
         exit 1
     fi
 
@@ -1180,17 +1245,16 @@ app_install() {
         pkill -9 -f "$APP_NAME.app/Contents/MacOS/$EXE_NAME" 2>/dev/null || true
         rm -f /tmp/wind_register.log
 
-        # 2. 删 .app (用户域旧路径 + 历史可能装过的系统域 /Library 都尝试清)
+        # 2. 删 .app (用户域与系统域都清, 系统域需管理员授权)
         local app
-        for app in "$INSTALL_APP" "/Library/Input Methods/$APP_NAME.app"; do
-            if [[ -d "$app" ]]; then
-                if [[ -w "$(dirname "$app")" ]]; then
-                    rm -rf "$app" && info "removed $app"
-                else
-                    info "(跳过 $app: 无写权限, 如需删请手动 sudo rm -rf)"
-                fi
-            fi
+        for app in "$HOME/Library/Input Methods/$APP_NAME.app" "/Library/Input Methods/$APP_NAME.app"; do
+            [[ -d "$app" ]] || continue
+            if [[ "$app" == /Library/* ]]; then sudo rm -rf "$app"; else rm -rf "$app"; fi \
+                && info "removed $app" || warn "未能删除 $app"
         done
+        if [[ "$APP_NAME" == WindInput ]] && grep -qF "$CLI_SHIM_MARK" "$CLI_SHIM" 2>/dev/null; then
+            sudo rm -f "$CLI_SHIM" && info "removed $CLI_SHIM"
+        fi
 
         # 3. 清 HIToolbox plist 内启用项 / 选中项 (本 bundleID 相关)
         #    显式走 /usr/bin/python3 (Apple framework, plistlib 稳定);
@@ -1219,20 +1283,9 @@ else:
     print("    (no HIToolbox entries matched)")
 PY
 
-        # 4. 清缓存 / state (变体目录: dev 用 Caches/WindInputDev + App Support/WindInputDev,
-        #    与 Rust variant::app_dir_name() 对齐; release 用不带后缀的)。
-        local PURGE_DIRS d
-        if [[ "$APP_NAME" == "WindInputDev" ]]; then
-            PURGE_DIRS=("$HOME/Library/Caches/WindInputDev" "$HOME/Library/Application Support/WindInputDev")
-        else
-            PURGE_DIRS=("$HOME/Library/Caches/WindInput" "$HOME/Library/Application Support/WindInput")
-        fi
-        for d in "${PURGE_DIRS[@]}"; do
-            if [[ -d "$d" ]]; then
-                rm -rf "$d"
-                info "removed $d"
-            fi
-        done
+        # 4. 清缓存。用户数据 (Application Support/<变体>) 一律保留: 里面是词库、配置和同步身份。
+        local cache_dir="$HOME/Library/Caches/$APP_NAME"
+        [[ -d "$cache_dir" ]] && rm -rf "$cache_dir" && info "removed $cache_dir"
 
         # 5. *绝不* 跑 lsregister -u / -kill (血泪教训).
         #    - lsregister -u <已删除路径>: 行为未定义, 会污染 LaunchServices DB, 导致系统设置
@@ -1266,6 +1319,7 @@ PY
     [[ -d "$APP_BUNDLE" ]] || { err "未找到 $APP_BUNDLE, 先跑 scripts/mac/dev.sh ${BUILD_ARGS[*]:+dm1}${BUILD_ARGS[*]:-m1}"; exit 1; }
 
     # -------- install --------
+    if [[ "$STEP" != register ]]; then
     bold "==> Install $APP_BUNDLE -> $INSTALL_APP"
 
     # 1. 关掉本变体的旧实例 (IMKit 进程通常常驻; 不杀的话 cp 会被持锁)。
@@ -1276,11 +1330,12 @@ PY
         sleep 0.5
     fi
 
-    # 2. 复制 .app
-    mkdir -p "$INSTALL_DIR"
-    rm -rf "$INSTALL_APP"
-    cp -R "$APP_BUNDLE" "$INSTALL_DIR/"
-    info "已复制 $INSTALL_APP"
+    # 2. 先复制到临时目录, 签好名再放进安装目录: 系统域要 root 才能写, 而 root 用不了
+    #    登录用户钥匙串里的签名证书。
+    local STAGED_DIR STAGED_APP
+    STAGED_DIR="$(mktemp -d)"
+    STAGED_APP="$STAGED_DIR/$APP_NAME.app"
+    cp -R "$APP_BUNDLE" "$STAGED_DIR/" || { err "复制 $APP_BUNDLE 失败"; rm -rf "$STAGED_DIR"; exit 1; }
 
     # 3. ad-hoc 产物: 就地去 hardened-runtime 重签 (实测必要).
     #    app_build 默认产出 `flags=0x10002(adhoc,runtime)` (ad-hoc + hardened runtime).
@@ -1307,18 +1362,39 @@ PY
         # 失败不中止 (.app 已就位, 原签名多半仍可用), 但**必须让人看见**: 重签没成
         # 就等于留着 hardened-runtime 的签名, 症状正是「列表里有、能切、但打不出字」,
         # 而这种症状极易被误判成 TIS 缓存问题去反复注销重登。
-        if ! codesign --force --sign "$SIGN_IDENTITY" --deep "$INSTALL_APP" 2>&1 | sed 's/^/    /'; then
+        if ! codesign --force --sign "$SIGN_IDENTITY" --deep "$STAGED_APP" 2>&1 | sed 's/^/    /'; then
             warn "重签失败! 装好的 .app 仍带原签名(可能含 hardened-runtime)。"
             warn "若切过去打不出字, 先手动重签再试, 而不是反复注销:"
             warn "  codesign --force --sign \"$SIGN_IDENTITY\" --deep \"$INSTALL_APP\""
         fi
-    elif codesign -dv --verbose=2 "$INSTALL_APP" 2>&1 | grep -qi "adhoc"; then
+    elif codesign -dv --verbose=2 "$STAGED_APP" 2>&1 | grep -qi "adhoc"; then
         info "ad-hoc 产物: 去 hardened-runtime 重签 (codesign --force --sign -)"
-        codesign --force --sign - --deep "$INSTALL_APP" 2>&1 | sed 's/^/    /' || true
+        codesign --force --sign - --deep "$STAGED_APP" 2>&1 | sed 's/^/    /' || true
     else
         info "(检测到真实证书签名, 保留原签名不重签)"
     fi
-    codesign -dv --verbose=2 "$INSTALL_APP" 2>&1 | grep -E "Authority|flags|Signature" | sed 's/^/    /'
+    codesign -dv --verbose=2 "$STAGED_APP" 2>&1 | grep -E "Authority|flags|Signature" | sed 's/^/    /'
+
+    # 3b. 放进安装目录。
+    ${PRIV[@]+"${PRIV[@]}"} mkdir -p "$INSTALL_DIR" \
+        && ${PRIV[@]+"${PRIV[@]}"} rm -rf "$INSTALL_APP" \
+        && ${PRIV[@]+"${PRIV[@]}"} cp -R "$STAGED_APP" "$INSTALL_DIR/" \
+        || { err "写入 $INSTALL_DIR 失败"; rm -rf "$STAGED_DIR"; exit 1; }
+    [[ -n "$LEGACY_APP" ]] && ${PRIV[@]+"${PRIV[@]}"} chown -R root:wheel "$INSTALL_APP"
+    rm -rf "$STAGED_DIR"
+    info "已安装 $INSTALL_APP"
+    if [[ -n "$LEGACY_APP" ]]; then
+        install_cli_shim ${PRIV[@]+"${PRIV[@]}"} || warn "命令行入口未安装 (不影响输入)"
+    fi
+    fi
+    [[ "$STEP" == place ]] && return 0
+
+    # 3c. 新位置已就绪, 删掉用户域的旧副本。
+    local MOVED=0
+    if [[ -n "$LEGACY_APP" && -d "$LEGACY_APP" ]]; then
+        pkill -9 -f "$LEGACY_APP/Contents/MacOS/$EXE_NAME" 2>/dev/null || true
+        rm -rf "$LEGACY_APP" && MOVED=1 && info "已删除旧位置的 $LEGACY_APP"
+    fi
 
     # 4. 让系统重新发现 IME bundle.
     #    macOS 改 IME plist 后, 仅 cp 进 Input Methods/ 不足以让系统刷新 "输入源" 列表 ——
@@ -1368,6 +1444,7 @@ PY
     fi
 
     bold "==> Done"
+    [[ $MOVED -eq 1 ]] && warn "安装位置有变: 请注销并重新登录一次, 否则可能选不上 $APP_NAME"
     cat <<EOF
 
   下一步:
@@ -1381,6 +1458,7 @@ PY
          c) codesign -dv "$INSTALL_APP" 应输出 adhoc 签名信息 (flags 不含 runtime)
          d) 注销重登一次系统 (最暴力但有效, 让 TextInputSources 全量重扫)
     2. 切到 $APP_NAME (Ctrl+Space 或菜单栏 IME 切换)
+       注: 已在运行的沙盒应用 (微信 / Safari 等) 如仍无法切换, 完全退出重开即可重建输入源缓存
     3. 在任意文本框敲一个字母键, 然后:
          log stream --predicate 'process == "WindInput"' --info --debug
 
@@ -1642,9 +1720,9 @@ install_app() {
     build_app || { err ".app 构建失败, 不予安装"; return 1; }
     bold "==> 安装 app ($VARIANT)"
     app_install ${APP_VARIANT_FLAG[@]+"${APP_VARIANT_FLAG[@]}"}
-    # 防复发: 删掉 build/ 里的 .app 并注销其 LS 登记。它与 ~/Library 里的真身同 bundle-ID,
+    # 防复发: 删掉 build/ 里的 .app 并注销其 LS 登记。它与装好的真身同 bundle-ID,
     # 留着会被 LaunchServices 自动登记成「重复输入源」, TIS 可能错指向它(尤其路径后被删=
-    # 幽灵)→ 控制器拉不起 → 无法输入。真身已装在 ~/Library, build/ 仅中间产物, 可删。
+    # 幽灵)→ 控制器拉不起 → 无法输入。真身已装好, build/ 仅中间产物, 可删。
     local appname; appname="$(app_name_for_variant)"
     local built="$MACOS_DIR/build/$appname.app"
     if [[ -d "$built" ]]; then
@@ -1670,7 +1748,7 @@ install_app() {
 check_accessibility_grant() {
     # bundleID 从已装 .app 的 plist 直接读，避免在此再复制一份变体派生规则。
     local appname; appname="$(app_name_for_variant)"
-    local app_path="$HOME/Library/Input Methods/$appname.app"
+    local app_path; app_path="$(ime_dir_for_app "$appname")/$appname.app"
     [[ -d "$app_path" ]] || return 0
     local bid
     bid="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" \
@@ -1757,7 +1835,7 @@ do_status() {
     launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -E 'state =|pid =' | head || warn "service 未注册"
     info "二进制: $(ls -la "$APP_SUPPORT/service/"*服务* 2>/dev/null | awk '{print $6,$7,$8}' | head -1)"
     info "push socket: $([[ -S "$APP_SUPPORT/bridge_push.sock" ]] && echo 存在 || echo 缺失)"
-    local app="$HOME/Library/Input Methods/$(app_name_for_variant).app"
+    local app; app="$(ime_dir_for_app "$(app_name_for_variant)")/$(app_name_for_variant).app"
     info ".app 签名: $(codesign -dv --verbose=2 "$app" 2>&1 | grep -E 'flags=' | sed 's/.*flags/flags/' || echo 未装)"
     info "IME 进程: $(pgrep -fl "Input Methods/$(app_name_for_variant)" | head -1 || echo 未运行)"
 }
@@ -2148,14 +2226,30 @@ PY
 
     local TITLE="清风输入法$([[ "$PROFILE" == dev ]] && echo '开发版') $VERSION"
     local DIST_XML="$SCRIPTS/distribution.xml"
+    # 正式版首次装到系统域 (含从用户域旧位置升级) 后, 当前登录会话还记着旧的输入源, 选了会被
+    # 弹回, 要重新登录; 之后的升级位置不变, 不必打扰。做法是附带一个要求注销的空包, 只在系统域
+    # 还没有本应用时选中 (start_selected 只在安装前算一次)。pkg-ref 的 onConclusionScript 未能证实有效, 不用。
+    local RELOGIN_LINE="" RELOGIN_CHOICE=""
+    if [[ "$PROFILE" != dev ]]; then
+        pkgbuild --nopayload --identifier "$PKG_ID.relogin" --version "$PKG_VERSION" "$SCRIPTS/relogin.pkg" >/dev/null
+        RELOGIN_LINE='<line choice="relogin"/>'
+        RELOGIN_CHOICE="    <script>
+    function firstSystemInstall() {
+        return !system.files.fileExistsAtPath(\"/Library/Input Methods/$APP_NAME.app\");
+    }
+    </script>
+    <choice id=\"relogin\" title=\"relogin\" visible=\"false\" start_selected=\"firstSystemInstall()\"><pkg-ref id=\"$PKG_ID.relogin\"/></choice>
+    <pkg-ref id=\"$PKG_ID.relogin\" version=\"$PKG_VERSION\" onConclusion=\"RequireLogout\">relogin.pkg</pkg-ref>"
+    fi
     cat > "$DIST_XML" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
     <title>$TITLE</title>
     <options customize="never" require-scripts="true" hostArchitectures="$HOST_ARCHS"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
-    <choices-outline><line choice="default"/></choices-outline>
+    <choices-outline><line choice="default"/>$RELOGIN_LINE</choices-outline>
     <choice id="default" title="$TITLE"><pkg-ref id="$PKG_ID"/></choice>
+$RELOGIN_CHOICE
     <pkg-ref id="$PKG_ID" version="$PKG_VERSION" onConclusion="none">$(basename "$COMPONENT_PKG")</pkg-ref>
 </installer-gui-script>
 XML

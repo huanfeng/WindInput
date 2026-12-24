@@ -491,7 +491,7 @@ impl Coordinator {
 
     /// 历史文本在屏幕上实际呈现的形态：按当前简繁方向转换一次（与上屏出口同一转换器）。
     /// 一对多变体由调用方经 `shown` 显式给出，不走这里。
-    fn history_shown_form(&self, text: &str) -> String {
+    pub(crate) fn history_shown_form(&self, text: &str) -> String {
         let conv = match self
             .conv_dir_mirror
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -1244,6 +1244,8 @@ impl Coordinator {
         let host = wind_phrase::PhraseHost {
             clip: &clip,
             reverse: &reverse,
+            sync_clip: &|n| self.sync_clip_for_display(input, n),
+            sync_clip_on: &|| self.sync_clip_enabled(),
         };
         let mut expanded: Vec<Candidate> = Vec::with_capacity(raw.len());
         for cand in raw.into_iter() {
@@ -1407,6 +1409,8 @@ impl Coordinator {
         // 走不到记录点，而陈旧记录比没有更危险。这是唯一的失效点，缓冲清空、中间编辑、方案切换
         // 都由这条按前缀关系的淘汰覆盖。
         short_code_yield::evict_stale(&mut state.shortcode_tops, &state.input_buffer);
+        // 同步剪贴板的显示快照按轮作废：本轮显示什么，选中就取什么（见 `clip_history`）。
+        self.begin_received_clips_build();
         if state
             .expanded_group
             .as_ref()
@@ -1538,6 +1542,8 @@ impl Coordinator {
             let host = wind_phrase::PhraseHost {
                 clip: &clip,
                 reverse: &reverse,
+                sync_clip: &|n| self.sync_clip_for_display(&state.input_buffer, n),
+                sync_clip_on: &|| self.sync_clip_enabled(),
             };
             for hit in phrases.lookup(&state.input_buffer, &recent, &host, &phrase_scope) {
                 exact_phrase_shown = true;
@@ -4347,6 +4353,12 @@ impl Coordinator {
         let preedit = state.preedit.clone();
         // 顶码后宿主光标已前移：复位首显延迟，使余码候选窗在 reflow 后的新坐标首显（对齐 Go）。
         self.reset_first_show();
+        // 余码新组合的首显不能用上屏前的旧坐标：打上「上屏后」标记，兜底到期不记为临时坐标，
+        // 随后到的权威坐标才会把候选窗挪到新插入点（否则偏差在容差内被吞，窗口停在前一字处）。
+        if !remainder.is_empty() {
+            self.first_show_after_commit
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.notify_ui_update(state);
         let has_comp = !remainder.is_empty();
         // direct_commit：真提交顶出文本，余码新组合延迟到触发键 keyup 才开（仅有余码时分叉）。
@@ -5423,6 +5435,8 @@ impl Coordinator {
         chinese_mode: bool,
         main_path: bool,
     ) {
+        // 这条通路改了宿主组合串却不经按键出口，嵌入高亮候选记下的那份随之作废。
+        self.forget_inline_preview();
         let act = match self.syllable_separator_for(main_path) {
             Some(sep) => act.clone().with_syllable_separator(&sep),
             None => act.clone(),
