@@ -1621,6 +1621,13 @@ double clampScale(double s)
 
 double X11CandidatePanel::hostScale(double textScaling)
 {
+    // 显式指定优先：KDE XWayland 的 RESOURCE_MANAGER 不继承桌面缩放（Xft.dpi 仍是 96），
+    // 改不了 XWayland 就由用户按屏幕物理密度指定（配置方法见 docs/design/linux-kde-configuration.md）。
+    if (const char* env = std::getenv("WIND_INPUT_HOST_SCALE"); env && *env) {
+        if (double v = std::atof(env); v >= 1.0 && v <= 4.0) {
+            return v;
+        }
+    }
     if (!conn_) {
         ensureConnection(); // 没有连接才连：不会销毁任何现有窗口 / 事件源
     }
@@ -1714,6 +1721,28 @@ std::optional<std::pair<int32_t, int32_t>> X11CandidatePanel::pointerPosition()
     std::pair<int32_t, int32_t> p{r->root_x, r->root_y};
     std::free(r);
     return p;
+}
+std::optional<Rect> X11CandidatePanel::activeWindowGeometry()
+{
+    if (!connectionUsable() || activeWindow_ == XCB_NONE) {
+        return std::nullopt;
+    }
+    auto* g = xcb_get_geometry_reply(conn_, xcb_get_geometry(conn_, activeWindow_), nullptr);
+    if (!g) {
+        return std::nullopt;
+    }
+    // geometry 的 x/y 是相对父窗口的；经 translate_coordinates 换算到根窗口坐标才是全局位置，
+    // 多显示器 / 窗口化不依赖「父窗口即根窗口」的巧合（评审意见）。
+    auto* t = xcb_translate_coordinates_reply(
+        conn_, xcb_translate_coordinates(conn_, activeWindow_, screen_->root, 0, 0), nullptr);
+    if (!t) {
+        std::free(g);
+        return std::nullopt;
+    }
+    Rect r{int32_t(t->dst_x), int32_t(t->dst_y), int32_t(g->width), int32_t(g->height)};
+    std::free(g);
+    std::free(t);
+    return r;
 }
 
 } // namespace windlinux

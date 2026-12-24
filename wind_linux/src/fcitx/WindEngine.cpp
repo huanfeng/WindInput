@@ -34,7 +34,6 @@
 #include <fstream>
 #include <vector>
 #include <tuple>
-#include <tuple>
 #include <unistd.h>
 #include <dlfcn.h>
 
@@ -689,6 +688,18 @@ uint64_t WindEngine::inputScopeMask(fcitx::InputContext* ic) const
 }
 
 namespace {
+namespace fs = std::filesystem;
+
+/// video.txt 的缓存：只有 mtime 变了才重新遍历 userdata 并读文件。
+/// 每次光标更新都会走到这里，不能每键一趟目录遍历（评审意见）。
+struct Dota2ResolutionCache
+{
+    std::optional<fs::path> path;
+    fs::file_time_type mtime{};
+    bool valid = false;
+    std::optional<std::pair<int, int>> value;
+};
+Dota2ResolutionCache dota2ResolutionCache;
 
 /// 读取 Dota2 用户配置里的内部渲染分辨率（video.txt: setting.defaultres/defaultresheight）。
 std::optional<std::pair<int, int>> dota2ConfiguredResolution()
@@ -723,7 +734,12 @@ std::optional<std::pair<int, int>> dota2ConfiguredResolution()
         }
     }
     if (best.empty()) {
+        dota2ResolutionCache = {};
         return std::nullopt;
+    }
+    if (dota2ResolutionCache.valid && dota2ResolutionCache.path == best
+        && dota2ResolutionCache.mtime == bestTime) {
+        return dota2ResolutionCache.value;
     }
     std::ifstream in(best);
     if (!in) {
@@ -756,9 +772,14 @@ std::optional<std::pair<int, int>> dota2ConfiguredResolution()
         }
     }
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384) {
+        dota2ResolutionCache = {};
         return std::nullopt;
     }
-    return std::make_pair(w, h);
+    dota2ResolutionCache.path = best;
+    dota2ResolutionCache.mtime = bestTime;
+    dota2ResolutionCache.valid = true;
+    dota2ResolutionCache.value = std::make_pair(w, h);
+    return dota2ResolutionCache.value;
 }
 
 /// Dota2 的 XIM 坐标以 video.txt 内部分辨率上报，按当前 X11 窗口逻辑尺寸动态换算。
@@ -799,8 +820,10 @@ std::optional<std::pair<int32_t, int32_t>> dota2MatchFallbackCaret(X11CandidateP
     if (!geo || geo->w <= 0 || geo->h <= 0) {
         return std::nullopt;
     }
-    const int32_t x = int32_t(std::lround(double(geo->w) * 0.34714));
-    const int32_t y = int32_t(std::lround(double(geo->h) * 0.73241));
+    // geo 已是根窗口坐标（activeWindowGeometry 做过 translate_coordinates）；比例乘在窗口
+    // 左上角上，多显示器 / 窗口化也能落在聊天框上。
+    const int32_t x = geo->x + int32_t(std::lround(double(geo->w) * 0.34714));
+    const int32_t y = geo->y + int32_t(std::lround(double(geo->h) * 0.73241));
     return std::make_pair(x, y);
 }
 
