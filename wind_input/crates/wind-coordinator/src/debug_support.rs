@@ -135,6 +135,31 @@ impl Coordinator {
             .collect()
     }
 
+    /// 光标联想在 `before|after` 处会给的候选（显示文本，不改状态；评测 / 诊断用）。
+    pub fn debug_cursor_assoc(&self, before: &str, after: &str) -> Vec<String> {
+        self.debug_cursor_assoc_with(before, after, crate::handle_assoc::CursorAssocRules::ALL)
+    }
+
+    /// 同 [`Self::debug_cursor_assoc`]，可拆开规则（评测比较各条规则的作用）。
+    pub fn debug_cursor_assoc_with(
+        &self,
+        before: &str,
+        after: &str,
+        rules: crate::handle_assoc::CursorAssocRules,
+    ) -> Vec<String> {
+        let cfg = self.assoc_config();
+        self.cursor_assoc_hits_with(&cfg, before, after, rules)
+            .into_iter()
+            .map(|h| {
+                if cfg.kind.shows_continuation() {
+                    h.commit_text().to_string()
+                } else {
+                    h.text
+                }
+            })
+            .collect()
+    }
+
     /// 当前生效的联想类型（`off` / `smart` / ...，取 Debug 名小写；测试/诊断用）。
     pub fn debug_assoc_kind(&self) -> String {
         format!("{:?}", self.assoc_config().kind).to_lowercase()

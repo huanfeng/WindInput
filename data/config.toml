@@ -740,6 +740,9 @@ prefix = true
 # 标点与符号（静态规则表）。桌面默认关，移动端在 [mobile.association] 里开：
 # 实体键盘上标点一键可达，弹出一串标点干扰大于收益；软键盘切键盘层麻烦，从候选里点更省事。
 punct = false
+# 光标联想：把光标挪到正文中间某处（无选区、没在打字）时，按光标前后的正文出联想。
+# 要宿主报光标前后的正文；桌面默认关，只在记事本类纯文本编辑器里试用。见 docs/design/association.md §3.5。
+cursor = false
 
 # 启动默认状态。
 [input.default]
@@ -1857,6 +1860,9 @@ select_keys_commit = false
 # 桌面的退格为 true（见 [input.association] 的 backspace_cancels_only），误触删字代价大。
 enter_cancels_only = false
 backspace_cancels_only = false
+
+# 光标联想。移动端开启：改字时点到哪，联想就按那里的上下文给。桌面为 false（见 [input.association] 的 cursor）。
+cursor = true
 
 # 移动端整句语法模型。
 [mobile.grammar]

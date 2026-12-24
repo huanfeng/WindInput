@@ -211,6 +211,40 @@ struct BigramWords<'a> {
 /// 光标前文留几个字。「下一词」表只看 4 个字，多留一些给以后整句的上文用（语法模型）。
 pub(crate) const PRECEDING_KEEP_CHARS: usize = 32;
 
+/// 判「光标在词中间」时看逐字接续表的前几名（表里每行最多 12 个，即看整行），
+/// 见 [`wind_assoc::cursor::cursor_mid_word`]。取值依据见 `docs/design/association.md` §3.5。
+pub const CURSOR_MID_WORD_TOP: usize = 12;
+
+/// 光标联想的三条规则（见 [`Coordinator::cursor_assoc_hits_with`]）；生产恒用 [`Self::ALL`]。
+#[derive(Debug, Clone, Copy)]
+pub struct CursorAssocRules {
+    /// 光标前按词库切出整词当上文；关 = 只拿最后一个字（按逐字上屏处理）。
+    pub split_word: bool,
+    /// 光标落在词中间不出：按逐字接续表的前几名判（`0` = 不判）。
+    pub mid_word_top: usize,
+    /// 按光标后的正文去掉重复与冲突的标点。
+    pub after_filter: bool,
+}
+
+impl CursorAssocRules {
+    pub const ALL: Self = Self {
+        split_word: true,
+        mid_word_top: CURSOR_MID_WORD_TOP,
+        after_filter: true,
+    };
+}
+
+/// 两段光标前文的末尾 [`PRECEDING_KEEP_CHARS`] 个字是否相同（核心只留这么长，宿主可能给得更长）。
+fn same_tail(a: &str, b: &str) -> bool {
+    let tail = |s: &str| {
+        let n = s.chars().count();
+        s.char_indices()
+            .nth(n.saturating_sub(PRECEDING_KEEP_CHARS))
+            .map_or(s.len(), |(i, _)| i)
+    };
+    a[tail(a)..] == b[tail(b)..]
+}
+
 fn pop_chars(s: &mut String, count: usize) {
     for _ in 0..count {
         if s.pop().is_none() {
@@ -648,6 +682,12 @@ impl Coordinator {
         let preceding = self.preceding_text();
         let preceding = preceding.strip_suffix(on_screen).unwrap_or(&preceding);
         let hits = self.assoc_hits(&cfg, preceding, text, self.assoc_char_wise());
+        self.enter_assoc_with(state, hits, &cfg)
+    }
+
+    /// 拿算好的联想候选进入联想态；`hits` 为空则什么都不做、返回 false。
+    /// 上屏后的联想与光标联想共用，调用契约同 [`Self::maybe_enter_assoc`]。
+    fn enter_assoc_with(&self, state: &mut State, hits: Vec<AssocHit>, cfg: &AssocConfig) -> bool {
         if hits.is_empty() {
             return false;
         }
@@ -685,6 +725,86 @@ impl Coordinator {
         self.unpin_composition_anchor_if_shown();
         self.arm_assoc_hide(cfg.hide_after_ms);
         true
+    }
+
+    /// 光标前后的正文 → 联想候选（不改状态）。光标前切不出上文、或光标落在词中间 → 空。
+    /// `cursor_moved` 与评测 / 诊断共用这一份。见 `docs/design/association.md` §3.5。
+    pub(crate) fn cursor_assoc_hits(
+        &self,
+        cfg: &AssocConfig,
+        before: &str,
+        after: &str,
+    ) -> Vec<AssocHit> {
+        self.cursor_assoc_hits_with(cfg, before, after, CursorAssocRules::ALL)
+    }
+
+    /// [`Self::cursor_assoc_hits`] 可拆开规则的版本，只给评测比较各条规则的作用。
+    pub(crate) fn cursor_assoc_hits_with(
+        &self,
+        cfg: &AssocConfig,
+        before: &str,
+        after: &str,
+        rules: CursorAssocRules,
+    ) -> Vec<AssocHit> {
+        use wind_assoc::cursor::{cursor_mid_word, retain_for_after, split_cursor_word};
+        let schema = self.engine_mgr.assoc_word_schema();
+        let known = |w: &str| self.engine_mgr.word_known(&schema, w);
+        let cw = if rules.split_word {
+            split_cursor_word(before, known)
+        } else {
+            split_cursor_word(before, |_| Some(false))
+        };
+        let Some(cw) = cw else {
+            return Vec::new();
+        };
+        let (preceding, word) = before.split_at(cw.at);
+        if rules.mid_word_top > 0 {
+            let table = self.assoc_bigram();
+            let row = table.as_deref().and_then(|t| t.char_wise_row(word));
+            let ranked = row
+                .as_deref()
+                .map(|r| &r[..r.len().min(rules.mid_word_top)]);
+            if cursor_mid_word(word, after, known, ranked) {
+                return Vec::new();
+            }
+        }
+        // 切不准（词库没就绪）时按逐字上屏处理：下一词源会向前文借字把词凑回来。
+        let mut hits = self.assoc_hits(cfg, preceding, word, cw.unsure || !rules.split_word);
+        if rules.after_filter {
+            retain_for_after(&mut hits, after);
+        }
+        hits
+    }
+
+    /// 宿主报来光标落点：`before` / `after` 是光标前后的正文（不含组合区，各取几十个字即可），
+    /// `selection` = 有选区（此时 `before` 是选区起点之前）。返回是否进了联想态（候选已推给界面）。
+    ///
+    /// 光标前文与核心自己跟踪的一致 = 我们自己上屏 / 删字的回声（宿主的回报是异步的），什么都不做。
+    /// 不一致 = 用户挪了光标或别人改了正文：更新前文、断开下一词学习、收掉旧位置的联想；
+    /// 开着光标联想（`cursor`）、没在打字、无选区时按新位置出联想。
+    pub fn cursor_moved(&self, before: &str, after: &str, selection: bool) -> bool {
+        if !selection && same_tail(&self.preceding_text(), before) {
+            return false;
+        }
+        self.set_preceding_text(before);
+        self.note_host_wrote_text("cursor_moved");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.input_buffer.is_empty() {
+            return false;
+        }
+        let exited = self.exit_assoc(&mut state, AssocExit::CaretMoved);
+        let cfg = self.assoc_config();
+        let entered = !selection
+            && cfg.kind != AssocKind::Off
+            && self.assoc_flag(|a| a.cursor, |m| m.cursor)
+            && {
+                let hits = self.cursor_assoc_hits(&cfg, before, after);
+                self.enter_assoc_with(&mut state, hits, &cfg)
+            };
+        if entered || exited {
+            self.notify_ui_update(&state);
+        }
+        entered
     }
 
     /// 起自动隐藏计时。`ms == 0` = 不自动隐藏（仍会 bump generation 作废旧计时）。

@@ -3352,6 +3352,12 @@ pub struct AssociationConfig {
     /// 打完一个字就弹一串标点干扰远大于收益；软键盘上打标点要切层，从候选里点更省事。
     #[serde(default)]
     pub punct: bool,
+    /// 光标联想：用户把光标挪到正文里某处（无选区、没在打字）时，按光标前后的正文出联想。
+    ///
+    /// 要宿主报光标前后的正文才有用。桌面默认关：只在记事本类纯文本编辑器里试用，
+    /// 移动端在 [`MobileAssociationConfig::cursor`] 里开。见 `docs/design/association.md` §3.5。
+    #[serde(default)]
+    pub cursor: bool,
 }
 
 impl Default for AssociationConfig {
@@ -3370,6 +3376,7 @@ impl Default for AssociationConfig {
             bigram: true,
             prefix: true,
             punct: false,
+            cursor: false,
         }
     }
 }
@@ -3472,6 +3479,9 @@ pub struct MobileAssociationConfig {
     /// （[`AssociationConfig::backspace_cancels_only`]）；手机上退格就是要删字，吃掉一次成了「删不掉」。
     #[serde(default)]
     pub backspace_cancels_only: bool,
+    /// 移动端开：改字时点到哪，联想就按那里的上下文给。桌面默认关（[`AssociationConfig::cursor`]）。
+    #[serde(default = "default_true")]
+    pub cursor: bool,
 }
 
 impl Default for MobileAssociationConfig {
@@ -3484,6 +3494,7 @@ impl Default for MobileAssociationConfig {
             select_keys_commit: false,
             enter_cancels_only: false,
             backspace_cancels_only: false,
+            cursor: true,
         }
     }
 }

@@ -101,6 +101,13 @@ impl AssocBigram {
         None
     }
 
+    /// 单字的逐字接续行（[`CHAR_WISE_MARK`] 行）：词内接续与下一词按同一概率排好的后继。
+    /// 没有这一行（生僻字）→ `None`。
+    pub fn char_wise_row(&self, ch: &str) -> Option<Vec<&str>> {
+        self.find(&format!("{CHAR_WISE_MARK}{ch}"))
+            .map(|i| self.successors(i))
+    }
+
     /// 带光标前文查：上文 = `preceding`（上屏前光标前的正文）+ `commit`（这次上屏的）。
     ///
     /// 逐字上屏时整词被拆开了（五笔打「今」「天」两个字），只拿 `commit`「天」去查，

@@ -609,6 +609,19 @@ impl MobileCore {
         self.coord.set_preceding_text(&text);
     }
 
+    /// 光标被挪动或正文被改过之后报（Android `onUpdateSelection`，没有组合区时）：光标前后的
+    /// 正文各几十个字，`selection` = 有选区（`before` 取选区起点之前）。
+    ///
+    /// 核心自己判断这是不是自己上屏的回声；用户挪了光标就收掉旧位置的联想，开着光标联想
+    /// （`[mobile.association] cursor`）时按新位置出联想，候选经界面回调推给宿主。返回是否出了联想。
+    /// 有它就不必再报 [`Self::set_preceding_text`]。
+    pub fn cursor_moved(&self, before: String, after: String, selection: bool) -> bool {
+        if !before.ends_with(' ') {
+            self.auto_spaced.store(false, Ordering::Relaxed);
+        }
+        self.coord.cursor_moved(&before, &after, selection)
+    }
+
     /// 焦点获得（对应 Android `onStartInput`）。
     pub fn focus_gained(&self) {
         self.auto_spaced.store(false, Ordering::Relaxed);

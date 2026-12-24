@@ -20,6 +20,7 @@
 use std::collections::HashSet;
 
 pub mod bigram;
+pub mod cursor;
 pub mod punct;
 
 /// 联想的上文。

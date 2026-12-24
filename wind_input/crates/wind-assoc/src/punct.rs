@@ -58,13 +58,13 @@ pub fn tail_kind(text: &str) -> TailKind {
     }
 }
 
-fn is_han(c: char) -> bool {
+pub(crate) fn is_han(c: char) -> bool {
     // CJK 统一表意文字基本区。扩展区不纳入：那些字极少出现在日常输入的句尾，
     // 而放宽范围会把一堆符号误判成汉字。
     ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-fn is_punct_char(c: char) -> bool {
+pub(crate) fn is_punct_char(c: char) -> bool {
     matches!(
         c,
         '，' | '。'

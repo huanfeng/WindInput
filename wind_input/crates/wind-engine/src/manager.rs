@@ -1579,6 +1579,25 @@ impl EngineManager {
             .collect()
     }
 
+    /// 这串文本是不是词（系统词 / 用户词 / 临时词任一有它）；系统反查索引没就绪 → `None`。
+    ///
+    /// 与 [`Self::assoc_word_known`] 的区别：那个判不了就放行（`true`），这里要把「判不了」如实
+    /// 交给调用方——光标联想拿它从光标往前切词，把判不了当成「是词」会切出错的上文。
+    pub fn word_known(&self, schema_id: &str, text: &str) -> Option<bool> {
+        let sys = self.reverse_index_if_ready(schema_id)?;
+        if sys.codes_of(text).is_some() {
+            return Some(true);
+        }
+        let user = self.store.as_ref().and_then(|store| {
+            crate::user_assoc::get_or_refresh(
+                &self.user_assoc,
+                store,
+                &self.data_schema_id(schema_id),
+            )
+        });
+        Some(user.is_some_and(|u| u.contains(text)))
+    }
+
     /// 词语联想里这个词还在不在（用户词 / 临时词 / 系统词任一有它）。
     ///
     /// 供联想历史（History）读端过滤：历史表只记「上文 → 词」，删词时不级联清理，
