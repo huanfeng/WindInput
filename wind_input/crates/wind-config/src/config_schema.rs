@@ -431,6 +431,7 @@ static REGISTRY: &[ConfigField] = &[
     f("input.buffer_symbol_chars", Str),
     f("input.numpad_behavior", Str),
     f("input.numpad_half_width", Bool),
+    f("input.numpad_temp_english", Bool),
     // 启动默认状态（原 general 域）
     f("input.default.remember_last_state", Bool),
     f("input.default.state_scope", Enum(&["global", "app"])),

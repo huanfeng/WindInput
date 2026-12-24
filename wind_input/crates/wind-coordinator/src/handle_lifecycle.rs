@@ -988,7 +988,7 @@ impl Coordinator {
         }
     }
 
-    /// 复位三种独占输入模式（临时英文/临时拼音/快捷输入）的状态。仅清空，不负责上屏；
+    /// 复位全部独占输入模式（`ModeKind` 各变体与快捷加词）的残留状态。仅清空，不负责上屏；
     /// 调用方需在调用前取出待上屏文本（如模式切换时的临时英文缓冲）。
     pub(crate) fn reset_exclusive_modes(&self, state: &mut State) {
         let dirty = state.active.is_some();
@@ -997,6 +997,7 @@ impl Coordinator {
         state.temp_english_buffer.clear();
         state.temp_english_cursor = 0;
         state.temp_english_prefix.clear();
+        state.numpad_temp_english_buffer.clear();
         state.temp_pinyin_buffer.clear();
         state.temp_pinyin_cursor = 0;
         state.temp_pinyin_prefix.clear();

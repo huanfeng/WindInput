@@ -219,6 +219,7 @@ impl Coordinator {
             Some(ModeKind::Reverse) => Some("reverse"),
             Some(ModeKind::Mix(_)) => Some("mix"),
             Some(ModeKind::AuxCode) => Some("aux_code"),
+            Some(ModeKind::NumpadTempEnglish) => Some("numpad_temp_english"),
             None => None,
         }
     }

@@ -2486,7 +2486,8 @@ impl Coordinator {
         if state.input_buffer.is_empty() {
             state.has_more = false;
             state.candidate_input.clear();
-            // 缓冲空但有已转换前缀（逐步转换中删空剩余拼音）：组合区仍显示前缀。
+            // 缓冲空但有已转换前缀（满码空码清空只清余码与候选）：组合区仍显示前缀。
+            // 退格对已转换段走段回退，删不出这个态。
             state.preedit = state.committed_text.clone();
             return InputOutcome::Normal;
         }
@@ -2636,6 +2637,10 @@ impl Coordinator {
         if matches!(state.active, Some(ModeKind::AuxCode)) {
             return;
         }
+        // 小键盘临英恒无候选，`has_more` 是进入前那一帧的残留：按主路扩容会把中文候选带回来。
+        if !Self::candidates_rebuild_from_input_buffer(state) {
+            return;
+        }
         let new_limit =
             (state.candidate_limit.saturating_mul(2)).min(wind_engine::engine::CANDIDATE_LIMIT_CAP);
         if new_limit <= state.candidate_limit {
@@ -2702,6 +2707,8 @@ impl Coordinator {
             Some(ModeKind::Url) | Some(ModeKind::Email) => return None,
             // Unicode 模式同理：数字键全是十六进制位。上屏走空格/回车（`handle_unicode_key`）。
             Some(ModeKind::Unicode) => return None,
+            // 小键盘临英无候选，不存在按序号选中的语义。
+            Some(ModeKind::NumpadTempEnglish) => return None,
             // 走 `aux_code_committed` 而不是 `commit_selected`：部分消费时辅助码要留在模式内重建会话
             // 继续筛，与轻敲 Shift 选同一候选的行为保持一致。
             Some(ModeKind::AuxCode) => {
@@ -2760,6 +2767,7 @@ impl Coordinator {
             Some(ModeKind::Url) => self.commit_url(state, true),
             Some(ModeKind::Email) => self.commit_email(state, true),
             Some(ModeKind::Unicode) => self.commit_unicode(state),
+            Some(ModeKind::NumpadTempEnglish) => return None,
         })
     }
 
@@ -3010,6 +3018,8 @@ impl Coordinator {
             }
             // 辅助码缓冲纯追加（尾增尾删，无光标编辑），不走 BufEdit。
             ModeKind::AuxCode => return None,
+            // 小键盘临英缓冲同样纯追加，无光标编辑。
+            ModeKind::NumpadTempEnglish => return None,
         })
     }
 
@@ -3017,7 +3027,7 @@ impl Coordinator {
     /// `update_*_candidates` 的 `state.preedit` 组装同源（preedit = 前缀 + 主体）。
     ///
     /// 临拼 / mix 的主体是引擎 `preedit_display`（含插入的音节分隔符，与缓冲不同形），取自
-    /// `overlay_body`；临英 / 特殊 / URL 的主体恒等于自身缓冲，直接用缓冲。
+    /// `overlay_body`；临英 / 特殊 / URL / 小键盘临英的主体恒等于自身缓冲，直接用缓冲。
     fn overlay_caret_parts(state: &State) -> Option<(String, &str, &str, usize)> {
         Some(match state.active? {
             ModeKind::TempPinyin => (
@@ -3070,6 +3080,18 @@ impl Coordinator {
                 let buf = overlay.session.buffer();
                 (overlay.preedit_prefix.clone(), buf, buf, buf.len())
             }
+            // 小键盘临英：只读前缀 = 已转换前缀 + 原编码（用户所打的大小写），主体 = 追加缓冲，光标恒在串尾。
+            // 与 `sync_numpad_temp_english_preedit` 的 preedit 拼法同源。
+            ModeKind::NumpadTempEnglish => (
+                format!(
+                    "{}{}",
+                    state.committed_text,
+                    preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased)
+                ),
+                &state.numpad_temp_english_buffer,
+                &state.numpad_temp_english_buffer,
+                state.numpad_temp_english_buffer.len(),
+            ),
         })
     }
 
@@ -3115,7 +3137,8 @@ impl Coordinator {
             | ModeKind::Special(_)
             | ModeKind::RareChar
             | ModeKind::Reverse
-            | ModeKind::AuxCode => return None,
+            | ModeKind::AuxCode
+            | ModeKind::NumpadTempEnglish => return None,
         };
         state
             .overlay_body
@@ -3268,7 +3291,8 @@ impl Coordinator {
                 | ModeKind::Special(_)
                 | ModeKind::RareChar
                 | ModeKind::Reverse
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => return,
         };
         // 空缓冲时组合区只剩前缀，由各自的刷新函数写好，不在这里动。
@@ -3302,7 +3326,8 @@ impl Coordinator {
                 | ModeKind::Unicode
                 | ModeKind::Special(_)
                 | ModeKind::RareChar
-                | ModeKind::Reverse,
+                | ModeKind::Reverse
+                | ModeKind::NumpadTempEnglish,
             ) => return,
         }
         let body = self.effective_preedit_body(state).to_string();
@@ -3346,9 +3371,13 @@ impl Coordinator {
                     .is_none_or(|ch| !self.temp_english_char_allowed(ch))
             }
             None
-            | Some(ModeKind::Url | ModeKind::Email | ModeKind::Unicode | ModeKind::AuxCode) => {
-                false
-            }
+            | Some(
+                ModeKind::Url
+                | ModeKind::Email
+                | ModeKind::Unicode
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
+            ) => false,
         };
         self.apply_session_action(state, data, include_printable)
     }
@@ -3413,7 +3442,8 @@ impl Coordinator {
                 | ModeKind::RareChar
                 | ModeKind::Reverse
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => None,
         }
     }
@@ -3476,7 +3506,8 @@ impl Coordinator {
                 | ModeKind::Email
                 | ModeKind::Unicode
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => return None,
         };
         // 空码只在特殊模式（浏览态）合法；主输入路空码无候选。
@@ -4774,6 +4805,8 @@ impl Coordinator {
         } else if state.active == Some(ModeKind::TempEnglish) {
             // 临英的码在 `temp_english_buffer`，主路径读空的 `input_buffer` 会把候选窗当场清空。
             self.update_temp_english_candidates(state);
+        } else if state.active == Some(ModeKind::NumpadTempEnglish) {
+            // 本模式恒无候选：主路径会按非空的 `input_buffer` 把中文候选重建出来，组合区显示也被改写。
         } else {
             self.update_candidates(state);
         }
@@ -5260,6 +5293,7 @@ impl Coordinator {
     /// 键盘选与鼠标点拿到的输入不同（overlay 下主路 `input_buffer` 恒空）。
     pub(crate) fn command_input_code<'a>(&self, state: &'a State) -> &'a str {
         match state.active {
+            Some(ModeKind::NumpadTempEnglish) => &state.numpad_temp_english_buffer,
             Some(ModeKind::TempEnglish) => &state.temp_english_buffer,
             Some(ModeKind::TempPinyin) => &state.temp_pinyin_buffer,
             Some(ModeKind::Mix(_)) => &state.mix_buffer,
@@ -5365,6 +5399,7 @@ impl Coordinator {
         let page_local_pos = page_local as i32;
         let act = match state.active {
             Some(ModeKind::TempEnglish) => self.commit_temp_english_selected(&mut state, idx),
+            Some(ModeKind::NumpadTempEnglish) => return None,
             Some(ModeKind::TempPinyin) => {
                 let cand = state.candidates[idx].clone();
                 self.commit_temp_pinyin_selected(&mut state, &cand, page_local_pos)

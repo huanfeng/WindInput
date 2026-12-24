@@ -1096,7 +1096,8 @@ impl MessageHandler for Coordinator {
         self.commit_code_pending
             .store(false, std::sync::atomic::Ordering::Relaxed);
         // 按下时已没有输入会话（或只剩联想）= 上一次组合已经结束（出口有几十处），「本次展开过」
-        // 随之作废。不看「候选为空」：码表空码、拼音分步上屏后删空余码时组合还在。
+        // 随之作废。不看「候选为空」：码表空码时候选空而缓冲还在，满码空码清空后已转换前缀也可能
+        // 还留着，组合都算没结束。
         if data.event_type == EVENT_KEY_DOWN {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !Self::has_input_session(&st) || st.assoc_active() {
@@ -1124,6 +1125,10 @@ impl MessageHandler for Coordinator {
         // 而 `input.numpad_half_width` 要在出字那一步知道。写进 `state` 见下方加锁处
         // （此处还没拿到锁）。
         let numpad_origin = numpad_to_main(data.key_code).is_some();
+        // 小键盘直入临英（K19a）在归一化之后仍要认原始键码与原始修饰位：follow_main 会改写键码并
+        // 给 `*`、`+` 补 Shift。与来源标记同理，必须在改写之前取。
+        let raw_key_code = data.key_code;
+        let raw_modifiers = data.modifiers;
         let normalized;
         let data = match numpad_to_main(data.key_code) {
             Some((vk, need_shift)) if self.rt().config.input.numpad_behavior == "follow_main" => {
@@ -1290,6 +1295,15 @@ impl MessageHandler for Coordinator {
                 && let Some(act) = self.handle_bound_modifier_key_up(data.key_code)
             {
                 return act;
+            }
+            // 小键盘临英模式里的 Shift 松开：整串上屏并回中文空闲（与空格同一出口）。C++ 只在干净单击时
+            // 才转发切换键的 keyup，中途按过别的键（如 Shift+字母）那次松开不会到这儿。排在选词 / 会话动作 /
+            // 方案级修饰键绑定之后，撞键时它们优先；不截会落到下面的中英切换，把整个组合连同追加缓冲丢弃。
+            if matches!(data.key_code, keymap::VK_LSHIFT | keymap::VK_RSHIFT) {
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if s.active == Some(ModeKind::NumpadTempEnglish) {
+                    return self.commit_numpad_temp_english(&mut s);
+                }
             }
             if self.is_toggle_mode_keycode(data.key_code) {
                 debug!("toggle_mode key_up: code=0x{:02X}", data.key_code);
@@ -1546,6 +1560,29 @@ impl MessageHandler for Coordinator {
             }
             Some(ModeKind::Mix(_)) => return self.handle_mix_key(&mut state, data),
             Some(ModeKind::AuxCode) => return self.handle_aux_code_key(&mut state, data),
+            Some(ModeKind::NumpadTempEnglish) => {
+                if let Some(act) = self.handle_numpad_temp_english_key(
+                    &mut state,
+                    data,
+                    raw_key_code,
+                    raw_modifiers,
+                ) {
+                    return act;
+                }
+                // Ctrl/Alt/Win 组合：结束本次输入，把键重放给宿主（吞掉会让 Ctrl+S 这类快捷键静默失效）。
+                // 就地收尾而不落回主链路：主链路在 Ctrl/Alt 分支之前有「Ctrl+←/→ 整音节跳」，会截走这两个键，
+                // 留下没有候选的半截组合。
+                if data.modifiers & MOD_SHORTCUT != 0 {
+                    state.active = None;
+                    state.numpad_temp_english_buffer.clear();
+                    self.reset_pinyin_composition(&mut state);
+                    self.notify_ui_hide();
+                    return KeyAction::ClearCompositionThenPassThrough;
+                }
+                // 其余不接管的键：吃掉，模式、缓冲、组合区原样不变。C++ 在会话中已吃下并转发这类键，
+                // 回 PassThrough 在严格宿主上就是丢键。
+                return KeyAction::Consumed;
+            }
             None => {}
         }
 
@@ -1625,6 +1662,22 @@ impl MessageHandler for Coordinator {
             data.prev_char,
             state.input_buffer
         );
+
+        // 〔K19a 小键盘直入临时英文〕
+        // 中文组词中按不带修饰键的小键盘数字或 `+ - * /`（NumLock 开）→ 进入小键盘临时英文模式：
+        // 原编码留在缓冲，候选清空，组合区显示为「原编码 + 追加缓冲」，触发字符进追加缓冲。
+        //
+        // 位置：K19 前缀夺取之后（`u+` 一类前缀照旧先判），K20 码元闸门之前——开关开着时小键盘键
+        // 恒进本模式，码元闸门 / 符号缓冲闸门 / 会话动作绑定 / 数字选词 / 小键盘 direct 一律让位。
+        // 必须用 K4 归一化之前的原始键码与修饰位，理由见 `try_enter_numpad_temp_english`。
+        if let Some(act) = self.try_enter_numpad_temp_english(
+            &mut state,
+            raw_key_code,
+            raw_modifiers,
+            data.toggles,
+        ) {
+            return act;
+        }
 
         // 〔K20 编码字符闸门 / 符号缓冲闸门〕
         // 非字母码元闸门：本方案把某个数字/符号配成了码元（如 `a-z0-9` 要打 `Win10`、

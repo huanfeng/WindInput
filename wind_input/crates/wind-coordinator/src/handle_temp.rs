@@ -1,4 +1,4 @@
-//! 临时拼音 / 临时英文输入模式
+//! 临时拼音 / 临时英文 / 小键盘直入临时英文输入模式
 //!
 //! 触发键判定、进入/退出、候选刷新、按键处理、选词上屏。
 
@@ -14,9 +14,18 @@ use wind_bridge::handler::{KeyAction, KeyEventData};
 use wind_candidate::{Candidate, CandidateSource};
 use wind_config::config::RawCandidateMode;
 use wind_engine::manager::ENGLISH_SCHEMA;
-use wind_ipc::protocol::{MOD_SHIFT, MOD_SHORTCUT};
+use wind_ipc::protocol::{
+    MOD_ALT, MOD_CTRL, MOD_LCTRL, MOD_LSHIFT, MOD_RCTRL, MOD_RSHIFT, MOD_SHIFT, MOD_SHORTCUT,
+    MOD_WIN, TOGGLE_NUMLOCK,
+};
 use wind_keys::keymap;
 use wind_transform::fullwidth::to_full_width;
+
+/// 小键盘直入临英的触发判据之一：不带任何修饰键。通用位与左右具体位都算（TSF 转发的 modifiers
+/// 可能只带其中一种）；`MOD_CAPSLOCK` 只是 CapsLock 自身 key_up 上的切换键标记，不是修饰键
+/// （大写锁定态另在 `toggles` 里），故不计入。
+const NUMPAD_TEMP_ENGLISH_MOD_MASK: u32 =
+    MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_WIN | MOD_LSHIFT | MOD_RSHIFT | MOD_LCTRL | MOD_RCTRL;
 
 impl Coordinator {
     /// VK → 组合区前缀字符（统一映射，见 `keymap`；缺省回退反引号）。
@@ -276,7 +285,13 @@ impl Coordinator {
             // 反查模式不自动上屏（通配查询没有「全码唯一」一说）。
             Some(ModeKind::Reverse) => self.update_reverse_candidates(state),
             None
-            | Some(ModeKind::Url | ModeKind::Email | ModeKind::Unicode | ModeKind::AuxCode) => {}
+            | Some(
+                ModeKind::Url
+                | ModeKind::Email
+                | ModeKind::Unicode
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
+            ) => {}
         }
         let display = state.preedit.clone();
         self.notify_ui_update(state);
@@ -1472,6 +1487,160 @@ impl Coordinator {
             .temp_english_buffer
             .chars()
             .any(|c| !c.is_ascii_alphabetic())
+    }
+
+    /// 小键盘直入临时英文的触发入口（K19a）：中文组词中按不带修饰键的小键盘数字或 `+ - * /`
+    /// （NumLock 开）进入该模式。返回 `None` = 条件不满足，键照常走后续链路。
+    ///
+    /// `raw_key_code` / `raw_modifiers` 必须是 K4 小键盘归一化之前的值：follow_main 会把键码改写成
+    /// 主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了「无修饰键」。小数点 `.` 不纳入。
+    ///
+    /// 进入后原编码留在缓冲，候选清空，组合区显示为 `committed_text + input_buffer + 追加缓冲`（见 `refresh_numpad_temp_english`）。
+    pub(crate) fn try_enter_numpad_temp_english(
+        &self,
+        state: &mut State,
+        raw_key_code: u32,
+        raw_modifiers: u32,
+        toggles: u8,
+    ) -> Option<KeyAction> {
+        let is_trigger_key = (keymap::VK_NUMPAD0..=keymap::VK_NUMPAD9).contains(&raw_key_code)
+            || matches!(
+                raw_key_code,
+                keymap::VK_MULTIPLY | keymap::VK_ADD | keymap::VK_SUBTRACT | keymap::VK_DIVIDE
+            );
+        if !self.rt().config.input.numpad_temp_english
+            || state.active.is_some()
+            || !state.chinese_mode
+            || state.assoc_active()
+            || (state.input_buffer.is_empty() && state.committed_text.is_empty())
+            || toggles & TOGGLE_NUMLOCK == 0
+            || raw_modifiers & NUMPAD_TEMP_ENGLISH_MOD_MASK != 0
+            || !is_trigger_key
+        {
+            return None;
+        }
+        let ch = numpad_char(raw_key_code)?;
+        debug!("numpad_temp_english: enter (vk=0x{:02X})", raw_key_code);
+        state.active = Some(ModeKind::NumpadTempEnglish);
+        state.candidates.clear();
+        self.reset_candidate_view(state);
+        // 先清再装：上一次会话若经未收口的路径退出，残留的追加串不得拼进这一次。
+        state.numpad_temp_english_buffer.clear();
+        state.numpad_temp_english_buffer.push(ch);
+        Some(self.refresh_numpad_temp_english(state))
+    }
+
+    /// 小键盘临英的整串文本：`committed_text + 原编码（用户所打的大小写）+ 追加缓冲`。
+    /// 组合区显示与上屏同源。
+    fn numpad_temp_english_text(state: &State) -> String {
+        format!(
+            "{}{}{}",
+            state.committed_text,
+            preedit_cursor::cased_or_buffer(&state.input_buffer, &state.input_buffer_cased),
+            state.numpad_temp_english_buffer
+        )
+    }
+
+    /// 小键盘临英的组合区显示，光标恒在串尾。与 `overlay_caret_parts` 的本模式臂同源
+    /// （那里以同样的拼法作只读前缀与主体），改一处必改另一处。
+    fn sync_numpad_temp_english_preedit(state: &mut State) {
+        state.preedit = Self::numpad_temp_english_text(state);
+    }
+
+    /// 小键盘临英的统一刷新：同步组合区显示 → 下发候选帧 → 返回组合区动作。
+    /// 本模式恒无候选，这里不重建候选。候选帧照发：编码归宿主画时 UI 侧按零候选隐藏，
+    /// 编码归候选窗画的显示方式下它是唯一的编码来源。
+    fn refresh_numpad_temp_english(&self, state: &mut State) -> KeyAction {
+        Self::sync_numpad_temp_english_preedit(state);
+        let text = state.preedit.clone();
+        let caret_pos = self.overlay_caret(state);
+        self.notify_ui_update(state);
+        KeyAction::UpdateComposition { text, caret_pos }
+    }
+
+    /// 往追加缓冲尾增一个字符并刷新组合区显示。
+    fn append_numpad_temp_english(&self, state: &mut State, ch: char) -> KeyAction {
+        state.numpad_temp_english_buffer.push(ch);
+        self.refresh_numpad_temp_english(state)
+    }
+
+    /// 小键盘临英整串上屏：`committed_text + 原编码 + 追加缓冲` 一次上屏，回中文空闲。空格 / 回车 /
+    /// Shift 松开三个出口共用，与临英原文上屏同走 `commit_action`，不经选词（本模式恒无候选）。
+    /// 恒半角；不记学习、词频与统计（上屏历史按学习数据对待，也不推）。
+    pub(crate) fn commit_numpad_temp_english(&self, state: &mut State) -> KeyAction {
+        let raw = Self::numpad_temp_english_text(state);
+        // 已转换前缀的在途记账随上屏落定（撤销列表、历史快照），同普通上屏出口的 `take_committed`。
+        let _ = self.take_committed(state);
+        // 已转换前缀是词库原文，上屏前按当前简繁方向转换，同主路所有带前缀的出口。
+        let text = self.maybe_convert(state, &raw);
+        // 不进统计：按键出口对 InsertText 有兜底记账（码长记 0、带前缀时已选的汉字还会重复记），
+        // 先置位去重标志挡掉它；兜底本该顺手做的断词在这里补上。
+        self.stat_recorded
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.note_word_boundary();
+        self.reset_exclusive_modes(state);
+        self.notify_ui_hide();
+        if text.is_empty() {
+            KeyAction::ClearComposition
+        } else {
+            Self::commit_action(text, state.chinese_mode)
+        }
+    }
+
+    /// 「组合中就按 `input_buffer` 重建候选」那类刷新点的闸门。小键盘临英虽然保留着 `input_buffer`，
+    /// 但恒无候选、组合区另有拼法，按主路重建会把中文候选带回来；辅助码叠在主路缓冲上，照旧重建。
+    pub(crate) fn candidates_rebuild_from_input_buffer(state: &State) -> bool {
+        !matches!(state.active, Some(ModeKind::NumpadTempEnglish))
+    }
+
+    /// 小键盘直入临时英文模式的按键处理。返回 `None` = 本模式不接管该键，调用方（K16 臂）分类处置：
+    /// Ctrl/Alt/Win 组合结束本次输入并把键交还宿主；其余键吃掉，模式、缓冲与组合区不变。
+    ///
+    /// key_up 事件不进本处理器（K5 已处理）；模式内的 Shift 松开在 K5 截胡，与本处理器的空格 / 回车
+    /// 走同一上屏出口。`raw_key_code` / `raw_modifiers` 是 K4 小键盘归一化之前的值，理由同
+    /// `try_enter_numpad_temp_english`。
+    pub(crate) fn handle_numpad_temp_english_key(
+        &self,
+        state: &mut State,
+        data: &KeyEventData,
+        raw_key_code: u32,
+        raw_modifiers: u32,
+    ) -> Option<KeyAction> {
+        // Ctrl/Alt/Win 组合一律不接管（同各处理器的 overlay_ctrl_alt_guard）：由 K16 臂结束本次输入并把键还给宿主。
+        if data.modifiers & MOD_SHORTCUT != 0 {
+            return None;
+        }
+        // 字符推导与临英同一套：`printable_char`（字母按 Shift 取大小写、主键盘数字、可打印 ASCII 标点）。
+        // 小键盘按原始键码取，与触发字符同一取法：小数点不纳入，NumLock 关时不认（数字键此时是导航键，
+        // 运算符同样不追加）。
+        let shift = raw_modifiers & MOD_SHIFT != 0;
+        let typed = if raw_key_code == keymap::VK_DECIMAL {
+            None
+        } else if numpad_char(raw_key_code).is_some() {
+            (data.toggles & TOGGLE_NUMLOCK != 0)
+                .then(|| numpad_char(raw_key_code))
+                .flatten()
+        } else {
+            printable_char(data.key_code, shift)
+        };
+        match data.key_code {
+            // Esc：放弃整个组合并回中文空闲，原编码不恢复。实现收口在 `cancel_session`。
+            keymap::VK_ESCAPE => Some(self.cancel_session(state)),
+            keymap::VK_BACK => {
+                state.numpad_temp_english_buffer.pop();
+                if state.numpad_temp_english_buffer.is_empty() {
+                    // 删到空：与 Esc 同一出口，回中文空闲、原编码不恢复。
+                    Some(self.cancel_session(state))
+                } else {
+                    Some(self.refresh_numpad_temp_english(state))
+                }
+            }
+            // 空格 / 回车：整串上屏并回中文空闲。小键盘回车经 C++ 报上来也是 VK_RETURN。
+            keymap::VK_SPACE | keymap::VK_RETURN => Some(self.commit_numpad_temp_english(state)),
+            // 其余键有对应字符就追加一个（字母、主键盘数字、小键盘字符、可打印 ASCII 标点，取法见上）；
+            // 没有字符的功能键不接管，由 K16 臂吃掉、模式不变。
+            _ => typed.map(|ch| self.append_numpad_temp_english(state, ch)),
+        }
     }
 
     /// 临时英文模式按键处理：缓冲累积，空格/回车/数字/标点等各出口上屏。

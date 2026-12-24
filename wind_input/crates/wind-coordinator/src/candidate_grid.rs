@@ -143,7 +143,8 @@ impl Coordinator {
                 | ModeKind::Unicode
                 | ModeKind::RareChar
                 | ModeKind::Reverse
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => false,
         };
         if !mode_ok {
