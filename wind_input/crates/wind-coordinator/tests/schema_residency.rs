@@ -132,6 +132,8 @@ fn reset(keep_all: bool) {
 /// 同 [`reset`]，`extra` 原样追加到 config.toml 末尾（整张表，如 `[schema.mix]`）。
 fn reset_with(keep_all: bool, extra: &str) {
     root();
+    // 启动会把 `[schema.mix]` 迁成方案覆盖文件，不清就带进下一条用例。
+    let _ = std::fs::remove_dir_all(user().join("schema_overrides"));
     std::fs::write(
         user().join("config.toml"),
         format!(
