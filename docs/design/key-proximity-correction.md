@@ -337,9 +337,9 @@ proximity = true         # 移动端默认开
 
 - 鸿蒙端未接触点通道；它的命中判定还是「同行按中心最近」，接入时一并对齐到按矩形边最近。
 - 触点参数未按真机数据校准；每键多出的转换耗时未优化（可按前缀复用上一键的改写结果）。
-- 桌面设置端未接：`wind-setting` 的清单、capability 快照、mockdata 还没有这七个键，
-  `cargo test -p wind-rpc --test wind_setting_assets` 在指到邻仓时会报缺键。Android 设置已接
-  （输入 → 纠错与提示）。
+- 设置入口：桌面在 输入 › 纠错与提示（总开关、强度、漏键与多键、码表空码纠错；只管触屏的
+  `adaptive`、`keypad` 与 `mobile.correction.proximity` 在邻仓 `UNCOVERED_BY_DESIGN` 登记为不进
+  桌面清单）；Android 在 设置 → 输入 → 纠错与提示。
 - 移动端候选栏不显示 `*` 标记（沿用 `pinyin-correction-and-hints.md` §5.4 的现状）。
 
 ### 7.2 第 3 期要点
