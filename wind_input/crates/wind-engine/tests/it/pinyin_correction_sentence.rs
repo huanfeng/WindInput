@@ -67,6 +67,30 @@ fn mid_sentence_correction_tops() {
     }
 }
 
+/// 简拼读法把纠错音节从中间拆开（`yogn` 读成 哟 + 给你）时，纠错整句居首；拆开的那句仍在候选里。
+#[test]
+fn abbrev_split_of_misspelling_yields_to_correction() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：无 build_dev/data 词库");
+        return;
+    };
+    let on = manager(&dir, true, false);
+    let off = manager(&dir, false, false);
+    for (input, want) in [
+        ("zenmebunegnyong", "怎么不能用"),
+        ("yijignwanchegnle", "已经完成了"),
+        ("hainegndaikuanma", "还能贷款吗"),
+    ] {
+        let c = ui(&on, input);
+        assert_eq!(c[0].text, want, "{input}: {:?}", texts(&c));
+        let split = &ui(&off, input)[0].text;
+        assert!(
+            c.iter().any(|x| x.text == *split),
+            "{input}: 「{split}」不见了"
+        );
+    }
+}
+
 /// 打对的输入（含撞上纠错拼写的混合简拼）首选与关纠错时相同：纠错整句让位于吃满整串的
 /// 非纠错词条。前三条是常用全拼整句，其后是纠错整句曾抢走首选的混合简拼（规则全开）。
 #[test]
