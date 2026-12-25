@@ -139,7 +139,8 @@
 - 有候选的码完全不受影响。纠出来的候选不参与自动上屏（唯一候选上屏不计低置信候选）、不被
   下一码顶上屏（顶字直接问引擎，看不到它）；但它会拦住「满码空码清空」——有东西可选就不清。
 - 混输方案不做。码长 2–8、全小写字母才做。
-- 开关 `input.correction.proximity.codetable`（默认开），挂在邻键纠错开关之下。
+- 开关 `input.correction.proximity.codetable`（默认关），挂在邻键纠错开关之下。码表用户的习惯是
+  不被干扰，要的人自己开。
 
 ### 4.6 双拼
 
@@ -199,7 +200,7 @@
 [input.correction.proximity]
 enabled = false          # 桌面默认关
 strength = "standard"    # conservative | standard | aggressive
-codetable = true         # 码表空码纠错，邻键纠错关着时无效
+codetable = false        # 码表空码纠错，默认关；邻键纠错关着时无效
 slips = true             # 漏键与多键，邻键纠错关着时无效
 
 [mobile.correction]

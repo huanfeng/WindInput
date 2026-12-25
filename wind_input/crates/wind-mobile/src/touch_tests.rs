@@ -1343,11 +1343,17 @@ fn touch_respects_mobile_switch() {
     assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
 }
 
+/// 关联想并打开码表空码纠错（默认关）。
+fn ct_on(c: &mut Config) {
+    no_assoc(c);
+    c.input.correction.proximity.codetable = true;
+}
+
 /// 五笔：想打 wqvb（你好），w 按到 e 键靠左的边上成了空码 eqvb——候选里有「你好」，选它上屏。
 /// 全按在正中时空码仍是空码。
 #[test]
 fn codetable_empty_code_recalls_by_touch() {
-    let Some((m, _rx)) = core("ct_recall", "wubi86", no_assoc) else {
+    let Some((m, _rx)) = core("ct_recall", "wubi86", ct_on) else {
         return;
     };
     let keys = qwerty_px();
@@ -1387,7 +1393,7 @@ fn codetable_empty_code_recalls_by_touch() {
 /// 纠出来的候选不被第五码顶上屏：接着打下一个键，「你好」不上屏。
 #[test]
 fn codetable_recalled_candidate_is_not_pushed_by_next_key() {
-    let Some((m, _rx)) = core("ct_no_push", "wubi86", no_assoc) else {
+    let Some((m, _rx)) = core("ct_no_push", "wubi86", ct_on) else {
         return;
     };
     let keys = qwerty_px();
@@ -1401,13 +1407,10 @@ fn codetable_recalled_candidate_is_not_pushed_by_next_key() {
     assert!(!out.ops.contains(&commit("你好")), "{out:?}");
 }
 
-/// 单独的开关关掉后不纠。
+/// 单独的开关默认关：不开就不纠。
 #[test]
 fn codetable_recall_has_its_own_switch() {
-    let Some((m, _rx)) = core("ct_switch", "wubi86", |c| {
-        no_assoc(c);
-        c.input.correction.proximity.codetable = false;
-    }) else {
+    let Some((m, _rx)) = core("ct_switch", "wubi86", no_assoc) else {
         return;
     };
     let keys = qwerty_px();

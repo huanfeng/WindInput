@@ -933,7 +933,7 @@
   候选给出（至多 5 条，带纠错标记）。触屏只换落点偏向邻键的那一键；实体键盘每一位都试。有了
   这些候选，「满码空码清空」不再清这一串；它们不参与自动上屏与顶字。
 - 触发条件：邻键纠错开着（桌面默认关、移动端默认开）且 `input.correction.proximity.codetable`
-  开（默认开）；码长 2–8、全小写字母。
+  开（默认关，需用户自己打开）；码长 2–8、全小写字母。
 - 回退配置：`input.correction.proximity.codetable = false`。
 - 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`codetable_empty_code_*`）、
   `wind-mobile/src/touch_tests.rs`（`codetable_*`）。

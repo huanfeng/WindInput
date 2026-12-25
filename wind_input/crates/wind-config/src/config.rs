@@ -2853,7 +2853,7 @@ pub struct ProximityConfig {
     #[serde(deserialize_with = "crate::tolerant_de::tolerant")]
     pub strength: ProximityStrength,
     /// 码表空码纠错：码表方案打出空码时，把其中一键换成邻键再查，查到的作为纠错候选给出。
-    /// 只在邻键纠错开着时有效。
+    /// 只在邻键纠错开着时有效。默认关：码表用户的习惯是不被干扰，要的人自己开。
     pub codetable: bool,
     /// 漏键与多键：全拼下某个音节少按或多按了一个键、打出来不是合法拼写时也纠
     /// （`zhog` → `zhong`、`guuo` → `guo`）。只在邻键纠错开着时有效。
@@ -2865,7 +2865,7 @@ impl Default for ProximityConfig {
         Self {
             enabled: false,
             strength: ProximityStrength::default(),
-            codetable: true,
+            codetable: false,
             slips: true,
         }
     }
