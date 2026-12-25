@@ -2844,7 +2844,7 @@ impl Default for CorrectionConfig {
 
 /// 邻键纠错（`[input.correction.proximity]`）：按偏到相邻键的拼写按纠正后的出候选。
 /// 设计见 docs/design/key-proximity-correction.md。受纠错总开关（`input.correction.enabled`）管。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ProximityConfig {
     /// 开关。桌面默认关，移动端取 `[mobile.correction] proximity`。
@@ -2852,6 +2852,19 @@ pub struct ProximityConfig {
     /// 强度档。
     #[serde(deserialize_with = "crate::tolerant_de::tolerant")]
     pub strength: ProximityStrength,
+    /// 码表空码纠错：码表方案打出空码时，把其中一键换成邻键再查，查到的作为纠错候选给出。
+    /// 只在邻键纠错开着时有效。
+    pub codetable: bool,
+}
+
+impl Default for ProximityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strength: ProximityStrength::default(),
+            codetable: true,
+        }
+    }
 }
 
 /// 邻键纠错的强度档：越高认的邻键越多、可纠的拼写越多，误纠也越多。

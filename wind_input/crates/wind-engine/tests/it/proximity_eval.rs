@@ -96,6 +96,50 @@ fn mobile_default_recalls_adjacent_key_typo() {
     assert_eq!(hit.code, "nihso");
 }
 
+// 宿主报了自定义布局：邻键错拼跟着它走。字母序排布里 a 的下方是 k（QWERTY 里不相邻），
+// `nihko` 出「你好」；原先靠 QWERTY 邻键的 `nihso` 不再纠。只是换了尺寸的同一布局不受影响。
+#[test]
+fn host_layout_drives_typo_table() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let mgr = manager(&dir, Some(ProximityStrength::Standard));
+    let corrected = |input: &str| {
+        ui(&mgr, input)
+            .iter()
+            .any(|c| c.text == "你好" && c.is_corrected)
+    };
+    assert!(corrected("nihso") && !corrected("nihko"));
+
+    let scaled = KeyGeometry::new(
+        KeyGeometry::qwerty_touch()
+            .keys()
+            .iter()
+            .map(|k| wind_engine::proximity::KeyBox {
+                chars: k.chars.clone(),
+                cx: k.cx * 108.0,
+                cy: k.cy * 158.0 + 40.0,
+                w: 108.0,
+                h: 158.0,
+            })
+            .collect(),
+    );
+    mgr.set_key_geometry(Some(scaled));
+    assert!(corrected("nihso") && !corrected("nihko"));
+
+    mgr.set_key_geometry(Some(KeyGeometry::from_rows(&[
+        (0.0, "abcdefghij"),
+        (0.0, "klmnopqrs"),
+        (0.0, "tuvwxyz"),
+    ])));
+    assert!(corrected("nihko") && !corrected("nihso"));
+
+    // 切到没有字母键的层（清除几何）不把错拼表换回去
+    mgr.set_key_geometry(None);
+    assert!(corrected("nihko") && !corrected("nihso"));
+}
+
 // 桌面默认关：同一串没有纠错候选，与没有这功能时一致。
 #[test]
 fn desktop_default_is_off() {
@@ -516,4 +560,118 @@ fn touch_eval_report() {
             println!("{name}  有按错 {}", noisy.line());
         }
     }
+}
+
+// ── 码表空码纠错 ─────────────────────────────────────────────────────────────
+
+fn wubi_manager(dir: &std::path::Path, overlay: ConfigOverlay, codetable: bool) -> EngineManager {
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["wubi86".to_string()];
+    cfg.schema.active = "wubi86".to_string();
+    cfg.input.correction.proximity.enabled = true;
+    cfg.input.correction.proximity.codetable = codetable;
+    EngineManager::with_store_override_overlay(&cfg, Some(dir), None, None, overlay)
+}
+
+/// 找一个四码空码及它的来历：`(空码, 换错的位置, 原码, 原码首选)`。把有候选的四码的某一键
+/// 换成触屏几何里的右邻键，取第一个换完没有候选的。
+fn wubi_empty_code(mgr: &EngineManager) -> (String, usize, String, String) {
+    let g = KeyGeometry::qwerty_touch();
+    let table = g.neighbors(&ProximityParams::preset(Strength::Standard));
+    for code in [
+        "wqvb", "trnt", "ggll", "yygy", "ipwu", "khlg", "fhfh", "rqyy",
+    ] {
+        let Some(top) = mgr.convert(code, 5).candidates.into_iter().next() else {
+            continue;
+        };
+        if top.code != code {
+            continue;
+        }
+        for (at, c) in code.chars().enumerate() {
+            for n in table.of(c) {
+                let wrong: String = code
+                    .chars()
+                    .enumerate()
+                    .map(|(i, x)| if i == at { n } else { x })
+                    .collect();
+                if mgr.convert(&wrong, 5).candidates.is_empty() {
+                    return (wrong, at, code.to_string(), top.text);
+                }
+            }
+        }
+    }
+    panic!("没找到可用的空码样本");
+}
+
+// 实体键盘（没有触点）：空码时每一位都试邻键，原码的首选作为纠错候选回来；码不改写。
+// 有候选的码不受影响；单独的开关关掉后空码仍是空码。
+#[test]
+fn codetable_empty_code_recalls_neighbor_code() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 词库不存在");
+        return;
+    };
+    let off = wubi_manager(&dir, ConfigOverlay::Base, false);
+    let (wrong, _, code, want) = wubi_empty_code(&off);
+    assert!(off.convert(&wrong, 9).candidates.is_empty());
+
+    let on = wubi_manager(&dir, ConfigOverlay::Base, true);
+    let r = on.convert(&wrong, 9);
+    let hit = r
+        .candidates
+        .iter()
+        .find(|c| c.text == want)
+        .unwrap_or_else(|| panic!("{wrong}（原码 {code}）应纠出「{want}」"));
+    assert!(hit.is_corrected && hit.code == wrong);
+    assert!(r.candidates.iter().all(|c| c.is_corrected));
+    assert!(!r.is_empty && !r.should_commit);
+
+    let clean = |m: &EngineManager| -> Vec<String> {
+        m.convert(&code, 9)
+            .candidates
+            .into_iter()
+            .map(|c| c.text)
+            .collect()
+    };
+    assert_eq!(clean(&on), clean(&off));
+}
+
+// 触屏（宿主报了键几何）：只换触点偏向邻键的那一次按键。全按在正中时空码仍是空码。
+#[test]
+fn codetable_empty_code_follows_touch_evidence() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 词库不存在");
+        return;
+    };
+    let mgr = wubi_manager(&dir, ConfigOverlay::Mobile, true);
+    let g = KeyGeometry::qwerty_touch();
+    mgr.set_key_geometry(Some(g.clone()));
+    // 报了几何之后，不带触点的转换不纠，才找得到空码
+    let (wrong, at, code, want) = wubi_empty_code(&mgr);
+
+    let typed = |biased: bool| {
+        let mut buf = String::new();
+        let mut last = Vec::new();
+        for (i, c) in wrong.chars().enumerate() {
+            let (cx, cy) = center(&g, c);
+            let (x, y) = if biased && i == at {
+                // 落点放在按到的键与想按的键的连线上、离按到的键中心 0.45 个键距处
+                let (tx, ty) = center(&g, code.chars().nth(at).unwrap());
+                (cx + (tx - cx) * 0.45, cy + (ty - cy) * 0.45)
+            } else {
+                (cx, cy)
+            };
+            mgr.note_touch(c, x, y);
+            buf.push(c);
+            last = mgr.convert(&buf, 9).candidates;
+        }
+        last
+    };
+    assert!(typed(false).is_empty(), "全按在正中不该纠");
+    let c = typed(true);
+    assert!(
+        c.iter().any(|c| c.text == want && c.is_corrected),
+        "{wrong}（原码 {code}）第 {at} 键按偏，应纠出「{want}」，实得 {:?}",
+        c.iter().map(|c| &c.text).collect::<Vec<_>>()
+    );
 }

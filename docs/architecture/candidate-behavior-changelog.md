@@ -926,3 +926,22 @@
   （`touch_off_center_recalls_neighbor_word` 等）、`wind-engine/tests/it/proximity_eval.rs` 的触点用例。
 - 评测（`touch_eval_report`）：落点标准差 0.2 键宽时目标词首选 83.2%→94.0%、首页 87.0%→99.5%；
   全按对的词首选 95.6%→95.4%。详见 docs/design/key-proximity-correction.md §6.2。
+
+## 2026-12-25 · 码表：空码时按邻键纠错
+
+- 变化：码表方案（不含混输）打出的码没有任何候选时，把其中一键换成邻键再查，精确命中的作为纠错
+  候选给出（至多 5 条，带纠错标记）。触屏只换落点偏向邻键的那一键；实体键盘每一位都试。有了
+  这些候选，「满码空码清空」不再清这一串；它们不参与自动上屏与顶字。
+- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）且 `input.correction.proximity.codetable`
+  开（默认开）；码长 2–8、全小写字母。
+- 回退配置：`input.correction.proximity.codetable = false`。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`codetable_empty_code_*`）、
+  `wind-mobile/src/touch_tests.rs`（`codetable_*`）。
+
+## 2026-12-25 · 邻键错拼表跟宿主键盘布局走
+
+- 变化：宿主报了键几何后，「按偏到邻键的拼写」按这份布局的邻键关系生成，不再固定用内置 26 键。
+  标准 26 键布局下结果不变。
+- 触发条件：宿主调过 `set_key_geometry` 且布局的邻键关系与内置的不同。
+- 回退配置：无单独开关；关邻键纠错即整体关闭。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`host_layout_drives_typo_table`）。

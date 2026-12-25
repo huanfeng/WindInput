@@ -141,6 +141,22 @@ impl NeighborTable {
         self.map.get(&c).into_iter().flatten().map(|(n, _)| *n)
     }
 
+    /// 两张表的邻键关系是否相同（只比谁挨着谁，不比距离：同一布局换个尺寸距离会有浮点差）。
+    pub fn same_keys(&self, other: &Self) -> bool {
+        let keys = |t: &Self| -> Vec<(char, Vec<char>)> {
+            t.map
+                .iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(c, v)| {
+                    let mut ns: Vec<char> = v.iter().map(|(n, _)| *n).collect();
+                    ns.sort_unstable();
+                    (*c, ns)
+                })
+                .collect()
+        };
+        keys(self) == keys(other)
+    }
+
     /// `c` 的邻键及归一化距离。
     pub fn scored(&self, c: char) -> &[(char, f32)] {
         self.map.get(&c).map_or(&[], Vec::as_slice)

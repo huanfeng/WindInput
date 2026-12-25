@@ -133,6 +133,11 @@ impl TouchTape {
         out
     }
 
+    /// 证据带是否与 `buffer` 逐键对齐（不改动证据带）。
+    pub fn aligned(&self, buffer: &str) -> bool {
+        self.pending.is_none() && self.matches(buffer)
+    }
+
     pub fn len(&self) -> usize {
         self.taps.len()
     }

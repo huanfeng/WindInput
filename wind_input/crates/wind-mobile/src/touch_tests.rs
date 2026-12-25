@@ -1342,3 +1342,69 @@ fn touch_respects_mobile_switch() {
     tap(&m, &keys, 'o', 0.0);
     assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
 }
+
+/// 五笔：想打 wqvb（你好），w 按到 e 键靠左的边上成了空码 eqvb——候选里有「你好」，选它上屏。
+/// 全按在正中时空码仍是空码。
+#[test]
+fn codetable_empty_code_recalls_by_touch() {
+    let Some((m, _rx)) = core("ct_recall", "wubi86", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    for c in "eqvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(m.candidates(0, 7).items.is_empty());
+    for _ in 0..4 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+
+    tap(&m, &keys, 'e', -0.45);
+    for c in "qvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    let win = m.candidates(0, 7);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "你好")
+        .unwrap_or_else(|| panic!("应纠出「你好」：{:?}", win.items));
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("你好")), "{out:?}");
+}
+
+/// 纠出来的候选不被第五码顶上屏：接着打下一个键，「你好」不上屏。
+#[test]
+fn codetable_recalled_candidate_is_not_pushed_by_next_key() {
+    let Some((m, _rx)) = core("ct_no_push", "wubi86", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'e', -0.45);
+    for c in "qvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(m.candidates(0, 7).items.iter().any(|t| t == "你好"));
+    let out = tap(&m, &keys, 'g', 0.0);
+    assert!(!out.ops.contains(&commit("你好")), "{out:?}");
+}
+
+/// 单独的开关关掉后不纠。
+#[test]
+fn codetable_recall_has_its_own_switch() {
+    let Some((m, _rx)) = core("ct_switch", "wubi86", |c| {
+        no_assoc(c);
+        c.input.correction.proximity.codetable = false;
+    }) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'e', -0.45);
+    for c in "qvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(m.candidates(0, 7).items.is_empty());
+}

@@ -670,6 +670,9 @@ pub struct EngineManager {
     keypad: std::sync::RwLock<Option<Arc<crate::pinyin::t9::KeypadMap>>>,
     /// 宿主当前键盘的几何（触屏）；`None` = 没报过，不产生触点证据。运行时状态，不进配置。
     key_geometry: std::sync::RwLock<Option<Arc<crate::proximity::KeyGeometry>>>,
+    /// 生成邻键错拼表用的宿主几何：最近一次报上来的非空几何。与 `key_geometry` 分开存——
+    /// 切到没有字母键的层会清掉后者，错拼表不该跟着来回重建。没报过时用平台内置的 26 键。
+    rules_geometry: std::sync::RwLock<Option<Arc<crate::proximity::KeyGeometry>>>,
     /// 与编码缓冲对齐的触点证据，见 [`crate::touch`]。
     touch: Mutex<crate::touch::TouchTape>,
 }
@@ -988,7 +991,11 @@ impl EngineManager {
             pinyin: Mutex::new(config.pinyin_effective(overlay)),
             overlay: Mutex::new(overlay),
             correction_cfg: Mutex::new(config.correction_effective(overlay)),
-            correction: Mutex::new(Arc::new(correction_rules(config, overlay))),
+            correction: Mutex::new(Arc::new(correction_rules(
+                &config.correction_effective(overlay),
+                overlay,
+                None,
+            ))),
             misread: Mutex::new(Arc::new(misread)),
             correct_pinyin_in_templates: std::sync::atomic::AtomicBool::new(false),
             pinyin_hint: crate::pinyin::fuzzy::HintSwitch::new(pinyin_hint_on(
@@ -1012,6 +1019,7 @@ impl EngineManager {
             data_facts_builds: std::sync::atomic::AtomicUsize::new(0),
             keypad: std::sync::RwLock::new(None),
             key_geometry: std::sync::RwLock::new(None),
+            rules_geometry: std::sync::RwLock::new(None),
             touch: Mutex::new(Default::default()),
         };
         // 仅同步构建活跃方案；其余方案由 Coordinator 启动后台预热（prewarm_schema）提前构建，
@@ -3268,9 +3276,58 @@ impl EngineManager {
     }
 
     /// 设置宿主键盘的几何（`None` = 清除）。换布局时调用；已有的触点证据随之作废。
+    ///
+    /// 非空几何同时成为邻键错拼表的依据：邻键关系与当前用的不同（自定义布局）时重建纠错表与
+    /// 引擎，相同（只是尺寸、横竖屏变了）时什么都不重建。清除不动错拼表。
     pub fn set_key_geometry(&self, geometry: Option<crate::proximity::KeyGeometry>) {
-        *self.key_geometry.write().unwrap_or_else(|e| e.into_inner()) = geometry.map(Arc::new);
+        let geometry = geometry.filter(|g| !g.is_empty()).map(Arc::new);
+        *self.key_geometry.write().unwrap_or_else(|e| e.into_inner()) = geometry.clone();
         self.touch.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let Some(new) = geometry else {
+            return;
+        };
+        let old = self
+            .rules_geometry
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(new.clone());
+        let Some(params) = self.proximity_params() else {
+            return;
+        };
+        let overlay = self.config_overlay();
+        let before = match old {
+            Some(g) => g.neighbors(&params),
+            None => platform_geometry(overlay).neighbors(&params),
+        };
+        if new.neighbors(&params).same_keys(&before) {
+            return;
+        }
+        info!("键盘邻键关系变了，重建纠错表与引擎");
+        let cfg = self
+            .correction_cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        *self.correction.lock().unwrap_or_else(|e| e.into_inner()) =
+            Arc::new(correction_rules(&cfg, overlay, Some(&new)));
+        {
+            let mut g = self.engines.lock().unwrap_or_else(|e| e.into_inner());
+            self.engines_gen
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            g.clear();
+            *self
+                .shared_english_engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        self.ensure_loaded(&self.active_schema_id());
+    }
+
+    fn rules_geometry(&self) -> Option<Arc<crate::proximity::KeyGeometry>> {
+        self.rules_geometry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// 邻键纠错此刻的参数；纠错或邻键纠错关着时 `None`。
@@ -3419,6 +3476,117 @@ impl EngineManager {
             }
         }
         r.is_empty = r.candidates.is_empty();
+    }
+
+    /// 码表空码纠错：码表方案这串码没有候选时，把其中一键换成邻键再查，精确命中的作为纠错
+    /// 候选并入 `r`（标 `is_corrected`，不参与自动上屏）。设计见
+    /// docs/design/key-proximity-correction.md §4.5。
+    ///
+    /// 换哪些键：宿主报了键几何（触屏）时只换触点偏向邻键的那几次按键，按触点代价排；没报
+    /// （实体键盘）时每一位都试全部邻键，按键距排。须在 [`Self::touch_recall`] 之后调用
+    /// （证据带由它对账）。
+    fn codetable_recall(
+        &self,
+        engine: &dyn Engine,
+        schema_id: &str,
+        input: &str,
+        r: &mut ConvertResult,
+    ) {
+        let len = input.len();
+        if !r.candidates.is_empty()
+            || engine.engine_type() != EngineType::CodeTable
+            || !(2..=CODETABLE_RECALL_MAX_LEN).contains(&len)
+            || !input.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return;
+        }
+        let Some(params) = self.proximity_params() else {
+            return;
+        };
+        if !self
+            .correction_cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .proximity
+            .codetable
+        {
+            return;
+        }
+        let host = self
+            .key_geometry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let rewrites: Vec<crate::touch::Rewrite> = match host {
+            Some(_) => {
+                let tape = self.touch.lock().unwrap_or_else(|e| e.into_inner());
+                if !tape.aligned(input) {
+                    return;
+                }
+                tape.rewrites(usize::MAX)
+            }
+            None => {
+                let table = match self.rules_geometry() {
+                    Some(g) => g.neighbors(&params),
+                    None => platform_geometry(self.config_overlay()).neighbors(&params),
+                };
+                let mut out: Vec<crate::touch::Rewrite> = input
+                    .chars()
+                    .enumerate()
+                    .flat_map(|(at, c)| {
+                        table
+                            .scored(c)
+                            .iter()
+                            .map(move |&(ch, cost)| crate::touch::Rewrite { at, ch, cost })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                out.sort_by(|a, b| a.cost.total_cmp(&b.cost).then(b.at.cmp(&a.at)));
+                out
+            }
+        };
+        let mut found: Vec<(f32, wind_candidate::Candidate)> = Vec::new();
+        for rw in rewrites.iter().take(CODETABLE_RECALL_MAX_TRIES) {
+            let alt = crate::touch::apply(input, rw);
+            let Ok(sub) = engine.convert(&alt, CODETABLE_RECALL_SUB_LIMIT) else {
+                continue;
+            };
+            found.extend(
+                sub.candidates
+                    .into_iter()
+                    .filter(|c| c.source == CandidateSource::CodeTable && c.code == alt)
+                    .take(CODETABLE_RECALL_TAKE)
+                    .map(|c| (rw.cost, c)),
+            );
+        }
+        // 代价低的在前，同代价按词库权重。
+        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.weight.cmp(&a.1.weight)));
+        for (_, mut c) in found {
+            if r.candidates.len() >= CODETABLE_RECALL_TOTAL {
+                break;
+            }
+            if r.candidates.iter().any(|e| e.text == c.text) {
+                continue;
+            }
+            // 调频按纠正后的码记；对外的码仍是用户打的。
+            if c.meta.learn_code.is_none() {
+                c.meta.learn_code = Some((std::mem::take(&mut c.code), c.boundary));
+            }
+            c.code = input.to_string();
+            c.comment.clear();
+            c.is_corrected = true;
+            c.natural_order = r.candidates.len() as i32;
+            // 权重只表达彼此的先后：协调器的调频、置顶不该按原码的权重把它们重排。
+            c.weight = (CODETABLE_RECALL_TOTAL - r.candidates.len()) as i32;
+            r.candidates.push(c);
+        }
+        if !r.candidates.is_empty() {
+            r.is_empty = false;
+            debug!(
+                "码表空码纠错 schema={schema_id} input={input} 并入 {} 条",
+                r.candidates.len()
+            );
+        }
     }
 
     /// 九宫格下击键串的拼音字母（首选读法的全拼，去掉分词符），如 `64426` → `nihao`。
@@ -4619,8 +4787,11 @@ impl EngineManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) =
             config.correction_effective(self.config_overlay());
-        *self.correction.lock().unwrap_or_else(|e| e.into_inner()) =
-            Arc::new(correction_rules(config, self.config_overlay()));
+        *self.correction.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(correction_rules(
+            &config.correction_effective(self.config_overlay()),
+            self.config_overlay(),
+            self.rules_geometry().as_deref(),
+        ));
         *self.misread.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(Self::load_misread(
             self.data_dir.as_deref(),
             self.user_text_dir(),
@@ -4827,6 +4998,7 @@ impl EngineManager {
             ConvertResult::default()
         });
         self.touch_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
+        self.codetable_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
         timer.mark("engine");
         if let Some((eng, cfg)) = self.english_merge_ctx(&engine) {
             // 判据只有一个：中文侧有没有候选。不叠「有没有精确命中」，否则在「无精确→有精确」
@@ -9422,6 +9594,13 @@ const TOUCH_BASE_COST: f32 = std::f32::consts::LN_2;
 /// 两处改写的代价之和不超过它才试同时改两处：多一次转换，只在两处都明显偏了时值得。
 const TOUCH_PAIR_MAX_COST: f32 = 1.5;
 
+/// 码表空码纠错：码长上限、最多试几处改写、每处取几条、总共并入几条。
+const CODETABLE_RECALL_MAX_LEN: usize = 8;
+const CODETABLE_RECALL_MAX_TRIES: usize = 24;
+const CODETABLE_RECALL_SUB_LIMIT: usize = 8;
+const CODETABLE_RECALL_TAKE: usize = 2;
+const CODETABLE_RECALL_TOTAL: usize = 5;
+
 /// `[input.correction]` 的变化要不要重建拼音引擎：纠错规则（`enabled` / `rules` / `custom` / `proximity`）
 /// 在建引擎时并进音节表，「误读」勾选决定建引擎时挂不挂误读表。其余（标记、提示的显示与
 /// 来源）运行时读，不用重建。
@@ -9432,24 +9611,35 @@ fn correction_rebuild_needed(
     old.enabled != new.enabled
         || old.rules != new.rules
         || old.custom != new.custom
-        || old.proximity != new.proximity
+        || old.proximity.enabled != new.proximity.enabled
+        || old.proximity.strength != new.proximity.strength
         || old.hint.misread != new.hint.misread
 }
 
-/// 按配置与平台生成纠错规则表。邻键错拼用所在平台的内置 26 键几何：移动端是触屏排布，
-/// 其余是实体键盘的错位排布。
-fn correction_rules(
-    config: &Config,
-    overlay: wind_config::ConfigOverlay,
-) -> crate::pinyin::correction::CorrectionRules {
-    let geometry = match overlay {
+/// 平台内置的 26 键几何：移动端是触屏排布，其余是实体键盘的错位排布。
+fn platform_geometry(overlay: wind_config::ConfigOverlay) -> crate::proximity::KeyGeometry {
+    match overlay {
         wind_config::ConfigOverlay::Mobile => crate::proximity::KeyGeometry::qwerty_touch(),
         wind_config::ConfigOverlay::Base => crate::proximity::KeyGeometry::qwerty_physical(),
+    }
+}
+
+/// 按（已按平台取好的）纠错配置生成纠错规则表。邻键错拼按 `host` 的几何，宿主没报过时用
+/// [`platform_geometry`]。
+fn correction_rules(
+    cfg: &wind_config::CorrectionConfig,
+    overlay: wind_config::ConfigOverlay,
+    host: Option<&crate::proximity::KeyGeometry>,
+) -> crate::pinyin::correction::CorrectionRules {
+    let builtin;
+    let geometry = match host {
+        Some(g) => g,
+        None => {
+            builtin = platform_geometry(overlay);
+            &builtin
+        }
     };
-    crate::pinyin::correction::CorrectionRules::from_config_on(
-        &config.correction_effective(overlay),
-        &geometry,
-    )
+    crate::pinyin::correction::CorrectionRules::from_config_on(cfg, geometry)
 }
 
 /// 引擎算不算正确拼音提示：正文内嵌（`hint.enabled`）或模板引用 `${correct_pinyin}`（`correct_pinyin_tpl`）

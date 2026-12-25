@@ -420,6 +420,7 @@ static REGISTRY: &[ConfigField] = &[
         Enum(crate::config::HintScope::VALUES),
     ),
     f("input.correction.proximity.enabled", Bool),
+    f("input.correction.proximity.codetable", Bool),
     f(
         "input.correction.proximity.strength",
         Enum(crate::config::ProximityStrength::VALUES),

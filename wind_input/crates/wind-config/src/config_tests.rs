@@ -4001,3 +4001,15 @@ fn proximity_strength_values() {
     let c: ProximityConfig = toml::from_str("strength = \"bogus\"").unwrap();
     assert_eq!(c.strength, ProximityStrength::Standard);
 }
+
+// 码表空码纠错的开关默认开，但挂在邻键纠错之下：桌面默认整体不生效；只写了别的键时不被冲成 false。
+#[test]
+fn proximity_codetable_defaults_on() {
+    let cfg = Config::default();
+    assert!(cfg.input.correction.proximity.codetable);
+    assert!(!cfg.input.correction.proximity.enabled);
+    let c: ProximityConfig = toml::from_str("enabled = true").unwrap();
+    assert!(c.enabled && c.codetable);
+    let c: ProximityConfig = toml::from_str("codetable = false").unwrap();
+    assert!(!c.codetable);
+}
