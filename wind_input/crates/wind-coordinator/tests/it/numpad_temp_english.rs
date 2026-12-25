@@ -1,6 +1,6 @@
 //! 小键盘直入临时英文（`input.numpad_temp_english`）的端到端行为：触发、模式内追加与 preedit、
 //! 各退出路径、以及开关开着时不得偏移的周边键。自带临时码表方案与词库，不依赖 `build_dev/data`；
-//! f–h、k3、q 的「原行为」不写死字符串，与同配置、开关关的基线喂相同按键序列、逐字比对动作；a、i、q
+//! f–h、i2、k3、q 的「原行为」不写死字符串，与同配置、开关关的基线喂相同按键序列、逐字比对动作；a、i、q
 //! 另对基线动作做语义断言。
 
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use wind_ipc::protocol::{
 };
 use wind_keys::keymap::{
     VK_1, VK_ADD, VK_BACK, VK_DECIMAL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_LSHIFT, VK_MINUS,
-    VK_NUMPAD0, VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_SPACE, VK_UP,
+    VK_NUMPAD0, VK_PERIOD, VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_SPACE, VK_UP,
 };
 
 const NUMPAD_TEMP_ENGLISH: &str = "numpad_temp_english";
@@ -637,6 +637,18 @@ fn i_main_row_digit_still_selects() {
             Some("你好"),
             "主键盘 1 应选词上屏「你好」，实际 {act:?}（{behavior}）"
         );
+    }
+}
+
+/// 主键盘 `.` 不是触发键：开关开着也不得被夺走，与基线逐字一致。触发判定只认归一化前的原始键码——
+/// follow_main 下小键盘 `.` 虽被归一成同一个键码，主键盘这个键也不得跟着进本模式。
+#[test]
+fn i2_main_row_period_does_not_trigger() {
+    for behavior in ["direct", "follow_main"] {
+        let on = ctx(&format!("i2_on_{behavior}"), behavior, true);
+        let base = ctx(&format!("i2_base_{behavior}"), behavior, false);
+        let seq = [key(letter('N'), 0), key(letter('I'), 0), key(VK_PERIOD, 0)];
+        assert_matches_baseline(&on, &base, &seq, behavior, "主键盘 `.` 仍是主键盘键");
     }
 }
 
