@@ -553,6 +553,8 @@ impl MobileCore {
         coord.prepare();
         // 拼音类方案：各声母第一次查询的一次性开销提前在后台付掉（见该函数说明）
         coord.prewarm_single_initials();
+        // 个性化落点：本机状态，不随同步走
+        coord.set_touch_model_path(Config::state_dir().map(|d| d.join("touch_model.txt")));
 
         let core = Arc::new(Self {
             coord,

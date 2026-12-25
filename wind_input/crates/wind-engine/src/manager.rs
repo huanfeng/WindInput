@@ -673,6 +673,8 @@ pub struct EngineManager {
     /// 生成邻键错拼表用的宿主几何：最近一次报上来的非空几何。与 `key_geometry` 分开存——
     /// 切到没有字母键的层会清掉后者，错拼表不该跟着来回重建。没报过时用平台内置的 26 键。
     rules_geometry: std::sync::RwLock<Option<Arc<crate::proximity::KeyGeometry>>>,
+    /// 个性化落点模型及其存盘路径（`None` = 只在内存里，不落盘）。
+    touch_model: Mutex<(crate::touch::TouchModel, Option<std::path::PathBuf>)>,
     /// 与编码缓冲对齐的触点证据，见 [`crate::touch`]。
     touch: Mutex<crate::touch::TouchTape>,
 }
@@ -1020,6 +1022,7 @@ impl EngineManager {
             keypad: std::sync::RwLock::new(None),
             key_geometry: std::sync::RwLock::new(None),
             rules_geometry: std::sync::RwLock::new(None),
+            touch_model: Mutex::new(Default::default()),
             touch: Mutex::new(Default::default()),
         };
         // 仅同步构建活跃方案；其余方案由 Coordinator 启动后台预热（prewarm_schema）提前构建，
@@ -3352,14 +3355,66 @@ impl EngineManager {
     /// 报一次触摸按键：`ch` 是宿主命中判定出的字符，`(x, y)` 是触点（与几何同一坐标系）。
     /// 须在这个键进引擎之前调用。没有几何、邻键纠错关着、或 `ch` 不在几何里时只记字符本身。
     pub fn note_touch(&self, ch: char, x: f32, y: f32) {
-        let alts = self.touch_alts(ch, x, y).unwrap_or_default();
+        let (alts, offset) = self.touch_alts(ch, x, y).unwrap_or_default();
         self.touch
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .note(ch, alts);
+            .note_at(ch, alts, offset);
     }
 
-    fn touch_alts(&self, ch: char, x: f32, y: f32) -> Option<Vec<crate::touch::TouchAlt>> {
+    /// 个性化落点模型的存盘文件：设了就先读回已有的，之后每攒够一批样本写一次。
+    /// 宿主在建好核心后调一次；不调则模型只在内存里（测试、桌面）。
+    pub fn set_touch_model_path(&self, path: Option<std::path::PathBuf>) {
+        let mut g = self.touch_model.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(text) = path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+        {
+            g.0 = crate::touch::TouchModel::from_text(&text);
+            info!("个性化落点：读回 {} 个样本的模型", g.0.samples());
+        }
+        g.1 = path;
+    }
+
+    /// 个性化落点开着没有（邻键纠错开着且 `adaptive` 开）。
+    fn touch_adaptive(&self) -> bool {
+        let cfg = self
+            .correction_cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cfg.enabled && cfg.proximity.enabled && cfg.proximity.adaptive
+    }
+
+    /// 把已随上屏离开缓冲的落点学进模型，攒够一批就存盘。
+    fn learn_touches(&self, samples: Vec<(char, f32, f32)>) {
+        if samples.is_empty() || !self.touch_adaptive() {
+            return;
+        }
+        let mut g = self.touch_model.lock().unwrap_or_else(|e| e.into_inner());
+        for (ch, dx, dy) in samples {
+            g.0.learn(ch, dx, dy);
+        }
+        if g.0.dirty() >= TOUCH_MODEL_SAVE_EVERY
+            && let Some(path) = g.1.clone()
+        {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match std::fs::write(&path, g.0.to_text()) {
+                Ok(()) => g.0.mark_saved(),
+                Err(e) => warn!("个性化落点：存盘失败 {e}"),
+            }
+        }
+    }
+
+    /// 一次触摸的备选键，及落点相对名义键中心的归一化偏移（学习样本）。
+    #[allow(clippy::type_complexity)]
+    fn touch_alts(
+        &self,
+        ch: char,
+        x: f32,
+        y: f32,
+    ) -> Option<(Vec<crate::touch::TouchAlt>, Option<(f32, f32)>)> {
         let params = self.proximity_params()?;
         let geometry = self
             .key_geometry
@@ -3368,23 +3423,38 @@ impl EngineManager {
             .clone()?;
         let key = geometry.key_of(ch)?;
         let keys = geometry.keys();
-        Some(
-            geometry
-                .touch_alternates(key, x, y, &params)
-                .into_iter()
-                .flat_map(|a| {
-                    // 一键多字符的键（九宫格）不在这里展开：那是歧义键，由九宫格解码处理。
-                    let mut cs = keys[a.key].chars.chars();
-                    match (cs.next(), cs.next()) {
-                        (Some(c), None) if c.is_ascii_lowercase() => Some(crate::touch::TouchAlt {
-                            ch: c,
-                            cost: a.cost,
-                        }),
-                        _ => None,
-                    }
-                })
-                .collect(),
-        )
+        let offset = geometry.tap_offset(key, x, y);
+        // 一键一字符的键才有个性化偏移（九宫格的多字符键不学）。
+        let model = self.touch_adaptive().then(|| {
+            self.touch_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .0
+                .clone()
+        });
+        let shift = |j: usize| -> (f32, f32) {
+            let mut cs = keys[j].chars.chars();
+            match (model.as_ref(), cs.next(), cs.next()) {
+                (Some(m), Some(c), None) => m.shift(c),
+                _ => (0.0, 0.0),
+            }
+        };
+        let alts = geometry
+            .touch_alternates_shifted(key, x, y, &params, &shift)
+            .into_iter()
+            .flat_map(|a| {
+                // 一键多字符的键（九宫格）不在这里展开：那是歧义键，由九宫格解码处理。
+                let mut cs = keys[a.key].chars.chars();
+                match (cs.next(), cs.next()) {
+                    (Some(c), None) if c.is_ascii_lowercase() => Some(crate::touch::TouchAlt {
+                        ch: c,
+                        cost: a.cost,
+                    }),
+                    _ => None,
+                }
+            })
+            .collect();
+        Some((alts, offset))
     }
 
     /// 触点纠错：按证据把偏向邻键的那一次按键换成邻键，各再转换一遍，吃满整串的拼音候选按
@@ -3404,10 +3474,15 @@ impl EngineManager {
         // 对账每次都做，哪怕这一键不纠：证据带要跟着缓冲逐键长出来。
         let rewrites = {
             let mut tape = self.touch.lock().unwrap_or_else(|e| e.into_inner());
-            if !tape.reconcile(input) {
-                return;
+            let aligned = tape.reconcile(input);
+            let graduated = tape.take_graduated();
+            let rewrites = aligned.then(|| tape.rewrites(TOUCH_MAX_REWRITES));
+            drop(tape);
+            self.learn_touches(graduated);
+            match rewrites {
+                Some(r) => r,
+                None => return,
             }
-            tape.rewrites(TOUCH_MAX_REWRITES)
         };
         // 双拼的击键可以是 `;`（微软双拼等），它不带触点，只是不能因此整串放弃。
         let sp = engine.is_shuangpin();
@@ -9684,6 +9759,9 @@ const TOUCH_TAKE: usize = 3;
 const TOUCH_BASE_COST: f32 = std::f32::consts::LN_2;
 /// 两处改写的代价之和不超过它才试同时改两处：多一次转换，只在两处都明显偏了时值得。
 const TOUCH_PAIR_MAX_COST: f32 = 1.5;
+
+/// 个性化落点模型每学够这么多个样本存一次盘。
+const TOUCH_MODEL_SAVE_EVERY: usize = 100;
 
 /// 双拼键对纠错：击键串长度上限、最多试几种改写（每种多一次完整转换）。
 const SP_RECALL_MAX_LEN: usize = 16;

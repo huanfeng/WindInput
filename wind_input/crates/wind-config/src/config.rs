@@ -2858,6 +2858,9 @@ pub struct ProximityConfig {
     /// 漏键与多键：全拼下某个音节少按或多按了一个键、打出来不是合法拼写时也纠
     /// （`zhog` → `zhong`、`guuo` → `guo`）。只在邻键纠错开着时有效。
     pub slips: bool,
+    /// 个性化落点：按用户在每个键上实际的落点偏移修正触点判断（只对报触点的宿主有效）。
+    /// 只在本机存每个键的平均偏移，不含输入内容。只在邻键纠错开着时有效。
+    pub adaptive: bool,
 }
 
 impl Default for ProximityConfig {
@@ -2867,6 +2870,7 @@ impl Default for ProximityConfig {
             strength: ProximityStrength::default(),
             codetable: false,
             slips: true,
+            adaptive: true,
         }
     }
 }

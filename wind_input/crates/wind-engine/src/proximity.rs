@@ -293,13 +293,37 @@ impl KeyGeometry {
         y: f32,
         params: &ProximityParams,
     ) -> Vec<TouchAlternate> {
+        self.touch_alternates_shifted(key, x, y, params, &|_| (0.0, 0.0))
+    }
+
+    /// 触点相对键 `key` 中心的归一化偏移（键宽、键高为单位）；键不存在或坐标非有限值时 `None`。
+    pub fn tap_offset(&self, key: usize, x: f32, y: f32) -> Option<(f32, f32)> {
+        let k = self.keys.get(key)?;
+        (x.is_finite() && y.is_finite()).then(|| self.offset(k, x, y))
+    }
+
+    /// 同 [`Self::touch_alternates`]，但每个键的落点中心按 `shift(键下标)` 平移（归一化单位）：
+    /// 用户习惯性偏着按时，按他实际的落点中心算（个性化落点，见 `touch::TouchModel`）。
+    pub fn touch_alternates_shifted(
+        &self,
+        key: usize,
+        x: f32,
+        y: f32,
+        params: &ProximityParams,
+        shift: &dyn Fn(usize) -> (f32, f32),
+    ) -> Vec<TouchAlternate> {
         let Some(nominal) = self.keys.get(key) else {
             return Vec::new();
         };
         if !x.is_finite() || !y.is_finite() {
             return Vec::new();
         }
-        let (nx, ny) = self.offset(nominal, x, y);
+        let shifted = |j: usize, k: &KeyBox| {
+            let (ox, oy) = self.offset(k, x, y);
+            let (sx, sy) = shift(j);
+            (ox - sx, oy - sy)
+        };
+        let (nx, ny) = shifted(key, nominal);
         let half_w = nominal.w / self.unit_w * 0.5 * params.anchor;
         let half_h = nominal.h / self.unit_h * 0.5 * params.anchor;
         if nx.abs() <= half_w && ny.abs() <= half_h {
@@ -316,7 +340,7 @@ impl KeyGeometry {
             if dist > params.radius || (params.same_row_only && dy >= 0.5) {
                 continue;
             }
-            let (ax, ay) = self.offset(k, x, y);
+            let (ax, ay) = shifted(j, k);
             let cost = ((ax * ax + ay * ay - d_nominal) / denom).max(0.0);
             if cost <= params.max_touch_cost {
                 out.push(TouchAlternate { key: j, cost });

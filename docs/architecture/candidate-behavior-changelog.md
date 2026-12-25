@@ -938,6 +938,19 @@
 - 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`codetable_empty_code_*`）、
   `wind-mobile/src/touch_tests.rs`（`codetable_*`）。
 
+## 2026-12-25 · 移动端：触点纠错按个人的落点习惯修正
+
+- 变化：核心给每个键记一个落点均值（只学随上屏离开缓冲的按键），触点纠错判断「按偏没有」时
+  按这个均值而不是键的几何中心。习惯性偏着按的用户，纠错候选会更准、更少误出。
+- 触发条件：宿主报触点、邻键纠错开着且 `input.correction.proximity.adaptive` 开（默认开）；
+  学够几十个样本后才明显起作用。
+- 回退配置：`input.correction.proximity.adaptive = false`；已学的模型在本机状态目录的
+  `touch_model.txt`，删掉即清空。
+- 钉住的测试：`wind-engine/src/touch_tests.rs`（`model_*`、`*graduate*`）、
+  `wind-engine/tests/it/proximity_eval.rs`（`adaptive_offset_*`）。
+- 评测（`touch_bias_eval_report`）：系统偏移 (0.15, 0.10) 键时首选 88.3%→91.8%、首页 93.0%→97.2%；
+  无系统偏移时持平。详见设计文档 §6.4。
+
 ## 2026-12-25 · 全拼：漏按、多按一个键可纠
 
 - 变化：某个音节少了一个字母（`zhogguo`）或多了一个字母（重复按键 `zhongguuo`、蹭到邻键），且

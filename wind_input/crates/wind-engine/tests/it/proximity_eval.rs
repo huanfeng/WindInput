@@ -706,6 +706,216 @@ fn touch_eval_report() {
     }
 }
 
+// 个性化落点：总是偏右 0.3 个键宽按的用户。一开始 g 键上这样的落点被当成偏向 h（`gao` 出
+// 「好」）；打过一阵之后模型学到了这个偏移，同样的落点算按在正中，不再纠。关掉开关则不学。
+#[test]
+fn adaptive_offset_learns_habitual_bias() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let run = |adaptive: bool| {
+        let mut cfg = Config::default();
+        cfg.schema.available = vec!["pinyin".to_string()];
+        cfg.schema.active = "pinyin".to_string();
+        cfg.input.correction.proximity.adaptive = adaptive;
+        let mgr = EngineManager::with_store_override_overlay(
+            &cfg,
+            Some(&dir),
+            None,
+            None,
+            ConfigOverlay::Mobile,
+        );
+        let g = KeyGeometry::qwerty_touch();
+        mgr.set_key_geometry(Some(g.clone()));
+        let word = |w: &str| {
+            let taps: Vec<(char, f32, f32)> = w
+                .chars()
+                .map(|c| {
+                    let (cx, cy) = center(&g, c);
+                    (c, cx + 0.3, cy)
+                })
+                .collect();
+            type_touches(&mgr, &taps).1
+        };
+        let has_hao = |c: &[wind_candidate::Candidate]| c.iter().take(PAGE).any(|c| c.text == "好");
+        let before = has_hao(&word("gao"));
+        for _ in 0..40 {
+            for w in ["women", "shijie", "gao", "dajia", "xianzai"] {
+                word(w);
+            }
+        }
+        (before, has_hao(&word("gao")))
+    };
+    assert_eq!(run(true), (true, false), "学到偏移后同样的落点不再纠");
+    assert_eq!(run(false), (true, true), "开关关着不学");
+}
+
+// 模型存盘后重启仍在：设了存盘路径、打够一批之后文件出现；新开的管理器读回它，
+// 第一个词就按学到的偏移判。
+#[test]
+fn adaptive_offset_survives_restart() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let path = std::env::temp_dir().join(format!("wind_touch_model_{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let g = KeyGeometry::qwerty_touch();
+    let open = || {
+        let mut cfg = Config::default();
+        cfg.schema.available = vec!["pinyin".to_string()];
+        cfg.schema.active = "pinyin".to_string();
+        let mgr = EngineManager::with_store_override_overlay(
+            &cfg,
+            Some(&dir),
+            None,
+            None,
+            ConfigOverlay::Mobile,
+        );
+        mgr.set_key_geometry(Some(g.clone()));
+        mgr.set_touch_model_path(Some(path.clone()));
+        mgr
+    };
+    let word = |mgr: &EngineManager, w: &str| {
+        let taps: Vec<(char, f32, f32)> = w
+            .chars()
+            .map(|c| {
+                let (cx, cy) = center(&g, c);
+                (c, cx + 0.3, cy)
+            })
+            .collect();
+        type_touches(mgr, &taps)
+            .1
+            .iter()
+            .take(PAGE)
+            .any(|c| c.text == "好")
+    };
+    let first = open();
+    assert!(word(&first, "gao"));
+    for _ in 0..40 {
+        for w in ["women", "shijie", "gao", "dajia", "xianzai"] {
+            word(&first, w);
+        }
+    }
+    assert!(path.is_file(), "打够一批后应已存盘");
+    drop(first);
+    assert!(!word(&open(), "gao"), "重启后第一个词就用上学到的偏移");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// 系统偏移评测：落点在高斯噪声之外整体偏一个固定量（拇指习惯性偏下偏内），比较个性化落点
+/// 开 / 关。同一批词先打一遍让模型学，再打一遍统计。
+///
+/// ```text
+/// cargo test -p wind-engine --test it proximity_eval::touch_bias_eval_report -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn touch_bias_eval_report() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let n = env_u64("WIND_PROXIMITY_EVAL_N", 600) as usize;
+    let seed = env_u64("WIND_PROXIMITY_EVAL_SEED", 20_261_224);
+    let mut rng = Rng(seed);
+    let mut raw = read_all_dicts(&dir);
+    raw.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    let mut seen = HashSet::new();
+    let mut pool: Vec<(String, String)> = raw
+        .into_iter()
+        .filter_map(|(text, code, _)| {
+            let input: String = code.split(' ').collect();
+            let chars = text.chars().count();
+            let ok = (2..=4).contains(&chars)
+                && chars == code.split(' ').count()
+                && input.bytes().all(|b| b.is_ascii_lowercase())
+                && seen.insert(text.clone());
+            ok.then_some((text, input))
+        })
+        .take(6000)
+        .collect();
+    for i in (1..pool.len()).rev() {
+        pool.swap(i, (rng.next() % (i as u64 + 1)) as usize);
+    }
+    pool.truncate(n);
+    let g = KeyGeometry::qwerty_touch();
+    let gauss = |rng: &mut Rng| {
+        let u = |r: &mut Rng| ((r.next() >> 11) as f64 + 1.0) / (1u64 << 53) as f64;
+        let (a, b) = (u(rng), u(rng));
+        ((-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()) as f32
+    };
+    let sigma = 0.20f32;
+    for (bx, by) in [(0.0f32, 0.0f32), (0.15, 0.10), (0.25, 0.15)] {
+        let mut rng = Rng(seed ^ bx.to_bits() as u64);
+        let samples: Vec<TouchSample> = pool
+            .iter()
+            .map(|(text, input)| {
+                let mut wrong = false;
+                let taps = input
+                    .chars()
+                    .map(|c| {
+                        let (cx, cy) = center(&g, c);
+                        let x = cx + bx + gauss(&mut rng) * sigma;
+                        let y = cy + by + gauss(&mut rng) * sigma;
+                        let ch = g.keys()[hit_key(&g, x, y)].chars.chars().next().unwrap();
+                        wrong |= ch != c;
+                        (ch, x, y)
+                    })
+                    .collect();
+                (text.clone(), taps, wrong)
+            })
+            .collect();
+        let miss = samples.iter().filter(|s| s.2).count();
+        println!(
+            "\n== 系统偏移 ({bx:.2}, {by:.2}) 键 + 标准差 {sigma:.2}：{} 词里 {miss} 个至少按错一键 ==",
+            samples.len()
+        );
+        for (name, adaptive) in [("个性化关", false), ("个性化开", true)] {
+            let mut cfg = Config::default();
+            cfg.schema.available = vec!["pinyin".to_string()];
+            cfg.schema.active = "pinyin".to_string();
+            cfg.input.correction.proximity.adaptive = adaptive;
+            let mgr = EngineManager::with_store_override_overlay(
+                &cfg,
+                Some(&dir),
+                None,
+                None,
+                ConfigOverlay::Mobile,
+            );
+            mgr.set_key_geometry(Some(g.clone()));
+            for (_, taps, _) in &samples {
+                type_touches(&mgr, taps);
+            }
+            let (mut all, mut clean, mut noisy) =
+                (Tally::default(), Tally::default(), Tally::default());
+            for (text, taps, wrong) in &samples {
+                let (buf, c) = type_touches(&mgr, taps);
+                let p: Vec<&str> = c
+                    .iter()
+                    .take(PAGE)
+                    .filter(|c| c.consumed_length == 0 || c.consumed_length >= buf.len())
+                    .map(|c| c.text.as_str())
+                    .collect();
+                let hit = (
+                    c.first().is_some_and(|c| c.text == *text),
+                    p.contains(&text.as_str()),
+                );
+                all.add(hit.0, hit.1);
+                if *wrong {
+                    noisy.add(hit.0, hit.1);
+                } else {
+                    clean.add(hit.0, hit.1);
+                }
+            }
+            println!("{name}  全部   {}", all.line());
+            println!("{name}  全按对 {}", clean.line());
+            println!("{name}  有按错 {}", noisy.line());
+        }
+    }
+}
+
 // ── 码表空码纠错 ─────────────────────────────────────────────────────────────
 
 fn wubi_manager(dir: &std::path::Path, overlay: ConfigOverlay, codetable: bool) -> EngineManager {

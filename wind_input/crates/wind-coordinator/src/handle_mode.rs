@@ -1241,6 +1241,11 @@ impl Coordinator {
         self.engine_mgr.set_key_geometry(geometry);
     }
 
+    /// 个性化落点模型的存盘文件（见 `EngineManager::set_touch_model_path`）。
+    pub fn set_touch_model_path(&self, path: Option<std::path::PathBuf>) {
+        self.engine_mgr.set_touch_model_path(path);
+    }
+
     /// 报一次触摸按键的触点（见 `EngineManager::note_touch`）；须在该键进按键链之前调用。
     pub fn note_touch(&self, ch: char, x: f32, y: f32) {
         self.engine_mgr.note_touch(ch, x, y);
