@@ -3640,11 +3640,12 @@ impl EngineManager {
         }
     }
 
-    /// 双拼键对纠错（没有触点的键盘）：恰有一个键对拼不出音节时，把这对键里的一键换成邻键，
-    /// 换完拼得出音节的再转换一遍，结果作为纠错候选并入 `r`（不占首选）。设计见
-    /// docs/design/key-proximity-correction.md §4.6。
+    /// 双拼键对纠错：恰有一个键对拼不出音节时，把这对键的两键对调（按反了先后），或把其中
+    /// 一键换成邻键，改完拼得出音节的再转换一遍，结果作为纠错候选并入 `r`（不占首选）。
+    /// 设计见 docs/design/key-proximity-correction.md §4.6。
     ///
-    /// 宿主报了键几何（触屏）时不做：按偏的键由 [`Self::touch_recall`] 按触点处理。
+    /// 换邻键只在没有触点的键盘上做：宿主报了键几何（触屏）时按偏的键由
+    /// [`Self::touch_recall`] 按触点处理。对调不分键盘，受 `proximity.slips` 管。
     fn shuangpin_pair_recall(
         &self,
         engine: &dyn Engine,
@@ -3664,24 +3665,37 @@ impl EngineManager {
         let Some(params) = self.proximity_params() else {
             return;
         };
-        if self
-            .key_geometry
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-        {
-            return;
-        }
         let valid = |pair: &str| engine.shuangpin_full_syllable_count(pair).is_some();
         let mut bad = (0..len).step_by(2).filter(|&i| !valid(&input[i..i + 2]));
         let (Some(p), None) = (bad.next(), bad.next()) else {
             return;
         };
+        let slips = self
+            .correction_cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .proximity
+            .slips;
+        let swapped = {
+            let b = input.as_bytes();
+            let mut s = input.to_string().into_bytes();
+            s[p] = b[p + 1];
+            s[p + 1] = b[p];
+            String::from_utf8(s).unwrap_or_default()
+        };
+        let swap = (slips && swapped != input && valid(&swapped[p..p + 2]))
+            .then_some((swapped, SP_SWAP_COST));
+        let touch = self
+            .key_geometry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
         let table = match self.rules_geometry() {
             Some(g) => g.neighbors(&params),
             None => platform_geometry(self.config_overlay()).neighbors(&params),
         };
         let mut plans: Vec<(String, f32)> = (p..p + 2)
+            .filter(|_| !touch)
             .flat_map(|at| {
                 let c = input.as_bytes()[at] as char;
                 table
@@ -3696,6 +3710,7 @@ impl EngineManager {
                     .collect::<Vec<_>>()
             })
             .filter(|(alt, _)| valid(&alt[p..p + 2]))
+            .chain(swap)
             .collect();
         plans.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         for (alt, cost) in plans.into_iter().take(SP_RECALL_MAX_TRIES) {
@@ -9840,6 +9855,8 @@ const TOUCH_MODEL_SAVE_EVERY: usize = 100;
 /// 双拼键对纠错：击键串长度上限、最多试几种改写（每种多一次完整转换）。
 const SP_RECALL_MAX_LEN: usize = 16;
 const SP_RECALL_MAX_TRIES: usize = 4;
+/// 键对两键对调的代价（与邻键的键距代价同一把尺）：比最近的邻键还便宜，对调先试。
+const SP_SWAP_COST: f32 = 0.5;
 
 /// 候选是否把长 `len` 的整串都解释了（不是简拼、前缀、部分匹配）。
 fn recall_complete(c: &wind_candidate::Candidate, len: usize) -> bool {

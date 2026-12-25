@@ -1101,6 +1101,60 @@ fn shuangpin_touch_recalls_neighbor_key_word() {
     assert!(c.iter().any(|c| c.text == "你搞" && !c.is_corrected));
 }
 
+// 双拼（小鹤）键对按反了先后：想打 womf（我们），wo 按成了 ow——ow 拼不出音节，对调回来是 wo，
+// 纠出「我们」，排在换邻键纠出来的词前面。触屏上同样生效；漏键与多键的开关关着时不纠。对调后也拼得出音节的
+// 键对（hc ↔ ch）不在此列，原样不动。
+#[test]
+fn shuangpin_swapped_pair_recalls_word() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 词库不存在");
+        return;
+    };
+    let on = sp_manager(&dir, ConfigOverlay::Base, true);
+    let c = ui_active(&on, "owmf");
+    let at = c
+        .iter()
+        .position(|c| c.text == "我们" && c.is_corrected)
+        .unwrap_or_else(|| panic!("应纠出「我们」：{:?}", texts(&c)));
+    // 对调的代价比换邻键低，排在换邻键纠出来的词前面。
+    assert_eq!(at, 0, "{:?}", texts(&c));
+
+    let touch = sp_manager(&dir, ConfigOverlay::Mobile, true);
+    touch.set_key_geometry(Some(KeyGeometry::qwerty_touch()));
+    assert!(
+        ui_active(&touch, "owmf")
+            .iter()
+            .any(|c| c.text == "我们" && c.is_corrected)
+    );
+
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["shuangpin".to_string()];
+    cfg.schema.active = "shuangpin".to_string();
+    cfg.input.correction.proximity.enabled = true;
+    cfg.input.correction.proximity.slips = false;
+    let no_slips = EngineManager::with_store_override_overlay(
+        &cfg,
+        Some(&dir),
+        None,
+        None,
+        ConfigOverlay::Base,
+    );
+    assert!(
+        ui_active(&no_slips, "owmf")
+            .iter()
+            .all(|c| c.text != "我们")
+    );
+
+    let off = sp_manager(&dir, ConfigOverlay::Base, false);
+    for clean in ["nich", "womf"] {
+        assert_eq!(
+            texts(&ui_active(&on, clean)),
+            texts(&ui_active(&off, clean)),
+            "{clean}"
+        );
+    }
+}
+
 // 实体键盘双拼（小鹤）：nijc 的 jc 拼不出音节（没有 jao），j 的邻键 h 换上去是 hao——
 // 纠出「你好」，不占首选。键对都拼得出音节的串不受影响；开关关着时不纠。
 #[test]
