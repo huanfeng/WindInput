@@ -752,7 +752,7 @@ fn adaptive_offset_learns_habitual_bias() {
 }
 
 // 模型存盘后重启仍在：设了存盘路径、打够一批之后文件出现；新开的管理器读回它，
-// 第一个词就按学到的偏移判。
+// 第一个词就按学到的偏移判。清空后回到没学过的样子。
 #[test]
 fn adaptive_offset_survives_restart() {
     let Some(dir) = data_dir() else {
@@ -800,7 +800,16 @@ fn adaptive_offset_survives_restart() {
     }
     assert!(path.is_file(), "打够一批后应已存盘");
     drop(first);
-    assert!(!word(&open(), "gao"), "重启后第一个词就用上学到的偏移");
+    let second = open();
+    assert!(!word(&second, "gao"), "重启后第一个词就用上学到的偏移");
+
+    // 清空：样本数归零、文件删掉，同样的落点又被当成按偏；再清一次（文件已不在）不报错。
+    assert!(second.touch_model_samples() > 0);
+    assert!(second.clear_touch_model().unwrap() > 0);
+    assert_eq!(second.touch_model_samples(), 0);
+    assert!(!path.exists());
+    assert!(word(&second, "gao"));
+    assert!(second.clear_touch_model().is_ok());
     let _ = std::fs::remove_file(&path);
 }
 

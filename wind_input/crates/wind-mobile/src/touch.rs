@@ -241,6 +241,19 @@ impl MobileCore {
         self.coord.set_key_geometry(&keys);
     }
 
+    /// 个性化落点（「适应我的按键习惯」）已记下的按键数。模型只留最近一段，数到上限就不再涨。
+    pub fn touch_habit_count(&self) -> u64 {
+        self.coord.touch_model_samples() as u64
+    }
+
+    /// 清空个性化落点，返回清掉的按键数。之后从头学起；词库、词频、联想都不动。
+    pub fn touch_habit_clear(&self) -> Result<u64, String> {
+        self.coord
+            .clear_touch_model()
+            .map(|n| n as u64)
+            .map_err(|e| e.to_string())
+    }
+
     /// 带触点的按键：同 [`Self::press`]，另把触点 `(x, y)` 交给邻键纠错。触摸打出的小写字母
     /// 才记触点，其余键与 `press` 完全相同。
     pub fn press_at(&self, key: PressKey, source: KeySource, x: f32, y: f32) -> KeyOutcome {

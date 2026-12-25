@@ -3376,6 +3376,31 @@ impl EngineManager {
         g.1 = path;
     }
 
+    /// 个性化落点已学的样本数（封顶于模型的滑动窗口）。
+    pub fn touch_model_samples(&self) -> usize {
+        self.touch_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .samples()
+    }
+
+    /// 清空个性化落点：内存里的模型归零、存盘文件删掉，返回清掉的样本数。
+    /// 正在组码的按键证据不动（它们还没被学进去）。
+    pub fn clear_touch_model(&self) -> std::io::Result<usize> {
+        let mut g = self.touch_model.lock().unwrap_or_else(|e| e.into_inner());
+        let n = g.0.samples();
+        if let Some(path) = g.1.as_deref() {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        g.0 = Default::default();
+        Ok(n)
+    }
+
     /// 个性化落点开着没有（邻键纠错开着且 `adaptive` 开）。
     fn touch_adaptive(&self) -> bool {
         let cfg = self

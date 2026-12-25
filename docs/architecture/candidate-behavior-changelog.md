@@ -944,8 +944,8 @@
   按这个均值而不是键的几何中心。习惯性偏着按的用户，纠错候选会更准、更少误出。
 - 触发条件：宿主报触点、邻键纠错开着且 `input.correction.proximity.adaptive` 开（默认开）；
   学够几十个样本后才明显起作用。
-- 回退配置：`input.correction.proximity.adaptive = false`；已学的模型在本机状态目录的
-  `touch_model.txt`，删掉即清空。
+- 回退配置：`input.correction.proximity.adaptive = false`；已学的模型可在设置里清空
+  （Android：纠错与提示 →「清空按键习惯」）。
 - 钉住的测试：`wind-engine/src/touch_tests.rs`（`model_*`、`*graduate*`）、
   `wind-engine/tests/it/proximity_eval.rs`（`adaptive_offset_*`）。
 - 评测（`touch_bias_eval_report`）：系统偏移 (0.15, 0.10) 键时首选 88.3%→91.8%、首页 93.0%→97.2%；

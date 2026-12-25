@@ -1246,6 +1246,16 @@ impl Coordinator {
         self.engine_mgr.set_touch_model_path(path);
     }
 
+    /// 个性化落点已学的样本数（见 `EngineManager::touch_model_samples`）。
+    pub fn touch_model_samples(&self) -> usize {
+        self.engine_mgr.touch_model_samples()
+    }
+
+    /// 清空个性化落点（见 `EngineManager::clear_touch_model`）。
+    pub fn clear_touch_model(&self) -> std::io::Result<usize> {
+        self.engine_mgr.clear_touch_model()
+    }
+
     /// 报一次触摸按键的触点（见 `EngineManager::note_touch`）；须在该键进按键链之前调用。
     pub fn note_touch(&self, ch: char, x: f32, y: f32) {
         self.engine_mgr.note_touch(ch, x, y);
