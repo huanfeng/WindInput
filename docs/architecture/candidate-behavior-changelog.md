@@ -37,6 +37,36 @@
   `wind-aux-code/src/filter_tests.rs::any_position_*`
 - 来源：GH#505、GH#507
 
+## 2026-12-23 · 新增「小键盘直入临时英文」（默认关）（0.137）
+
+- 合入：待合并；范围：全方案的中文组词态；开关 `input.numpad_temp_english`（默认 `false`）
+- 变化：开着开关时，中文组词中按小键盘数字或 `+ - * / .`，前：按 `input.numpad_behavior` 选词或顶屏出字
+  （组词 `ni` 时按小键盘 1：follow_main 选第 1 个候选，direct 顶屏出字）→ 后：不选词也不顶屏，保留当前
+  编码进入临时英文缓冲，组合区显示 `ni1`；接着按 `+`、`g`、Shift+G 得 `ni1+gG`。字母（Shift 取大写）、
+  数字、标点、小键盘字符逐个追加；空格 / 回车 / Shift 松开把整串（原编码 + 已追加内容）一次上屏并回到
+  中文空闲；退格删到最后一个字符，删到空回到原编码组词态（候选恢复；页码与高亮回到首页，同主路任何一次
+  重建），按 Esc 清空回中文空闲，原编码不恢复。开关关着时一切照旧。
+- 触发条件：需开 `input.numpad_temp_english`，且 NumLock 开、不带修饰键、按的是小键盘数字或 `+ - * / .`、
+  正在组词（有编码或已转换前缀）；联想态与其它独占模式内不触发
+- 限制：不接管的键（方向键等）在模式内无动作，模式与已追加内容保留；Ctrl/Alt 组合会结束本次输入并把按键
+  交还应用，已追加内容不保留；模式中途切换中英会丢弃整串（Windows 上按 CapsLock、或把它设成中英切换键
+  后短按，同样丢弃）。Shift 松开上屏依赖宿主把它当单击转发：按住期间按过别的键、按住过久或有鼠标点击的
+  那次松开不提交；把中英切换键改绑掉之后没有这个出口。这种上屏不进输入统计与上屏历史（重复上屏、加词
+  推荐取不到这一笔）。macOS 宿主不上报 NumLock 状态，本功能在 macOS 上不触发（旧版 TSF DLL 同理）
+- 回退旧行为：`input.numpad_temp_english = false`（默认）
+- 钉住的测试：`wind-coordinator` 的 `numpad_temp_english::{b_enter_keeps_code_and_clears_candidates,
+  c_appends_chars_with_caret_at_end, d_backspace_to_empty_restores_composition,
+  d2_backspace_twice_restores_step_by_step, d3_after_restore_main_digit_selects_normally,
+  e_esc_clears_and_returns_to_idle, j_lshift_keyup_commits_and_stays_chinese,
+  j_rshift_keyup_commits_and_stays_chinese, k_numpad_decimal_appends_halfwidth_dot,
+  k2_numpad_decimal_triggers_entry, k3_numpad_decimal_numlock_off_does_not_trigger,
+  m_space_commits_whole_string, n_enter_commits_whole_string, o_unhandled_key_keeps_mode,
+  p_ctrl_combo_ends_composition_and_returns_key, q_assoc_state_does_not_trigger}`、
+  `numpad_temp_english_pinyin::{commit_converts_committed_prefix_to_traditional,
+  three_segments_commit_with_committed_prefix}` 与
+  `numpad_temp_english_unreachable::switch_off_never_enters`
+- 来源：内部
+
 ## 2026-12-17 · 手动分隔符下拼写纠错照常生效（0.137）
 
 - 合入：待合并；范围：全拼带手动分隔符 `'` 的输入（含混输的拼音侧），双拼不涉及

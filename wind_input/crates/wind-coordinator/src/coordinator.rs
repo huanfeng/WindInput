@@ -652,6 +652,8 @@ pub(crate) struct State {
     pub(crate) temp_english_cursor: usize,
     /// 临时英文前缀字符（触发键符号，如 "/"；触发键进入时非空，Shift+字母进入时为空）
     pub(crate) temp_english_prefix: String,
+    /// 小键盘直入临时英文的追加缓冲：触发字符起、后续按键逐个追加，退格删到空即退出。
+    pub(crate) numpad_temp_english_buffer: String,
     /// 网址模式输入缓冲（原样累积的 URL 文本）
     pub(crate) url_buffer: String,
     /// 网址模式编码区光标（`url_buffer` 内字节偏移）
@@ -2690,6 +2692,7 @@ impl Coordinator {
                 temp_english_buffer: String::new(),
                 temp_english_cursor: 0,
                 temp_english_prefix: String::new(),
+                numpad_temp_english_buffer: String::new(),
                 url_buffer: String::new(),
                 email_buffer: String::new(),
                 email_cursor: 0,
@@ -4986,7 +4989,8 @@ impl Coordinator {
                 // 否则当前这屏候选要等下一次按键才更新）。
                 if filter_changed {
                     let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if !s.input_buffer.is_empty() {
+                    if !s.input_buffer.is_empty() && Self::candidates_rebuild_from_input_buffer(&s)
+                    {
                         self.update_candidates(&mut s);
                         self.notify_ui_update(&s);
                     }
@@ -5951,7 +5955,8 @@ impl Coordinator {
                 | ModeKind::Special(_)
                 | ModeKind::RareChar
                 | ModeKind::Reverse
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => false,
         };
         if follows {
@@ -6042,6 +6047,7 @@ impl Coordinator {
                 self.exit_special_mode(state)
             }
             Some(ModeKind::Mix(_)) => self.exit_mix_mode(state),
+            Some(ModeKind::NumpadTempEnglish) => self.reset_exclusive_modes(state),
             // 辅助码要两步：`exit_aux_code` 是唯一「退出后主组合仍存活」的退出函数（Esc = 放弃筛选、
             // 继续拼音），而本函数末尾无条件 `ClearComposition`，两者拼在一起协调器与宿主就对不上
             // （下一键会冒出旧码）。故取消键在辅助码态连主组合一起放弃；「只退筛选」由 Esc 那一臂与
@@ -6063,7 +6069,8 @@ impl Coordinator {
                         | ModeKind::RareChar
                         | ModeKind::Reverse
                         | ModeKind::Mix(_)
-                        | ModeKind::AuxCode,
+                        | ModeKind::AuxCode
+                        | ModeKind::NumpadTempEnglish,
                     ) => self.reset_pinyin_composition(state),
                 }
             }
@@ -7264,7 +7271,13 @@ impl Coordinator {
         } else {
             String::new()
         };
-        if state.candidates.is_empty() && state.input_buffer.is_empty() && mode_label.is_empty() {
+        // 小键盘临英的显示主体是「已转换前缀 + 原编码 + 追加缓冲」，已转换前缀非空时原编码缓冲可以为空，
+        // 只看 `input_buffer` 会把它当成空会话隐藏。
+        if state.candidates.is_empty()
+            && state.input_buffer.is_empty()
+            && mode_label.is_empty()
+            && !matches!(state.active, Some(ModeKind::NumpadTempEnglish))
+        {
             self.clear_hover(); // 组合结束的最常见隐藏出口（不经 notify_ui_hide），须自行归零
             self.emit_hide();
             self.reset_first_show();
@@ -7822,7 +7835,7 @@ impl Coordinator {
         self.refresh_config_in_memory(|c| c.input.filter_mode = mode.as_config().to_string());
         // 组合中：以新范围重建候选并刷新
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !s.input_buffer.is_empty() {
+        if !s.input_buffer.is_empty() && Self::candidates_rebuild_from_input_buffer(&s) {
             self.update_candidates(&mut s);
             self.notify_ui_update(&s);
         }
@@ -7872,7 +7885,7 @@ impl Coordinator {
             return None; // 清临时态后恰好回到同一状态：什么都没变，不弹泡
         }
         // 组合中：以新状态重建候选并刷新（与 `set_filter_mode` 同）。
-        if !state.input_buffer.is_empty() {
+        if !state.input_buffer.is_empty() && Self::candidates_rebuild_from_input_buffer(state) {
             self.update_candidates(state);
             self.notify_ui_update(state);
         }
@@ -9707,7 +9720,8 @@ impl Coordinator {
         //   切英文且有待输入且开关开时上屏「已转换前缀 committed_text + 剩余原码缓冲」，否则
         //   清空；触发键前缀（`/;）不输出，与各自回车上屏一致。
         // - 其余独占模式（网址）：丢弃。
-        // 独占模式下 input_buffer 必为空，与下方普通组合分支互斥，故在此提前返回。
+        // 独占模式下主路不再接管（辅助码、小键盘临英虽留着 input_buffer，也在此按各自语义处置），
+        // 与下方普通组合分支互斥，故在此提前返回。
         if state.active.is_some() {
             let text = if state.active == Some(ModeKind::TempEnglish)
                 && !state.temp_english_buffer.is_empty()
@@ -9754,7 +9768,8 @@ impl Coordinator {
                             | ModeKind::RareChar
                             | ModeKind::Reverse
                             | ModeKind::Mix(_)
-                            | ModeKind::AuxCode,
+                            | ModeKind::AuxCode
+                            | ModeKind::NumpadTempEnglish,
                         ) => (
                             preedit_cursor::cased_or_buffer(
                                 &state.input_buffer,
@@ -9773,7 +9788,8 @@ impl Coordinator {
                     | ModeKind::Unicode
                     | ModeKind::Special(_)
                     | ModeKind::RareChar
-                    | ModeKind::Reverse,
+                    | ModeKind::Reverse
+                    | ModeKind::NumpadTempEnglish,
                 ) => None,
             } {
                 // 临拼 / mix：镜像普通组合的 commit_on_switch，且对齐各自的回车上屏语义。

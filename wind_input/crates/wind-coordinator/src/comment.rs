@@ -875,7 +875,10 @@ pub(crate) fn mode_key_of(
         ModeKind::Url => Some("url".into()),
         ModeKind::Email => Some("email".into()),
         ModeKind::Unicode => Some("unicode".into()),
-        ModeKind::RareChar | ModeKind::Reverse | ModeKind::AuxCode => None,
+        ModeKind::RareChar
+        | ModeKind::Reverse
+        | ModeKind::AuxCode
+        | ModeKind::NumpadTempEnglish => None,
     }
 }
 

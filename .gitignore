@@ -57,3 +57,5 @@ __pycache__/
 /result
 /result-*
 .direnv/
+
+.mimosa/

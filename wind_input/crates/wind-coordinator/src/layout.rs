@@ -47,6 +47,7 @@ pub(crate) fn intent_for(
         Some(ModeKind::Unicode) => Some(cfg.input.unicode.candidate_layout),
         // 辅助码：候选布局沿用主路径（筛选不改呈现形态）。
         Some(ModeKind::AuxCode) => None,
+        Some(ModeKind::NumpadTempEnglish) => None,
         None => None,
     }
     // 下标越界（热重载删掉了该实例）回落 Follow——跟随全局是安全的默认，不猜方向。

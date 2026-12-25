@@ -2,7 +2,8 @@
 
 > **现状文档**（非设计差分）。基于 2026-07-06 对 `wind_input/crates/` Rust 实现的实际代码核查整理，
 > 覆盖码表 / 拼音（全拼）/ 双拼 / 混输 / 英文五类引擎从词库加载到候选呈现的完整链路，
-> 并对比各模式流程差异；§9 补辅助码字形二次筛选（协调器 overlay 模式）。
+> 并对比各模式流程差异；§9 补辅助码字形二次筛选（协调器 overlay 模式），§9b 补小键盘直入临时英文
+> （不出候选的 overlay 模式）。
 > 行号为核查时快照，随代码演进可能漂移，以函数/结构名为准。
 >
 > 历史设计差分见 [redesign/engine.md](../redesign/engine.md)（2026-06-15，其中记录的 Rust 现状已过时）。
@@ -1231,6 +1232,57 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 
 ---
 
+## 9b. 小键盘直入临时英文（NumpadTempEnglish）—— 不出候选的文本追加
+
+协调器 overlay 模式（`ModeKind::NumpadTempEnglish`），**非引擎**：不查词库、恒无候选，把
+「已转换前缀 + 原编码 + 追加缓冲」攒成一段半角文本整串上屏。文件 `wind-coordinator/src/handle_temp.rs`
+（触发 / 追加 / 上屏 / 候选重建闸门）。开关 `input.numpad_temp_english`（`data/config.toml`，**默认 false**）。
+与临时英文（`ModeKind::TempEnglish`，有候选、可选词）是两个模式，`input.temp_english` 段的配置对本模式
+不生效。用户可感知的变化与回退方式见 [candidate-behavior-changelog.md](candidate-behavior-changelog.md)；
+下文的 K 编号见 feature-placement-guide.md §4.1。
+
+- **触发**（`try_enter_numpad_temp_english`）：开关开 + 主输入路（`state.active == None`）+ 中文模式 +
+  正在组词（`input_buffer` 或 `committed_text` 非空）+ NumLock 开 + 不带任何修饰键 + 原始键码是小键盘数字
+  或 `+ - * / .`（小数点与运算符同等触发，追加半角 `.`）。联想态不触发：进联想时编码缓冲与已转换前缀
+  都已清空，判据里另有一道 `assoc_active()`。判据必须用 K4 小键盘归一化**之前**的键码与修饰位：
+  follow_main 会把小键盘键改写成主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了
+  「无修饰键」。
+- **位置即契约**（K19a）：K19 前缀夺取之后（`www` + 小键盘 `.` 这类补全前缀的键照旧先判；仅 follow_main，
+  direct 下 `try_prefix_hijack` 不认小键盘键码、同样的键落到本模式），K20 码元闸门之前——开关开着时组词中
+  的小键盘键恒进本模式，码元闸门 / 符号缓冲 / 会话动作绑定 / 数字选词 / 小键盘 direct 一律让位。已在别的
+  overlay 模式里时不再触发。
+- **进入**：原编码留在 `input_buffer`，候选清空、翻页与高亮复位，触发字符进追加缓冲
+  （`State.numpad_temp_english_buffer`），返回 `UpdateComposition`。
+- **追加政策**：字母（Shift 按住取大写）、主键盘数字、小键盘数字、运算符与小数点 `.`（按原始键码取
+  半角字符，NumLock 关时不认）、可打印 ASCII 标点，逐个追加到缓冲尾；光标恒在串尾，没有插入位。
+  追加时不过标点转换，也不逐字转简繁。
+- **上屏出口**（`commit_numpad_temp_english`，三个入口同一出口）：空格 / 回车（小键盘回车经 C++
+  报上来也是 `VK_RETURN`）/ 左右 Shift 松开（在 K5 截胡，早于中英切换键的判定）。整串 =
+  `committed_text + 原编码（保留用户所打的大小写）+ 追加缓冲`，过一次简繁方向（`maybe_convert`）
+  后 `commit_action` 上屏，回中文空闲。恒半角；不记学习、词频、统计，不推上屏历史。
+- **放弃出口**：Esc 清空回中文空闲，原组合不恢复。
+- **退格出口**：只删追加缓冲；删到空即退出模式——`state.active` 回 `None` 后按主路
+  `update_candidates` 重建候选，原编码、已转换前缀与光标位置原样保留
+  （`exit_numpad_temp_english_keep_composition`）。
+- **不接管的键**：方向键、Tab、PageKey 等吃掉（`Consumed`），模式、缓冲、组合区不变——
+  会话中 C++ 在 `OnTestKeyDown` 就吃掉了这些键，回 `PassThrough` 在严格宿主上会丢键。Ctrl / Alt / Win
+  组合例外：就地结束本次输入并 `ClearCompositionThenPassThrough`，追加内容不保留。
+- **与候选引擎的边界——候选恒 0**：
+  - 模式内不调 `build_candidates`；追加与未删空的退格只刷组合区（`refresh_numpad_temp_english`）。零候选的
+    候选帧照发：编码归候选窗画的显示方式下，它是那一帧唯一的编码来源。
+  - 本模式保留着非空的 `input_buffer`，而「组合中按 `input_buffer` 重建候选」在别处是常规刷新
+    （检索范围切换 `set_filter_mode`、单字输入开关 `set_single_char_in`、热重载后检索范围变化）。
+    这些刷新点统一过闸门 `candidates_rebuild_from_input_buffer`：本模式返回 false，不重建；辅助码
+    叠在主路缓冲上，照旧重建。新增这类刷新点必须接同一个闸门，漏一处就会在那条路上把中文候选
+    带回来并改写组合区。`expand_candidates`（翻页 / 扩容 / 宿主续取）也走它：进入时不复位
+    `has_more`，那是进入前那一帧的残留。
+  - 其余按 `state.active` 分派处各有本模式臂，语义同为「无候选，不做」：按序号选中与高亮上屏、
+    音节停靠点、BufEdit 取编辑缓冲（追加缓冲纯追加，无光标编辑）、候选删词 / 调序后的重建。
+  - 组合区显示的唯一真源仍是 `state.preedit`，由 `sync_numpad_temp_english_preedit` 整串写入；
+    `overlay_caret_parts` 的本模式臂以同样的拼法给出只读前缀与主体，两处同源，改一处必改另一处。
+
+---
+
 ## 10. 各模式流程对比
 
 | 阶段 | 码表 | 拼音（全拼） | 双拼 | 混输 | 英文 |
@@ -1249,6 +1301,7 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 后处理管线（短语/过滤/词频/shadow/复评，§8）由协调器执行；主链之外各模式的平行实现接了哪几步，
 见 feature-placement-guide.md §4.2。
 辅助码（§9）不在此表——它不是引擎，是协调器 overlay 模式，对已跑完管线的拼音候选做字形二次筛选。
+小键盘直入临时英文（§9b）同理，而且根本不产出候选。
 
 ### 10.1 快捷输入（mix）成员段：取数窗口与配额
 
@@ -1307,6 +1360,7 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 | `schema.pinyin.auto_learn.*` | — | 自动造词 |
 | `[engine.pinyin] scheme` / `[engine.pinyin.shuangpin] layout` | quanpin / — | 双拼判定与布局 |
 | `[input.temp_pinyin]` enabled/schema/trigger_keys | true / pinyin / backtick | 临时拼音引导 |
+| `input.numpad_temp_english` | false | 小键盘直入临时英文：组词中小键盘数字与 `+ - * / .` 不选词不顶屏，进无候选的半角文本追加，见 §9b |
 
 ---
 
@@ -1328,4 +1382,5 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 | 后处理管线 / 顶码守护 | `wind-coordinator/src/handle_candidate.rs`、`coordinator.rs`（VK_A..Z 顶码段） |
 | 辅助码（overlay 模式 / 纯筛选 / 三段式表 / 表格式） | `wind-coordinator/src/handle_aux_code.rs`、`wind-aux-code/src/{table,loader,filter}.rs`、`data/schemas/aux_code/*.txt` |
 | 直接辅助码（双拼，候选后处理） | `wind-coordinator/src/handle_direct_aux.rs`、`wind-aux-code/src/direct.rs` |
+| 小键盘直入临时英文（触发 / 追加 / 整串上屏 / 候选重建闸门） | `wind-coordinator/src/handle_temp.rs` |
 | 配置结构与注册 | `wind-config/src/{config,schema,config_schema}.rs`、`data/config.toml` |
