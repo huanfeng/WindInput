@@ -5378,6 +5378,10 @@ impl Engine for PinyinEngine {
         self.shuangpin.as_ref()?.full_syllable_count(keys)
     }
 
+    fn is_shuangpin(&self) -> bool {
+        self.shuangpin.is_some()
+    }
+
     fn keypad_supported(&self) -> bool {
         PinyinEngine::keypad_supported(self)
     }

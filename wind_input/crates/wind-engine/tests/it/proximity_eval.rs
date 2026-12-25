@@ -675,3 +675,95 @@ fn codetable_empty_code_follows_touch_evidence() {
         c.iter().map(|c| &c.text).collect::<Vec<_>>()
     );
 }
+
+// ── 双拼 ─────────────────────────────────────────────────────────────────────
+
+fn sp_manager(dir: &std::path::Path, overlay: ConfigOverlay, on: bool) -> EngineManager {
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["shuangpin".to_string()];
+    cfg.schema.active = "shuangpin".to_string();
+    cfg.input.correction.proximity.enabled = on;
+    cfg.mobile.correction.proximity = on;
+    EngineManager::with_store_override_overlay(&cfg, Some(dir), None, None, overlay)
+}
+
+/// 活跃方案的转换结果按界面序排（同 [`ui`]）。
+fn ui_active(mgr: &EngineManager, input: &str) -> Vec<wind_candidate::Candidate> {
+    let mut c = mgr.convert(input, UI_LIMIT).candidates;
+    wind_candidate::drop_corrected_duplicates(&mut c);
+    c.sort_by(|a, b| wind_candidate::candidate_display_order(a, b, false, false, input));
+    let mut seen = HashSet::new();
+    c.retain(|x| seen.insert(x.text.clone()));
+    wind_candidate::protect_top_from_corrected(&mut c, input.len());
+    c
+}
+
+fn texts(c: &[wind_candidate::Candidate]) -> Vec<String> {
+    c.iter()
+        .take(12)
+        .map(|c| format!("{}{}", if c.is_corrected { "*" } else { "" }, c.text))
+        .collect()
+}
+
+// 触屏双拼（小鹤）：想打 nihc（你好），h 按到 g 键靠 h 的边上成了 nigc——候选里出「你好」，
+// 带纠错标记，码是纠正后读音的全拼；原串的「你搞」仍在。全按在正中时与不报触点相同。
+#[test]
+fn shuangpin_touch_recalls_neighbor_key_word() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 词库不存在");
+        return;
+    };
+    let mgr = sp_manager(&dir, ConfigOverlay::Mobile, true);
+    let g = KeyGeometry::qwerty_touch();
+    mgr.set_key_geometry(Some(g.clone()));
+    let typed = |dx: f32| {
+        let mut buf = String::new();
+        let mut last = Vec::new();
+        for (i, c) in "nigc".chars().enumerate() {
+            let (cx, cy) = center(&g, c);
+            mgr.note_touch(c, if i == 2 { cx + dx } else { cx }, cy);
+            buf.push(c);
+            last = mgr.convert(&buf, UI_LIMIT).candidates;
+        }
+        last
+    };
+    let plain = typed(0.0);
+    assert!(plain.iter().all(|c| !c.is_corrected), "{:?}", texts(&plain));
+    let c = typed(0.45);
+    let hit = c
+        .iter()
+        .find(|c| c.text == "你好")
+        .unwrap_or_else(|| panic!("应纠出「你好」：{:?}", texts(&c)));
+    assert!(hit.is_corrected && hit.code == "nihao", "{hit:?}");
+    assert!(c.iter().any(|c| c.text == "你搞" && !c.is_corrected));
+}
+
+// 实体键盘双拼（小鹤）：nijc 的 jc 拼不出音节（没有 jao），j 的邻键 h 换上去是 hao——
+// 纠出「你好」，不占首选。键对都拼得出音节的串不受影响；开关关着时不纠。
+#[test]
+fn shuangpin_invalid_pair_recalls_neighbor_key() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 词库不存在");
+        return;
+    };
+    let on = sp_manager(&dir, ConfigOverlay::Base, true);
+    let off = sp_manager(&dir, ConfigOverlay::Base, false);
+    let c = ui_active(&on, "nijc");
+    let at = c
+        .iter()
+        .position(|c| c.text == "你好" && c.is_corrected)
+        .unwrap_or_else(|| panic!("应纠出「你好」：{:?}", texts(&c)));
+    assert!(at > 0 && at < PAGE, "应在首页且不占首选：{:?}", texts(&c));
+    assert!(
+        ui_active(&off, "nijc")
+            .iter()
+            .all(|c| !c.is_corrected && c.text != "你好")
+    );
+    for clean in ["nihc", "gcxy", "zhdm"] {
+        assert_eq!(
+            texts(&ui_active(&on, clean)),
+            texts(&ui_active(&off, clean)),
+            "{clean}"
+        );
+    }
+}

@@ -1418,3 +1418,25 @@ fn codetable_recall_has_its_own_switch() {
     }
     assert!(m.candidates(0, 7).items.is_empty());
 }
+
+/// 双拼（小鹤）：想打 nihc（你好），h 按到 g 键靠右的边上成了 nigc——候选里有「你好」，选它上屏。
+#[test]
+fn shuangpin_touch_off_center_recalls_neighbor_word() {
+    let Some((m, _rx)) = core("sp_recall", "shuangpin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'n', 0.0);
+    tap(&m, &keys, 'i', 0.0);
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'c', 0.0);
+    let win = m.candidates(0, 7);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "你好")
+        .unwrap_or_else(|| panic!("首页应有「你好」：{:?}", win.items));
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("你好")), "{out:?}");
+}

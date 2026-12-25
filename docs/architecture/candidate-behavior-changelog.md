@@ -938,6 +938,15 @@
 - 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`codetable_empty_code_*`）、
   `wind-mobile/src/touch_tests.rs`（`codetable_*`）。
 
+## 2026-12-25 · 双拼：按偏的键可纠
+
+- 变化：双拼方案下，触屏按落点纠正按偏的键（同全拼的触点纠错）；没有触点的键盘上，击键串里
+  恰有一个键对拼不出音节时，把这对键里的一键换成邻键再解，结果作为纠错候选并入（不占首选）。
+- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）。键对都拼得出音节且没有触点证据时不变。
+- 回退配置：关邻键纠错。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`shuangpin_*`）、
+  `wind-mobile/src/touch_tests.rs`（`shuangpin_touch_off_center_recalls_neighbor_word`）。
+
 ## 2026-12-25 · 邻键错拼表跟宿主键盘布局走
 
 - 变化：宿主报了键几何后，「按偏到邻键的拼写」按这份布局的邻键关系生成，不再固定用内置 26 键。

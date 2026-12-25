@@ -3409,20 +3409,19 @@ impl EngineManager {
             }
             tape.rewrites(TOUCH_MAX_REWRITES)
         };
+        // 双拼的击键可以是 `;`（微软双拼等），它不带触点，只是不能因此整串放弃。
+        let sp = engine.is_shuangpin();
         if rewrites.is_empty()
             || engine.engine_type() != EngineType::Pinyin
             || input.len() < 2
-            || !input.bytes().all(|b| b.is_ascii_lowercase())
+            || !input
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || (sp && b == b';'))
         {
             return;
         }
         let len = input.len();
-        let complete = |c: &wind_candidate::Candidate| {
-            wind_candidate::effective_consumed(c, len) >= len
-                && !c.is_abbrev
-                && !c.is_prefix
-                && !c.is_partial
-        };
+        let complete = |c: &wind_candidate::Candidate| recall_complete(c, len);
         // 占首选要越过的对手：打出来的这串自己的完整候选里权重最高的。
         let rival = r
             .candidates
@@ -3442,38 +3441,132 @@ impl EngineManager {
             let both = crate::touch::apply(&crate::touch::apply(input, a), b);
             plans.push((both, a.cost + b.cost + TOUCH_BASE_COST));
         }
+        let takeover = f64::from(params.takeover_margin).exp();
         for (alt, cost) in plans {
-            let Ok(sub) = self.convert_unblocked(engine, schema_id, &alt, TOUCH_SUB_LIMIT) else {
-                continue;
-            };
             let scale = f64::from(-cost - TOUCH_BASE_COST).exp();
-            for mut c in sub
-                .candidates
-                .into_iter()
-                .filter(|c| c.source == CandidateSource::Pinyin && complete(c) && c.code == alt)
-                .take(TOUCH_TAKE)
+            let margin = Some(rival.map(|m| f64::from(m) * takeover));
+            self.merge_rewrite(engine, schema_id, input, &alt, scale, margin, r);
+        }
+        r.is_empty = r.candidates.is_empty();
+    }
+
+    /// 把 `input` 改写成 `alt` 再转换一遍，吃满整串的拼音候选（至多 [`TOUCH_TAKE`] 条）权重乘
+    /// `scale` 后作为纠错候选并入 `r`。`margin`：`None` = 不许占首选；`Some(None)` = 原串没有
+    /// 吃满的候选，直接许；`Some(Some(w))` = 折算后权重不低于 `w` 才许。
+    #[allow(clippy::too_many_arguments)]
+    fn merge_rewrite(
+        &self,
+        engine: &dyn Engine,
+        schema_id: &str,
+        input: &str,
+        alt: &str,
+        scale: f64,
+        margin: Option<Option<f64>>,
+        r: &mut ConvertResult,
+    ) {
+        let Ok(sub) = self.convert_unblocked(engine, schema_id, alt, TOUCH_SUB_LIMIT) else {
+            return;
+        };
+        let len = input.len();
+        // 全拼候选的码就是所打的串，要求与改写后的串相同（排除经模糊、纠错绕出来的）；
+        // 双拼候选的码是全拼，与击键不可比，只排除已带纠错标记的。
+        let sp = engine.is_shuangpin();
+        for mut c in sub
+            .candidates
+            .into_iter()
+            .filter(|c| {
+                c.source == CandidateSource::Pinyin
+                    && recall_complete(c, len)
+                    && if sp { !c.is_corrected } else { c.code == alt }
+            })
+            .take(TOUCH_TAKE)
+        {
+            if r.candidates
+                .iter()
+                .any(|e| e.text == c.text && wind_candidate::effective_consumed(e, len) >= len)
             {
-                if r.candidates
-                    .iter()
-                    .any(|e| e.text == c.text && wind_candidate::effective_consumed(e, len) >= len)
-                {
-                    continue;
-                }
-                // 同文但只吃了前几个键的读法让位，否则协调器的同文去重会留下它、丢掉吃满的这条。
-                r.candidates.retain(|e| e.text != c.text);
-                c.weight = ((f64::from(c.weight) * scale) as i32).max(1);
-                c.meta.touch_margin_met = rival.is_none_or(|m| {
-                    f64::from(c.weight) >= f64::from(m) * f64::from(params.takeover_margin).exp()
-                });
+                continue;
+            }
+            // 同文但只吃了前几个键的读法让位，否则协调器的同文去重会留下它、丢掉吃满的这条。
+            r.candidates.retain(|e| e.text != c.text);
+            c.weight = ((f64::from(c.weight) * scale) as i32).max(1);
+            c.meta.touch_margin_met =
+                margin.is_some_and(|m| m.is_none_or(|w| f64::from(c.weight) >= w));
+            if !sp {
                 // 造词与调频按纠正后的码记；对外的码仍是用户打的，两者等长，边界通用。
+                // 双拼候选的码本就是纠正后读音的全拼，原样留着。
                 if c.meta.learn_code.is_none() {
                     c.meta.learn_code = Some((std::mem::take(&mut c.code), c.boundary));
                 }
                 c.code = input.to_string();
-                c.is_corrected = true;
-                c.natural_order = r.candidates.len() as i32;
-                r.candidates.push(c);
             }
+            c.is_corrected = true;
+            c.natural_order = r.candidates.len() as i32;
+            r.candidates.push(c);
+        }
+    }
+
+    /// 双拼键对纠错（没有触点的键盘）：恰有一个键对拼不出音节时，把这对键里的一键换成邻键，
+    /// 换完拼得出音节的再转换一遍，结果作为纠错候选并入 `r`（不占首选）。设计见
+    /// docs/design/key-proximity-correction.md §4.6。
+    ///
+    /// 宿主报了键几何（触屏）时不做：按偏的键由 [`Self::touch_recall`] 按触点处理。
+    fn shuangpin_pair_recall(
+        &self,
+        engine: &dyn Engine,
+        schema_id: &str,
+        input: &str,
+        r: &mut ConvertResult,
+    ) {
+        let len = input.len();
+        if !engine.is_shuangpin()
+            || len < 2
+            || !len.is_multiple_of(2)
+            || len > SP_RECALL_MAX_LEN
+            || !input.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return;
+        }
+        let Some(params) = self.proximity_params() else {
+            return;
+        };
+        if self
+            .key_geometry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            return;
+        }
+        let valid = |pair: &str| engine.shuangpin_full_syllable_count(pair).is_some();
+        let mut bad = (0..len).step_by(2).filter(|&i| !valid(&input[i..i + 2]));
+        let (Some(p), None) = (bad.next(), bad.next()) else {
+            return;
+        };
+        let table = match self.rules_geometry() {
+            Some(g) => g.neighbors(&params),
+            None => platform_geometry(self.config_overlay()).neighbors(&params),
+        };
+        let mut plans: Vec<(String, f32)> = (p..p + 2)
+            .flat_map(|at| {
+                let c = input.as_bytes()[at] as char;
+                table
+                    .scored(c)
+                    .iter()
+                    .map(|&(ch, cost)| {
+                        (
+                            crate::touch::apply(input, &crate::touch::Rewrite { at, ch, cost }),
+                            cost,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|(alt, _)| valid(&alt[p..p + 2]))
+            .collect();
+        plans.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        for (alt, cost) in plans.into_iter().take(SP_RECALL_MAX_TRIES) {
+            let scale = f64::from(-cost - TOUCH_BASE_COST).exp();
+            self.merge_rewrite(engine, schema_id, input, &alt, scale, None, r);
         }
         r.is_empty = r.candidates.is_empty();
     }
@@ -4995,6 +5088,7 @@ impl EngineManager {
             ConvertResult::default()
         });
         self.touch_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
+        self.shuangpin_pair_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
         self.codetable_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
         timer.mark("engine");
         if let Some((eng, cfg)) = self.english_merge_ctx(&engine) {
@@ -9590,6 +9684,18 @@ const TOUCH_TAKE: usize = 3;
 const TOUCH_BASE_COST: f32 = std::f32::consts::LN_2;
 /// 两处改写的代价之和不超过它才试同时改两处：多一次转换，只在两处都明显偏了时值得。
 const TOUCH_PAIR_MAX_COST: f32 = 1.5;
+
+/// 双拼键对纠错：击键串长度上限、最多试几种改写（每种多一次完整转换）。
+const SP_RECALL_MAX_LEN: usize = 16;
+const SP_RECALL_MAX_TRIES: usize = 4;
+
+/// 候选是否把长 `len` 的整串都解释了（不是简拼、前缀、部分匹配）。
+fn recall_complete(c: &wind_candidate::Candidate, len: usize) -> bool {
+    wind_candidate::effective_consumed(c, len) >= len
+        && !c.is_abbrev
+        && !c.is_prefix
+        && !c.is_partial
+}
 
 /// 码表空码纠错：码长上限、最多试几处改写、每处取几条、总共并入几条。
 const CODETABLE_RECALL_MAX_LEN: usize = 8;
