@@ -1216,3 +1216,129 @@ fn binding_is_ignored_when_not_composing() {
             .any(|o| matches!(o, EditOp::Commit(t) if t.chars().any(|c| c.is_alphabetic())))
     );
 }
+
+// ---------------------------------------------------------------- 触点（邻键纠错）
+
+const KEY_W: f32 = 108.0;
+const KEY_H: f32 = 160.0;
+
+/// 触屏 26 键的像素几何：三行，第二行右移半键，第三行右移一个半键。
+fn qwerty_px() -> Vec<TouchKey> {
+    let mut keys = Vec::new();
+    for (row, (offset, chars)) in [(0.0, "qwertyuiop"), (0.5, "asdfghjkl"), (1.5, "zxcvbnm")]
+        .into_iter()
+        .enumerate()
+    {
+        for (i, c) in chars.chars().enumerate() {
+            keys.push(TouchKey {
+                ch: c,
+                cx: (offset + i as f32 + 0.5) * KEY_W,
+                cy: (row as f32 + 0.5) * KEY_H,
+                w: KEY_W,
+                h: KEY_H,
+            });
+        }
+    }
+    keys
+}
+
+/// 按在 `c` 键上，触点相对键中心偏 `dx` 个键宽。
+fn tap(m: &MobileCore, keys: &[TouchKey], c: char, dx: f32) -> KeyOutcome {
+    let k = keys.iter().find(|k| k.ch == c).unwrap();
+    m.press_at(ch(c), KeySource::Touch, k.cx + dx * KEY_W, k.cy)
+}
+
+/// 想打 hao、h 按到 g 键靠右的边上：候选里有「好」，选它上屏的是「好」。
+#[test]
+fn touch_off_center_recalls_neighbor_word() {
+    let Some((m, _rx)) = core("touch_recall", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    let win = m.candidates(0, 7);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "好")
+        .unwrap_or_else(|| panic!("首页应有「好」：{:?}", win.items));
+    assert!(win.items.iter().any(|t| t == "高"), "{:?}", win.items);
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("好")), "{out:?}");
+}
+
+/// 每个键都按在中心：候选与不报触点时逐条相同。
+#[test]
+fn touch_centered_matches_plain_press() {
+    let Some((a, _rx)) = core("touch_center_a", "pinyin", no_assoc) else {
+        return;
+    };
+    let Some((b, _rx2)) = core("touch_center_b", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    a.set_key_geometry(keys.clone());
+    for c in "gaoxing".chars() {
+        tap(&a, &keys, c, 0.0);
+    }
+    type_str(&b, "gaoxing");
+    assert_eq!(a.candidates(0, 7).items, b.candidates(0, 7).items);
+}
+
+/// 没报过几何时带触点的按键与普通按键相同；清除几何后同样。
+#[test]
+fn touch_without_geometry_is_plain() {
+    let Some((m, _rx)) = core("touch_nogeo", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    for c in "gao".chars() {
+        tap(&m, &keys, c, 0.45);
+    }
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+    m.press(PressKey::Backspace, KeySource::Touch);
+    m.press(PressKey::Backspace, KeySource::Touch);
+    m.press(PressKey::Backspace, KeySource::Touch);
+    m.set_key_geometry(keys.clone());
+    m.set_key_geometry(Vec::new());
+    for c in "gao".chars() {
+        tap(&m, &keys, c, 0.45);
+    }
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+}
+
+/// 退格重打：被删的那一键的触点作废，按重打的算。
+#[test]
+fn touch_backspace_retype_uses_new_touch() {
+    let Some((m, _rx)) = core("touch_retype", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'g', 0.45);
+    m.press(PressKey::Backspace, KeySource::Touch);
+    tap(&m, &keys, 'g', 0.0);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+}
+
+/// 移动端关掉邻键纠错后触点不起作用。
+#[test]
+fn touch_respects_mobile_switch() {
+    let Some((m, _rx)) = core("touch_off", "pinyin", |c| {
+        no_assoc(c);
+        c.mobile.correction.proximity = false;
+    }) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+}

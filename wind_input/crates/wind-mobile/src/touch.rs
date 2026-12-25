@@ -11,6 +11,16 @@ use wind_keys::keymap;
 
 use crate::MobileCore;
 
+/// 触屏键盘上的一个字母键：字符、中心坐标与尺寸（[`MobileCore::set_key_geometry`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchKey {
+    pub ch: char,
+    pub cx: f32,
+    pub cy: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 /// 按键来源。只在一处有区别：数字键。触摸键盘打数字就是要数字，物理键盘的数字照电脑习惯选候选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
@@ -222,6 +232,25 @@ impl MobileCore {
                 first
             }
         }
+    }
+
+    /// 报当前触屏键盘的几何：每个字母键的中心与尺寸，坐标系与 [`Self::press_at`] 的触点一致
+    /// （单位任意）。布局、尺寸、横竖屏变了就重报；传空表 = 清除，之后不再产生触点证据。
+    pub fn set_key_geometry(&self, keys: Vec<TouchKey>) {
+        let keys: Vec<_> = keys.iter().map(|k| (k.ch, k.cx, k.cy, k.w, k.h)).collect();
+        self.coord.set_key_geometry(&keys);
+    }
+
+    /// 带触点的按键：同 [`Self::press`]，另把触点 `(x, y)` 交给邻键纠错。触摸打出的小写字母
+    /// 才记触点，其余键与 `press` 完全相同。
+    pub fn press_at(&self, key: PressKey, source: KeySource, x: f32, y: f32) -> KeyOutcome {
+        if source == KeySource::Touch
+            && let PressKey::Char { ch, shifted: false } = key
+            && ch.is_ascii_lowercase()
+        {
+            self.coord.note_touch(ch, x, y);
+        }
+        self.press(key, source)
     }
 
     /// 宿主的「原样上屏」键（九宫数字页的数字、句点、左列符号，123 层的半角句点）。

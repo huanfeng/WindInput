@@ -46,6 +46,10 @@ pub enum HintKind {
 /// 候选词元数据
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CandidateMeta {
+    /// 经触点证据纠正、且得分领先量够占首选（邻键纠错，见 docs/design/key-proximity-correction.md §4.4）。
+    /// 只表达这一事实；[`protect_top_from_corrected`] 据此不把它从首位挪开。
+    #[serde(skip)]
+    pub touch_margin_met: bool,
     pub lexicon_name: String,
     pub is_user_dict: bool,
     pub is_temp_dict: bool,
@@ -593,11 +597,15 @@ pub fn drop_corrected_duplicates(cands: &mut Vec<Candidate>) {
 
 /// 纠错候选不占首选（设计 D6）：首条经纠错（或误读召回，见 [`Candidate::is_low_confidence`]）、
 /// 且列表里有**完整**的普通候选时，把第一条这样的候选提到首位，其余相对顺序不变。
+/// 触点证据足够的纠错候选（`meta.touch_margin_met`）不挪。
 ///
 /// 「完整」= 消费整串、不是简拼 / 前缀补全 / 子短语。简拼不算：否则 `gogn` 切成 g+o+g+n
 /// 出的简拼整句会让「工」永远拿不到首选。
 pub fn protect_top_from_corrected(cands: &mut [Candidate], input_len: usize) {
-    if !cands.first().is_some_and(Candidate::is_low_confidence) {
+    if !cands
+        .first()
+        .is_some_and(|c| c.is_low_confidence() && !c.meta.touch_margin_met)
+    {
         return;
     }
     let complete = |c: &Candidate| {

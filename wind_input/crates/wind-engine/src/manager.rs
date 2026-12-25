@@ -668,6 +668,10 @@ pub struct EngineManager {
     /// 是宿主的运行时状态，不进配置：只在活跃方案是拼音类时生效（[`Self::active_keypad`]），
     /// 码表方案照旧按字母解码。
     keypad: std::sync::RwLock<Option<Arc<crate::pinyin::t9::KeypadMap>>>,
+    /// 宿主当前键盘的几何（触屏）；`None` = 没报过，不产生触点证据。运行时状态，不进配置。
+    key_geometry: std::sync::RwLock<Option<Arc<crate::proximity::KeyGeometry>>>,
+    /// 与编码缓冲对齐的触点证据，见 [`crate::touch`]。
+    touch: Mutex<crate::touch::TouchTape>,
 }
 
 /// 诊断：[`EngineManager::memory_report`] 的结果。字节数都按容量估、不含分配器开销。
@@ -1007,6 +1011,8 @@ impl EngineManager {
             #[cfg(test)]
             data_facts_builds: std::sync::atomic::AtomicUsize::new(0),
             keypad: std::sync::RwLock::new(None),
+            key_geometry: std::sync::RwLock::new(None),
+            touch: Mutex::new(Default::default()),
         };
         // 仅同步构建活跃方案；其余方案由 Coordinator 启动后台预热（prewarm_schema）提前构建，
         // 避免首次切换时同步重熔大词库卡顿。单飞构建锁保证预热与切换不重复构建。
@@ -3261,6 +3267,160 @@ impl EngineManager {
         *self.keypad.write().unwrap_or_else(|e| e.into_inner()) = keypad;
     }
 
+    /// 设置宿主键盘的几何（`None` = 清除）。换布局时调用；已有的触点证据随之作废。
+    pub fn set_key_geometry(&self, geometry: Option<crate::proximity::KeyGeometry>) {
+        *self.key_geometry.write().unwrap_or_else(|e| e.into_inner()) = geometry.map(Arc::new);
+        self.touch.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// 邻键纠错此刻的参数；纠错或邻键纠错关着时 `None`。
+    fn proximity_params(&self) -> Option<crate::proximity::ProximityParams> {
+        let cfg = self
+            .correction_cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (cfg.enabled && cfg.proximity.enabled).then(|| {
+            crate::proximity::ProximityParams::preset(match cfg.proximity.strength {
+                wind_config::ProximityStrength::Conservative => {
+                    crate::proximity::Strength::Conservative
+                }
+                wind_config::ProximityStrength::Standard => crate::proximity::Strength::Standard,
+                wind_config::ProximityStrength::Aggressive => {
+                    crate::proximity::Strength::Aggressive
+                }
+            })
+        })
+    }
+
+    /// 报一次触摸按键：`ch` 是宿主命中判定出的字符，`(x, y)` 是触点（与几何同一坐标系）。
+    /// 须在这个键进引擎之前调用。没有几何、邻键纠错关着、或 `ch` 不在几何里时只记字符本身。
+    pub fn note_touch(&self, ch: char, x: f32, y: f32) {
+        let alts = self.touch_alts(ch, x, y).unwrap_or_default();
+        self.touch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(ch, alts);
+    }
+
+    fn touch_alts(&self, ch: char, x: f32, y: f32) -> Option<Vec<crate::touch::TouchAlt>> {
+        let params = self.proximity_params()?;
+        let geometry = self
+            .key_geometry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        let key = geometry.key_of(ch)?;
+        let keys = geometry.keys();
+        Some(
+            geometry
+                .touch_alternates(key, x, y, &params)
+                .into_iter()
+                .flat_map(|a| {
+                    // 一键多字符的键（九宫格）不在这里展开：那是歧义键，由九宫格解码处理。
+                    let mut cs = keys[a.key].chars.chars();
+                    match (cs.next(), cs.next()) {
+                        (Some(c), None) if c.is_ascii_lowercase() => Some(crate::touch::TouchAlt {
+                            ch: c,
+                            cost: a.cost,
+                        }),
+                        _ => None,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// 触点纠错：按证据把偏向邻键的那一次按键换成邻键，各再转换一遍，吃满整串的拼音候选按
+    /// 触点代价折权后并入 `r`，标 `is_corrected`。设计见 docs/design/key-proximity-correction.md §4.4。
+    ///
+    /// 只在活跃引擎是拼音、缓冲全是小写字母时做。改写在键层，全拼与双拼同一条路。
+    fn touch_recall(
+        &self,
+        engine: &dyn Engine,
+        schema_id: &str,
+        input: &str,
+        r: &mut ConvertResult,
+    ) {
+        let Some(params) = self.proximity_params() else {
+            return;
+        };
+        // 对账每次都做，哪怕这一键不纠：证据带要跟着缓冲逐键长出来。
+        let rewrites = {
+            let mut tape = self.touch.lock().unwrap_or_else(|e| e.into_inner());
+            if !tape.reconcile(input) {
+                return;
+            }
+            tape.rewrites(TOUCH_MAX_REWRITES)
+        };
+        if rewrites.is_empty()
+            || engine.engine_type() != EngineType::Pinyin
+            || input.len() < 2
+            || !input.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return;
+        }
+        let len = input.len();
+        let complete = |c: &wind_candidate::Candidate| {
+            wind_candidate::effective_consumed(c, len) >= len
+                && !c.is_abbrev
+                && !c.is_prefix
+                && !c.is_partial
+        };
+        // 占首选要越过的对手：打出来的这串自己的完整候选里权重最高的。
+        let rival = r
+            .candidates
+            .iter()
+            .filter(|c| !c.is_low_confidence() && complete(c))
+            .map(|c| c.weight)
+            .max();
+        // 两处都偏得厉害时再试一次同时改两处（按错两个键）。
+        let mut plans: Vec<(String, f32)> = rewrites
+            .iter()
+            .map(|rw| (crate::touch::apply(input, rw), rw.cost))
+            .collect();
+        if let [a, b] = rewrites.as_slice()
+            && a.at != b.at
+            && a.cost + b.cost <= TOUCH_PAIR_MAX_COST
+        {
+            let both = crate::touch::apply(&crate::touch::apply(input, a), b);
+            plans.push((both, a.cost + b.cost + TOUCH_BASE_COST));
+        }
+        for (alt, cost) in plans {
+            let Ok(sub) = self.convert_unblocked(engine, schema_id, &alt, TOUCH_SUB_LIMIT) else {
+                continue;
+            };
+            let scale = f64::from(-cost - TOUCH_BASE_COST).exp();
+            for mut c in sub
+                .candidates
+                .into_iter()
+                .filter(|c| c.source == CandidateSource::Pinyin && complete(c) && c.code == alt)
+                .take(TOUCH_TAKE)
+            {
+                if r.candidates
+                    .iter()
+                    .any(|e| e.text == c.text && wind_candidate::effective_consumed(e, len) >= len)
+                {
+                    continue;
+                }
+                // 同文但只吃了前几个键的读法让位，否则协调器的同文去重会留下它、丢掉吃满的这条。
+                r.candidates.retain(|e| e.text != c.text);
+                c.weight = ((f64::from(c.weight) * scale) as i32).max(1);
+                c.meta.touch_margin_met = rival.is_none_or(|m| {
+                    f64::from(c.weight) >= f64::from(m) * f64::from(params.takeover_margin).exp()
+                });
+                // 造词与调频按纠正后的码记；对外的码仍是用户打的，两者等长，边界通用。
+                if c.meta.learn_code.is_none() {
+                    c.meta.learn_code = Some((std::mem::take(&mut c.code), c.boundary));
+                }
+                c.code = input.to_string();
+                c.is_corrected = true;
+                c.natural_order = r.candidates.len() as i32;
+                r.candidates.push(c);
+            }
+        }
+        r.is_empty = r.candidates.is_empty();
+    }
+
     /// 九宫格下击键串的拼音字母（首选读法的全拼，去掉分词符），如 `64426` → `nihao`。
     /// 回车「上屏原码」在九宫格下上屏它，数字对用户没有意义。九宫格未生效或解不出时 `None`。
     pub fn keypad_spelling(&self, input: &str) -> Option<String> {
@@ -4666,6 +4826,7 @@ impl EngineManager {
             warn!("convert error: {}", e);
             ConvertResult::default()
         });
+        self.touch_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
         timer.mark("engine");
         if let Some((eng, cfg)) = self.english_merge_ctx(&engine) {
             // 判据只有一个：中文侧有没有候选。不叠「有没有精确命中」，否则在「无精确→有精确」
@@ -9250,6 +9411,16 @@ fn fuzzy_config_from_global(
         ..Default::default()
     }
 }
+
+/// 触点纠错每次转换最多试几处改写：每处多一次完整转换，按键路径上不能多。
+const TOUCH_MAX_REWRITES: usize = 2;
+/// 改写后那次转换取的候选数上限，及其中并入的条数上限。
+const TOUCH_SUB_LIMIT: usize = 20;
+const TOUCH_TAKE: usize = 3;
+/// 触点纠错的基础代价（对数轴，= 一处模糊音）：触点正压在两键中线上时，备选键也不与名义键平手。
+const TOUCH_BASE_COST: f32 = std::f32::consts::LN_2;
+/// 两处改写的代价之和不超过它才试同时改两处：多一次转换，只在两处都明显偏了时值得。
+const TOUCH_PAIR_MAX_COST: f32 = 1.5;
 
 /// `[input.correction]` 的变化要不要重建拼音引擎：纠错规则（`enabled` / `rules` / `custom` / `proximity`）
 /// 在建引擎时并进音节表，「误读」勾选决定建引擎时挂不挂误读表。其余（标记、提示的显示与

@@ -303,3 +303,217 @@ fn proximity_eval_report() {
         }
     }
 }
+
+// ---------------------------------------------------------------- 触点
+
+/// 按键框判定：含触点的键，都不含时取中心最近的。
+fn hit_key(g: &KeyGeometry, x: f32, y: f32) -> usize {
+    let keys = g.keys();
+    keys.iter()
+        .position(|k| (x - k.cx).abs() <= k.w / 2.0 && (y - k.cy).abs() <= k.h / 2.0)
+        .unwrap_or_else(|| {
+            (0..keys.len())
+                .min_by(|&a, &b| {
+                    let d = |k: &wind_engine::proximity::KeyBox| (x - k.cx).hypot(y - k.cy);
+                    d(&keys[a]).total_cmp(&d(&keys[b]))
+                })
+                .unwrap_or(0)
+        })
+}
+
+/// 逐键按下 `taps`（名义字符与触点），每键转换一次，返回最后一次的界面序候选。
+fn type_touches(
+    mgr: &EngineManager,
+    taps: &[(char, f32, f32)],
+) -> (String, Vec<wind_candidate::Candidate>) {
+    let mut buf = String::new();
+    let mut last = Vec::new();
+    for &(ch, x, y) in taps {
+        mgr.note_touch(ch, x, y);
+        buf.push(ch);
+        let mut c = mgr.convert(&buf, UI_LIMIT).candidates;
+        wind_candidate::drop_corrected_duplicates(&mut c);
+        c.sort_by(|a, b| wind_candidate::candidate_display_order(a, b, false, false, &buf));
+        let mut seen = HashSet::new();
+        c.retain(|x| seen.insert(x.text.clone()));
+        wind_candidate::protect_top_from_corrected(&mut c, buf.len());
+        last = c;
+    }
+    (buf, last)
+}
+
+fn center(g: &KeyGeometry, c: char) -> (f32, f32) {
+    let k = &g.keys()[g.key_of(c).unwrap()];
+    (k.cx, k.cy)
+}
+
+fn touch_manager(dir: &std::path::Path, on: bool) -> (EngineManager, KeyGeometry) {
+    let mgr = manager(dir, on.then_some(ProximityStrength::Standard));
+    let g = KeyGeometry::qwerty_touch();
+    mgr.set_key_geometry(Some(g.clone()));
+    (mgr, g)
+}
+
+// 想打 hao、h 按偏到 g 键靠 h 的边上：`gao` 的候选里出「好」（带纠错标记），「高」仍在。
+#[test]
+fn touch_near_border_recalls_neighbor_key_word() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let (mgr, g) = touch_manager(&dir, true);
+    let (gx, gy) = center(&g, 'g');
+    let (ax, ay) = center(&g, 'a');
+    let (ox, oy) = center(&g, 'o');
+    let (buf, c) = type_touches(&mgr, &[('g', gx + 0.45, gy), ('a', ax, ay), ('o', ox, oy)]);
+    assert_eq!(buf, "gao");
+    let page: Vec<&wind_candidate::Candidate> = c.iter().take(PAGE).collect();
+    let hao = page
+        .iter()
+        .find(|c| c.text == "好")
+        .expect("首页应有「好」");
+    assert!(hao.is_corrected);
+    assert_eq!(hao.code, "gao");
+    assert_eq!(
+        hao.meta.learn_code.as_ref().map(|c| c.0.as_str()),
+        Some("hao")
+    );
+    assert!(page.iter().any(|c| c.text == "高" && !c.is_corrected));
+}
+
+// 同一串、每个键都按在键中心：没有任何纠错候选，与不报触点时逐条相同。
+#[test]
+fn centered_touches_change_nothing() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let (mgr, g) = touch_manager(&dir, true);
+    let taps: Vec<(char, f32, f32)> = "gaoxing"
+        .chars()
+        .map(|c| {
+            let (x, y) = center(&g, c);
+            (c, x, y)
+        })
+        .collect();
+    let (_, c) = type_touches(&mgr, &taps);
+    assert!(c.iter().all(|c| !c.is_corrected));
+    let texts: Vec<String> = c.into_iter().take(PAGE).map(|c| c.text).collect();
+    assert_eq!(texts, page(&manager(&dir, None), "gaoxing"));
+}
+
+// 邻键纠错关着时报触点也不起作用。
+#[test]
+fn touch_is_inert_when_disabled() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let (mgr, g) = touch_manager(&dir, false);
+    let (gx, gy) = center(&g, 'g');
+    let (ax, ay) = center(&g, 'a');
+    let (ox, oy) = center(&g, 'o');
+    let (_, c) = type_touches(&mgr, &[('g', gx + 0.45, gy), ('a', ax, ay), ('o', ox, oy)]);
+    assert!(c.iter().all(|c| !c.is_corrected));
+}
+
+/// 一条合成样本：目标词、逐键的（名义键, x, y）、是否有键落到了别的键上。
+type TouchSample = (String, Vec<(char, f32, f32)>, bool);
+
+/// 合成触点评测：每个键的触点按二维高斯撒在目标键中心周围（标准差 `sigma` 个键宽 / 键高），
+/// 名义键取按键框判定的结果，逐键报触点并转换。比较开 / 关触点纠错时目标词的首选与首页命中。
+///
+/// ```text
+/// cargo test -p wind-engine --test it proximity_eval::touch_eval_report -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn touch_eval_report() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let n = env_u64("WIND_PROXIMITY_EVAL_N", 1000) as usize;
+    let seed = env_u64("WIND_PROXIMITY_EVAL_SEED", 20_261_224);
+    let mut rng = Rng(seed);
+    let mut raw = read_all_dicts(&dir);
+    raw.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    let mut seen = HashSet::new();
+    let mut pool: Vec<(String, String)> = raw
+        .into_iter()
+        .filter_map(|(text, code, _)| {
+            let input: String = code.split(' ').collect();
+            let chars = text.chars().count();
+            let ok = (2..=4).contains(&chars)
+                && chars == code.split(' ').count()
+                && input.bytes().all(|b| b.is_ascii_lowercase())
+                && seen.insert(text.clone());
+            ok.then_some((text, input))
+        })
+        .take(6000)
+        .collect();
+    for i in (1..pool.len()).rev() {
+        pool.swap(i, (rng.next() % (i as u64 + 1)) as usize);
+    }
+    pool.truncate(n);
+
+    let g = KeyGeometry::qwerty_touch();
+    let gauss = |rng: &mut Rng| {
+        let u = |r: &mut Rng| ((r.next() >> 11) as f64 + 1.0) / (1u64 << 53) as f64;
+        let (a, b) = (u(rng), u(rng));
+        ((-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()) as f32
+    };
+    for sigma in [0.20f32, 0.30, 0.40] {
+        let mut rng = Rng(seed ^ sigma.to_bits() as u64);
+        let samples: Vec<TouchSample> = pool
+            .iter()
+            .map(|(text, input)| {
+                let mut wrong = false;
+                let taps = input
+                    .chars()
+                    .map(|c| {
+                        let (cx, cy) = center(&g, c);
+                        let (x, y) = (cx + gauss(&mut rng) * sigma, cy + gauss(&mut rng) * sigma);
+                        let ch = g.keys()[hit_key(&g, x, y)].chars.chars().next().unwrap();
+                        wrong |= ch != c;
+                        (ch, x, y)
+                    })
+                    .collect();
+                (text.clone(), taps, wrong)
+            })
+            .collect();
+        let miss = samples.iter().filter(|s| s.2).count();
+        let keys: usize = samples.iter().map(|s| s.1.len()).sum();
+        println!(
+            "\n== 触点标准差 {sigma:.2} 键：{} 词里 {miss} 个至少按错一键 ==",
+            samples.len()
+        );
+        for (name, on) in [("关", false), ("开", true)] {
+            let (mgr, _) = touch_manager(&dir, on);
+            let (mut all, mut clean, mut noisy) =
+                (Tally::default(), Tally::default(), Tally::default());
+            let t = Instant::now();
+            for (text, taps, wrong) in &samples {
+                let (buf, c) = type_touches(&mgr, taps);
+                let p: Vec<&str> = c
+                    .iter()
+                    .take(PAGE)
+                    .filter(|c| c.consumed_length == 0 || c.consumed_length >= buf.len())
+                    .map(|c| c.text.as_str())
+                    .collect();
+                let top = c.first().is_some_and(|c| c.text == *text);
+                let hit = (top, p.contains(&text.as_str()));
+                all.add(hit.0, hit.1);
+                if *wrong {
+                    noisy.add(hit.0, hit.1);
+                } else {
+                    clean.add(hit.0, hit.1);
+                }
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0 / keys.max(1) as f64;
+            println!("{name}  全部   {}  （均 {ms:.2} ms/键）", all.line());
+            println!("{name}  全按对 {}", clean.line());
+            println!("{name}  有按错 {}", noisy.line());
+        }
+    }
+}

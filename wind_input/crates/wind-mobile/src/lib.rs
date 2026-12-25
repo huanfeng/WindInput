@@ -53,7 +53,7 @@ mod touch_bindings;
 
 pub use schema_settings::{SchemaSetting, SchemaSettingGroup, SchemaSettingKind, SchemaSettings};
 pub use scheme_form::SchemeForm;
-pub use touch::{KeySource, PressKey};
+pub use touch::{KeySource, PressKey, TouchKey};
 
 use wind_bridge::handler::KeyAction as BridgeKeyAction;
 use wind_bridge::handler::{FocusData, KeyEventData, MessageHandler};

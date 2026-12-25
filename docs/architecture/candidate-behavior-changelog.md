@@ -912,4 +912,17 @@
   `desktop_default_is_off`、`clean_input_page_unchanged`）。
 - 评测（`proximity_eval_report`，界面序）：默认的标准档下打对的全拼 1000 条、混合简拼 3000 条首页逐条
   不变；按错成非法拼写的 788 条首选 0%→15.6%、首页 0%→18.4%。积极档 50.5% / 62.6%，代价是打对的简拼
-  首选有 1.9% 被改。详见 docs/design/key-proximity-correction.md §6。
+  首选有 1.9% 被改。详见 docs/design/key-proximity-correction.md §6.1。
+
+## 2026-12-25 · 移动端：按落点纠正按偏的键，证据足时可占首选
+
+- 变化：宿主报了键几何与按键落点时，落点偏向邻键的那一键会按邻键再解一遍，结果作为纠错候选并入
+  （权重按偏离程度折算）。打出来的是合法拼写也能纠（`gao` 的 g 按在靠 h 一侧 → 「好」）。折算后仍
+  领先原串最高的整串候选 `e^takeover_margin` 倍的，不受「纠错候选不占首选」限制。
+- 触发条件：同上一条的开关；仅全拼、缓冲两键以上且全小写；仅触摸按键（宿主调 `press_at`）。
+  不报落点的宿主（桌面、鸿蒙）行为不变。
+- 回退配置：`mobile.correction.proximity = false`。
+- 钉住的测试：`wind-engine/src/touch_tests.rs`、`wind-mobile/src/touch_tests.rs`
+  （`touch_off_center_recalls_neighbor_word` 等）、`wind-engine/tests/it/proximity_eval.rs` 的触点用例。
+- 评测（`touch_eval_report`）：落点标准差 0.2 键宽时目标词首选 83.2%→94.0%、首页 87.0%→99.5%；
+  全按对的词首选 95.6%→95.4%。详见 docs/design/key-proximity-correction.md §6.2。

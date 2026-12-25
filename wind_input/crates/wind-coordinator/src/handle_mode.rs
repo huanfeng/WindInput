@@ -1221,6 +1221,31 @@ impl Coordinator {
             .set_keypad(on.then(|| std::sync::Arc::new(wind_engine::pinyin::t9::KeypadMap::t9())));
     }
 
+    /// 设置宿主触屏键盘的几何，供邻键纠错算触点备选键：每项 `(字符, 中心 x, 中心 y, 宽, 高)`，
+    /// 空表 = 清除。换布局时调用。
+    pub fn set_key_geometry(&self, keys: &[(char, f32, f32, f32, f32)]) {
+        use wind_engine::proximity::{KeyBox, KeyGeometry};
+        let geometry = (!keys.is_empty()).then(|| {
+            KeyGeometry::new(
+                keys.iter()
+                    .map(|&(ch, cx, cy, w, h)| KeyBox {
+                        chars: ch.to_string(),
+                        cx,
+                        cy,
+                        w,
+                        h,
+                    })
+                    .collect(),
+            )
+        });
+        self.engine_mgr.set_key_geometry(geometry);
+    }
+
+    /// 报一次触摸按键的触点（见 `EngineManager::note_touch`）；须在该键进按键链之前调用。
+    pub fn note_touch(&self, ch: char, x: f32, y: f32) {
+        self.engine_mgr.note_touch(ch, x, y);
+    }
+
     /// 指定方案能否用九宫格输入（见 `EngineManager::keypad_supported_of`）。
     pub fn keypad_supported_of(&self, schema_id: &str) -> bool {
         self.engine_mgr.keypad_supported_of(schema_id)
