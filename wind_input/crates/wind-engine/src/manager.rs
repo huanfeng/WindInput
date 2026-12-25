@@ -3568,11 +3568,8 @@ impl EngineManager {
             if r.candidates.iter().any(|e| e.text == c.text) {
                 continue;
             }
-            // 调频按纠正后的码记；对外的码仍是用户打的。
-            if c.meta.learn_code.is_none() {
-                c.meta.learn_code = Some((std::mem::take(&mut c.code), c.boundary));
-            }
-            c.code = input.to_string();
+            // `code` 留着纠正后的码（同通配候选留全码）：调频按它记，记到打错的那串码上会让
+            // 这个词从此挂在空码下面。
             c.comment.clear();
             c.is_corrected = true;
             c.natural_order = r.candidates.len() as i32;

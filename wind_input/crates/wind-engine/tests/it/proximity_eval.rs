@@ -603,7 +603,7 @@ fn wubi_empty_code(mgr: &EngineManager) -> (String, usize, String, String) {
     panic!("没找到可用的空码样本");
 }
 
-// 实体键盘（没有触点）：空码时每一位都试邻键，原码的首选作为纠错候选回来；码不改写。
+// 实体键盘（没有触点）：空码时每一位都试邻键，原码的首选作为纠错候选回来，带的是纠正后的码。
 // 有候选的码不受影响；单独的开关关掉后空码仍是空码。
 #[test]
 fn codetable_empty_code_recalls_neighbor_code() {
@@ -622,7 +622,7 @@ fn codetable_empty_code_recalls_neighbor_code() {
         .iter()
         .find(|c| c.text == want)
         .unwrap_or_else(|| panic!("{wrong}（原码 {code}）应纠出「{want}」"));
-    assert!(hit.is_corrected && hit.code == wrong);
+    assert!(hit.is_corrected && hit.code == code);
     assert!(r.candidates.iter().all(|c| c.is_corrected));
     assert!(!r.is_empty && !r.should_commit);
 

@@ -1372,6 +1372,16 @@ fn codetable_empty_code_recalls_by_touch() {
         .unwrap_or_else(|| panic!("应纠出「你好」：{:?}", win.items));
     let out = m.select_candidate(at);
     assert!(out.ops.contains(&commit("你好")), "{out:?}");
+
+    // 选过之后不把「你好」记到打错的码上：再按正中打这串，仍是空码
+    for c in "eqvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(
+        m.candidates(0, 7).items.is_empty(),
+        "{:?}",
+        m.candidates(0, 7).items
+    );
 }
 
 /// 纠出来的候选不被第五码顶上屏：接着打下一个键，「你好」不上屏。
