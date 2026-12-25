@@ -3289,6 +3289,13 @@ impl EngineManager {
         let Some(new) = geometry else {
             return;
         };
+        // 错拼表只跟字母键盘走：九宫格的键位（数字键）与拼音字母的邻键关系无关。
+        if !new.keys().iter().any(|k| {
+            let mut cs = k.chars.chars();
+            matches!((cs.next(), cs.next()), (Some(c), None) if c.is_ascii_lowercase())
+        }) {
+            return;
+        }
         let old = self
             .rules_geometry
             .write()
@@ -3468,13 +3475,15 @@ impl EngineManager {
             .touch_alternates_shifted(key, x, y, &params, &shift)
             .into_iter()
             .flat_map(|a| {
-                // 一键多字符的键（九宫格）不在这里展开：那是歧义键，由九宫格解码处理。
+                // 备选是击键字符：字母键盘是字母，九宫格是数字键（宿主按键面数字报几何）。
                 let mut cs = keys[a.key].chars.chars();
                 match (cs.next(), cs.next()) {
-                    (Some(c), None) if c.is_ascii_lowercase() => Some(crate::touch::TouchAlt {
-                        ch: c,
-                        cost: a.cost,
-                    }),
+                    (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit() => {
+                        Some(crate::touch::TouchAlt {
+                            ch: c,
+                            cost: a.cost,
+                        })
+                    }
                     _ => None,
                 }
             })
@@ -3486,11 +3495,13 @@ impl EngineManager {
     /// 触点代价折权后并入 `r`，标 `is_corrected`。设计见 docs/design/key-proximity-correction.md §4.4。
     ///
     /// 只在活跃引擎是拼音、缓冲全是小写字母时做。改写在键层，全拼与双拼同一条路。
+    /// 九宫格（`keypad` 有值）下缓冲是数字键串，另要 `proximity.keypad` 开着。
     fn touch_recall(
         &self,
         engine: &dyn Engine,
         schema_id: &str,
         input: &str,
+        keypad: Option<&Arc<crate::pinyin::t9::KeypadMap>>,
         r: &mut ConvertResult,
     ) {
         let Some(params) = self.proximity_params() else {
@@ -3511,12 +3522,23 @@ impl EngineManager {
         };
         // 双拼的击键可以是 `;`（微软双拼等），它不带触点，只是不能因此整串放弃。
         let sp = engine.is_shuangpin();
+        let keys_ok = match keypad {
+            Some(_) => {
+                self.correction_cfg
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .proximity
+                    .keypad
+                    && input.bytes().all(|b| (b'2'..=b'9').contains(&b))
+            }
+            None => input
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || (sp && b == b';')),
+        };
         if rewrites.is_empty()
             || engine.engine_type() != EngineType::Pinyin
             || input.len() < 2
-            || !input
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || (sp && b == b';'))
+            || !keys_ok
         {
             return;
         }
@@ -3545,7 +3567,7 @@ impl EngineManager {
         for (alt, cost) in plans {
             let scale = f64::from(-cost - TOUCH_BASE_COST).exp();
             let margin = Some(rival.map(|m| f64::from(m) * takeover));
-            self.merge_rewrite(engine, schema_id, input, &alt, scale, margin, r);
+            self.merge_rewrite(engine, schema_id, input, &alt, scale, margin, keypad, r);
         }
         r.is_empty = r.candidates.is_empty();
     }
@@ -3562,15 +3584,27 @@ impl EngineManager {
         alt: &str,
         scale: f64,
         margin: Option<Option<f64>>,
+        keypad: Option<&Arc<crate::pinyin::t9::KeypadMap>>,
         r: &mut ConvertResult,
     ) {
-        let Ok(sub) = self.convert_unblocked(engine, schema_id, alt, TOUCH_SUB_LIMIT) else {
+        let sub = match keypad {
+            Some(k) => engine.convert_with_opts(
+                alt,
+                TOUCH_SUB_LIMIT,
+                ConvertOptions {
+                    keypad: Some(k.clone()),
+                    ..Default::default()
+                },
+            ),
+            None => self.convert_unblocked(engine, schema_id, alt, TOUCH_SUB_LIMIT),
+        };
+        let Ok(sub) = sub else {
             return;
         };
         let len = input.len();
         // 全拼候选的码就是所打的串，要求与改写后的串相同（排除经模糊、纠错绕出来的）；
-        // 双拼候选的码是全拼，与击键不可比，只排除已带纠错标记的。
-        let sp = engine.is_shuangpin();
+        // 双拼与九宫格候选的码是全拼，与击键不可比，只排除已带纠错标记的。
+        let sp = engine.is_shuangpin() || keypad.is_some();
         for mut c in sub
             .candidates
             .into_iter()
@@ -3666,7 +3700,7 @@ impl EngineManager {
         plans.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         for (alt, cost) in plans.into_iter().take(SP_RECALL_MAX_TRIES) {
             let scale = f64::from(-cost - TOUCH_BASE_COST).exp();
-            self.merge_rewrite(engine, schema_id, input, &alt, scale, None, r);
+            self.merge_rewrite(engine, schema_id, input, &alt, scale, None, None, r);
         }
         r.is_empty = r.candidates.is_empty();
     }
@@ -5167,12 +5201,21 @@ impl EngineManager {
                 keypad: Some(keypad),
                 ..opts.unwrap_or_default()
             };
-            return engine
+            let keypad = opts.keypad.clone();
+            let mut r = engine
                 .convert_with_opts(input, max_candidates, opts)
                 .unwrap_or_else(|e| {
                     warn!("convert error: {}", e);
                     ConvertResult::default()
                 });
+            self.touch_recall(
+                engine.as_ref(),
+                &self.active_schema_id(),
+                input,
+                keypad.as_ref(),
+                &mut r,
+            );
+            return r;
         }
         let r = match opts {
             None => self.convert_unblocked(
@@ -5187,7 +5230,13 @@ impl EngineManager {
             warn!("convert error: {}", e);
             ConvertResult::default()
         });
-        self.touch_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
+        self.touch_recall(
+            engine.as_ref(),
+            &self.active_schema_id(),
+            input,
+            None,
+            &mut r,
+        );
         self.shuangpin_pair_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
         self.codetable_recall(engine.as_ref(), &self.active_schema_id(), input, &mut r);
         timer.mark("engine");

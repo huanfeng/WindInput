@@ -296,7 +296,7 @@ impl TouchModel {
             let mut cs = key.chars();
             match (cs.next(), cs.next()) {
                 (Some('*'), None) => out.all = m,
-                (Some(c), None) if c.is_ascii_lowercase() => {
+                (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit() => {
                     out.keys.insert(c, m);
                 }
                 _ => {}

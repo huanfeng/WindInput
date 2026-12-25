@@ -4010,8 +4010,9 @@ fn proximity_sub_switch_defaults() {
     assert!(!cfg.input.correction.proximity.codetable);
     assert!(cfg.input.correction.proximity.slips);
     assert!(!cfg.input.correction.proximity.enabled);
+    assert!(!cfg.input.correction.proximity.keypad);
     let c: ProximityConfig = toml::from_str("enabled = true").unwrap();
-    assert!(c.enabled && !c.codetable && c.slips);
+    assert!(c.enabled && !c.codetable && c.slips && !c.keypad);
     let c: ProximityConfig = toml::from_str("codetable = true").unwrap();
     assert!(c.codetable && c.slips);
     let c: ProximityConfig = toml::from_str("slips = false").unwrap();

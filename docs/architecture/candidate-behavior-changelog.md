@@ -914,6 +914,16 @@
   不变；按错成非法拼写的 788 条首选 0%→15.6%、首页 0%→18.4%。积极档 50.5% / 62.6%，代价是打对的简拼
   首选有 1.9% 被改。详见 docs/design/key-proximity-correction.md §6.1。
 
+## 2026-12-25 · 移动端九宫格：按偏的键可纠（需手动开）
+
+- 变化：九宫格下宿主报了键几何与落点时，落点偏向邻键的那一键换成邻键的数字再解一遍，结果作为
+  纠错候选并入（`94` 的 4 按在靠 5 一侧 → 多出 `95` 的读法）；占首选的门槛同 26 键的触点纠错。
+- 触发条件：移动端邻键纠错开着且 `input.correction.proximity.keypad` 开（默认关）；缓冲两键以上、
+  全是 `2`–`9`；仅触摸按键。
+- 回退配置：`input.correction.proximity.keypad = false`（默认即是）。
+- 钉住的测试：`wind-mobile/src/touch_tests.rs`（`keypad_touch_off_center_recalls_neighbor_key_word`、
+  `keypad_touch_recall_is_off_by_default`）。
+
 ## 2026-12-25 · 移动端：按落点纠正按偏的键，证据足时可占首选
 
 - 变化：宿主报了键几何与按键落点时，落点偏向邻键的那一键会按邻键再解一遍，结果作为纠错候选并入

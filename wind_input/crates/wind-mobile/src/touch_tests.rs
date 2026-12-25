@@ -1443,3 +1443,92 @@ fn shuangpin_touch_off_center_recalls_neighbor_word() {
     let out = m.select_candidate(at);
     assert!(out.ops.contains(&commit("你好")), "{out:?}");
 }
+
+/// 九宫格数字键的像素几何：三行三列（1 2 3 / 4 5 6 / 7 8 9），只报打拼音的 2–9。
+fn keypad_px() -> Vec<TouchKey> {
+    ('2'..='9')
+        .map(|c| {
+            let i = c as usize - '1' as usize;
+            TouchKey {
+                ch: c,
+                cx: (i % 3) as f32 * 300.0 + 150.0,
+                cy: (i / 3) as f32 * 160.0 + 80.0,
+                w: 300.0,
+                h: 160.0,
+            }
+        })
+        .collect()
+}
+
+/// 按在九宫格的 `k` 键上，触点相对键中心横偏 `dx` 个键宽。
+fn kp_tap(m: &MobileCore, keys: &[TouchKey], k: char, dx: f32) -> KeyOutcome {
+    let b = keys.iter().find(|t| t.ch == k).unwrap();
+    m.press_at(
+        PressKey::Keypad { key: k },
+        KeySource::Touch,
+        b.cx + dx * b.w,
+        b.cy,
+    )
+}
+
+/// 九宫格触点纠错（开关开）：想打 426（好），4 按到了 5 键靠左的边上成了 526——候选里有「好」。
+/// 按在 5 键正中则没有。
+#[test]
+fn keypad_touch_off_center_recalls_neighbor_key_word() {
+    let Some((m, _rx)) = core("kp_recall", "pinyin", |c| {
+        no_assoc(c);
+        c.input.correction.proximity.keypad = true;
+    }) else {
+        return;
+    };
+    let _ = m.set_keypad(true);
+    let keys = keypad_px();
+    m.set_key_geometry(keys.clone());
+    for k in "526".chars() {
+        kp_tap(&m, &keys, k, 0.0);
+    }
+    assert!(
+        !m.candidates(0, 30).items.iter().any(|t| t == "好"),
+        "按在正中不该纠"
+    );
+    for _ in 0..3 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+    kp_tap(&m, &keys, '5', -0.45);
+    kp_tap(&m, &keys, '2', 0.0);
+    kp_tap(&m, &keys, '6', 0.0);
+    let win = m.candidates(0, 30);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "好")
+        .unwrap_or_else(|| panic!("应纠出「好」：{:?}", win.items));
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("好")), "{out:?}");
+}
+
+/// 九宫格触点纠错默认关：同样按偏也不纠。报九宫格的键位不影响字母键盘的错拼表。
+#[test]
+fn keypad_touch_recall_is_off_by_default() {
+    let Some((m, _rx)) = core("kp_recall_off", "pinyin", no_assoc) else {
+        return;
+    };
+    let _ = m.set_keypad(true);
+    let keys = keypad_px();
+    m.set_key_geometry(keys.clone());
+    kp_tap(&m, &keys, '5', -0.45);
+    kp_tap(&m, &keys, '2', 0.0);
+    kp_tap(&m, &keys, '6', 0.0);
+    assert!(!m.candidates(0, 30).items.iter().any(|t| t == "好"));
+    for _ in 0..3 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+    // 回到 26 键：邻键错拼仍按字母键盘的邻键关系（nihso 的 s 挨着 a）
+    let _ = m.set_keypad(false);
+    type_str(&m, "nihso");
+    assert!(
+        m.candidates(0, 7).items.iter().any(|t| t == "你好"),
+        "{:?}",
+        m.candidates(0, 7).items
+    );
+}

@@ -255,13 +255,19 @@ impl MobileCore {
     }
 
     /// 带触点的按键：同 [`Self::press`]，另把触点 `(x, y)` 交给邻键纠错。触摸打出的小写字母
-    /// 才记触点，其余键与 `press` 完全相同。
+    /// 与九宫格数字键（`2`–`9`）才记触点，其余键与 `press` 完全相同。
     pub fn press_at(&self, key: PressKey, source: KeySource, x: f32, y: f32) -> KeyOutcome {
-        if source == KeySource::Touch
-            && let PressKey::Char { ch, shifted: false } = key
-            && ch.is_ascii_lowercase()
-        {
-            self.coord.note_touch(ch, x, y);
+        if source == KeySource::Touch {
+            match key {
+                PressKey::Char { ch, shifted: false } if ch.is_ascii_lowercase() => {
+                    self.coord.note_touch(ch, x, y);
+                }
+                // 九宫格的数字键：几何里按键面数字报
+                PressKey::Keypad { key } if ('2'..='9').contains(&key) => {
+                    self.coord.note_touch(key, x, y);
+                }
+                _ => {}
+            }
         }
         self.press(key, source)
     }

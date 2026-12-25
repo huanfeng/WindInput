@@ -2861,6 +2861,9 @@ pub struct ProximityConfig {
     /// 个性化落点：按用户在每个键上实际的落点偏移修正触点判断（只对报触点的宿主有效）。
     /// 只在本机存每个键的平均偏移，不含输入内容。只在邻键纠错开着时有效。
     pub adaptive: bool,
+    /// 九宫格也按触点纠（按偏到旁边那个数字键）。默认关：九宫格的键大、一键多字母本就有歧义，
+    /// 再加邻键候选容易乱。只在邻键纠错开着时有效。
+    pub keypad: bool,
 }
 
 impl Default for ProximityConfig {
@@ -2871,6 +2874,7 @@ impl Default for ProximityConfig {
             codetable: false,
             slips: true,
             adaptive: true,
+            keypad: false,
         }
     }
 }
