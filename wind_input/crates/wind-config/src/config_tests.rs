@@ -4011,5 +4011,7 @@ fn proximity_codetable_defaults_on() {
     let c: ProximityConfig = toml::from_str("enabled = true").unwrap();
     assert!(c.enabled && c.codetable);
     let c: ProximityConfig = toml::from_str("codetable = false").unwrap();
-    assert!(!c.codetable);
+    assert!(!c.codetable && c.slips);
+    let c: ProximityConfig = toml::from_str("slips = false").unwrap();
+    assert!(!c.slips && c.codetable);
 }

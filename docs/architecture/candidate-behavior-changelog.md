@@ -938,6 +938,20 @@
 - 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`codetable_empty_code_*`）、
   `wind-mobile/src/touch_tests.rs`（`codetable_*`）。
 
+## 2026-12-25 · 全拼：漏按、多按一个键可纠
+
+- 变化：某个音节少了一个字母（`zhogguo`）或多了一个字母（重复按键 `zhongguuo`、蹭到邻键），且
+  打出来的不是合法拼写、也不是合法输入打到一半的样子时，按纠正后的出候选；待遇同邻键错拼
+  （带纠错标记、不占首选）。
+- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）且 `input.correction.proximity.slips` 开
+  （默认开）。仅全拼。
+- 回退配置：`input.correction.proximity.slips = false`。
+- 钉住的测试：`wind-engine/src/pinyin/correction_tests.rs`
+  （`slips_accept_only_spellings_no_legal_input_passes_through`）、
+  `wind-engine/tests/it/proximity_eval.rs`（`slips_recall_extra_and_missing_key`）。
+- 评测（`slip_eval_report`，标准档）：打对的全拼 1000 条、简拼 3000 条首页逐条不变；漏一键首页
+  16.9%→20.6%，重复一键 0%→21.8%，蹭到邻键 0%→15.9%。详见设计文档 §6.3。
+
 ## 2026-12-25 · 双拼：按偏的键可纠
 
 - 变化：双拼方案下，触屏按落点纠正按偏的键（同全拼的触点纠错）；没有触点的键盘上，击键串里

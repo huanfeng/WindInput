@@ -348,6 +348,150 @@ fn proximity_eval_report() {
     }
 }
 
+// ---------------------------------------------------------------- 漏键 / 多键
+
+fn slip_manager(dir: &std::path::Path, strength: ProximityStrength, slips: bool) -> EngineManager {
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["pinyin".to_string()];
+    cfg.schema.active = "pinyin".to_string();
+    cfg.input.correction.proximity.strength = strength;
+    cfg.input.correction.proximity.slips = slips;
+    EngineManager::with_store_override_overlay(&cfg, Some(dir), None, None, ConfigOverlay::Mobile)
+}
+
+// 多按、少按一个键（标准档）：`zhongguuo`（u 按了两下）、`zhogguo`（漏了 n）按纠正后的出候选，
+// 带纠错标记；开关关掉后不纠。打对的串开关前后逐条相同。
+#[test]
+fn slips_recall_extra_and_missing_key() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let on = slip_manager(&dir, ProximityStrength::Standard, true);
+    let off = slip_manager(&dir, ProximityStrength::Standard, false);
+    for (input, want) in [("zhongguuo", "中国"), ("zhogguo", "中国")] {
+        let hit = |m: &EngineManager| {
+            ui(m, input)
+                .iter()
+                .take(PAGE)
+                .any(|c| c.text == want && c.is_corrected)
+        };
+        assert!(hit(&on), "{input} 应纠出「{want}」：{:?}", page(&on, input));
+        assert!(!hit(&off), "{input} 关着时不该纠");
+    }
+    for clean in [
+        "nihao", "zhongguo", "zhben", "je", "jnian", "xian", "fangan",
+    ] {
+        assert_eq!(page(&on, clean), page(&off, clean), "{clean}");
+    }
+}
+
+/// 漏键 / 多键评测：同 [`proximity_eval_report`] 的取样，逐档比较开关前后。
+///
+/// ```text
+/// cargo test -p wind-engine --test it proximity_eval::slip_eval_report -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn slip_eval_report() {
+    let Some(dir) = data_dir() else {
+        eprintln!("跳过：build_dev 拼音词库不存在");
+        return;
+    };
+    let n = env_u64("WIND_PROXIMITY_EVAL_N", 1000) as usize;
+    let mut rng = Rng(env_u64("WIND_PROXIMITY_EVAL_SEED", 20_261_224));
+    let mut raw = read_all_dicts(&dir);
+    raw.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    let mut seen = HashSet::new();
+    let mut pool: Vec<Word> = raw
+        .into_iter()
+        .filter_map(|(text, code, _)| {
+            let syls: Vec<String> = code.split(' ').map(str::to_string).collect();
+            let chars = text.chars().count();
+            let ok = (2..=4).contains(&chars)
+                && chars == syls.len()
+                && syls
+                    .iter()
+                    .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()))
+                && seen.insert(text.clone());
+            ok.then_some(Word { text, syls })
+        })
+        .take(6000)
+        .collect();
+    for i in (1..pool.len()).rev() {
+        pool.swap(i, (rng.next() % (i as u64 + 1)) as usize);
+    }
+    pool.truncate(n);
+    let noise = KeyGeometry::qwerty_touch().neighbors(&ProximityParams::preset(Strength::Standard));
+
+    let mut clean_full = Vec::new();
+    let mut clean_abbrev = Vec::new();
+    let mut omitted = Vec::new();
+    let mut doubled = Vec::new();
+    let mut grazed = Vec::new();
+    for w in &pool {
+        let full = w.syls.concat();
+        clean_full.push((w.text.clone(), full.clone()));
+        let inits: Vec<&str> = w.syls.iter().map(|s| initial(s)).collect();
+        let last = w.syls.len() - 1;
+        clean_abbrev.push((w.text.clone(), w.syls[0].clone() + &inits[1..].concat()));
+        clean_abbrev.push((w.text.clone(), inits[..last].concat() + &w.syls[last]));
+        clean_abbrev.push((w.text.clone(), inits.concat()));
+
+        // 噪声加在整串上（不限音节内），位置随机。
+        let at = (rng.next() % full.len() as u64) as usize;
+        omitted.push((
+            w.text.clone(),
+            format!("{}{}", &full[..at], &full[at + 1..]),
+        ));
+        let c = full.as_bytes()[at] as char;
+        doubled.push((w.text.clone(), format!("{}{c}{}", &full[..at], &full[at..])));
+        let near: Vec<char> = noise.of(c).collect();
+        if !near.is_empty() {
+            let x = near[(rng.next() % near.len() as u64) as usize];
+            // 蹭到的键可能先于、也可能后于本该按的键
+            let pos = at + (rng.next() % 2) as usize;
+            grazed.push((
+                w.text.clone(),
+                format!("{}{x}{}", &full[..pos], &full[pos..]),
+            ));
+        }
+    }
+
+    for strength in [ProximityStrength::Standard, ProximityStrength::Aggressive] {
+        let off = slip_manager(&dir, strength, false);
+        let on = slip_manager(&dir, strength, true);
+        println!("\n== {strength:?} ==");
+        for (label, set) in [("打对·全拼", &clean_full), ("打对·简拼", &clean_abbrev)] {
+            let mut same = Tally::default();
+            let t = Instant::now();
+            for (_, input) in set {
+                let (p, base) = (page(&on, input), page(&off, input));
+                same.add(p.first() == base.first(), p == base);
+            }
+            let ms = t.elapsed().as_secs_f64() * 1000.0 / (2 * set.len()).max(1) as f64;
+            println!(
+                "{label}  开关前后相同 {}  （均 {ms:.2} ms/次）",
+                same.line()
+            );
+        }
+        for (label, set) in [
+            ("漏一键", &omitted),
+            ("重复一键", &doubled),
+            ("蹭到邻键", &grazed),
+        ] {
+            let (mut a, mut b) = (Tally::default(), Tally::default());
+            for (text, input) in set {
+                let p = full_page(&off, input);
+                a.add(p.first() == Some(text), p.contains(text));
+                let p = full_page(&on, input);
+                b.add(p.first() == Some(text), p.contains(text));
+            }
+            println!("{label}  关 {}\n{label}  开 {}", a.line(), b.line());
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 触点
 
 /// 按键框判定：含触点的键，都不含时取中心最近的。

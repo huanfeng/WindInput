@@ -9716,6 +9716,7 @@ fn correction_rebuild_needed(
         || old.custom != new.custom
         || old.proximity.enabled != new.proximity.enabled
         || old.proximity.strength != new.proximity.strength
+        || old.proximity.slips != new.proximity.slips
         || old.hint.misread != new.hint.misread
 }
 

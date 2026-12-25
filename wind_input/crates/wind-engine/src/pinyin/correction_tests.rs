@@ -307,3 +307,23 @@ fn proximity_merges_with_transposition_rules() {
     assert_eq!(r.spellings().count(), before.len() + added);
     assert!(before.iter().all(|w| !r.corrections_of(w).is_empty()));
 }
+
+// 漏键 / 多键的错拼：收非法的（`zhog`、`guuo`），不收能读成合法输入的（`haao` = ha + ao）、合法输入打到一半的样子
+// （`zhbe` = zh + ben 的开头，`je` = j + e），也不收音节的开头（`zhon` 是 zhong 漏了末尾）。
+#[test]
+fn slips_accept_only_spellings_no_legal_input_passes_through() {
+    let g = crate::proximity::KeyGeometry::qwerty_touch();
+    let p = crate::proximity::ProximityParams::preset(crate::proximity::Strength::Standard);
+    let mut r = CorrectionRules::default();
+    let added = r.add_slips(&g.neighbors(&p), &p);
+    assert!(added > 0);
+    assert!(r.corrections_of("zhog").contains(&"zhong".to_string()));
+    assert!(r.corrections_of("guuo").contains(&"guo".to_string()));
+    for legal in ["haao", "zhbe", "je", "jnia", "zhon", "hao", "zhben"] {
+        assert!(r.corrections_of(legal).is_empty(), "{legal}");
+    }
+    // 每条错拼都不是合法音节、不以元音开头
+    for w in r.spellings() {
+        assert!(!w.starts_with(['a', 'e', 'i', 'o', 'u', 'v']), "{w}");
+    }
+}

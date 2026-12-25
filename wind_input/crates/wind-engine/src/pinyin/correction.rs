@@ -269,7 +269,11 @@ impl CorrectionRules {
                 wind_config::ProximityStrength::Standard => Strength::Standard,
                 wind_config::ProximityStrength::Aggressive => Strength::Aggressive,
             });
-            out.add_proximity(&geometry.neighbors(&params), &params);
+            let neighbors = geometry.neighbors(&params);
+            out.add_proximity(&neighbors, &params);
+            if c.proximity.slips {
+                out.add_slips(&neighbors, &params);
+            }
         }
         out
     }
@@ -321,6 +325,49 @@ impl CorrectionRules {
         added
     }
 
+    /// 并入漏键与多键的错拼：每个不短于 `params.min_syllable_len` 的标准音节，
+    /// - 漏键：去掉一个字母（`zhong` → `zhog`）；
+    /// - 多键：在某处多出一个字母，限于重复相邻的字母（`guuo`）或相邻字母的邻键
+    ///   （`guio`：按 u 时蹭到了 i）。
+    ///
+    /// 筛选同 [`Self::add_proximity`]（非法、非元音开头、不是合法音节的开头、不与合法输入
+    /// 冲突）。漏掉末尾字母的拼写是音节的开头，被这组筛选自然挡掉。返回新收下的错误拼写数。
+    pub fn add_slips(&mut self, neighbors: &NeighborTable, params: &ProximityParams) -> usize {
+        let mut added = 0;
+        let mut offer = |rules: &mut Self, wrong: String, syl: &str| {
+            if rules.by_wrong.contains_key(&wrong) {
+                rules.insert(wrong, syl);
+            } else if !is_syllable_prefix(&wrong) && !conflicts_mid_typing(&wrong, params.conflict)
+            {
+                added += usize::from(rules.insert(wrong, syl));
+            }
+        };
+        for syl in STANDARD_SYLLABLES {
+            if syl.len() < params.min_syllable_len.max(3) {
+                continue;
+            }
+            for at in 0..syl.len() {
+                offer(self, format!("{}{}", &syl[..at], &syl[at + 1..]), syl);
+            }
+            let b = syl.as_bytes();
+            for at in 0..=syl.len() {
+                // 插在 at 处的字母只可能来自它左右两个本该按的键：重复按了，或蹭到了邻键。
+                let mut extra: Vec<char> = Vec::new();
+                for &adj in at.checked_sub(1).map(|i| b[i]).iter().chain(b.get(at)) {
+                    let adj = adj as char;
+                    extra.push(adj);
+                    extra.extend(neighbors.of(adj).filter(char::is_ascii_lowercase));
+                }
+                extra.sort_unstable();
+                extra.dedup();
+                for x in extra {
+                    offer(self, format!("{}{x}{}", &syl[..at], &syl[at..]), syl);
+                }
+            }
+        }
+        added
+    }
+
     pub fn is_empty(&self) -> bool {
         self.by_wrong.is_empty()
     }
@@ -349,7 +396,20 @@ fn is_syllable_prefix(s: &str) -> bool {
 /// 邻键错拼是否与合法输入冲突。`AnySplit`：能整串切成「两个字母以上的合法音节 / 声母」序列
 /// （单个元音不成段，同 [`conflict_example`]）；`PureInitials`：整串都是声母。
 fn conflicts(wrong: &str, filter: ConflictFilter) -> bool {
-    // reach[i] = 前 i 个字节可切开。
+    split_reach(wrong, filter)[wrong.len()]
+}
+
+/// 比 [`conflicts`] 多挡一种：前面切得开、剩下的尾巴是某个合法音节的开头（`zhbe` = zh + ben
+/// 打到一半，`je` = j + e）。漏键 / 多键的错拼比邻键错拼更容易撞上「合法输入打到一半」，
+/// 不挡的话每打一个键候选都会闪一下。
+fn conflicts_mid_typing(wrong: &str, filter: ConflictFilter) -> bool {
+    let reach = split_reach(wrong, filter);
+    reach[wrong.len()]
+        || (1..wrong.len()).any(|i| reach[i] && wrong.get(i..).is_some_and(is_syllable_prefix))
+}
+
+/// `reach[i]` = `wrong` 的前 i 个字节可按 `filter` 的口径切开。
+fn split_reach(wrong: &str, filter: ConflictFilter) -> Vec<bool> {
     let mut reach = vec![false; wrong.len() + 1];
     reach[0] = true;
     for i in 0..wrong.len() {
@@ -367,7 +427,7 @@ fn conflicts(wrong: &str, filter: ConflictFilter) -> bool {
             }
         }
     }
-    reach[wrong.len()]
+    reach
 }
 
 /// 自定义规则在各标准音节上的替换结果 `(错误拼写, 正确音节)`，未过「可收」筛。
