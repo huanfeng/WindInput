@@ -1598,6 +1598,22 @@ impl Coordinator {
         !matches!(state.active, Some(ModeKind::NumpadTempEnglish))
     }
 
+    /// 追加缓冲删空后的退出：回到主输入路继续组词，原编码、已转换前缀与光标位置原样保留，候选按主路重建。
+    /// 必须先把 `state.active` 放回 `None` 再重建：组合区拼接（`sync_preedit_to_highlight`）按 `active`
+    /// 分派，留着本模式会原地返回，组合区停在裸 `input_buffer`、丢掉已转换前缀与大小写投影。
+    fn exit_numpad_temp_english_keep_composition(&self, state: &mut State) -> KeyAction {
+        state.active = None;
+        state.numpad_temp_english_buffer.clear();
+        self.update_candidates(state);
+        let display = state.preedit.clone();
+        let caret_pos = self.composition_caret(state);
+        self.notify_ui_update(state);
+        KeyAction::UpdateComposition {
+            text: display,
+            caret_pos,
+        }
+    }
+
     /// 小键盘直入临时英文模式的按键处理。返回 `None` = 本模式不接管该键，调用方（K16 臂）分类处置：
     /// Ctrl/Alt/Win 组合结束本次输入并把键交还宿主；其余键吃掉，模式、缓冲与组合区不变。
     ///
@@ -1632,8 +1648,8 @@ impl Coordinator {
             keymap::VK_BACK => {
                 state.numpad_temp_english_buffer.pop();
                 if state.numpad_temp_english_buffer.is_empty() {
-                    // 删到空：与 Esc 同一出口，回中文空闲、原编码不恢复。
-                    Some(self.cancel_session(state))
+                    // 删到空：退出模式、回到原编码的组词态（候选恢复），与 Esc 的放弃出口不同。
+                    Some(self.exit_numpad_temp_english_keep_composition(state))
                 } else {
                     Some(self.refresh_numpad_temp_english(state))
                 }

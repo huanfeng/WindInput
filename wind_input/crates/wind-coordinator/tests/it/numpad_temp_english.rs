@@ -353,9 +353,10 @@ fn c_appends_chars_with_caret_at_end() {
     }
 }
 
-/// 退格只删追加缓冲：删到最后一个字符为止；删到空则回中文空闲、原组合不恢复。
+/// 退格只删追加缓冲：删到最后一个字符为止；删到空则退出模式、回到原编码的中文组词态——候选恢复、
+/// 组合区回到原编码，与 Esc 的清空不同。
 #[test]
-fn d_backspace_to_empty_returns_to_chinese_idle() {
+fn d_backspace_to_empty_restores_composition() {
     for behavior in ["direct", "follow_main"] {
         let c = ctx(&format!("d_{behavior}"), behavior, true);
         type_ni(&c.coord);
@@ -402,24 +403,143 @@ fn d_backspace_to_empty_returns_to_chinese_idle() {
         let fourth = press(&c.coord, key(VK_BACK, 0));
         assert_eq!(
             fourth,
-            format!("{:?}", KeyAction::ClearComposition),
-            "追加缓冲删空的那一下退格就应回中文空闲，不得多按一下才退（{behavior}）"
+            format!(
+                "{:?}",
+                KeyAction::UpdateComposition {
+                    text: "ni".into(),
+                    caret_pos: 2
+                }
+            ),
+            "追加缓冲删空的那一下退格应退出模式、回到原编码组词态，不得多按一下才退（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_active_mode(),
+            None,
+            "应回到无模式、继续中文组词（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_preedit(),
+            "ni",
+            "组合区应回到原编码（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_input_buffer(),
+            "ni",
+            "原编码应保留（{behavior}）"
+        );
+        assert!(
+            c.coord.debug_candidate_count() > 0,
+            "候选应恢复（{behavior}）"
+        );
+        assert!(c.coord.is_chinese_mode(), "退格后仍是中文（{behavior}）");
+    }
+}
+
+/// 逐步退格：`ni12` 删到 `ni1`，再删一下退出模式回到 `ni`，恢复的候选与进入前一致。
+#[test]
+fn d2_backspace_twice_restores_step_by_step() {
+    for behavior in ["direct", "follow_main"] {
+        let c = ctx(&format!("d2_{behavior}"), behavior, true);
+        type_ni(&c.coord);
+        let before = c.coord.debug_all_candidate_texts();
+        assert_eq!(
+            before.first().map(String::as_str),
+            Some("你好"),
+            "前提：进入前首选应为「你好」，实际 {before:?}（{behavior}）"
+        );
+        press(&c.coord, key(numpad_digit(1), 0));
+        press(&c.coord, key(numpad_digit(2), 0));
+        assert_eq!(
+            c.coord.debug_preedit(),
+            "ni12",
+            "前提：追加缓冲应为 12（{behavior}）"
+        );
+        let first = press(&c.coord, key(VK_BACK, 0));
+        assert_eq!(
+            first,
+            format!(
+                "{:?}",
+                KeyAction::UpdateComposition {
+                    text: "ni1".into(),
+                    caret_pos: 3
+                }
+            ),
+            "第一下退格只删追加缓冲末字符（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_active_mode(),
+            Some(NUMPAD_TEMP_ENGLISH),
+            "追加缓冲未空时模式应保持（{behavior}）"
+        );
+        let second = press(&c.coord, key(VK_BACK, 0));
+        assert_eq!(
+            second,
+            format!(
+                "{:?}",
+                KeyAction::UpdateComposition {
+                    text: "ni".into(),
+                    caret_pos: 2
+                }
+            ),
+            "第二下退格删空追加缓冲，应退出模式回到原编码（{behavior}）"
         );
         assert_eq!(
             c.coord.debug_active_mode(),
             None,
             "应回到无模式（{behavior}）"
         );
-        assert_eq!(c.coord.debug_preedit(), "", "组合区应清空（{behavior}）");
+        assert_eq!(
+            c.coord.debug_input_buffer(),
+            "ni",
+            "原编码应保留（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_all_candidate_texts(),
+            before,
+            "恢复的候选应与进入前一致（{behavior}）"
+        );
+    }
+}
+
+/// 退回组词态后主键盘数字照常选词：退出路径不得留下半截状态，让下一键落空或走错分派。
+#[test]
+fn d3_after_restore_main_digit_selects_normally() {
+    for behavior in ["direct", "follow_main"] {
+        let c = ctx(&format!("d3_{behavior}"), behavior, true);
+        type_ni(&c.coord);
+        press(&c.coord, key(numpad_digit(1), 0));
+        let back = press(&c.coord, key(VK_BACK, 0));
+        assert_eq!(
+            back,
+            format!(
+                "{:?}",
+                KeyAction::UpdateComposition {
+                    text: "ni".into(),
+                    caret_pos: 2
+                }
+            ),
+            "前提：退格删空应回到原编码组词态（{behavior}）"
+        );
+        let act = press_typed(&c.coord, key(VK_1, 0));
+        assert_eq!(
+            committed(&act),
+            Some("你好"),
+            "退回组词态后主键盘 1 应照常选词上屏「你好」，实际 {act:?}（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_active_mode(),
+            None,
+            "选词后应无模式（{behavior}）"
+        );
         assert_eq!(
             c.coord.debug_input_buffer(),
             "",
-            "原组合不恢复（{behavior}）"
+            "选词后编码应清空（{behavior}）"
         );
         assert_eq!(
             c.coord.debug_candidate_count(),
             0,
-            "候选应为空（{behavior}）"
+            "选词后候选应为 0（{behavior}）"
         );
     }
 }

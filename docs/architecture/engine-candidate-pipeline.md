@@ -1259,12 +1259,15 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
   报上来也是 `VK_RETURN`）/ 左右 Shift 松开（在 K5 截胡，早于中英切换键的判定）。整串 =
   `committed_text + 原编码（保留用户所打的大小写）+ 追加缓冲`，过一次简繁方向（`maybe_convert`）
   后 `commit_action` 上屏，回中文空闲。恒半角；不记学习、词频、统计，不推上屏历史。
-- **放弃出口**：Esc 清空回中文空闲；退格只删追加缓冲，删到空与 Esc 同一出口。原组合不恢复。
+- **放弃出口**：Esc 清空回中文空闲，原组合不恢复。
+- **退格出口**：只删追加缓冲；删到空即退出模式——`state.active` 回 `None` 后按主路
+  `update_candidates` 重建候选，原编码、已转换前缀与光标位置原样保留
+  （`exit_numpad_temp_english_keep_composition`）。
 - **不接管的键**：方向键、Tab、PageKey 等吃掉（`Consumed`），模式、缓冲、组合区不变——
   会话中 C++ 在 `OnTestKeyDown` 就吃掉了这些键，回 `PassThrough` 在严格宿主上会丢键。Ctrl / Alt / Win
   组合例外：就地结束本次输入并 `ClearCompositionThenPassThrough`，追加内容不保留。
 - **与候选引擎的边界——候选恒 0**：
-  - 模式内不调 `build_candidates`；追加与退格只刷组合区（`refresh_numpad_temp_english`）。零候选的
+  - 模式内不调 `build_candidates`；追加与未删空的退格只刷组合区（`refresh_numpad_temp_english`）。零候选的
     候选帧照发：编码归候选窗画的显示方式下，它是那一帧唯一的编码来源。
   - 本模式保留着非空的 `input_buffer`，而「组合中按 `input_buffer` 重建候选」在别处是常规刷新
     （检索范围切换 `set_filter_mode`、单字输入开关 `set_single_char_in`、热重载后检索范围变化）。
