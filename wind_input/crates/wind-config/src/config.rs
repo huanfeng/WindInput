@@ -3729,7 +3729,7 @@ pub struct InputConfig {
     /// 临英 / URL / mix 等缓冲类模式只存字符不存来源，不受本开关影响，这是刻意的能力边界。
     #[serde(default)]
     pub numpad_half_width: bool,
-    /// 小键盘直入临时英文：中文组词时按小键盘数字或 `+ - * /`（NumLock 开启、无修饰键）不选词
+    /// 小键盘直入临时英文：中文组词时按小键盘数字或 `+ - * / .`（NumLock 开启、无修饰键）不选词
     /// 也不顶屏，而是保留当前编码进入临时英文缓冲；空格 / 回车 / Shift 上屏后回到中文空闲。
     /// 与 [`Self::numpad_behavior`] 两档都兼容；始终半角，与 `input.temp_english` 配置无关。
     #[serde(default)]

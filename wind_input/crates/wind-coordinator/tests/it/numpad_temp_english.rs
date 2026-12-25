@@ -1,6 +1,6 @@
 //! 小键盘直入临时英文（`input.numpad_temp_english`）的端到端行为：触发、模式内追加与 preedit、
 //! 各退出路径、以及开关开着时不得偏移的周边键。自带临时码表方案与词库，不依赖 `build_dev/data`；
-//! f–h、q 的「原行为」不写死字符串，与同配置、开关关的基线喂相同按键序列、逐字比对动作；a、i、q
+//! f–h、k3、q 的「原行为」不写死字符串，与同配置、开关关的基线喂相同按键序列、逐字比对动作；a、i、q
 //! 另对基线动作做语义断言。
 
 use std::path::PathBuf;
@@ -12,8 +12,8 @@ use wind_ipc::protocol::{
     EVENT_KEY_DOWN, EVENT_KEY_UP, MOD_ALT, MOD_CTRL, MOD_LSHIFT, MOD_SHIFT, MOD_WIN, TOGGLE_NUMLOCK,
 };
 use wind_keys::keymap::{
-    VK_1, VK_ADD, VK_BACK, VK_DECIMAL, VK_ESCAPE, VK_LEFT, VK_LSHIFT, VK_MINUS, VK_NUMPAD0,
-    VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_SPACE, VK_UP,
+    VK_1, VK_ADD, VK_BACK, VK_DECIMAL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_LSHIFT, VK_MINUS,
+    VK_NUMPAD0, VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_SPACE, VK_UP,
 };
 
 const NUMPAD_TEMP_ENGLISH: &str = "numpad_temp_english";
@@ -549,9 +549,10 @@ fn j_rshift_keyup_commits_and_stays_chinese() {
     }
 }
 
-/// 小数点不纳入：模式内按它不接管、被吃掉，模式与组合区原样，随后空格照常上屏。两档逐字相同。
+/// 模式内小键盘 `.` 追加半角 `.`：与数字、运算符同一政策，组合区与上屏串都带上它；模式、原编码、
+/// 零候选不变。两档逐字相同。
 #[test]
-fn k_numpad_decimal_is_not_appended() {
+fn k_numpad_decimal_appends_halfwidth_dot() {
     for behavior in ["direct", "follow_main"] {
         let c = ctx(&format!("k_{behavior}"), behavior, true);
         type_ni(&c.coord);
@@ -559,15 +560,25 @@ fn k_numpad_decimal_is_not_appended() {
         let act = press(&c.coord, key(VK_DECIMAL, 0));
         assert_eq!(
             act,
-            format!("{:?}", KeyAction::Consumed),
-            "小数点应被吃掉（{behavior}）"
+            format!(
+                "{:?}",
+                KeyAction::UpdateComposition {
+                    text: "ni1.".into(),
+                    caret_pos: 4
+                }
+            ),
+            "小键盘 `.` 应追加半角句点（{behavior}）"
         );
         assert_eq!(
             c.coord.debug_active_mode(),
             Some(NUMPAD_TEMP_ENGLISH),
-            "小数点后模式应保持（{behavior}）"
+            "追加后模式应保持（{behavior}）"
         );
-        assert_eq!(c.coord.debug_preedit(), "ni1", "组合区应原样（{behavior}）");
+        assert_eq!(
+            c.coord.debug_preedit(),
+            "ni1.",
+            "组合区应为 ni1.（{behavior}）"
+        );
         assert_eq!(
             c.coord.debug_input_buffer(),
             "ni",
@@ -579,7 +590,91 @@ fn k_numpad_decimal_is_not_appended() {
             "候选应为 0（{behavior}）"
         );
         let act = press_typed(&c.coord, key(VK_SPACE, 0));
-        assert_committed_idle(&c, &act, "ni1", behavior);
+        assert_committed_idle(&c, &act, "ni1.", behavior);
+    }
+}
+
+/// 小键盘 `.` 与数字、运算符同等触发：组词中按它进入模式，半角 `.` 作触发字符进追加缓冲，
+/// 原编码保留、不上屏。两档逐字相同。
+#[test]
+fn k2_numpad_decimal_triggers_entry() {
+    for behavior in ["direct", "follow_main"] {
+        let c = ctx(&format!("k2_{behavior}"), behavior, true);
+        type_ni(&c.coord);
+        assert!(
+            c.coord.debug_candidate_count() > 0,
+            "触发前应有候选（{behavior}）"
+        );
+        let act = press_typed(&c.coord, key(VK_DECIMAL, 0));
+        assert_eq!(
+            format!("{act:?}"),
+            format!(
+                "{:?}",
+                KeyAction::UpdateComposition {
+                    text: "ni.".into(),
+                    caret_pos: 3
+                }
+            ),
+            "小键盘 `.` 应触发进入并追加半角句点（{behavior}）"
+        );
+        assert_eq!(committed(&act), None, "触发键不得上屏（{behavior}）");
+        assert_eq!(
+            c.coord.debug_active_mode(),
+            Some(NUMPAD_TEMP_ENGLISH),
+            "应进入小键盘临英模式（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_candidate_count(),
+            0,
+            "进入时候选应清空（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_preedit(),
+            "ni.",
+            "组合区应为 ni.（{behavior}）"
+        );
+        assert_eq!(
+            c.coord.debug_input_buffer(),
+            "ni",
+            "原编码应留在输入缓冲（{behavior}）"
+        );
+    }
+}
+
+/// NumLock 关时小键盘 `.` 是删除键：不触发（与基线逐字一致），模式内也不追加。两种上报形态都测——
+/// 键码仍是 VK_DECIMAL 但 NumLock 位未置，以及系统实际报的 VK_DELETE。
+#[test]
+fn k3_numpad_decimal_numlock_off_does_not_trigger() {
+    for behavior in ["direct", "follow_main"] {
+        for (ev, tag) in [
+            (key_toggles(VK_DECIMAL, 0, 0), "decimal"),
+            (key_toggles(VK_DELETE, 0, 0), "delete"),
+        ] {
+            let on = ctx(&format!("k3_on_{tag}_{behavior}"), behavior, true);
+            let base = ctx(&format!("k3_base_{tag}_{behavior}"), behavior, false);
+            let seq = [key(letter('N'), 0), key(letter('I'), 0), ev.clone()];
+            assert_matches_baseline(&on, &base, &seq, behavior, "NumLock 关的小键盘 `.` 不触发");
+
+            let c = ctx(&format!("k3_in_{tag}_{behavior}"), behavior, true);
+            type_ni(&c.coord);
+            press(&c.coord, key(numpad_digit(1), 0));
+            let act = press(&c.coord, ev);
+            assert_eq!(
+                act,
+                format!("{:?}", KeyAction::Consumed),
+                "NumLock 关的小键盘 `.` 在模式内应被吃掉（{tag}，{behavior}）"
+            );
+            assert_eq!(
+                c.coord.debug_active_mode(),
+                Some(NUMPAD_TEMP_ENGLISH),
+                "模式应保持（{tag}，{behavior}）"
+            );
+            assert_eq!(
+                c.coord.debug_preedit(),
+                "ni1",
+                "组合区应原样（{tag}，{behavior}）"
+            );
+        }
     }
 }
 
@@ -627,7 +722,6 @@ fn o_unhandled_key_keeps_mode() {
         let c = ctx(&format!("o_{behavior}"), behavior, true);
         type_ni(&c.coord);
         press(&c.coord, key(numpad_digit(1), 0));
-        press(&c.coord, key(VK_DECIMAL, 0));
         for vk in [VK_UP, VK_RIGHT] {
             let act = press(&c.coord, key(vk, 0));
             assert_eq!(

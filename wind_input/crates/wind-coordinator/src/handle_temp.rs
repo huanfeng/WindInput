@@ -1489,11 +1489,12 @@ impl Coordinator {
             .any(|c| !c.is_ascii_alphabetic())
     }
 
-    /// 小键盘直入临时英文的触发入口（K19a）：中文组词中按不带修饰键的小键盘数字或 `+ - * /`
-    /// （NumLock 开）进入该模式。返回 `None` = 条件不满足，键照常走后续链路。
+    /// 小键盘直入临时英文的触发入口（K19a）：中文组词中按不带修饰键的小键盘数字或 `+ - * / .`
+    /// （NumLock 开）进入该模式，小数点与运算符同等触发、追加半角 `.`。返回 `None` = 条件不满足，
+    /// 键照常走后续链路。
     ///
     /// `raw_key_code` / `raw_modifiers` 必须是 K4 小键盘归一化之前的值：follow_main 会把键码改写成
-    /// 主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了「无修饰键」。小数点 `.` 不纳入。
+    /// 主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了「无修饰键」。
     ///
     /// 进入后原编码留在缓冲，候选清空，组合区显示为 `committed_text + input_buffer + 追加缓冲`（见 `refresh_numpad_temp_english`）。
     pub(crate) fn try_enter_numpad_temp_english(
@@ -1506,7 +1507,11 @@ impl Coordinator {
         let is_trigger_key = (keymap::VK_NUMPAD0..=keymap::VK_NUMPAD9).contains(&raw_key_code)
             || matches!(
                 raw_key_code,
-                keymap::VK_MULTIPLY | keymap::VK_ADD | keymap::VK_SUBTRACT | keymap::VK_DIVIDE
+                keymap::VK_MULTIPLY
+                    | keymap::VK_ADD
+                    | keymap::VK_SUBTRACT
+                    | keymap::VK_DIVIDE
+                    | keymap::VK_DECIMAL
             );
         if !self.rt().config.input.numpad_temp_english
             || state.active.is_some()
@@ -1611,12 +1616,10 @@ impl Coordinator {
             return None;
         }
         // 字符推导与临英同一套：`printable_char`（字母按 Shift 取大小写、主键盘数字、可打印 ASCII 标点）。
-        // 小键盘按原始键码取，与触发字符同一取法：小数点不纳入，NumLock 关时不认（数字键此时是导航键，
-        // 运算符同样不追加）。
+        // 小键盘按原始键码取，与触发字符同一取法（小数点得半角 `.`）；NumLock 关时不认（数字键此时是
+        // 导航键，运算符与小数点同样不追加）。
         let shift = raw_modifiers & MOD_SHIFT != 0;
-        let typed = if raw_key_code == keymap::VK_DECIMAL {
-            None
-        } else if numpad_char(raw_key_code).is_some() {
+        let typed = if numpad_char(raw_key_code).is_some() {
             (data.toggles & TOGGLE_NUMLOCK != 0)
                 .then(|| numpad_char(raw_key_code))
                 .flatten()

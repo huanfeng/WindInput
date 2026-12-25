@@ -1243,23 +1243,24 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 
 - **触发**（`try_enter_numpad_temp_english`）：开关开 + 主输入路（`state.active == None`）+ 中文模式 +
   正在组词（`input_buffer` 或 `committed_text` 非空）+ NumLock 开 + 不带任何修饰键 + 原始键码是小键盘数字
-  或 `+ - * /`；小数点 `.` 不纳入。联想态不触发：进联想时编码缓冲与已转换前缀都已清空，判据里另有一道
-  `assoc_active()`。判据必须用 K4 小键盘归一化**之前**的键码与修饰位：follow_main 会把小键盘键改写成
-  主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了「无修饰键」。
+  或 `+ - * / .`（小数点与运算符同等触发，追加半角 `.`）。联想态不触发：进联想时编码缓冲与已转换前缀
+  都已清空，判据里另有一道 `assoc_active()`。判据必须用 K4 小键盘归一化**之前**的键码与修饰位：
+  follow_main 会把小键盘键改写成主键盘键并给 `*`、`+` 补 Shift，归一化后既分不出小键盘、也判不了
+  「无修饰键」。
 - **位置即契约**（K19a）：K19 前缀夺取之后（`u` + `/` 一类网址前缀照旧先判），K20 码元闸门之前——
   开关开着时组词中的小键盘键恒进本模式，码元闸门 / 符号缓冲 / 会话动作绑定 / 数字选词 / 小键盘
   direct 一律让位。已在别的 overlay 模式里时不再触发。
 - **进入**：原编码留在 `input_buffer`，候选清空、翻页与高亮复位，触发字符进追加缓冲
   （`State.numpad_temp_english_buffer`），返回 `UpdateComposition`。
-- **追加政策**：字母（Shift 按住取大写）、主键盘数字、小键盘数字与运算符（按原始键码取字符，
-  NumLock 关时不认）、可打印 ASCII 标点，逐个追加到缓冲尾；光标恒在串尾，没有插入位。追加时
-  不过标点转换，也不逐字转简繁。
+- **追加政策**：字母（Shift 按住取大写）、主键盘数字、小键盘数字、运算符与小数点 `.`（按原始键码取
+  半角字符，NumLock 关时不认）、可打印 ASCII 标点，逐个追加到缓冲尾；光标恒在串尾，没有插入位。
+  追加时不过标点转换，也不逐字转简繁。
 - **上屏出口**（`commit_numpad_temp_english`，三个入口同一出口）：空格 / 回车（小键盘回车经 C++
   报上来也是 `VK_RETURN`）/ 左右 Shift 松开（在 K5 截胡，早于中英切换键的判定）。整串 =
   `committed_text + 原编码（保留用户所打的大小写）+ 追加缓冲`，过一次简繁方向（`maybe_convert`）
   后 `commit_action` 上屏，回中文空闲。恒半角；不记学习、词频、统计，不推上屏历史。
 - **放弃出口**：Esc 清空回中文空闲；退格只删追加缓冲，删到空与 Esc 同一出口。原组合不恢复。
-- **不接管的键**：小数点、方向键、Tab、PageKey 等吃掉（`Consumed`），模式、缓冲、组合区不变——
+- **不接管的键**：方向键、Tab、PageKey 等吃掉（`Consumed`），模式、缓冲、组合区不变——
   会话中 C++ 在 `OnTestKeyDown` 就吃掉了这些键，回 `PassThrough` 在严格宿主上会丢键。Ctrl / Alt / Win
   组合例外：就地结束本次输入并 `ClearCompositionThenPassThrough`，追加内容不保留。
 - **与候选引擎的边界——候选恒 0**：
@@ -1355,7 +1356,7 @@ merged_codes。**当前四个归并点**：`composite::merge_search`（跨词库
 | `schema.pinyin.auto_learn.*` | — | 自动造词 |
 | `[engine.pinyin] scheme` / `[engine.pinyin.shuangpin] layout` | quanpin / — | 双拼判定与布局 |
 | `[input.temp_pinyin]` enabled/schema/trigger_keys | true / pinyin / backtick | 临时拼音引导 |
-| `input.numpad_temp_english` | false | 小键盘直入临时英文：组词中小键盘数字与 `+ - * /` 不选词不顶屏，进无候选的半角文本追加，见 §9b |
+| `input.numpad_temp_english` | false | 小键盘直入临时英文：组词中小键盘数字与 `+ - * / .` 不选词不顶屏，进无候选的半角文本追加，见 §9b |
 
 ---
 
