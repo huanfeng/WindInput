@@ -2571,8 +2571,8 @@ BOOL CKeyEventSink::_HandleServiceResponse(ResponseType* outType)
                                response.moveCount);
             // 一次跳出 = 越过一层配对的右段，可能是多格（直通 ime.pair 的多字符右段）。
             // 深度只减 1：格数是「这一层有多宽」，与「弹掉几层」无关。
-            for (uint32_t i = 0; i < response.moveCount; i++)
-                _SimulatePairKey(VK_RIGHT);
+            // 一次传入完整格数：修饰键按住时要整层一起抵消，不能逐格算。
+            _SimulatePairKey(VK_RIGHT, (int)response.moveCount);
             // 光标跨过了右符号：光标前必是符号。
             _seqChar = '?';
             if (_pairPendingDepth > 0)
@@ -3303,13 +3303,12 @@ void CKeyEventSink::_SimulatePairKey(WORD vk, int count)
     if (_AreModifiersHeld())
     {
         // Defer: save action, execute when modifiers released.
-        // 后来者整条覆盖（含 count）：只有最后一次配对的光标定位有意义，count 是这一次要走的格数，
-        // 保留旧 count 会让多字符右段（`-->`）的光标停错位置。
-        _pendingPairAction.vk = vk;
-        _pendingPairAction.count = count;
-        _pendingPairAction.active = true;
+        // 覆盖 / 抵消 / 累加的规则见 DeferPairMove。
+        using wind::paircommit::CaretMove;
+        const CaretMove move = vk == VK_LEFT ? CaretMove::Left : vk == VK_RIGHT ? CaretMove::Right : CaretMove::Other;
+        wind::paircommit::DeferPairMove(_pendingPairAction, move, vk, count);
         WIND_LOG_DEBUG_FMT(L"Auto-pair: deferred vk=0x%02X x%d (modifiers held)\n",
-            (WORD)vk, _pendingPairAction.count);
+            _pendingPairAction.vk, _pendingPairAction.count);
         return;
     }
 
