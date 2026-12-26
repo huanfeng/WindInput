@@ -537,6 +537,41 @@ fn free_slots_place_candidates_and_footer_independently() {
     assert!(hits.iter().any(|(tag, _)| *tag == 0), "候选 0 的命中区");
 }
 
+/// 皮肤给翻页栏单独留了槽位时，「翻页栏并入编码行」不生效：翻页栏进自己的槽，编码栏照常显示。
+#[test]
+fn footer_slot_wins_over_pager_in_preedit() {
+    use wind_theme::skin::{RvSlot, RvSlots};
+    let slot = |anchor: &str, pivot| RvSlot {
+        anchor: Anchor::parse(anchor).unwrap(),
+        pivot,
+        offset: [0.0, 0.0],
+    };
+    for preedit_slot in [true, false] {
+        let parts = |pager_in_preedit: bool| {
+            let mut w = fixture_window("footer-slot");
+            let mut theme = w.theme_source.clone();
+            let v = theme.skin.as_mut().unwrap().horizontal.as_mut().unwrap();
+            v.slots = Some(RvSlots {
+                preedit: preedit_slot.then(|| slot("content.top_left", Pos9::TOP_LEFT)),
+                candidates: slot("content.top_left", Pos9::TOP_LEFT),
+                footer: Some(slot("frame.bottom_right", Pos9 { h: 2, v: 2 })),
+            });
+            w.set_theme(theme);
+            w.set_pager_in_preedit(pager_in_preedit);
+            w.update("nihao", 5, "", vec![cand("甲"), cand("乙")], 0, -1, 1, 3);
+            w.refresh_skin_geom();
+            let mut root = w.scene.build_tree(&w.scene_input(false));
+            w.scene.skin_layout(&mut root, &w.text_renderer).unwrap();
+            let g = w.scene.skin_geom.as_ref().unwrap();
+            g.parts_for_test().to_vec()
+        };
+        let on = parts(true);
+        assert_eq!(on, parts(false), "有翻页槽时开关不影响布局");
+        assert_eq!(on.last().unwrap().0, SlotKind::Footer);
+        assert_eq!(on[0].0 == SlotKind::Preedit, preedit_slot);
+    }
+}
+
 #[test]
 fn vertical_without_skin_variant_keeps_plain_window() {
     let mut w = fixture_window("vertical");
