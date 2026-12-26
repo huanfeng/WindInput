@@ -70,6 +70,9 @@ DATA_SRC="$REPO_DIR/data"               # 源文件 (入库), 组装数据的基
 CACHE_DIR="$REPO_DIR/.cache"            # 外部下载/生成 (gitignore)
 DATA_SNAPSHOT="$REPO_DIR/build_mac/data"  # 组装后的运行时 data/ (gitignore); 安装数据源
 SETTING_DIR="$REPO_DIR/../wind-setting"   # 设置程序 (独立项目, 不存在则跳过)
+# 随包模型 (联想小模型等) 的地址、sha256 与下载函数 fetch_model; 与 scripts/dev.sh 共用
+# shellcheck source=../lib/models.sh
+. "$REPO_DIR/scripts/lib/models.sh"
 
 # 变体派生 (由 apply_variant 按 release/dev 设置)。
 VARIANT="release"
@@ -885,6 +888,13 @@ download_dicts() {
     get_dict "$hanzibase/data-charlist/%E3%80%8A%E9%80%9A%E7%94%A8%E8%A7%84%E8%8C%83%E6%B1%89%E5%AD%97%E8%A1%A8%E3%80%8B%EF%BC%882013%E5%B9%B4%EF%BC%89.txt" \
         "$aux/charset/《通用规范汉字表》（2013年）.txt"
     get_dict "$hanzibase/data-unicode/Unicode-CJK%20%E3%80%87.txt" "$aux/charset/Unicode-CJK 〇.txt"
+    # 随包模型: WindInputModels 的 Release 附件, 地址与 sha256 钉在 scripts/lib/models.env
+    info "随包模型 (WindInputModels):"
+    if fetch_model "$ASSOC_NN_URL" "$ASSOC_NN_SHA256" "$CACHE_DIR/models/assoc_nn.bin"; then
+        info "[ ok ] assoc_nn.bin 联想小模型"
+    else
+        warn "联想小模型下载或校验失败: $ASSOC_NN_URL"
+    fi
     return 0
 }
 
@@ -960,6 +970,14 @@ assemble_data() {
     if [[ -d "$RUST_DIR/data/settings" ]]; then
         mkdir -p "$data/settings"
         cp -R "$RUST_DIR/data/settings/." "$data/settings/"
+    fi
+
+    # 1c. 联想小模型 (下载物, 不入库) 放到 data/assoc/。缺了核心照常、只是不重排; 发版由 verify_dist_data 拦下。
+    if [[ -f "$CACHE_DIR/models/assoc_nn.bin" ]]; then
+        mkdir -p "$data/assoc"
+        cp -f "$CACHE_DIR/models/assoc_nn.bin" "$data/assoc/assoc_nn.bin"
+    else
+        warn "缺 .cache/models/assoc_nn.bin, 联想小模型不可用 (运行 gd 下载)"
     fi
 
     # 2. rime-frost 拼音词库。
@@ -1148,6 +1166,8 @@ verify_dist_data() {
     # 缺了默认详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
     _check_min "schemas/comments/en_zh.txt"                            300000
     _check_min "schemas/comments/zh_en.txt"                            3000000
+    # 联想小模型 (下载物, 见 scripts/lib/models.env): 缺了智能联想不重排且无任何报错
+    _check_min "assoc/assoc_nn.bin"                                    30000000
     local oc; oc=$(ls "$data/opencc"/*.octrie 2>/dev/null | wc -l | tr -d ' ')
     if (( oc < 1 )); then err "  ✗ 缺失: opencc/*.octrie (简繁转换编译失败)"; ok=0
     else info "  ✓ opencc/*.octrie ($oc 个)"; fi

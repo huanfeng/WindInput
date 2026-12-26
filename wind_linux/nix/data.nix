@@ -7,6 +7,7 @@
 #     + scripts/lib/frost-cells.sh 与 scripts/lib/strip-*.awk（与 scripts/dev.sh 共用：
 #       随包细胞词库 / 不随包分组、rime-frost 裁剪规则）
 #   - 上游词库源：固定 commit 的 FOD（见 upstream），只取构建真正用到的文件
+#   - 联想小模型：WindInputModels 的 Release 附件（见 assocNn，地址与 sha256 同 scripts/lib/models.env）
 #   - wind-tools 的生成工具：gen_dict / gen_opencc / gen_pinyin / gen_unigram / gen_aux_code
 #
 # 输出：$out 就是运行时 data/ 目录本身（schemas/、config.toml、opencc/ …），
@@ -18,6 +19,7 @@
   rustPlatform,
   curl,
   cacert,
+  fetchurl,
   python3,
   version,
 }:
@@ -69,6 +71,13 @@ let
   hanziRev = "6970aa7e4030253e22accfa5297d7e292d75a597";
 
   raw = repo: rev: "https://raw.githubusercontent.com/${repo}/${rev}";
+
+  # 联想小模型：WindInputModels 的 Release 附件（不入库）。地址与 sha256 抄 scripts/lib/models.env，
+  # 换模型时两处一起改（scripts/tests/test_models_env.py 核对两边一致）。
+  assocNn = fetchurl {
+    url = "https://github.com/huanfeng/WindInputModels/releases/download/assoc-nn-2026.12.26/assoc_nn.bin";
+    sha256 = "1ebe1c5b659d714768d379000440b41c2a2f53d26c8d7bd297bd6886530c9ef8";
+  };
 
   # 随包细胞词库 / 不随包分组：与 scripts/dev.sh 共用同一份定义（见文件头）。
   frostCells = ../../scripts/lib/frost-cells.sh;
@@ -222,6 +231,9 @@ stdenv.mkDerivation {
       chmod -R u+w "$data/settings"
     fi
 
+    # 1c. 联想小模型（下载物，见 assocNn）
+    install -Dm644 ${assocNn} "$data/assoc/assoc_nn.bin"
+
     # 2. rime-frost 拼音词库
     pinyin=$data/schemas/pinyin
     mkdir -p "$pinyin/cn_dicts" "$pinyin/ext"
@@ -319,7 +331,8 @@ stdenv.mkDerivation {
       "$data/emoji/emoji_word.txt" \
       "$data/emoji/LICENSE" \
       "$data/schemas/comments/en_zh.txt" \
-      "$data/schemas/comments/zh_en.txt"
+      "$data/schemas/comments/zh_en.txt" \
+      "$data/assoc/assoc_nn.bin"
     do
       [ -s "$f" ] || { echo "数据组装不完整：缺 $f" >&2; exit 1; }
     done
