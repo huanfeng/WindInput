@@ -26,6 +26,13 @@ impl Coordinator {
         true
     }
 
+    /// 换用指定的联想小模型文件（评测用）：当场同步读进来，须在预热（派后台加载）之前调。
+    /// 返回是否装上了。
+    pub fn debug_load_assoc_nn(&self, path: &std::path::Path) -> bool {
+        let _ = self.assoc_nn.set(crate::handle_assoc::load_assoc_nn(path));
+        self.assoc_nn().is_some()
+    }
+
     /// 当前生效的每页候选数（测试/诊断用）。`overlay = true` 时按 overlay 模式（临拼）取档。
     pub fn debug_per_page(&self, overlay: bool) -> usize {
         self.per_page(overlay.then_some(ModeKind::TempPinyin))

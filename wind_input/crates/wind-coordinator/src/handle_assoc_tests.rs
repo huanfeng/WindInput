@@ -59,6 +59,75 @@ fn bigram_table_loads_only_when_smart() {
     assert!(smart.assoc_bigram.get().is_some());
 }
 
+/// 装一个极小的联想小模型（词表里有汉字词、一个标点、一个 emoji）。
+fn with_tiny_nn(c: &Coordinator) {
+    let vocab = [
+        "<pad>", "<bos>", "<eos>", "<brk>", "<unk>", "我们", "今天", "，", "的", "我", "们",
+        "天气", "😂",
+    ];
+    let seg = [
+        ("我们", 100),
+        ("今天", 80),
+        ("天气", 60),
+        ("我", 50),
+        ("们", 5),
+    ];
+    let bytes = wind_assoc::nn::testing::tiny_model(&vocab, &seg, false);
+    let m = wind_assoc::nn::NnModel::parse(&bytes).unwrap();
+    assert!(c.assoc_nn.set(Some(Arc::new(m))).is_ok());
+}
+
+fn hit_texts(hits: &[AssocHit]) -> Vec<String> {
+    hits.iter().map(|h| h.text.clone()).collect()
+}
+
+/// 关掉 `model`（或没有模型）时联想与原来逐条一致；开着时只补汉字词、不补 emoji，条数不超上限。
+#[test]
+fn nn_rerank_follows_the_model_switch() {
+    let plain = coord_smart();
+    let base = hit_texts(&plain.assoc_hits(&plain.assoc_config(), "", "我们", false));
+    assert!(!base.is_empty(), "headless 下应有标点联想");
+
+    let off = coord_with(|c| c.input.association.model = false);
+    with_tiny_nn(&off);
+    assert_eq!(
+        hit_texts(&off.assoc_hits(&off.assoc_config(), "", "我们", false)),
+        base,
+        "关了 model 还在重排"
+    );
+
+    let on = coord_smart();
+    with_tiny_nn(&on);
+    let cfg = on.assoc_config();
+    let got = hit_texts(&on.assoc_hits(&cfg, "", "我们", false));
+    assert!(got.len() <= cfg.max_count);
+    assert!(
+        got.iter()
+            .any(|t| ["我们", "今天", "的", "我", "们", "天气"].contains(&t.as_str())),
+        "模型没补进词：{got:?}"
+    );
+    assert!(!got.iter().any(|t| t == "😂"), "补了 emoji：{got:?}");
+    for b in &base {
+        // 原有候选只会被挤到上限之外，不会凭空消失后又冒出别的标点
+        assert!(
+            got.contains(b) || got.len() == cfg.max_count,
+            "{b} 丢了：{got:?}"
+        );
+    }
+}
+
+/// 词语联想档不重排（模型问的是「下一个词」，词语联想要的是上文的延长）。
+#[test]
+fn nn_rerank_only_in_smart_kind() {
+    let word = coord_with(|c| c.input.association.kind = "word".to_string());
+    with_tiny_nn(&word);
+    let got = word.assoc_hits(&word.assoc_config(), "", "我们", false);
+    assert!(
+        got.iter().all(|h| h.source != AssocSource::Bigram),
+        "{got:?}"
+    );
+}
+
 /// 下一词表不在按键线程上读：没预热时第一次取一定是暂缺（同时派出后台加载），
 /// 之后由后台线程装好。
 #[test]

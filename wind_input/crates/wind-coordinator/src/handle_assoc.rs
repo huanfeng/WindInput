@@ -556,9 +556,12 @@ impl Coordinator {
         }
         let Some(path) = self.assoc_bigram_path.clone() else {
             let _ = self.assoc_bigram.set(None);
+            let _ = self.assoc_nn.set(None);
             return;
         };
         let slot = std::sync::Arc::clone(&self.assoc_bigram);
+        let nn_slot = std::sync::Arc::clone(&self.assoc_nn);
+        let nn_path = self.assoc_nn_path.clone();
         let spawned = std::thread::Builder::new()
             .name("assoc-bigram-load".into())
             .spawn(move || {
@@ -568,10 +571,19 @@ impl Coordinator {
                         None
                     })
                 });
+                // 小模型在下一词表之后读：它可有可无，别让它拖慢下一词表就绪
+                nn_slot.get_or_init(|| {
+                    let p = nn_path?;
+                    std::panic::catch_unwind(|| load_assoc_nn(&p)).unwrap_or_else(|_| {
+                        tracing::warn!("联想小模型解析崩溃，本次运行不重排");
+                        None
+                    })
+                });
             });
         if let Err(e) = spawned {
             tracing::warn!("联想下一词表后台加载线程起不来，本次运行不出: {e}");
             let _ = self.assoc_bigram.set(None);
+            let _ = self.assoc_nn.set(None);
         }
     }
 
@@ -663,7 +675,38 @@ impl Coordinator {
                 .map(|((src, _), f)| (*src, f as &dyn AssocProvider))
                 .collect();
         }
-        wind_assoc::associate(&ctx, cfg, &providers)
+        let hits = wind_assoc::associate(&ctx, cfg, &providers);
+        self.assoc_nn_rerank(cfg, &format!("{preceding}{text}"), hits, blocked.as_deref())
+    }
+
+    /// 已就绪的联想小模型（还在后台读、没有文件或读失败都是 None）。按键路径上调，不读盘。
+    pub(crate) fn assoc_nn(&self) -> Option<std::sync::Arc<wind_assoc::nn::NnModel>> {
+        self.assoc_nn.get().cloned().flatten()
+    }
+
+    /// 智能联想且开着小模型重排时，按光标前文 `context` 重排 `hits`（见 [`wind_assoc::nn::rerank`]）。
+    /// 补进来的词同样要过标点开关与屏蔽词。
+    fn assoc_nn_rerank(
+        &self,
+        cfg: &AssocConfig,
+        context: &str,
+        hits: Vec<AssocHit>,
+        blocked: Option<&std::collections::HashSet<String>>,
+    ) -> Vec<AssocHit> {
+        if cfg.kind != AssocKind::Smart || !cfg.model || hits.is_empty() {
+            return hits;
+        }
+        let Some(nn) = self.assoc_nn() else {
+            return hits;
+        };
+        let next = nn.next_texts(context, wind_assoc::nn::NN_TOPK);
+        let next: Vec<(&str, f32)> = next.iter().map(|(t, p)| (t.as_str(), *p)).collect();
+        let punct = cfg.source_enabled(AssocSource::Punct);
+        // 空格选首个联想时标点不占头名，免得空格打出逗号（读端同一条规则，见 `is_punct_successor`）
+        wind_assoc::nn::rerank(hits, &next, cfg.max_count, !cfg.space_commits, |t| {
+            (punct || t.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)))
+                && blocked.is_none_or(|b| !b.contains(t))
+        })
     }
 
     /// 用户是不是逐字上屏的：拼音以外的方案（五笔等形码、混输）算是。单字上屏后「下一词」
@@ -1102,6 +1145,25 @@ fn load_assoc_bigram(
         }
         Err(e) => {
             tracing::warn!(path = %path.display(), "联想下一词表读不了，本次运行不出: {e}");
+            None
+        }
+    }
+}
+
+/// 读入并解析联想小模型（后台线程上调，见 `Coordinator::ensure_assoc_bigram_async`）。
+pub(crate) fn load_assoc_nn(
+    path: &std::path::Path,
+) -> Option<std::sync::Arc<wind_assoc::nn::NnModel>> {
+    let loaded = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| wind_assoc::nn::NnModel::parse(&b));
+    match loaded {
+        Ok(m) => {
+            tracing::info!(path = %path.display(), "联想小模型已加载");
+            Some(std::sync::Arc::new(m))
+        }
+        Err(e) => {
+            tracing::warn!(path = %path.display(), "联想小模型读不了，本次运行不重排: {e}");
             None
         }
     }

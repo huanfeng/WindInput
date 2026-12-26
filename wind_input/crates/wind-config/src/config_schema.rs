@@ -581,6 +581,7 @@ static REGISTRY: &[ConfigField] = &[
     f("input.association.hint", Str),
     f("input.association.history", Bool),
     f("input.association.bigram", Bool),
+    f("input.association.model", Bool),
     f("input.association.prefix", Bool),
     f("input.association.punct", Bool),
     f("input.association.cursor", Bool),

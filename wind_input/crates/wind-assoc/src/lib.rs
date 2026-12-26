@@ -21,6 +21,7 @@ use std::collections::HashSet;
 
 pub mod bigram;
 pub mod cursor;
+pub mod nn;
 pub mod punct;
 
 /// 联想的上文。
@@ -243,6 +244,8 @@ pub struct AssocConfig {
     pub hide_after_ms: u64,
     pub history: bool,
     pub bigram: bool,
+    /// 宿主侧消费：用联想小模型重排智能联想（见 [`nn::rerank`]）。
+    pub model: bool,
     pub prefix: bool,
     pub punct: bool,
 }
@@ -259,6 +262,7 @@ impl Default for AssocConfig {
             hide_after_ms: 5000,
             history: true,
             bigram: true,
+            model: true,
             prefix: true,
             // 桌面关：实体键盘上标点一键可达，打完一个字就弹一串标点干扰大于收益。
             punct: false,
@@ -293,6 +297,7 @@ impl AssocConfig {
             hide_after_ms: cfg.hide_after_ms,
             history: cfg.history,
             bigram: cfg.bigram,
+            model: cfg.model,
             prefix: cfg.prefix,
             punct,
         }

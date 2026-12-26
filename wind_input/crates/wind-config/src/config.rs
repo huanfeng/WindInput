@@ -3343,6 +3343,10 @@ pub struct AssociationConfig {
     /// 词→后继表（离线从 n-gram 模型蒸馏）。
     #[serde(default = "default_true")]
     pub bigram: bool,
+    /// 联想小模型重排（数据是 `assoc/assoc_nn.bin`，没有这个文件时不起作用）：按光标前文给各候选打分，
+    /// 与原有名次相加重排，并补进模型看好的几个词。只作用于智能联想。见 `docs/design/association.md` §4.4。
+    #[serde(default = "default_true")]
+    pub model: bool,
     /// 码表词的文本前缀延伸（「北京」→「大学」）。
     #[serde(default = "default_true")]
     pub prefix: bool,
@@ -3374,6 +3378,7 @@ impl Default for AssociationConfig {
             hint: default_assoc_hint(),
             history: true,
             bigram: true,
+            model: true,
             prefix: true,
             punct: false,
             cursor: false,
