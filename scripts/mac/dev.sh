@@ -895,8 +895,10 @@ FROST_CELLS="exthot idiom place history name name2 sport geography animal comput
 FROST_OTHERS_EXCLUDE="著名表演艺术家"
 
 # 按分组标题过滤 rime-frost 的 OpenCC 杂项表：$1 源，$2 目标。同 scripts/dev.sh 的同名函数。
+# LC_ALL=C 不能省：macOS 自带 awk 的 `==` 按语言环境排序规则比较，en_US.UTF-8 下纯中文串一律相等，
+# 会把几乎所有分组都当成要剔除的那组。
 strip_frost_sections() {
-    awk -v excl="$FROST_OTHERS_EXCLUDE" '
+    LC_ALL=C awk -v excl="$FROST_OTHERS_EXCLUDE" '
         BEGIN { n = split(excl, ex, " ") }
         /^----------[^\t]*\t-+[ \t]*$/ {
             name = $0; sub(/^-+/, "", name); sub(/\t.*$/, "", name)
@@ -905,6 +907,7 @@ strip_frost_sections() {
         }
         !skip { print }
     ' "$1" > "$2"
+    grep -q '^----------偏旁部首' "$2" || { err "$2 的分组被误删"; return 1; }
 }
 
 # 把 rime 主表 import_tables 里**没随包**的子表、以及全部 cn_dicts_cell/ 细胞词库注释掉（就地改写）。
