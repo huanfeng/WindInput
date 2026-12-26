@@ -3602,6 +3602,7 @@ impl EngineManager {
             return;
         };
         let len = input.len();
+        let alt_arc: std::sync::Arc<str> = alt.into();
         // 全拼候选的码就是所打的串，要求与改写后的串相同（排除经模糊、纠错绕出来的）；
         // 双拼与九宫格候选的码是全拼，与击键不可比，只排除已带纠错标记的。
         let sp = engine.is_shuangpin() || keypad.is_some();
@@ -3635,6 +3636,7 @@ impl EngineManager {
                 c.code = input.to_string();
             }
             c.is_corrected = true;
+            c.meta.corrected_input = Some(alt_arc.clone());
             c.natural_order = r.candidates.len() as i32;
             r.candidates.push(c);
         }

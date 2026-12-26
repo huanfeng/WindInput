@@ -1532,3 +1532,62 @@ fn keypad_touch_recall_is_off_by_default() {
         m.candidates(0, 7).items
     );
 }
+
+/// 纠错读法分开看：g 按偏后打 gao，展开页左栏是「全部 / gao / hao / …」。点 gao 只剩没纠错的
+/// （有「高」没「好」），点 hao 只剩纠出来的（有「好」没「高」），点「全部」回到混着看。
+/// 没有纠错候选时左栏照旧，不出「全部」。
+#[test]
+fn leading_readings_split_typed_and_corrected() {
+    let Some((m, _rx)) = core("touch_split", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    for c in "gao".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    let plain: Vec<String> = m.leading_readings().into_iter().map(|r| r.label).collect();
+    assert!(
+        !plain.iter().any(|l| l == "全部" || l == "hao"),
+        "{plain:?}"
+    );
+    for _ in 0..3 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    let list = m.leading_readings();
+    let labels: Vec<&str> = list.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(&labels[..3], ["全部", "gao", "hao"], "{labels:?}");
+    assert!(list[0].selected && !list[1].selected);
+    // 默认读法 gao 已由「全部」顶替，后面接着的是其余读法，不重复列
+    assert_eq!(labels.iter().filter(|l| **l == "gao").count(), 1);
+    let has = |t: &str| m.candidates(0, 60).items.iter().any(|x| x == t);
+    assert!(has("好") && has("高"));
+
+    let pick = |i: usize| {
+        let r = &m.leading_readings()[i];
+        m.set_leading_reading(&r.head, r.orig_len)
+            .expect("读法应仍有效");
+    };
+    pick(1);
+    assert!(has("高") && !has("好"), "{:?}", m.candidates(0, 60).items);
+    assert!(m.leading_readings()[1].selected);
+    pick(2);
+    assert!(has("好") && !has("高"), "{:?}", m.candidates(0, 60).items);
+    assert!(m.leading_readings()[2].selected);
+    // 只看 hao 时选「好」，上屏的就是它
+    let at = m
+        .candidates(0, 60)
+        .items
+        .iter()
+        .position(|t| t == "好")
+        .unwrap();
+    pick(0);
+    assert!(has("好") && has("高"));
+    pick(2);
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("好")), "{out:?}");
+}

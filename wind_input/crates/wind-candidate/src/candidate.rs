@@ -50,6 +50,10 @@ pub struct CandidateMeta {
     /// 只表达这一事实；[`protect_top_from_corrected`] 据此不把它从首位挪开。
     #[serde(skip)]
     pub touch_margin_met: bool,
+    /// 邻键纠错把所打的串改写成了什么再解出这条候选（`gao` → `hao`、双拼 `ow` → `wo`）；
+    /// `None` = 不是改写重解得来的。只服务手机端展开页按读法分开看（`leading_reading`）。
+    #[serde(skip)]
+    pub corrected_input: Option<std::sync::Arc<str>>,
     pub lexicon_name: String,
     pub is_user_dict: bool,
     pub is_temp_dict: bool,

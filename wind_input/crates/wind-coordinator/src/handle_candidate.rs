@@ -2420,11 +2420,17 @@ impl Coordinator {
             .clone()
             .filter(|a| a.covers(&state.input_buffer, state.committed_segs.len(), keypad))
         {
+            if applied.is_filter() {
+                return self.build_candidates_filtered(state, limit, &applied);
+            }
             return self.build_candidates_with_leading(state, limit, &applied);
         }
         let Some(cut) = self.query_cut(state) else {
-            return self.build_candidates(state, limit);
+            let result = self.build_candidates(state, limit);
+            self.note_correction_groups(state);
+            return result;
         };
+        state.correction_groups = None;
         let full = state.input_buffer.clone();
         let full_cased = state.input_buffer_cased.clone();
         let cased_ok = preedit_cursor::cased_is_valid(&full, &full_cased);

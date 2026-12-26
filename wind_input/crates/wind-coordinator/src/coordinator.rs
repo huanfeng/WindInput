@@ -511,6 +511,9 @@ pub(crate) struct State {
     /// 手机端展开页「首单元读法」的当前选择（见 [`crate::leading_reading`]）：只对记录它时的那份
     /// 缓冲有效——缓冲一变（打字、退格、选词吃掉前缀）就自动失效，不用在十几处清缓冲的地方逐个复位。
     pub(crate) leading: Option<crate::leading_reading::Applied>,
+    /// 最近一次不带筛选的候选里，纠错候选分成了哪几种读法（见 [`crate::leading_reading`] 的
+    /// 「纠错读法」）。同样只对记录它时的那份缓冲有效。
+    pub(crate) correction_groups: Option<crate::leading_reading::CorrectionGroups>,
     /// 组合区显示文本（拼音含音节分隔 "ni'hao"；码表为原始编码）。
     /// 仅显示输入码/拼音，绝不包含候选列表。
     pub(crate) preedit: String,
@@ -2654,6 +2657,7 @@ impl Coordinator {
                 english_case_variant: crate::english_candidates::CaseVariant::default(),
                 input_cursor_pos: 0,
                 leading: None,
+                correction_groups: None,
                 preedit: String::new(),
                 preedit_split_body: String::new(),
                 preedit_fp_body: String::new(),
