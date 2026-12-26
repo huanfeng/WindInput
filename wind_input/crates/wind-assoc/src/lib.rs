@@ -49,6 +49,10 @@ pub const SMART_PREFIX_CAP: usize = 4;
 /// 不设限会把名额全占掉）。
 pub const SMART_BIGRAM_CAP: usize = 6;
 
+/// 智能联想里个人学习数据（[`AssocSource::History`]）最多占几个名额。自动学到的下一词跨场景出现，
+/// 不设限时常用上文（「好」「的」）后面一页全是自己以前打过的，别的场景想要的词挤不进来。
+pub const SMART_HISTORY_CAP: usize = 3;
+
 /// 智能联想里前缀词补出部分的最大字数，见 [`AssocKind::keeps`]。
 pub const SMART_PREFIX_TAIL_MAX: usize = 2;
 
@@ -173,12 +177,13 @@ impl AssocKind {
 
     /// 本档下某个源最多占几个名额（`remaining` 是此刻还剩的总名额）。
     ///
-    /// 智能联想里前缀词与下一词各设上限（[`SMART_PREFIX_CAP`] / [`SMART_BIGRAM_CAP`]），否则大词库下
-    /// 它们占满名额、同栏标点出不来。词语联想整栏就是前缀词，不设限。
+    /// 智能联想里个人历史、前缀词与下一词各设上限（[`SMART_HISTORY_CAP`] / [`SMART_PREFIX_CAP`] /
+    /// [`SMART_BIGRAM_CAP`]），否则它们占满名额、同栏别的源出不来。词语联想整栏就是前缀词，不设限。
     pub fn source_cap(self, src: AssocSource, remaining: usize) -> usize {
         match (self, src) {
             (AssocKind::Smart, AssocSource::Prefix) => remaining.min(SMART_PREFIX_CAP),
             (AssocKind::Smart, AssocSource::Bigram) => remaining.min(SMART_BIGRAM_CAP),
+            (AssocKind::Smart, AssocSource::History) => remaining.min(SMART_HISTORY_CAP),
             _ => remaining,
         }
     }

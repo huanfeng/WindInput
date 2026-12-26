@@ -338,7 +338,9 @@ impl AssocProvider for HistoryWords<'_> {
                 let commit = match word.strip_prefix(ctx.text) {
                     Some("") => return None,
                     Some(rest) => Some(rest.to_string()),
-                    None if self.next_words => None,
+                    // 下一词行是每次整词上屏自动记的：只出现过一次不算习惯（多半是那一句话里碰巧
+                    // 挨着），至少两次才出。前缀延伸行是从联想里主动选的，一次就算。
+                    None if self.next_words && rec.count >= MIN_NEXT_WORD_COUNT => None,
                     None => return None,
                 };
                 Some(AssocHit {
@@ -352,6 +354,9 @@ impl AssocProvider for HistoryWords<'_> {
             .collect()
     }
 }
+
+/// 自动学到的下一词至少出现几次才出（见 [`HistoryWords`]）。
+const MIN_NEXT_WORD_COUNT: u32 = 2;
 
 /// 滤掉被屏蔽文字的联想源包装（拼音「屏蔽这个词」）。
 struct SkipBlocked<'a> {
