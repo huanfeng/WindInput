@@ -47,6 +47,28 @@
 - **许可证**: LGPL-3.0（上游）。本文件是其派生数据，同样适用 LGPL-3.0；其中的标点统计源自中文维基
   百科（CC BY-SA 4.0，作者为维基百科贡献者），该部分同时适用 CC BY-SA 4.0
 
+#### 联想小模型 (assoc_nn.bin)
+
+- **用途**: 智能联想的重排——按光标前文给候选重新打分（设计见 `docs/design/association.md` §4.4）
+- **文件**: 产物里的 `data/assoc/assoc_nn.bin`，单文件含三部分：模型权重、词表、切词词典。不入库：构建时从
+  [WindInputModels](https://github.com/huanfeng/WindInputModels) 的 Release 下载（地址与 sha256 见
+  `scripts/lib/models.env`）。因含 GPL-3.0 数据，该文件整体按 GPL-3.0 分发
+- **切词词典**: 取自 [rime-ice](https://github.com/iDvel/rime-ice)（雾凇拼音）`cn_dicts/base.dict.yaml` 与
+  `8105.dict.yaml` 的纯汉字词及词频（sha256 `449901a9…` / `5a6bb545…`），原样收录、未改词频。
+  许可证 **GPL-3.0**（上游），这一部分同样适用 GPL-3.0
+- **模型权重与词表**: 本项目用 `scripts/lm/nn/` 自行训练。训练语料是下列公开数据集（含评测句的
+  文档整篇剔除），以及一份合成的口语聊天语料；语料本身不进产物：
+  [THUCNews](https://huggingface.co/datasets/SirlyDreamer/THUCNews)、
+  [中文维基百科](https://huggingface.co/datasets/pleisto/wikipedia-cn-20230720-filtered)（CC BY-SA）、
+  [Zhihu-KOL](https://huggingface.co/datasets/wangrui6/Zhihu-KOL)、
+  [chinese_web_novels](https://huggingface.co/datasets/jetaudio/chinese_web_novels)、
+  [douban_movie_review](https://huggingface.co/datasets/dirtycomputer/douban_movie_review)、
+  [CAIL2018](https://huggingface.co/datasets/china-ai-law-challenge/cail2018)、
+  [cMedQA v2](https://huggingface.co/datasets/sentence-transformers/cmedqa-v2)、
+  [weibo_senti_100k](https://huggingface.co/datasets/dirtycomputer/weibo_senti_100k)、
+  [online_shopping_10_cats](https://huggingface.co/datasets/dirtycomputer/online_shopping_10_cats)、
+  [NaturalConv](https://huggingface.co/datasets/xywang1/NaturalConv)
+
 #### 拼音整句语法模型 (wanxiang-mini.gram)
 
 - **用途**: 拼音整句打分的上下文语言模型（移动端默认启用，桌面默认关）

@@ -674,6 +674,14 @@ download_dicts() {
     download_file "$EMOJI_BASE/opencc/emoji_category.txt" "$rime_emoji/opencc/emoji_category.txt" "分类→emoji"
     # 许可证全文必须随数据一起分发（GPL-3.0 §4: give all recipients a copy of this License）。
     download_file "$EMOJI_BASE/LICENSE"                   "$rime_emoji/LICENSE"                   "LGPL-3.0"
+
+    # 随包模型：WindInputModels 的 Release 附件，地址与 sha256 钉在 scripts/lib/models.env
+    gray "随包模型 (WindInputModels):"
+    if fetch_model "$ASSOC_NN_URL" "$ASSOC_NN_SHA256" "$CACHE_DIR/models/assoc_nn.bin"; then
+        gray "[ ok ] assoc_nn.bin 联想小模型"
+    else
+        err "联想小模型下载或校验失败: $ASSOC_NN_URL"
+    fi
 }
 
 # 随包附带的 rime-frost 细胞词库与不随包分组（FROST_CELLS / FROST_OTHERS_EXCLUDE）。
@@ -681,6 +689,9 @@ download_dicts() {
 # 免得 Nix 包与 deb/Windows 包的词库构成各写一份、长期漂移。文件头列了仍各有一份的位置。
 # shellcheck source=lib/frost-cells.sh
 . "$SCRIPT_DIR/lib/frost-cells.sh"
+# 随包模型（联想小模型等）的地址、sha256 与下载函数 fetch_model
+# shellcheck source=lib/models.sh
+. "$SCRIPT_DIR/lib/models.sh"
 
 # 按分组标题过滤 rime-frost 的 OpenCC 杂项表：$1 源，$2 目标。
 # 规则与标题行的形态见 scripts/lib/strip-frost-sections.awk（Nix 打包共用同一份）。
@@ -727,6 +738,15 @@ assemble_data() {
     # AI 工具在会话 cwd 下落的运行时状态（.omc/state/… 等）会随 cp 混进产物、被推到靶机
     # 安装目录。它们都被 .gitignore 挡着，git 里看不见，只能在组装时剥掉。
     strip_tool_state "$data"
+
+    # 1a. 联想小模型（下载物，不入库）：放到 data/assoc/，与下一词表同目录。缺了核心照常、只是不重排；
+    #     发版由 verify_dist_data 拦下。
+    if [ -f "$CACHE_DIR/models/assoc_nn.bin" ]; then
+        mkdir -p "$data/assoc"
+        cp -f "$CACHE_DIR/models/assoc_nn.bin" "$data/assoc/assoc_nn.bin"
+    else
+        warn "缺 .cache/models/assoc_nn.bin，联想小模型不可用（运行 gen-data 下载）"
+    fi
 
     # 1b. 合并 wind_input/data/settings/（manifest.toml 等 RPC 元数据）。
     # wind-rpc 运行时优先读 data_dir()/settings/manifest.toml；
@@ -1438,6 +1458,8 @@ verify_dist_data() {
         # 缺了默认详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
         "schemas/comments/en_zh.txt|300000"
         "schemas/comments/zh_en.txt|3000000"
+        # 联想小模型（下载物，见 scripts/lib/models.env）：缺了智能联想不重排且无任何报错
+        "assoc/assoc_nn.bin|30000000"
     )
     say "\n校验发布数据完整性 → $data"
     local entry path min sz

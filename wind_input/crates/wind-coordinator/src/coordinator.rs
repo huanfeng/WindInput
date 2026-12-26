@@ -1323,6 +1323,11 @@ pub struct Coordinator {
     >,
     /// 下一词表的后台加载已派出（只派一次）。
     pub(crate) assoc_bigram_loading: std::sync::atomic::AtomicBool,
+    /// 联想小模型的路径（`assoc/assoc_nn.bin`，用户目录同名文件整体替代）；None = 不重排。
+    pub(crate) assoc_nn_path: Option<std::path::PathBuf>,
+    /// 联想小模型本体：与下一词表在同一个后台线程里、下一词表之后读（见 `ensure_assoc_bigram_async`）。
+    pub(crate) assoc_nn:
+        std::sync::Arc<std::sync::OnceLock<Option<std::sync::Arc<wind_assoc::nn::NnModel>>>>,
     /// `system.comments.toml`（内置注释模板与出厂分配），启动时读一次。
     pub(crate) system_comments: wind_config::comment_lib::SystemComments,
     /// 合并后的注释模板库，配置生效时重建，见 [`Self::rebuild_comment_lib`]。
@@ -2456,6 +2461,7 @@ impl Coordinator {
         // 用户目录同名文件整体替代安装目录那份（覆盖替换，非合并）。
         // 解析在此一次定死，后续重读走同一路径：运行时新放的覆盖文件要下次启动才生效。
         let assoc_bigram_path = Config::resolve_data_file(data_dir, "assoc/assoc_bigram.txt");
+        let assoc_nn_path = Config::resolve_data_file(data_dir, "assoc/assoc_nn.bin");
         // 短语层：各短语组交给 store（内容变了才同步），再从 store（仅 enabled）按组规则建层。
         let mut phrase_group_cache = PhraseGroupCache::new();
         let (phrases, phrase_group_rules) = match store.as_ref() {
@@ -2755,6 +2761,8 @@ impl Coordinator {
             assoc_bigram_path,
             assoc_bigram: std::sync::Arc::new(std::sync::OnceLock::new()),
             assoc_bigram_loading: std::sync::atomic::AtomicBool::new(false),
+            assoc_nn_path,
+            assoc_nn: std::sync::Arc::new(std::sync::OnceLock::new()),
             system_comments,
             comment_lib: std::sync::RwLock::new(Arc::new(comment_lib)),
             s2t: Mutex::new(s2t),

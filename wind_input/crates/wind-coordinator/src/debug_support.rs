@@ -26,6 +26,13 @@ impl Coordinator {
         true
     }
 
+    /// 换用指定的联想小模型文件（评测用）：当场同步读进来，须在预热（派后台加载）之前调。
+    /// 返回是否装上了。
+    pub fn debug_load_assoc_nn(&self, path: &std::path::Path) -> bool {
+        let _ = self.assoc_nn.set(crate::handle_assoc::load_assoc_nn(path));
+        self.assoc_nn().is_some()
+    }
+
     /// 当前生效的每页候选数（测试/诊断用）。`overlay = true` 时按 overlay 模式（临拼）取档。
     pub fn debug_per_page(&self, overlay: bool) -> usize {
         self.per_page(overlay.then_some(ModeKind::TempPinyin))
@@ -124,6 +131,31 @@ impl Coordinator {
     pub fn debug_assoc_display(&self, preceding: &str, text: &str, char_wise: bool) -> Vec<String> {
         let cfg = self.assoc_config();
         self.assoc_hits(&cfg, preceding, text, char_wise)
+            .into_iter()
+            .map(|h| {
+                if cfg.kind.shows_continuation() {
+                    h.commit_text().to_string()
+                } else {
+                    h.text
+                }
+            })
+            .collect()
+    }
+
+    /// 光标联想在 `before|after` 处会给的候选（显示文本，不改状态；评测 / 诊断用）。
+    pub fn debug_cursor_assoc(&self, before: &str, after: &str) -> Vec<String> {
+        self.debug_cursor_assoc_with(before, after, crate::handle_assoc::CursorAssocRules::ALL)
+    }
+
+    /// 同 [`Self::debug_cursor_assoc`]，可拆开规则（评测比较各条规则的作用）。
+    pub fn debug_cursor_assoc_with(
+        &self,
+        before: &str,
+        after: &str,
+        rules: crate::handle_assoc::CursorAssocRules,
+    ) -> Vec<String> {
+        let cfg = self.assoc_config();
+        self.cursor_assoc_hits_with(&cfg, before, after, rules)
             .into_iter()
             .map(|h| {
                 if cfg.kind.shows_continuation() {

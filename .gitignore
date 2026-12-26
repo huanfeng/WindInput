@@ -57,3 +57,6 @@ __pycache__/
 /result
 /result-*
 .direnv/
+
+# 联想小模型是下载物（scripts/lib/models.env），组装时从 .cache/models/ 放进产物的 data/assoc/，不入库
+/data/assoc/assoc_nn.bin

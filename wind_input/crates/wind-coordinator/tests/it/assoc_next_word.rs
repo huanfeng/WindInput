@@ -145,8 +145,10 @@ fn picking_next_word_commits_whole_word() {
         return;
     }
     let (c, _) = smart("next_pick");
-    commit_word(&c, "trwu");
-    commit_word(&c, "ggfh");
+    for _ in 0..2 {
+        commit_word(&c, "trwu");
+        commit_word(&c, "ggfh");
+    }
     commit_word(&c, "trwu");
     assert_eq!(
         c.debug_assoc_texts().first().map(String::as_str),
@@ -157,6 +159,25 @@ fn picking_next_word_commits_whole_word() {
         committed(&act),
         Some("一直"),
         "数字键选下一词应整词上屏，实得 {act:?}"
+    );
+}
+
+/// 只挨着出现过一次不算习惯：记下了，但不出（多半是那一句话里碰巧挨着；跨场景出来就是噪声）。
+#[test]
+fn single_sighting_is_recorded_but_not_shown() {
+    if !dict_ready() {
+        return;
+    }
+    let (c, store) = smart("next_once");
+    commit_word(&c, "trwu");
+    commit_word(&c, "ggfh");
+    commit_word(&c, "trwu");
+    assert!(learned(&store, "我们", "一直"), "前提：记下了");
+    let texts = c.debug_assoc_texts();
+    assert_ne!(
+        texts.first().map(String::as_str),
+        Some("一直"),
+        "只见过一次就占了首位：{texts:?}"
     );
 }
 

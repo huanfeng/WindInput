@@ -146,6 +146,18 @@ fn coord(tag: &str, seed: impl FnOnce(&wind_store::Store)) -> Arc<Coordinator> {
     c
 }
 
+/// 评测用的协调器：预热并等下一词表装好（对应生产里「启动后早已就绪」）。
+/// 设 `WIND_ASSOC_NN=模型文件` 时换上这个联想小模型并等它装好，否则用数据目录里的（通常没有）。
+fn eval_coord(cfg: Config) -> Arc<Coordinator> {
+    let c = Coordinator::new_headless(cfg, Some(&data_dir()));
+    if let Some(p) = std::env::var_os("WIND_ASSOC_NN").filter(|p| !p.is_empty()) {
+        assert!(c.debug_load_assoc_nn(Path::new(&p)), "联想小模型没装上");
+    }
+    c.prewarm_indexes();
+    assert!(c.debug_wait_assoc_bigram(std::time::Duration::from_secs(10)));
+    c
+}
+
 #[derive(Default)]
 struct Score {
     n: usize,
@@ -350,6 +362,9 @@ fn assoc_key_path_latency_heavy_user() {
 /// ```
 ///
 /// 配置同手机默认（智能联想、带标点、9 格），拼音方案（前缀词按拼音词库），空用户库。
+///
+/// 设 `WIND_ASSOC_DUMP=目录` 时，把「带前文」那遍每条事件的候选（显示文本，`\t` 分隔）逐行写到
+/// `目录/<文件名>.cands`，与事件文件行行对应，供离线脚本在读端结果上做重排实验。
 /// 每个文件跑两遍：带前文（宿主报了光标前文）与不带（只看刚上屏的）。文件名含 `char`
 /// 的按逐字上屏的用户算（运行时是形码方案，见 `Coordinator::assoc_char_wise`）。
 #[test]
@@ -366,10 +381,8 @@ fn assoc_next_eval() {
     cfg.input.association.kind = "smart".to_string();
     cfg.input.association.punct = true;
     cfg.input.association.max_count = 9;
-    let c = Coordinator::new_headless(cfg, Some(&data_dir()));
-    c.prewarm_indexes();
-    // 智能档的下一词表由预热派后台加载、不等；等它装好再开始，对应生产里「启动后早已就绪」。
-    assert!(c.debug_wait_assoc_bigram(std::time::Duration::from_secs(10)));
+    cfg.input.association.space_commits = false; // 手机默认：空格不选联想
+    let c = eval_coord(cfg);
 
     println!("文件\t前文\t事件\tTop1\tTop3\tTop9\tMRR\t有联想\t标点 Top3\t字词 Top3");
     for file in files.split(',').filter(|f| !f.is_empty()) {
@@ -385,12 +398,18 @@ fn assoc_next_eval() {
             .file_name()
             .map_or(file.into(), |n| n.to_string_lossy());
         let char_wise = name.contains("char");
+        let mut dump = std::env::var_os("WIND_ASSOC_DUMP")
+            .map(|d| std::fs::File::create(Path::new(&d).join(format!("{name}.cands"))).unwrap());
         for with_ctx in [true, false] {
             let (mut top1, mut top3, mut top9, mut rr, mut any) = (0, 0, 0, 0.0, 0);
             let (mut punct_n, mut punct3, mut word_n, mut word3) = (0, 0, 0, 0);
             for &(pre, commit, rest) in &events {
                 let shown =
                     c.debug_assoc_display(if with_ctx { pre } else { "" }, commit, char_wise);
+                if with_ctx && let Some(f) = dump.as_mut() {
+                    use std::io::Write;
+                    writeln!(f, "{}", shown.join("\t")).unwrap();
+                }
                 let rank = shown
                     .iter()
                     .position(|s| !s.is_empty() && rest.starts_with(s.as_str()));
@@ -424,6 +443,170 @@ fn assoc_next_eval() {
                 p(any),
                 q(punct3, punct_n),
                 q(word3, word_n),
+            );
+        }
+    }
+}
+
+/// 光标联想评测：事件文件每行 `光标前<TAB>光标后<TAB>缺的那段`（句子 = 前 + 缺 + 后，用户把光标挪回
+/// 缺口处想补上）。候选是「缺 + 后」的开头、且不是「后」的开头即命中（给出光标后已有的东西不算）。
+/// 文件名含 `midword` 的是「光标落在词中间」事件（第三列忽略），只统计被拦下（不出联想）的比例。
+///
+/// 三种做法并排：完整规则 / 只切词不加后文规则 / 只拿最后一个字（不切词、不加规则）。
+/// 设 `WIND_ASSOC_DUMP=目录` 时，「完整」做法每条事件的候选逐行写到 `目录/<文件名>.cands`。
+///
+/// ```text
+/// WIND_ASSOC_CURSOR_EVAL=a_cursor.tsv,a_midword.tsv \
+///   cargo test -p wind-coordinator --test it assoc_eval::assoc_cursor_eval -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "评测工具：依赖 build_dev 词库与评测事件文件，手动跑"]
+fn assoc_cursor_eval() {
+    use wind_coordinator::handle_assoc::CursorAssocRules;
+    let Ok(files) = std::env::var("WIND_ASSOC_CURSOR_EVAL") else {
+        eprintln!("!!! 跳过：未设 WIND_ASSOC_CURSOR_EVAL");
+        return;
+    };
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["pinyin".to_string()];
+    cfg.schema.active = "pinyin".to_string();
+    cfg.input.default.chinese_mode = true;
+    cfg.input.association.kind = "smart".to_string();
+    cfg.input.association.punct = true;
+    cfg.input.association.max_count = 9;
+    cfg.input.association.space_commits = false; // 手机默认：空格不选联想
+    cfg.input.association.cursor = true;
+    let c = eval_coord(cfg);
+    let all = CursorAssocRules::ALL;
+    let variants = [
+        ("完整", all),
+        (
+            "词中前2",
+            CursorAssocRules {
+                mid_word_top: 2,
+                ..all
+            },
+        ),
+        (
+            "词中前5",
+            CursorAssocRules {
+                mid_word_top: 5,
+                ..all
+            },
+        ),
+        (
+            "词中前3",
+            CursorAssocRules {
+                mid_word_top: 3,
+                ..all
+            },
+        ),
+        (
+            "无词中",
+            CursorAssocRules {
+                mid_word_top: 0,
+                ..all
+            },
+        ),
+        (
+            "无后文过滤",
+            CursorAssocRules {
+                after_filter: false,
+                ..all
+            },
+        ),
+        (
+            "无后文规则",
+            CursorAssocRules {
+                split_word: true,
+                mid_word_top: 0,
+                after_filter: false,
+            },
+        ),
+        (
+            "末字",
+            CursorAssocRules {
+                split_word: false,
+                mid_word_top: 0,
+                after_filter: false,
+            },
+        ),
+    ];
+    println!("文件\t做法\t事件\tTop1\tTop3\tTop9\tMRR\t不出");
+    for file in files.split(',').filter(|f| !f.is_empty()) {
+        let text = std::fs::read_to_string(file).expect("读评测事件");
+        let events: Vec<(&str, &str, &str)> = text
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split('\t');
+                Some((it.next()?, it.next()?, it.next().unwrap_or("")))
+            })
+            .collect();
+        let name = Path::new(file)
+            .file_name()
+            .map_or(file.into(), |n| n.to_string_lossy());
+        let midword = name.contains("midword");
+        let mut cands_out = std::env::var_os("WIND_ASSOC_DUMP")
+            .map(|d| std::fs::File::create(Path::new(&d).join(format!("{name}.cands"))).unwrap());
+        for (label, rules) in variants {
+            let (mut top1, mut top3, mut top9, mut rr, mut empty) = (0, 0, 0, 0.0, 0);
+            let dump = std::env::var("WIND_ASSOC_CURSOR_DUMP").is_ok() && label == "完整";
+            let mut dumped = 0;
+            for &(before, after, gap) in &events {
+                let shown = c.debug_cursor_assoc_with(before, after, rules);
+                if label == "完整"
+                    && let Some(f) = cands_out.as_mut()
+                {
+                    use std::io::Write;
+                    writeln!(f, "{}", shown.join("\t")).unwrap();
+                }
+                empty += usize::from(shown.is_empty());
+                // 导出词边界上被拦下（而只切词时有候选）的事件，看词中判定误伤了什么
+                if dump && !midword && shown.is_empty() && dumped < 25 {
+                    let loose = CursorAssocRules {
+                        mid_word_top: 0,
+                        ..CursorAssocRules::ALL
+                    };
+                    if !c.debug_cursor_assoc_with(before, after, loose).is_empty() {
+                        dumped += 1;
+                        println!(
+                            "#误拦\t{name}\t…{}|{}\t缺「{gap}」",
+                            before
+                                .chars()
+                                .rev()
+                                .take(6)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<String>(),
+                            after
+                        );
+                    }
+                }
+                if midword {
+                    continue;
+                }
+                let want = format!("{gap}{after}");
+                let rank = shown.iter().position(|s| {
+                    !s.is_empty() && want.starts_with(s.as_str()) && !after.starts_with(s.as_str())
+                });
+                if let Some(r) = rank {
+                    top1 += usize::from(r == 0);
+                    top3 += usize::from(r < 3);
+                    top9 += usize::from(r < 9);
+                    rr += 1.0 / (r + 1) as f64;
+                }
+            }
+            let n = events.len().max(1) as f64;
+            let p = |k: usize| format!("{:.1}%", k as f64 / n * 100.0);
+            println!(
+                "{name}\t{label}\t{}\t{}\t{}\t{}\t{:.3}\t{}",
+                events.len(),
+                p(top1),
+                p(top3),
+                p(top9),
+                rr / n,
+                p(empty)
             );
         }
     }
