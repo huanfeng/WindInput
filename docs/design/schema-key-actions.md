@@ -44,6 +44,7 @@
 | **C 方案切换** | `toggle_schema:<id>` | 持久，带回程 | 高，但**有锁死风险**，见 §5 |
 | **D 禁用** | `none` | — | 屏蔽全局绑定的第三态 |
 | **E 命令直通** | `command:<cmdbar 表达式>` | 瞬时 | 同 A 类（后加，见 §7 七期） |
+| **F 上屏并切英文** | `commit_and_english` | 瞬时 | 上屏键字符 + 切真正英文模式，供 `/` 等触发 Agent CLI 命令提示（见 §7 八期） |
 
 > `switch_schema:<id>`（单向，无回程）**不进方案级表**，只保留在全局热键（已拍板）。
 > 全局层已经提供了单向切换的完整能力，方案级表的定位是「在此基础上提供更多选择」，
@@ -745,6 +746,25 @@ special → switch_schema → toggle_schema → softkeyboard 的追加顺序）�
 - **C++ 侧零改动**：三条通路的登记（key_down 策略位 / key_up `schema_bound` / 引导键不登记）
   都是按键的形态决定的，与动词无关；Rust 侧三条路命中即恒吞键，「C++ 吃键集 ⊆ Rust 出字集」
   不受影响。
+
+### ✅ 八期：上屏字符并直切英文 `commit_and_english`（2026-12-28）
+
+面向 Agent CLI（Claude Code / Codex 等）里的 `/help`、`/clear` 等斜杠命令：`temp_english`
+进的是输入法内的临时英文 overlay，字母先攒在组合区里，CLI 自己的 slash 命令提示/自动补全
+拿不到逐键输入；`toggle_mode` 又不能绑在有字符的键上（限修饰键，`requires_modifier_key`）。
+
+- **语义**：中文态空缓冲、无修饰键按下绑定的字符键时，调 `handle_switch_mode_cased(Some(false), false)`
+  切到真正的英文模式（`chinese_mode = false`），并返回
+  `InsertText { text: "<原字符>", new_composition: None, mode_changed: true, chinese_mode: false }`。
+  C++ `CommitText` 在原子提交文本后按 `mode_changed` 调 `SetInputMode(false)` 同步 compartment 与
+  语言栏图标。后续字母走 K13 英文分水岭 `PassThrough` 直达宿主；回中文按原有切换键（如 Shift）。
+- **与 `toggle_mode` 的区别**：`CommitAndEnglish` 是**定向置英文**（不是翻转），且只出一次绑定键字符，
+  不做临时英文缓冲；`only_in_chinese_mode() = true`、`requires_modifier_key() = false`、不抢 `GLOBAL`
+  槽位。字符经 `key_convert::punct_char(vk, false)` 取半角原字符（不走中文标点转换，`/` 不会变 `、`），
+  不受全角开关影响。绑定键已自动经 `not_occupied` 从 DLL 标点透传集排除，确保 `/` 一定送到服务端。
+- **分派与锁**：归锁外执行（`is_lock_free_bound = true`），keydown 经 K17 `bound_lock_free_action_for_keydown`
+  在判定后 drop `State` 锁再调 `run_commit_and_english_action`。只支持有字符键（纯修饰键轻敲走 keyup 通路，
+  不触发本动作；无修饰键时 Shift+字符也会因 `MOD_SHIFT` 门卫让位给正常标点逻辑）。
 
 
 ## 8. 相关文档

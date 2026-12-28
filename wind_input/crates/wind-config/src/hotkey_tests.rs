@@ -1008,6 +1008,7 @@ fn combo_key_policy_bits_split_by_verb() {
         ("toggle_t2s", true, false),
         ("single_char", true, false),
         ("comment_state", false, false),
+        ("commit_and_english", true, false),
         ("comment_state:detail", false, false),
         ("temp_pinyin", true, true),
         ("temp_english", true, true),

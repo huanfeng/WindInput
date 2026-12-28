@@ -63,7 +63,8 @@ fn hotkey_policy_for(action: &crate::config::BoundAction) -> Option<u32> {
         | BA::ToggleSchema(_)
         | BA::SwitchSchema(_)
         | BA::Action(_)
-        | BA::Command(_) => false,
+        | BA::Command(_)
+        | BA::CommitAndEnglish => false,
     };
     if needs_global {
         policy |= HOTKEY_POLICY_GLOBAL;

@@ -679,8 +679,10 @@ impl Coordinator {
             }
             // A 类同样不在这里执行：`dispatch_hotkey` 自加锁。keydown 走
             // `bound_lock_free_action_for_keydown`（判定后 drop 锁），keyup 走
-            // `handle_bound_modifier_key_up`，两条都在锁外。命令同一分流口。
-            BoundAction::Action(_) | BoundAction::Command(_) => None,
+            // `handle_bound_modifier_key_up`，两条都在锁外。命令与 commit_and_english 同一分流口。
+            BoundAction::Action(_) | BoundAction::Command(_) | BoundAction::CommitAndEnglish => {
+                None
+            }
         }
     }
 
@@ -769,7 +771,8 @@ impl Coordinator {
             BoundAction::ToggleSchema(_)
             | BoundAction::SwitchSchema(_)
             | BoundAction::Action(_)
-            | BoundAction::Command(_) => true,
+            | BoundAction::Command(_)
+            | BoundAction::CommitAndEnglish => true,
             // 建 overlay，要 `&mut State` ⇒ 调用方持锁。
             //
             // `SoftKeyboard` 在这里是 `false` 但也要锁外执行（`softkeyboard_hotkey` 自己取锁）：
@@ -804,8 +807,43 @@ impl Coordinator {
                 self.run_bound_command(expr);
                 Some(KeyAction::Consumed)
             }
+            BoundAction::CommitAndEnglish => self.run_commit_and_english_action(trigger_vk),
             _ => None,
         }
+    }
+
+    /// 执行 `commit_and_english`：切到真正的英文模式，并把触发键的半角字符一并上屏给宿主。
+    ///
+    /// 必须在不持 `State` 锁时调用（`handle_switch_mode_cased` 自取锁）。调用方在 keydown 链上
+    /// 已判过中文态、空缓冲与无修饰键；这里再复核一次中文态，兜住 drop 锁间隙被其它路径切到英文
+    /// 的情况（那时返回 `None` 把键交还原链路，英文态自然打出原字符）。
+    ///
+    /// 返回 `InsertText { mode_changed: true, chinese_mode, .. }`：C++ `CommitText` 收到后会
+    /// 原子提交文本并 `SetInputMode(chineseMode)` 同步 compartment 与语言栏图标，后续字母经英文
+    /// 分水岭 `PassThrough` 直达宿主（如 Agent CLI 的 slash 命令自动补全），不经过输入法缓冲。
+    /// 字符用 `punct_char` 取半角原字符（不经中文标点转换，`/` 不会变成 `、`）。
+    fn run_commit_and_english_action(&self, trigger_vk: u32) -> Option<KeyAction> {
+        if !self.is_chinese_mode() {
+            return None;
+        }
+        let ch = crate::key_convert::punct_char(trigger_vk, false);
+        let (_status, pending_text) = self.handle_switch_mode_cased(Some(false), false);
+        let chinese_mode = self.is_chinese_mode();
+        let mut text = pending_text;
+        if let Some(ch) = ch {
+            text.push(ch);
+        }
+        debug!("key_actions: commit_and_english -> chinese_mode={chinese_mode}");
+        if text.is_empty() {
+            return Some(KeyAction::StatusUpdate(self.build_status()));
+        }
+        Some(KeyAction::InsertText {
+            text,
+            new_composition: None,
+            mode_changed: true,
+            chinese_mode,
+            has_new_composition: false,
+        })
     }
 
     /// 执行按键绑定的命令（`command:<表达式>`，`key_actions` 与 `session_actions` 两张表共用）。
@@ -895,7 +933,8 @@ impl Coordinator {
             | BoundAction::ToggleSchema(_)
             | BoundAction::SwitchSchema(_)
             | BoundAction::Action(_)
-            | BoundAction::Command(_) => return None,
+            | BoundAction::Command(_)
+            | BoundAction::CommitAndEnglish => return None,
         })
     }
 
@@ -930,7 +969,11 @@ impl Coordinator {
             );
             return None;
         }
-        matches!(action, BoundAction::Action(_) | BoundAction::Command(_)).then_some(action)
+        matches!(
+            action,
+            BoundAction::Action(_) | BoundAction::Command(_) | BoundAction::CommitAndEnglish
+        )
+        .then_some(action)
     }
 
     /// 纯修饰键 keyup 上的方案级绑定分派（`rshift = "toggle_schema:english"` 这类）。

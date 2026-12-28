@@ -756,7 +756,8 @@ impl Coordinator {
             BoundAction::ToggleSchema(_)
             | BoundAction::SwitchSchema(_)
             | BoundAction::Action(_)
-            | BoundAction::Command(_) => None,
+            | BoundAction::Command(_)
+            | BoundAction::CommitAndEnglish => None,
         }
     }
 

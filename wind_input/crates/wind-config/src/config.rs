@@ -1423,6 +1423,7 @@ impl Default for PinyinGlobalConfig {
 /// - `"toggle_schema:<id>"`：切到指定方案，再按回来
 /// - `"switch_schema:<id>"`：切到指定方案，单向（见该变体说明）
 /// - `"command:<cmdbar 表达式>"`：执行一段命令（同工具栏自定义按钮），见 [`BoundAction::Command`]
+/// - `"commit_and_english"`：把该键的字符直接上屏并切到真正的英文模式，见 [`BoundAction::CommitAndEnglish`]
 ///
 /// 未知值一律解析成 [`BoundAction::None`]（不静默变成别的功能）；指向不存在的 id 由消费端
 /// 门卫拦下（`mix_members` / `ensure_schema`），并在加载期 `warn`。
@@ -1484,6 +1485,14 @@ pub enum BoundAction {
     /// [`Self::None`]。与中英态无关、不限修饰键。目标函数经独立线程执行（`run_command_candidate`
     /// 要求未持 `State` 锁）。
     Command(String),
+    /// 把触发键字符直接上屏到宿主，并切到真正的英文模式（非临时英文 overlay）。
+    ///
+    /// 面向 Agent CLI（Claude Code / Codex 等）里 `/help`、`/clear` 这类斜杠命令：按 `/` 时
+    /// `/` 立即进输入框、输入法同步切到英文态，后续字母全部透传给宿主，由 CLI 自己的命令
+    /// 提示/自动补全接管；回中文按原有切换键（如 Shift）。与 `temp_english` 的区别是本动作
+    /// 不在输入法内攒字、不留组合区。不绑在修饰键上（英文态按它只会出字符，切不回中文），
+    /// 回程交给原有 `toggle_mode` 键。
+    CommitAndEnglish,
 }
 
 /// `command:<表达式>` 的前缀。两张表（[`BoundAction`] / [`SessionAction`]）共用。
@@ -1563,6 +1572,9 @@ impl BoundAction {
             Self::SingleChar(_) => true,
             // 注释态是持久设置，与中英态无关。
             Self::CommentState(_) => false,
+            // 上屏绑定键字符并切英文：英文态再按该出原字符（字母键就在英文态透传），
+            // 无需再动作。与 B 类同只在中文态有意义，但不建 overlay（见 run_lock_free_bound_action）。
+            Self::CommitAndEnglish => true,
             // 命令不改输入状态，英文态下照样该按得动。
             Self::None
             | Self::SoftKeyboard(_)
@@ -1654,6 +1666,7 @@ impl BoundAction {
             "aux_code" => Self::AuxCode,
             "rare_char" => Self::RareChar,
             "reverse" => Self::Reverse,
+            "commit_and_english" => Self::CommitAndEnglish,
             "softkeyboard" => Self::SoftKeyboard(None),
             a if Self::DISPATCH_ACTIONS.contains(&a) => Self::Action(a.to_string()),
             _ => Self::None,

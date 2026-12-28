@@ -1211,6 +1211,10 @@ global_hotkeys = []
 #                           command:proc.run("charmap.exe")、command:open("https://…")、
 #                           command:key.tap("Ctrl+Shift+P")。组合键与修饰键轻敲在中英文状态下
 #                           都能按；单个有字符的键只在中文态、未打字时生效
+#   commit_and_english      把该键的半角字符直接上屏并切到英文模式（非临时英文），如
+#                           key_actions = { slash = "commit_and_english" }：中文态按 / 立即
+#                           在输入框打出 / 并切英文，后续字母直接交给宿主（适合 Agent CLI
+#                           的 /help、/clear 等命令提示与自动补全）；按 Shift 切回中文
 #   none                    禁用这个键
 # 切方案类动词在方案文件的 [key_actions] 里也能写，只在该方案活跃时生效；单向切过去后，
 # 那个键在目标方案里不再做事（不会改而去执行全局同名绑定），回程请另配一个键或改用 toggle_schema。
