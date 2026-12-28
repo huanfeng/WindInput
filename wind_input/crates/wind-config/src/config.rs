@@ -5041,6 +5041,10 @@ pub struct KeysConfig {
     pub softkeyboard: String,
     #[serde(default)]
     pub global_hotkeys: Vec<String>,
+    /// `commit_and_english` 切到英文后，按下哪些键切回中文（键本身照常透传给宿主）。
+    /// 默认 `["space", "enter"]`，设 `[]` 关闭。
+    #[serde(default = "default_commit_and_english_return_keys")]
+    pub commit_and_english_return_keys: Vec<String>,
     /// 已废弃且不再生效：方案直达热键已并入 [`Self::key_actions`]（`switch_schema:<方案id>`）。
     /// 不做自动迁移，只在加载期告警一次（[`Config::warn_legacy_schema_hotkeys`]）。
     ///
@@ -5313,6 +5317,26 @@ impl KeysConfig {
         }
         out
     }
+
+    /// `commit_and_english_return_keys` 折算出的 VK 列表（支持 `space`、`enter`/`return`，去重）。
+    pub fn commit_and_english_return_vks(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        for k in &self.commit_and_english_return_keys {
+            let vk = match k.trim().to_lowercase().as_str() {
+                "space" => 0x20,
+                "enter" | "return" => 0x0D,
+                _ => continue,
+            };
+            if !out.contains(&vk) {
+                out.push(vk);
+            }
+        }
+        out
+    }
+}
+
+fn default_commit_and_english_return_keys() -> Vec<String> {
+    ["space", "enter"].into_iter().map(String::from).collect()
 }
 
 impl Default for KeysConfig {
@@ -5338,6 +5362,7 @@ impl Default for KeysConfig {
             take_screenshot: default_take_screenshot(),
             softkeyboard: default_softkeyboard(),
             global_hotkeys: Vec::new(),
+            commit_and_english_return_keys: default_commit_and_english_return_keys(),
             legacy_schema_hotkeys: HashMap::new(),
             key_actions: BTreeMap::new(),
             // 0 = 未物化：新装机器由 `materialize_key_actions` 在服务启动时置位。

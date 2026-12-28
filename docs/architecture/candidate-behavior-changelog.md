@@ -30,7 +30,7 @@
 ## 2026-12-28 · 新增按键动作 commit_and_english：直接上屏字符并切英文（未发版）
 - 合入：待填；范围：配置了 `[keys.key_actions]` 为 `commit_and_english` 的有字符键（如 `slash`）
 - 变化：中文态空缓冲按 `/` 前：走中文标点链出 `、`（或进 `temp_english` 攒字）→ 后：直接上屏半角 `/` 到输入框并切到真正的英文模式，后续字母直达宿主（供 Agent CLI slash 命令提示/补全）
-- 触发条件：显式配置 `keys.key_actions = { slash = "commit_and_english" }`；默认不开启，不改未配置键的行为
+- 触发条件：显式配置 `keys.key_actions = { slash = "commit_and_english" }`；默认不开启，不改未配置键的行为；默认按空格/回车切回中文并透传该键（`keys.commit_and_english_return_keys` 可配）
 - 回退旧行为：移除该 `key_actions` 条目（或设为 `"none"` 以外的原绑定）
 - 钉住的测试：`wind_input/crates/wind-coordinator/tests/it/commit_and_english.rs::slash_commits_and_switches_to_english`
 - 来源：GH#535

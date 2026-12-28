@@ -1388,6 +1388,26 @@ impl MessageHandler for Coordinator {
             }
         }
 
+        // commit_and_english 回程：临时英文态按空格/回车切回中文，键本身照常透传宿主执行。
+        if !self.is_chinese_mode()
+            && self
+                .commit_en_return_pending
+                .load(std::sync::atomic::Ordering::Relaxed)
+            && data.modifiers & (MOD_SHORTCUT | MOD_SHIFT) == 0
+            && self
+                .rt()
+                .config
+                .keys
+                .commit_and_english_return_vks()
+                .contains(&data.key_code)
+        {
+            self.commit_en_return_pending
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            self.handle_switch_mode_cased(Some(true), false);
+            self.push_commit_en_return_vks(self.push_server.active_token(), &[]);
+            return KeyAction::ClearCompositionThenPassThrough;
+        }
+
         // 〔K8 候选期快捷键组（守卫不成立返回 None）〕
         // ── 候选词操作热键（Ctrl+数字 置顶/删除）──
         // 这两组在编译期仅注册转发（action 为空，上方匹配不触发），实际语义在此分派。

@@ -605,6 +605,7 @@ static REGISTRY: &[ConfigField] = &[
     f("keys.take_screenshot", Str),
     f("keys.softkeyboard", Str),
     f("keys.global_hotkeys", StrList),
+    f("keys.commit_and_english_return_keys", StrList),
     // `keys.schema_hotkeys` 已废弃、不登记：改写进 key_actions（`switch_schema:<id>`），无兼容
     // 折算。serde 字段 `legacy_schema_hotkeys` 只为读出残留值告警；不登记让 `config.setItems`
     // 对旧键回 skipped 而不是静默成功。

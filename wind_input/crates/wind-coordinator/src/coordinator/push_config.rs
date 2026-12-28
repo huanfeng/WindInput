@@ -580,6 +580,20 @@ impl Coordinator {
         }
     }
 
+    /// 推送 `commit_and_english` 临时英文的回程键集合（空集 = 关闭 DLL 侧吃键）。
+    pub(crate) fn push_commit_en_return_vks(&self, client_token: u64, vks: &[u32]) {
+        let value = wind_ipc::codec::encode_jump_out_keys_value(false, vks);
+        let msg = wind_ipc::codec::encode_sync_config(
+            wind_ipc::protocol::CONFIG_KEY_COMMIT_EN_RETURN,
+            &value,
+        );
+        if client_token != 0 {
+            self.push_server.push_to_token(client_token, &msg);
+        } else {
+            self.push_server.push_to_active(&msg);
+        }
+    }
+
     /// macOS：把命令直通车按键合成帧（CmdKeyTap/Seq/Hold/Release/Type）推给活跃 `.app`。
     /// 服务进程（LaunchAgent）无辅助功能授权无法 post CGEvent，改由 `.app` 侧 KeySynthesizer
     /// 合成（`.app` 有授权）。只投活跃前台客户端，与 commit 同队列保证与 type() 上屏文本的顺序。

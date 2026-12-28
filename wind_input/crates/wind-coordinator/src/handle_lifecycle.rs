@@ -829,6 +829,12 @@ impl Coordinator {
         let ch = crate::key_convert::punct_char(trigger_vk, false);
         let (_status, pending_text) = self.handle_switch_mode_cased(Some(false), false);
         let chinese_mode = self.is_chinese_mode();
+        let vks = self.rt().config.keys.commit_and_english_return_vks();
+        if !chinese_mode && !vks.is_empty() {
+            self.commit_en_return_pending
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.push_commit_en_return_vks(self.push_server.active_token(), &vks);
+        }
         let mut text = pending_text;
         if let Some(ch) = ch {
             text.push(ch);

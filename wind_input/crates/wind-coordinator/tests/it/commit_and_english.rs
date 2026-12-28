@@ -2,7 +2,8 @@
 //!
 //! 目标场景：在 Agent CLI（Claude Code / Codex 等）里按 `/` 后，半角 `/` **立即进入宿主输入框**
 //! 并切到真正的英文模式（不是 `temp_english` 那种在输入法内攒字的 overlay），后续字母透传给
-//! 宿主，让 CLI 自己的 slash 命令提示/自动补全接管；回中文仍用原有 Shift 切换键。
+//! 宿主，让 CLI 自己的 slash 命令提示/自动补全接管；默认按空格或回车切回中文（键本身透传给宿主），
+//! 也可按原有 Shift 切换键（由 `keys.commit_and_english_return_keys` 配置回程键）。
 //!
 //! 依赖 `build_dev/data` 真实词库；缺失时跳过。
 
@@ -16,6 +17,8 @@ use wind_keys::keymap::VK_SLASH;
 
 const VK_A: u32 = 0x41;
 const VK_H: u32 = 0x48;
+const VK_SPACE: u32 = 0x20;
+const VK_RETURN: u32 = 0x0D;
 const VK_LSHIFT: u32 = 0xA0;
 
 fn data_dir() -> PathBuf {
@@ -170,4 +173,103 @@ fn shift_slash_does_not_trigger_commit_and_english() {
         "带 Shift 的 / 应走原标点逻辑，不触发 commit_and_english，实际: {act:?}"
     );
     assert!(coord.is_chinese_mode(), "Shift+/ 后仍应保持中文态");
+}
+
+#[test]
+fn space_returns_to_chinese_and_passes_key_to_host() {
+    if !has_schemas() {
+        return;
+    }
+    let coord = open_slash();
+    let _ = coord.handle_key_event(&key(VK_SLASH, 0));
+    assert!(!coord.is_chinese_mode());
+
+    let act = coord.handle_key_event(&key(VK_SPACE, 0));
+    assert!(
+        matches!(act, KeyAction::ClearCompositionThenPassThrough),
+        "临时英文按空格应切中文并把空格透传给宿主，实际: {act:?}"
+    );
+    assert!(coord.is_chinese_mode(), "空格后应已切回中文");
+
+    // 回程只生效一次：再切到普通英文按空格不应又切回中文。
+    tap_shift(&coord);
+    assert!(!coord.is_chinese_mode());
+    assert!(matches!(
+        coord.handle_key_event(&key(VK_SPACE, 0)),
+        KeyAction::PassThrough
+    ));
+    assert!(!coord.is_chinese_mode(), "普通英文按空格不应切中文");
+}
+
+#[test]
+fn enter_returns_to_chinese_and_passes_key_to_host() {
+    if !has_schemas() {
+        return;
+    }
+    let coord = open_slash();
+    let _ = coord.handle_key_event(&key(VK_SLASH, 0));
+    assert!(matches!(
+        coord.handle_key_event(&key(VK_RETURN, 0)),
+        KeyAction::ClearCompositionThenPassThrough
+    ));
+    assert!(coord.is_chinese_mode());
+}
+
+#[test]
+fn custom_return_keys_and_empty_list_are_respected() {
+    if !has_schemas() {
+        return;
+    }
+    let mut cfg = Config::default();
+    cfg.schema.available = vec!["wubi86".into()];
+    cfg.schema.active = "wubi86".into();
+    cfg.input.default.chinese_mode = true;
+    cfg.keys
+        .key_actions
+        .insert("slash".into(), "commit_and_english".into());
+    cfg.keys.commit_and_english_return_keys = vec!["enter".into()];
+    let coord = Coordinator::new_headless(cfg, Some(&data_dir()));
+
+    let _ = coord.handle_key_event(&key(VK_SLASH, 0));
+    assert!(matches!(
+        coord.handle_key_event(&key(VK_SPACE, 0)),
+        KeyAction::PassThrough
+    ));
+    assert!(!coord.is_chinese_mode(), "只配 enter 时空格不切中文");
+    assert!(matches!(
+        coord.handle_key_event(&key(VK_RETURN, 0)),
+        KeyAction::ClearCompositionThenPassThrough
+    ));
+    assert!(coord.is_chinese_mode());
+
+    let mut cfg2 = Config::default();
+    cfg2.schema.available = vec!["wubi86".into()];
+    cfg2.schema.active = "wubi86".into();
+    cfg2.input.default.chinese_mode = true;
+    cfg2.keys
+        .key_actions
+        .insert("slash".into(), "commit_and_english".into());
+    cfg2.keys.commit_and_english_return_keys = Vec::new();
+    let coord2 = Coordinator::new_headless(cfg2, Some(&data_dir()));
+    let _ = coord2.handle_key_event(&key(VK_SLASH, 0));
+    assert!(matches!(
+        coord2.handle_key_event(&key(VK_SPACE, 0)),
+        KeyAction::PassThrough
+    ));
+    assert!(!coord2.is_chinese_mode(), "空列表关闭空格/回车回程");
+}
+
+#[test]
+fn plain_english_space_does_not_trigger_return() {
+    if !has_schemas() {
+        return;
+    }
+    let coord = open_slash();
+    tap_shift(&coord);
+    assert!(!coord.is_chinese_mode());
+    assert!(matches!(
+        coord.handle_key_event(&key(VK_SPACE, 0)),
+        KeyAction::PassThrough
+    ));
+    assert!(!coord.is_chinese_mode());
 }

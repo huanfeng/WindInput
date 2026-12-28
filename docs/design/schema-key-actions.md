@@ -757,7 +757,9 @@ special → switch_schema → toggle_schema → softkeyboard 的追加顺序）�
   切到真正的英文模式（`chinese_mode = false`），并返回
   `InsertText { text: "<原字符>", new_composition: None, mode_changed: true, chinese_mode: false }`。
   C++ `CommitText` 在原子提交文本后按 `mode_changed` 调 `SetInputMode(false)` 同步 compartment 与
-  语言栏图标。后续字母走 K13 英文分水岭 `PassThrough` 直达宿主；回中文按原有切换键（如 Shift）。
+  语言栏图标。后续字母走 K13 英文分水岭 `PassThrough` 直达宿主；默认按空格/回车切回中文（键本身经
+  `ClearCompositionThenPassThrough` + TSF `_ReplayKeyToHost` 透传给宿主执行，回程键集合由
+  `keys.commit_and_english_return_keys` 配置，`[]` 关闭），也可按原有切换键（如 Shift）。
 - **与 `toggle_mode` 的区别**：`CommitAndEnglish` 是**定向置英文**（不是翻转），且只出一次绑定键字符，
   不做临时英文缓冲；`only_in_chinese_mode() = true`、`requires_modifier_key() = false`、不抢 `GLOBAL`
   槽位。字符经 `key_convert::punct_char(vk, false)` 取半角原字符（不走中文标点转换，`/` 不会变 `、`），

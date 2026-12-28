@@ -956,6 +956,15 @@ STDAPI CKeyEventSink::OnTestKeyDown(ITfContext* pContext, WPARAM wParam, LPARAM 
                         L"english_custom_punct");
         return S_OK;
     }
+    else if (_IsCommitEnReturnKey(wParam, modifiers))
+    {
+        *pfEaten = TRUE;
+        _LogKeyDecision(L"test_down", _pTextService->GetFocusSessionId(), wParam, modifiers,
+                        CHotkeyManager::ClassifyInputKey(wParam, modifiers),
+                        isChineseMode, hasComposition, _hasCandidates, hasInputSession, TRUE,
+                        L"commit_en_return");
+        return S_OK;
+    }
     // else: not in Chinese mode and no input session — pass through
 
     // 中文模式空缓冲下数字键（含小键盘，ClassifyInputKey 归 Number）不被吃，从这里透传；
@@ -1437,6 +1446,10 @@ STDAPI CKeyEventSink::OnKeyDown(ITfContext* pContext, WPARAM wParam, LPARAM lPar
     }
     // 英文模式 + 半角 + 该键配了英半列：与 OnTestKeyDown 的 english_custom_punct 成对，必须同条件转发。
     else if (!isChineseMode && _IsCustomEnglishPunctKey(wParam, modifiers))
+    {
+        isInputKey = TRUE;
+    }
+    else if (_IsCommitEnReturnKey(wParam, modifiers))
     {
         isInputKey = TRUE;
     }
@@ -2851,6 +2864,13 @@ void CKeyEventSink::_SyncStateFromResponse(uint32_t statusFlags)
 
 // 该键是否配了「英文半角」列的自定义标点映射（core 推送的字符集合）。
 // 空集合时零开销返回 FALSE —— 未启用自定义映射的用户完全不受本机制影响。
+bool CKeyEventSink::_IsCommitEnReturnKey(WPARAM vk, uint32_t modifiers) const
+{
+    return !_pTextService->IsChineseMode() && !_commitEnReturnVks.empty()
+        && !(modifiers & (KEYMOD_CTRL | KEYMOD_ALT | KEYMOD_SHIFT | KEYMOD_WIN))
+        && _commitEnReturnVks.count((UINT)vk) > 0;
+}
+
 BOOL CKeyEventSink::_IsCustomEnglishPunctKey(WPARAM vk, uint32_t modifiers) const
 {
     if (_customEnPunctChars.empty())
@@ -2948,6 +2968,17 @@ void CKeyEventSink::OnSyncConfig(const std::string& key, const std::vector<uint8
         }
         WIND_LOG_INFO_FMT(L"Jump-out keys config updated: count=%d, right_symbol=%d\n",
                           (int)_jumpOutKeys.size(), (int)_jumpOutOnRightSymbol);
+    }
+    else if (key == CONFIG_KEY_COMMIT_EN_RETURN)
+    {
+        _commitEnReturnVks.clear();
+        if (value.size() < 2) return;
+        uint8_t count = value[1];
+        for (size_t i = 0; i < count && (2 + i * 2 + 2) <= value.size(); i++)
+        {
+            uint16_t vk = *reinterpret_cast<const uint16_t*>(value.data() + 2 + i * 2);
+            _commitEnReturnVks.insert((UINT)vk);
+        }
     }
     else if (key == CONFIG_KEY_CUSTOM_EN_PUNCT)
     {

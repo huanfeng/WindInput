@@ -848,6 +848,8 @@ constexpr const char* CONFIG_KEY_PAIR_VIA_COMP = "pair_via_comp";
 // 语言栏按钮的悬停提示文本。格式：[ch:u16(LE)]...（UTF-16LE，无长度前缀，value 即整段）。
 // 文案全在服务端，DLL 只原样返回：本地判不出「密码框」「已禁用」等成因，图标又只能表达「不可用」。
 constexpr const char* CONFIG_KEY_LANGBAR_TOOLTIP = "langbar_tooltip";
+// commit_and_english 临时英文期间需要吃下转发的回程键 VK 列表（空列表 = 关闭）
+constexpr const char* CONFIG_KEY_COMMIT_EN_RETURN = "commit_en_return";
 
 // Calculate key hash for hotkey matching
 // Format: (modifiers << 16) | keyCode

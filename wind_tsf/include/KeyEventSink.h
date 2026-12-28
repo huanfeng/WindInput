@@ -169,6 +169,8 @@ public:
     ///
     /// 例外是无占位联想会话（`_assocBareSession`）：本函数可在 AsyncReader 线程被调，FALSE 只记
     /// 「待收」，由 TSF 线程补一次候选收起。
+    void ClearCommitEnReturnKeys() { _commitEnReturnVks.clear(); }
+
     void SetCandidateSessionActive(BOOL active)
     {
         if (active)
@@ -279,6 +281,9 @@ private:
     ULONGLONG _pairLastActivityTick = 0;
     ULONGLONG _pairStateTtlMs = 0;
     bool _IsJumpOutKey(UINT vk) const { return _jumpOutKeys.count(vk) > 0; }
+    // commit_and_english 切出的英文态下，Space/Enter 等回程键的 VK 集合（切中文自清）
+    std::set<UINT> _commitEnReturnVks;
+    bool _IsCommitEnReturnKey(WPARAM vk, uint32_t modifiers) const;
 
     // 软键盘布局之外的键：小键盘（docs/design/soft-keyboard.md §4.1，透传）。
     //

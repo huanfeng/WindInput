@@ -1422,6 +1422,8 @@ pub struct Coordinator {
     /// 本次按键命中过 key_down 热键 ⇒ 返回时无条件推一次状态（不走比较）。
     /// 与 C++ `WM_HOTKEY` 处的乐观置位对称，见 `message_handler.rs` 置位处。
     pub(crate) hotkey_session_force_push: std::sync::atomic::AtomicBool,
+    /// 是否处于 `commit_and_english` 切出的英文态（等待 Space/Enter 等回程键切回中文）。
+    pub(crate) commit_en_return_pending: std::sync::atomic::AtomicBool,
     /// 软键盘打开时刻，供焦点路径的关闭守卫用。必须与开启成对写入（理由同
     /// `State::menu_opened_at`），否则刚弹出的面板会被一条迟到的焦点事件当场关掉。
     pub(crate) softkeyboard_opened_at: std::sync::Mutex<Option<std::time::Instant>>,
@@ -2791,6 +2793,7 @@ impl Coordinator {
             softkeyboard_dirty: std::sync::atomic::AtomicBool::new(false),
             last_pushed_hotkey_session: std::sync::atomic::AtomicBool::new(false),
             hotkey_session_force_push: std::sync::atomic::AtomicBool::new(false),
+            commit_en_return_pending: std::sync::atomic::AtomicBool::new(false),
             softkeyboard_opened_at: std::sync::Mutex::new(None),
             softkeyboard_host_pid: std::sync::atomic::AtomicU32::new(0),
             softkeyboard_pinned: std::sync::atomic::AtomicBool::new(
