@@ -640,9 +640,10 @@ Top1 / Top3；后三列的 Top1 读端都不让标点占头名）：
 
 **单文件** `assoc_nn.bin`（约 38.5 MB）：权重（int8 按行缩放）+ 词表 + 切词词典（rime-ice base + 8105
 的纯汉字词及词频，37 万条）。格式见 `wind-assoc/src/nn.rs` 模块注释。**不入库**：以
-[WindInputModels](https://github.com/huanfeng/WindInputModels) 的 Release 附件分发，构建脚本按
-`scripts/lib/models.env` 钉死的地址与 sha256 下载、校验，组装进产物的 `data/assoc/`（Nix 打包同值，见
-`data.nix` 的 `assocNn`）。运行时没有这个文件就一切照旧。与下一词表在同一个后台线程里、下一词表之后读
+[WindInputModels](https://github.com/huanfeng/WindInputModels) 的 Release 附件分发，安卓构建按
+`scripts/lib/models.env` 钉死的地址与 sha256 下载、校验，放进包内的 `data/assoc/`。**桌面安装包不带**：
+压缩后仍约 32 MB，Windows 安装包会从约 36 MB 涨到约 67 MB，而桌面联想默认关；要用的人把文件放到用户
+配置目录的 `assoc/` 即可。运行时没有这个文件就一切照旧。与下一词表在同一个后台线程里、下一词表之后读
 （`ensure_assoc_bigram_async`）。
 
 **切词口径必须与训练一致**（`NnModel::tokenize`）：jieba 无 HMM 的最大概率路径——每个位置取
@@ -674,7 +675,7 @@ UNK 后面的分布没信息、UNK 自身的概率又是所有词表外词共用
 评测。现行模型：新闻 / 维基 / 知乎全量 + 其余各源 + 合成聊天，口语小源（合成聊天、微博、购物评论、
 NaturalConv）加倍，共 3.57 亿记号（词表 8 万时未登录 1.93%），RTX 3070 上 3 轮约 4 小时。
 换模型：导出后在 WindInputModels 发新 Release（`assoc-nn-<日期>`，附件不替换），再改
-`scripts/lib/models.env` 与 `data.nix` 的地址和 sha256（`scripts/tests/test_models_env.py` 核对两边）。
+`scripts/lib/models.env` 的地址和 sha256。
 
 **耗时**：逐词推进带 KV 缓存，前文只是在末尾追加（连续打字）就只算新记号；挪光标整段重算。
 本机单线程逐字打字 P50 约 6.4 ms、P99 约 20 ms，挪光标整段重算 P50 约 12 ms。
@@ -710,7 +711,7 @@ hide_after_ms = 5000    # 联想窗自动隐藏；0 = 不隐藏
 hint = "联想输入"        # 编码栏标识；空串 = 不显示
 history = true
 bigram = true
-model = true            # 小模型重排（§4.4）；没有 assoc_nn.bin 时不起作用
+model = true            # 小模型重排（§4.4）；没有 assoc_nn.bin 时不起作用（桌面包不带）
 prefix = true
 punct = false
 

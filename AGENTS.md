@@ -559,9 +559,9 @@ cargo test -p wind-rpc --test wind_setting_assets
   测试二进制重新链接一遍（写盘量大、内核时间占 CPU 近一半）；`tt -p wind-coordinator --test it <模块名>::`
   只编 lib 加合并后的 `it`。全量 `t` 留给提交前 / CI 对齐。
 - 集成测试的组织（哪些并进 `tests/it/`、哪些必须独立）见上文「集成测试组织」。
-- **联想小模型 `assoc_nn.bin` 不入库**：gen-data 按 `scripts/lib/models.env` 钉死的地址与 sha256 从
-  WindInputModels 的 Release 下载到 `.cache/models/`，组装时放进产物的 `data/assoc/`。缺了核心照常、
-  只是不重排；发版校验拦下。换模型：发新 Release，改 `models.env`，同步 `wind_linux/nix/data.nix`。
+- **联想小模型 `assoc_nn.bin` 不入库，桌面包不带、只有安卓包带**：安卓构建按 `scripts/lib/models.env`
+  钉死的地址与 sha256 从 WindInputModels 的 Release 下载。没有它核心照常、只是不重排；桌面要用就把文件
+  放到用户配置目录的 `assoc/`。换模型：发新 Release，改 `models.env`。
 - `t` / `tt` 经 `scripts/lib/cargo-slot.sh` 限制本机同时跑的数量（`WIND_CARGO_SLOTS`，默认 3，
   0 = 不限）：多个会话同时全量编译时机器负载会到数百，每个都慢数倍。直接敲 `cargo` 不受约束。
 

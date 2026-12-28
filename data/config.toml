@@ -760,7 +760,8 @@ history = true
 # 桌面宿主不报光标前文，只看刚上屏的那个词。重建见 scripts/lm/build_assoc.sh。
 bigram = true
 # 联想小模型：按光标前文给候选打分重排，并补进模型看好的几个词；只作用于智能联想。
-# 数据是 data/assoc/assoc_nn.bin（没有这个文件时不起作用），与下一词表同时在后台读进内存。
+# 数据是 data/assoc/assoc_nn.bin（没有这个文件时不起作用；桌面安装包不带，可自行放到用户配置目录的
+# assoc/ 下），与下一词表同时在后台读进内存。
 model = true
 # 词库里以上文为前缀的更长的词，词语联想即是它。
 prefix = true

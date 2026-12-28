@@ -506,28 +506,6 @@ function Get-Dict ([string]$url, [string]$dst, [string]$desc = "") {
     return $false
 }
 
-# ---------- 随包模型 ----------
-# 地址与 sha256 钉在 scripts\lib\models.env (纯 KEY=VALUE; dev.sh / mac/dev.sh 经 models.sh source 同一份)。
-function Read-ModelsEnv {
-    $m = @{}
-    foreach ($l in Get-Content "$ScriptDir\lib\models.env" -Encoding UTF8) {
-        if ($l -match '^\s*([A-Z0-9_]+)=(\S+)\s*$') { $m[$Matches[1]] = $Matches[2] }
-    }
-    return $m
-}
-
-# 已在且校验相符就跳过; 否则下载到 .part, sha256 相符才落位 (对应 models.sh 的 fetch_model)。
-function Get-Model ([string]$url, [string]$sha, [string]$dst) {
-    if ((Test-Path $dst) -and ((Get-FileHash $dst -Algorithm SHA256).Hash -eq $sha)) { return $true }
-    New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
-    $part = "$dst.part"
-    if (Test-Path $part) { Remove-Item $part -Force }
-    if (-not (Get-Dict $url $part)) { return $false }
-    if ((Get-FileHash $part -Algorithm SHA256).Hash -ne $sha) { Remove-Item $part -Force; return $false }
-    Move-Item $part $dst -Force
-    return $true
-}
-
 function Download-Dicts {
     Say "`n下载外部词库 → $CacheDir"
     $rimeFrost   = "$CacheDir\rime-frost"
@@ -646,15 +624,6 @@ function Download-Dicts {
     Get-Dict "$emojiBase/opencc/emoji_category.txt" "$rimeEmojiCc\emoji_category.txt" "分类->emoji" | Out-Null
     # 许可证全文必须随数据一起分发 (GPL-3.0 §4: give all recipients a copy of this License)。
     Get-Dict "$emojiBase/LICENSE"                   "$rimeEmoji\LICENSE"              "LGPL-3.0"    | Out-Null
-
-    # 随包模型: WindInputModels 的 Release 附件, 地址与 sha256 钉在 scripts\lib\models.env
-    Gray "随包模型 (WindInputModels):"
-    $models = Read-ModelsEnv
-    if (Get-Model $models.ASSOC_NN_URL $models.ASSOC_NN_SHA256 "$CacheDir\models\assoc_nn.bin") {
-        Gray "[ ok ] assoc_nn.bin 联想小模型"
-    } else {
-        ErrMsg "联想小模型下载或校验失败: $($models.ASSOC_NN_URL)"
-    }
     return $true
 }
 
@@ -738,12 +707,6 @@ function Assemble-Data ([string]$outdir = $BuildDevDir) {
     Get-ChildItem -LiteralPath $data -Recurse -Force -Directory -EA SilentlyContinue |
         Where-Object { $ToolStateDirs -contains $_.Name } |
         Remove-Item -Recurse -Force -EA SilentlyContinue
-
-    # 1a. 联想小模型 (下载物, 不入库) 放到 data\assoc\。缺了核心照常、只是不重排; 发版由 Verify-DistData 拦下。
-    if (Test-Path "$CacheDir\models\assoc_nn.bin") {
-        New-Item -ItemType Directory -Path "$data\assoc" -Force | Out-Null
-        Copy-Item "$CacheDir\models\assoc_nn.bin" -Destination "$data\assoc\assoc_nn.bin" -Force
-    } else { Warn "缺 .cache\models\assoc_nn.bin, 联想小模型不可用 (运行 gen-data 下载)" }
 
     # 1b. 合并 wind_input\data\settings\ (manifest.toml 等 RPC 元数据)
     if (Test-Path "$ProjectRoot\data\settings") {
@@ -949,9 +912,7 @@ function Verify-DistData ([string]$outdir = $BuildDir) {
         # 内置中英释义注释词库 (comment_dicts\build.py 生成物): 生成失败在组装时只 Warn,
         # 缺了默认详细态没有英文 / 中文释义且无任何报错。实测 en_zh 约 527KB、zh_en 约 4.3MB
         @{ Path = "schemas\comments\en_zh.txt"; Min = 300000 },
-        @{ Path = "schemas\comments\zh_en.txt"; Min = 3000000 },
-        # 联想小模型 (下载物, 见 scripts\lib\models.env): 缺了智能联想不重排且无任何报错
-        @{ Path = "assoc\assoc_nn.bin"; Min = 30000000 }
+        @{ Path = "schemas\comments\zh_en.txt"; Min = 3000000 }
     )
     Say "`n校验发布数据完整性 → $data"
     foreach ($c in $checks) {

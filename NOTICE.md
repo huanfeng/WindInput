@@ -50,7 +50,7 @@
 #### 联想小模型 (assoc_nn.bin)
 
 - **用途**: 智能联想的重排——按光标前文给候选重新打分（设计见 `docs/design/association.md` §4.4）
-- **文件**: 产物里的 `data/assoc/assoc_nn.bin`，单文件含三部分：模型权重、词表、切词词典。不入库：构建时从
+- **文件**: 安卓包里的 `data/assoc/assoc_nn.bin`（桌面安装包不带），单文件含三部分：模型权重、词表、切词词典。不入库：构建时从
   [WindInputModels](https://github.com/huanfeng/WindInputModels) 的 Release 下载（地址与 sha256 见
   `scripts/lib/models.env`）。因含 GPL-3.0 数据，该文件整体按 GPL-3.0 分发
 - **切词词典**: 取自 [rime-ice](https://github.com/iDvel/rime-ice)（雾凇拼音）`cn_dicts/base.dict.yaml` 与
