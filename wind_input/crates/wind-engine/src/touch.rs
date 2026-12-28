@@ -276,6 +276,7 @@ impl TouchModel {
 
     /// 读回 [`Self::to_text`] 的文本；认不出的行跳过，数值越界的夹回范围。
     pub fn from_text(text: &str) -> Self {
+        let text = wind_utils::text::normalize_input(text);
         let mut out = Self::default();
         for line in text.lines() {
             let mut it = line.split_whitespace();
