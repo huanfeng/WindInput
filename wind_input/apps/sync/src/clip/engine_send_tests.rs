@@ -120,7 +120,10 @@ fn dripping_peer_does_not_delay_delivery_to_other_peer() {
         "发给 b 被慢对端拖了 {:?}",
         t0.elapsed()
     );
-    assert!(accepted.load(Ordering::SeqCst) >= 1, "慢对端也该被尝试过");
+    // 各对端并行投递，b 收到时慢对端那条连接可能还没被接受，所以要等。
+    wait_until("慢对端也被尝试过", Duration::from_secs(5), || {
+        accepted.load(Ordering::SeqCst) >= 1
+    });
 }
 
 /// 已认证的对端收了条目却从不回 Ack、只不停发 Ping：到推送总时限即断开，发送线程不被困住。
