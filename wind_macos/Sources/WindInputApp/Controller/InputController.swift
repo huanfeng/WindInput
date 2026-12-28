@@ -28,14 +28,14 @@ public class InputController: IMKInputController {
     // 当前焦点 IMKit client, 供鼠标选词 push commit 路由 (见 applyPushResponse)。
     private weak var currentClient: (IMKTextInput & NSObjectProtocol)?
 
-    // 修饰键单击 (tap) 检测: 按下某修饰键 → 抬起且其间无其它键 = tap, 发对应 VK 给
-    // 服务端触发模式切换 (如 lshift 切中英)。macOS 修饰键走 .flagsChanged, 不是 keyDown。
-    private var pendingModVK: UInt32?    // 当前按住、待判定的修饰键 Win VK (nil=无)
-    private var pendingModSawOther = false // 修饰键按住期间是否出现过其它键 (→ 非 tap)
+    // 修饰键单击 (tap) 检测: 算单击就发对应 VK 给服务端触发模式切换 (如 lshift 切中英), 判据见
+    // ModifierTap。macOS 修饰键走 .flagsChanged, 不是 keyDown。
+    private var modTap = ModifierTap()
     // 组字中 ⌥ 转发 (注释态切换) 的这次按住记账, 见 OptionKeyHold。
     private var optionHold = OptionKeyHold()
     // 候选显示时 Ctrl 如实上报的这次按住记账, 见 CtrlRawReport。
     private var ctrlRaw = CtrlRawReport()
+    private var ctrlRawMouseCount: UInt32 = 0 // 如实上报的那次 Ctrl 按下时的鼠标按下次数
 
     // 上次随 focusGained 上报给服务端的系统安全输入(密码框)状态。handle 每键与系统实时值
     // 比对, 翻转即补发 focusGained —— 补偿同一 IMKit client 内字段切换不触发 activateServer
@@ -332,12 +332,12 @@ public class InputController: IMKInputController {
 
     // MARK: - 修饰键 tap (Shift/Ctrl 单击切换模式)
 
-    /// 处理 .flagsChanged: 修饰键按下记录待判定; 抬起且其间无其它键 = tap, 发 VK 给服务端。
+    /// 处理 .flagsChanged: 修饰键按下记录待判定; 抬起时算单击 (见 ModifierTap) 就发 VK 给服务端。
     /// ⌥ 另走 handleOptionChanged。返回是否吃掉事件。
     private func handleFlagsChanged(_ event: NSEvent, client sender: Any!) -> Bool {
         optionHold.note(modifiers: KeyHandler.toModifiers(event.modifierFlags))
         guard let (vk, mask) = Self.modifierInfo(forKeyCode: event.keyCode) else {
-            pendingModVK = nil
+            modTap.cancel()
             ctrlRaw.noteOther() // Command / Fn 等: Ctrl+⌘ 不算单击
             return false
         }
@@ -346,7 +346,7 @@ public class InputController: IMKInputController {
         if pressed && !isCtrl { ctrlRaw.noteOther() }
         if vk == 0xA4 || vk == 0xA5 {
             // ⌥ 不做单击切换模式; 按住期间同样作废 Shift/Ctrl 的单击判定。
-            pendingModVK = nil
+            modTap.cancel()
             return handleOptionChanged(vk, pressed: pressed, flags: event.modifierFlags, sender: sender)
         }
         if isCtrl && pressed {
@@ -354,24 +354,23 @@ public class InputController: IMKInputController {
                 hasComposition: !composition.isEmpty,
                 candidatesVisible: CandidatePanelHost.shared.candidatesVisible)
             if ctrlRaw.down(vk: vk, composing: composing) {
-                pendingModVK = nil // 这次按住走如实上报, 不再判单击 (一次按住只走一条路)
+                modTap.cancel() // 这次按住走如实上报, 不再判单击 (一次按住只走一条路)
+                ctrlRawMouseCount = Self.mouseDownCount()
                 sendCtrlRaw(vk, .modDown, flags: event.modifierFlags, notTap: false, sender: sender)
                 return false
             }
         }
         if isCtrl && !pressed, let notTap = ctrlRaw.up(vk: vk) {
-            pendingModVK = nil
-            sendCtrlRaw(vk, .modUp, flags: event.modifierFlags, notTap: notTap, sender: sender)
+            modTap.cancel()
+            let clicked = Self.mouseDownCount() != ctrlRawMouseCount
+            sendCtrlRaw(vk, .modUp, flags: event.modifierFlags, notTap: notTap || clicked, sender: sender)
             return false
         }
         if pressed {
-            pendingModVK = vk
-            pendingModSawOther = false
-        } else {
-            if pendingModVK == vk && !pendingModSawOther {
-                sendModifierTap(vk, sender: sender)
-            }
-            pendingModVK = nil
+            modTap.down(vk: vk, time: event.timestamp, mouseCount: Self.mouseDownCount(),
+                        mouseHeld: NSEvent.pressedMouseButtons != 0)
+        } else if modTap.up(vk: vk, time: event.timestamp, mouseCount: Self.mouseDownCount()) {
+            sendModifierTap(vk, sender: sender)
         }
         return false
     }
@@ -582,7 +581,7 @@ public class InputController: IMKInputController {
         }
         guard event.type == .keyDown else { return false }
         // 任意真实按键出现 → 取消当前修饰键 tap 判定 (Shift+X 不算 tap)。
-        pendingModSawOther = true
+        modTap.noteOther()
         ctrlRaw.noteOther()
         guard ensureConnected(), let bridge = bridge else {
             NSLog("WindInput[handle] bridge not connected (重连失败), pass through")
