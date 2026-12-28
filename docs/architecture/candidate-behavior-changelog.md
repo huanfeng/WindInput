@@ -27,6 +27,115 @@
 
 ---
 
+## 2026-12-26 · 移动端展开页：纠错的词可按读法分开看（0.137）
+
+- 变化：候选里有触点纠错（或双拼键对纠错）得来的词时，展开页左栏首条从默认读法换成「全部」，
+  其后多出所打的那串（只看没纠错的）与各个纠正后的读法（只看那一种，至多 3 种）。例：`gao` 的 g
+  按偏 → 左栏「全部 / gao / hao / …」。不点左栏时候选与之前逐条相同。
+- 触发条件：拼音类方案（不含九宫格）、候选里有改写得来的纠错候选。
+- 回退配置：无（只多了可选的筛选项）。
+- 钉住的测试：`wind-mobile/src/touch_tests.rs::leading_readings_split_typed_and_corrected`。
+
+## 2026-12-25 · 移动端九宫格：按偏的键可纠（需手动开）（0.137）
+
+- 变化：九宫格下宿主报了键几何与落点时，落点偏向邻键的那一键换成邻键的数字再解一遍，结果作为
+  纠错候选并入（`94` 的 4 按在靠 5 一侧 → 多出 `95` 的读法）；占首选的门槛同 26 键的触点纠错。
+- 触发条件：移动端邻键纠错开着且 `input.correction.proximity.keypad` 开（默认关）；缓冲两键以上、
+  全是 `2`–`9`；仅触摸按键。
+- 回退配置：`input.correction.proximity.keypad = false`（默认即是）。
+- 钉住的测试：`wind-mobile/src/touch_tests.rs`（`keypad_touch_off_center_recalls_neighbor_key_word`、
+  `keypad_touch_recall_is_off_by_default`）。
+
+## 2026-12-25 · 移动端：按落点纠正按偏的键，证据足时可占首选（0.137）
+
+- 变化：宿主报了键几何与按键落点时，落点偏向邻键的那一键会按邻键再解一遍，结果作为纠错候选并入
+  （权重按偏离程度折算）。打出来的是合法拼写也能纠（`gao` 的 g 按在靠 h 一侧 → 「好」）。折算后仍
+  领先原串最高的整串候选 `e^takeover_margin` 倍的，不受「纠错候选不占首选」限制。
+- 触发条件：同上一条的开关；仅全拼、缓冲两键以上且全小写；仅触摸按键（宿主调 `press_at`）。
+  不报落点的宿主（桌面）行为不变。
+- 回退配置：`mobile.correction.proximity = false`。
+- 钉住的测试：`wind-engine/src/touch_tests.rs`、`wind-mobile/src/touch_tests.rs`
+  （`touch_off_center_recalls_neighbor_word` 等）、`wind-engine/tests/it/proximity_eval.rs` 的触点用例。
+- 评测（`touch_eval_report`）：落点标准差 0.2 键宽时目标词首选 83.2%→94.0%、首页 87.0%→99.5%；
+  全按对的词首选 95.6%→95.4%。详见 docs/design/key-proximity-correction.md §6.2。
+
+## 2026-12-25 · 码表：空码时按邻键纠错（0.137）
+
+- 变化：码表方案（不含混输）打出的码没有任何候选时，把其中一键换成邻键再查，精确命中的作为纠错
+  候选给出（至多 5 条，带纠错标记）。触屏只换落点偏向邻键的那一键；实体键盘每一位都试。有了
+  这些候选，「满码空码清空」不再清这一串；它们不参与自动上屏与顶字。
+- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）且 `input.correction.proximity.codetable`
+  开（默认关，需用户自己打开）；码长 2–8、全小写字母。
+- 回退配置：`input.correction.proximity.codetable = false`。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`codetable_empty_code_*`）、
+  `wind-mobile/src/touch_tests.rs`（`codetable_*`）。
+
+## 2026-12-25 · 移动端：触点纠错按个人的落点习惯修正（0.137）
+
+- 变化：核心给每个键记一个落点均值（只学随上屏离开缓冲的按键），触点纠错判断「按偏没有」时
+  按这个均值而不是键的几何中心。习惯性偏着按的用户，纠错候选会更准、更少误出。
+- 触发条件：宿主报触点、邻键纠错开着且 `input.correction.proximity.adaptive` 开（默认开）；
+  学够几十个样本后才明显起作用。
+- 回退配置：`input.correction.proximity.adaptive = false`；已学的模型可在设置里清空
+  （Android：纠错与提示 →「清空按键习惯」）。
+- 钉住的测试：`wind-engine/src/touch_tests.rs`（`model_*`、`*graduate*`）、
+  `wind-engine/tests/it/proximity_eval.rs`（`adaptive_offset_*`）。
+- 评测（`touch_bias_eval_report`）：系统偏移 (0.15, 0.10) 键时首选 88.3%→91.8%、首页 93.0%→97.2%；
+  无系统偏移时持平。详见设计文档 §6.4。
+
+## 2026-12-25 · 全拼：漏按、多按一个键可纠（0.137）
+
+- 变化：某个音节少了一个字母（`zhogguo`）或多了一个字母（重复按键 `zhongguuo`、蹭到邻键），且
+  打出来的不是合法拼写、也不是合法输入打到一半的样子时，按纠正后的出候选；待遇同邻键错拼
+  （带纠错标记、不占首选）。
+- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）且 `input.correction.proximity.slips` 开
+  （默认开）。仅全拼。
+- 回退配置：`input.correction.proximity.slips = false`。
+- 钉住的测试：`wind-engine/src/pinyin/correction_tests.rs`
+  （`slips_accept_only_spellings_no_legal_input_passes_through`）、
+  `wind-engine/tests/it/proximity_eval.rs`（`slips_recall_extra_and_missing_key`）。
+- 评测（`slip_eval_report`，标准档）：打对的全拼 1000 条、简拼 3000 条首页逐条不变；漏一键首页
+  16.9%→20.6%，重复一键 0%→21.8%，蹭到邻键 0%→15.9%。详见设计文档 §6.3。
+
+## 2026-12-25 · 双拼：键对按反了先后可纠（0.137）
+
+- 变化：双拼击键串里恰有一个键对拼不出音节、而这对键对调后拼得出时（小鹤 `owmf` → `womf`
+  「我们」），按对调后的再解一遍，结果作为纠错候选并入，排在换邻键纠出来的词前面。
+- 触发条件：邻键纠错与 `input.correction.proximity.slips`（默认开）都开；触屏与实体键盘都生效。
+  键对都拼得出音节的串不变（含对调后也拼得出的，如 `hc` / `ch`）。
+- 回退配置：`input.correction.proximity.slips = false`。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`shuangpin_swapped_pair_recalls_word`）。
+
+## 2026-12-25 · 双拼：按偏的键可纠（0.137）
+
+- 变化：双拼方案下，触屏按落点纠正按偏的键（同全拼的触点纠错）；没有触点的键盘上，击键串里
+  恰有一个键对拼不出音节时，把这对键里的一键换成邻键再解，结果作为纠错候选并入（不占首选）。
+- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）。键对都拼得出音节且没有触点证据时不变。
+- 回退配置：关邻键纠错。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`shuangpin_*`）、
+  `wind-mobile/src/touch_tests.rs`（`shuangpin_touch_off_center_recalls_neighbor_word`）。
+
+## 2026-12-25 · 邻键错拼表跟宿主键盘布局走（0.137）
+
+- 变化：宿主报了键几何后，「按偏到邻键的拼写」按这份布局的邻键关系生成，不再固定用内置 26 键。
+  标准 26 键布局下结果不变。
+- 触发条件：宿主调过 `set_key_geometry` 且布局的邻键关系与内置的不同。
+- 回退配置：无单独开关；关邻键纠错即整体关闭。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`host_layout_drives_typo_table`）。
+
+## 2026-12-24 · 拼音纠错：按偏到邻键的拼写可纠（邻键纠错）（0.137）
+
+- 变化：全拼下某个音节有一个字母按到了相邻键、且打出来的不是合法拼写时（`nihso`），按纠正后的拼写
+  出候选（「*你好」），待遇同换位纠错：带纠错标记、不占首选、不计自动上屏，编码栏保持原文。
+- 触发条件：`input.correction.enabled` 与邻键纠错开关都开；桌面默认关，移动端默认开
+  （`[mobile.correction] proximity`）。仅全拼；双拼、九宫格、码表不生效。
+- 回退配置：桌面 `input.correction.proximity.enabled = false`，移动端 `mobile.correction.proximity = false`。
+- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`mobile_default_recalls_adjacent_key_typo`、
+  `desktop_default_is_off`、`clean_input_page_unchanged`）。
+- 评测（`proximity_eval_report`，界面序）：默认的标准档下打对的全拼 1000 条、混合简拼 3000 条首页逐条
+  不变；按错成非法拼写的 788 条首选 0%→15.6%、首页 0%→18.4%。积极档 50.5% / 62.6%，代价是打对的简拼
+  首选有 1.9% 被改。详见 docs/design/key-proximity-correction.md §6.1。
+
 ## 2026-12-23 · 辅助码可限定 1 位、引导键筛选可任意位置匹配（0.137）
 - 合入：c45fe30f；范围：拼音 / 双拼方案的辅助码
 - 变化：`any_position = true` 时，`uima` 按引导键后敲 `k` 前：筛掉「是吗」→ 后：保留「是吗」（吗 = `km`）；
@@ -900,112 +1009,3 @@
   （样本含出厂关闭的规则，可达上限约 25%），A–G 逐位不变；八条规则全开时 H 首选 0.1%→34.6%、首页 0.3%→97.5%，
   F 类首选 66.7%→65.9%（−17/2079）、首页不变。
 - 来源：GH#375。
-
-## 2026-12-24 · 拼音纠错：按偏到邻键的拼写可纠（邻键纠错）
-
-- 变化：全拼下某个音节有一个字母按到了相邻键、且打出来的不是合法拼写时（`nihso`），按纠正后的拼写
-  出候选（「*你好」），待遇同换位纠错：带纠错标记、不占首选、不计自动上屏，编码栏保持原文。
-- 触发条件：`input.correction.enabled` 与邻键纠错开关都开；桌面默认关，移动端默认开
-  （`[mobile.correction] proximity`）。仅全拼；双拼、九宫格、码表不生效。
-- 回退配置：桌面 `input.correction.proximity.enabled = false`，移动端 `mobile.correction.proximity = false`。
-- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`mobile_default_recalls_adjacent_key_typo`、
-  `desktop_default_is_off`、`clean_input_page_unchanged`）。
-- 评测（`proximity_eval_report`，界面序）：默认的标准档下打对的全拼 1000 条、混合简拼 3000 条首页逐条
-  不变；按错成非法拼写的 788 条首选 0%→15.6%、首页 0%→18.4%。积极档 50.5% / 62.6%，代价是打对的简拼
-  首选有 1.9% 被改。详见 docs/design/key-proximity-correction.md §6.1。
-
-## 2026-12-26 · 移动端展开页：纠错的词可按读法分开看
-
-- 变化：候选里有触点纠错（或双拼键对纠错）得来的词时，展开页左栏首条从默认读法换成「全部」，
-  其后多出所打的那串（只看没纠错的）与各个纠正后的读法（只看那一种，至多 3 种）。例：`gao` 的 g
-  按偏 → 左栏「全部 / gao / hao / …」。不点左栏时候选与之前逐条相同。
-- 触发条件：拼音类方案（不含九宫格）、候选里有改写得来的纠错候选。
-- 回退配置：无（只多了可选的筛选项）。
-- 钉住的测试：`wind-mobile/src/touch_tests.rs::leading_readings_split_typed_and_corrected`。
-
-## 2026-12-25 · 移动端九宫格：按偏的键可纠（需手动开）
-
-- 变化：九宫格下宿主报了键几何与落点时，落点偏向邻键的那一键换成邻键的数字再解一遍，结果作为
-  纠错候选并入（`94` 的 4 按在靠 5 一侧 → 多出 `95` 的读法）；占首选的门槛同 26 键的触点纠错。
-- 触发条件：移动端邻键纠错开着且 `input.correction.proximity.keypad` 开（默认关）；缓冲两键以上、
-  全是 `2`–`9`；仅触摸按键。
-- 回退配置：`input.correction.proximity.keypad = false`（默认即是）。
-- 钉住的测试：`wind-mobile/src/touch_tests.rs`（`keypad_touch_off_center_recalls_neighbor_key_word`、
-  `keypad_touch_recall_is_off_by_default`）。
-
-## 2026-12-25 · 移动端：按落点纠正按偏的键，证据足时可占首选
-
-- 变化：宿主报了键几何与按键落点时，落点偏向邻键的那一键会按邻键再解一遍，结果作为纠错候选并入
-  （权重按偏离程度折算）。打出来的是合法拼写也能纠（`gao` 的 g 按在靠 h 一侧 → 「好」）。折算后仍
-  领先原串最高的整串候选 `e^takeover_margin` 倍的，不受「纠错候选不占首选」限制。
-- 触发条件：同上一条的开关；仅全拼、缓冲两键以上且全小写；仅触摸按键（宿主调 `press_at`）。
-  不报落点的宿主（桌面、鸿蒙）行为不变。
-- 回退配置：`mobile.correction.proximity = false`。
-- 钉住的测试：`wind-engine/src/touch_tests.rs`、`wind-mobile/src/touch_tests.rs`
-  （`touch_off_center_recalls_neighbor_word` 等）、`wind-engine/tests/it/proximity_eval.rs` 的触点用例。
-- 评测（`touch_eval_report`）：落点标准差 0.2 键宽时目标词首选 83.2%→94.0%、首页 87.0%→99.5%；
-  全按对的词首选 95.6%→95.4%。详见 docs/design/key-proximity-correction.md §6.2。
-
-## 2026-12-25 · 码表：空码时按邻键纠错
-
-- 变化：码表方案（不含混输）打出的码没有任何候选时，把其中一键换成邻键再查，精确命中的作为纠错
-  候选给出（至多 5 条，带纠错标记）。触屏只换落点偏向邻键的那一键；实体键盘每一位都试。有了
-  这些候选，「满码空码清空」不再清这一串；它们不参与自动上屏与顶字。
-- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）且 `input.correction.proximity.codetable`
-  开（默认关，需用户自己打开）；码长 2–8、全小写字母。
-- 回退配置：`input.correction.proximity.codetable = false`。
-- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`codetable_empty_code_*`）、
-  `wind-mobile/src/touch_tests.rs`（`codetable_*`）。
-
-## 2026-12-25 · 移动端：触点纠错按个人的落点习惯修正
-
-- 变化：核心给每个键记一个落点均值（只学随上屏离开缓冲的按键），触点纠错判断「按偏没有」时
-  按这个均值而不是键的几何中心。习惯性偏着按的用户，纠错候选会更准、更少误出。
-- 触发条件：宿主报触点、邻键纠错开着且 `input.correction.proximity.adaptive` 开（默认开）；
-  学够几十个样本后才明显起作用。
-- 回退配置：`input.correction.proximity.adaptive = false`；已学的模型可在设置里清空
-  （Android：纠错与提示 →「清空按键习惯」）。
-- 钉住的测试：`wind-engine/src/touch_tests.rs`（`model_*`、`*graduate*`）、
-  `wind-engine/tests/it/proximity_eval.rs`（`adaptive_offset_*`）。
-- 评测（`touch_bias_eval_report`）：系统偏移 (0.15, 0.10) 键时首选 88.3%→91.8%、首页 93.0%→97.2%；
-  无系统偏移时持平。详见设计文档 §6.4。
-
-## 2026-12-25 · 全拼：漏按、多按一个键可纠
-
-- 变化：某个音节少了一个字母（`zhogguo`）或多了一个字母（重复按键 `zhongguuo`、蹭到邻键），且
-  打出来的不是合法拼写、也不是合法输入打到一半的样子时，按纠正后的出候选；待遇同邻键错拼
-  （带纠错标记、不占首选）。
-- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）且 `input.correction.proximity.slips` 开
-  （默认开）。仅全拼。
-- 回退配置：`input.correction.proximity.slips = false`。
-- 钉住的测试：`wind-engine/src/pinyin/correction_tests.rs`
-  （`slips_accept_only_spellings_no_legal_input_passes_through`）、
-  `wind-engine/tests/it/proximity_eval.rs`（`slips_recall_extra_and_missing_key`）。
-- 评测（`slip_eval_report`，标准档）：打对的全拼 1000 条、简拼 3000 条首页逐条不变；漏一键首页
-  16.9%→20.6%，重复一键 0%→21.8%，蹭到邻键 0%→15.9%。详见设计文档 §6.3。
-
-## 2026-12-25 · 双拼：键对按反了先后可纠
-
-- 变化：双拼击键串里恰有一个键对拼不出音节、而这对键对调后拼得出时（小鹤 `owmf` → `womf`
-  「我们」），按对调后的再解一遍，结果作为纠错候选并入，排在换邻键纠出来的词前面。
-- 触发条件：邻键纠错与 `input.correction.proximity.slips`（默认开）都开；触屏与实体键盘都生效。
-  键对都拼得出音节的串不变（含对调后也拼得出的，如 `hc` / `ch`）。
-- 回退配置：`input.correction.proximity.slips = false`。
-- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`shuangpin_swapped_pair_recalls_word`）。
-
-## 2026-12-25 · 双拼：按偏的键可纠
-
-- 变化：双拼方案下，触屏按落点纠正按偏的键（同全拼的触点纠错）；没有触点的键盘上，击键串里
-  恰有一个键对拼不出音节时，把这对键里的一键换成邻键再解，结果作为纠错候选并入（不占首选）。
-- 触发条件：邻键纠错开着（桌面默认关、移动端默认开）。键对都拼得出音节且没有触点证据时不变。
-- 回退配置：关邻键纠错。
-- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`shuangpin_*`）、
-  `wind-mobile/src/touch_tests.rs`（`shuangpin_touch_off_center_recalls_neighbor_word`）。
-
-## 2026-12-25 · 邻键错拼表跟宿主键盘布局走
-
-- 变化：宿主报了键几何后，「按偏到邻键的拼写」按这份布局的邻键关系生成，不再固定用内置 26 键。
-  标准 26 键布局下结果不变。
-- 触发条件：宿主调过 `set_key_geometry` 且布局的邻键关系与内置的不同。
-- 回退配置：无单独开关；关邻键纠错即整体关闭。
-- 钉住的测试：`wind-engine/tests/it/proximity_eval.rs`（`host_layout_drives_typo_table`）。
