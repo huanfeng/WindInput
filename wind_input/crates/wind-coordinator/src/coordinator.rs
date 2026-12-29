@@ -4368,6 +4368,18 @@ impl Coordinator {
         self.sync_chaizi_assets_with(&self.data_needs());
     }
 
+    /// 当前拆字来源方案的字根字体（解析后的绝对路径）；方案没配或文件不在时为 `None`。
+    /// 自己画候选提示的宿主（手机端）取它显示拆字段。直接按方案解析，不读 `chaizi_assets`：
+    /// 无渲染端的会话启动时不做那次下发，里面是空的。
+    pub fn chaizi_font_path(&self) -> Option<String> {
+        let spec = self.engine_mgr.chaizi_spec()?;
+        if spec.font_path.is_empty() {
+            return None;
+        }
+        Config::resolve_schema_resource(self.data_dir().as_deref(), &spec.font_path)
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
     fn sync_chaizi_assets_with(&self, needs: &crate::data_needs::DataNeeds) {
         let data_dir = self.data_dir();
         let spec = self.engine_mgr.chaizi_spec();

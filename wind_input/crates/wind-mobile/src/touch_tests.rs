@@ -1591,3 +1591,16 @@ fn leading_readings_split_typed_and_corrected() {
     let out = m.select_candidate(at);
     assert!(out.ops.contains(&commit("好")), "{out:?}");
 }
+
+/// 拆字段的字根字体随方案给：配了的给出存在的文件。
+#[test]
+fn chaizi_font_follows_scheme() {
+    let Some((m, _rx)) = core("zg", "wubi86", no_assoc) else {
+        return;
+    };
+    let p = m.chaizi_font().expect("五笔 86 自带字根字体");
+    assert!(
+        p.ends_with("HeiTiZiGen.ttf") && std::path::Path::new(&p).is_file(),
+        "{p}"
+    );
+}

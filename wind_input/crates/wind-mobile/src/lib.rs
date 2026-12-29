@@ -848,6 +848,13 @@ impl MobileCore {
         self.coord.candidate_tooltip_at(index).unwrap_or_default()
     }
 
+    /// 当前方案的字根字体文件（绝对路径），给 [`Self::candidate_tooltip`] 的拆字段用：字根是
+    /// 私用区字符，各方案的字体对同一码位画的字形不同，不能拿别的方案的字体代替。
+    /// 方案没配字根字体时为 `None`。
+    pub fn chaizi_font(&self) -> Option<String> {
+        self.coord.chaizi_font_path()
+    }
+
     /// 执行第 `index` 个候选的菜单动作；执行了返回 `true`。执行后核心重排候选，新列表经
     /// [`MobileEventSink::on_candidates`] 推来（与桌面右键同一条刷新）。
     ///
