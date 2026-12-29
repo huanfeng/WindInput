@@ -47,7 +47,7 @@ impl KeyResolver {
     /// 从配置预编译。随 `ConfigBundle` 重建（热重载、RPC 改配置、测试构造都经它）。
     pub(crate) fn build(config: &Config) -> Self {
         Self {
-            global_lead: compile_global_lead(&config.keys.key_actions),
+            global_lead: compile_global_lead(&config.keys.effective_key_actions()),
         }
     }
 
@@ -66,7 +66,13 @@ impl KeyResolver {
 /// 不工作），故必须显式并进来。少了这一层的表现是「转发集里有这个键、TSF 也发了 keyup，
 /// 但查表查不到、什么都不发生」——已在测试里复现过一次。
 pub(crate) fn key_action_name_to_vk(name: &str) -> Option<u32> {
-    keymap::key_name_to_vk_with_letters(name).or_else(|| keymap::modifier_name_to_vk(name))
+    keymap::key_name_to_vk_with_letters(name)
+        .or_else(|| keymap::modifier_name_to_vk(name))
+        .or_else(|| {
+            // `keys.commit_and_english` 的单字符触发项可能折成裸数字键（如 `"2"`）。
+            let k = name.trim();
+            (k.len() == 1 && k.as_bytes()[0].is_ascii_digit()).then(|| u32::from(k.as_bytes()[0]))
+        })
 }
 
 /// 在方案级 `[session_actions]` 表里查一个键。

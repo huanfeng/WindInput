@@ -822,6 +822,62 @@ fn key_action_routes_split_by_key_shape() {
     assert_eq!(route_of_key_action("不存在的键"), None);
 }
 
+/// `keys.commit_and_english = ["/", "@", "#"]`：字符触发项按美式键盘折算成按键，
+/// 单键 `/` 走引导键链不进热键表，`@`（Shift+2）/`#`（Shift+3）进热键表并带 CHINESE_ONLY。
+#[test]
+fn commit_and_english_char_list_expands_to_configured_bindings() {
+    let mut cfg = Config::default();
+    cfg.keys.commit_and_english = vec!["/".into(), "@".into(), "#".into()];
+    let actions = cfg.keys.effective_key_actions();
+    assert_eq!(
+        actions.get("/").map(String::as_str),
+        Some("commit_and_english")
+    );
+    assert_eq!(
+        actions.get("shift+2").map(String::as_str),
+        Some("commit_and_english")
+    );
+    assert_eq!(
+        actions.get("shift+3").map(String::as_str),
+        Some("commit_and_english")
+    );
+    assert_eq!(route_of_key_action("/"), Some(KeyActionRoute::LeadingKey));
+
+    let compiled = Compiler::new(cfg).compile();
+    for (vk, digit) in [(0x32u32, '2'), (0x33, '3')] {
+        let expected = parse_hotkey(&format!("shift+{digit}")).unwrap();
+        let e = compiled
+            .key_down
+            .iter()
+            .find(|e| e.match_hash == expected)
+            .unwrap_or_else(|| panic!("Shift+{digit} 应编译进 key_down 热键表"));
+        assert_eq!(e.action, "commit_and_english");
+        assert!(
+            e.tsf_hash & HOTKEY_POLICY_CHINESE_ONLY != 0,
+            "commit_and_english 只在中文态吃按键"
+        );
+        assert_eq!(e.match_hash & 0xFFFF, vk);
+    }
+    assert!(
+        !compiled
+            .key_down
+            .iter()
+            .any(|e| e.action == "commit_and_english" && e.match_hash & 0xFFFF == VK_OEM_2),
+        "单键 `/` 不能进热键表（会被 TSF 吞掉）"
+    );
+}
+
+/// 显式 `key_actions` 同键覆盖列表折算出的绑定；未知触发项不产生绑定。
+#[test]
+fn explicit_key_action_overrides_commit_list_and_bad_entry_ignored() {
+    let mut cfg = Config::default();
+    cfg.keys.commit_and_english = vec!["@".into(), "不存在的键".into()];
+    cfg.keys.key_actions.insert("shift+2".into(), "none".into());
+    let actions = cfg.keys.effective_key_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions.get("shift+2").map(String::as_str), Some("none"));
+}
+
 /// 单个有字符的键绝不能进 key_down 热键表。
 ///
 /// `parse_hotkey("backtick")` 返回无修饰位的裸 VK（0xC0），进表后 TSF 会当热键吞掉，
@@ -1008,6 +1064,7 @@ fn combo_key_policy_bits_split_by_verb() {
         ("toggle_t2s", true, false),
         ("single_char", true, false),
         ("comment_state", false, false),
+        ("commit_and_english", true, false),
         ("comment_state:detail", false, false),
         ("temp_pinyin", true, true),
         ("temp_english", true, true),

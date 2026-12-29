@@ -1380,12 +1380,29 @@ impl MessageHandler for Coordinator {
                 if state.chinese_mode {
                     return self.open_add_word_from_history(&mut state);
                 }
-            } else if let Some(act) = self.dispatch_bound_action_hotkey(&action) {
+            } else if let Some(act) = self.dispatch_bound_action_hotkey(&action, data) {
                 // 其余动词统一按 `BoundAction` 分派——组合键与单键、修饰键同一个值域。
                 // 热键上下文专有的三条（key_code=0 哨兵 / chinese_mode 守卫 / 幂等）
                 // 都在那个函数里，见其文档。
                 return act;
             }
+        }
+
+        // commit_and_english 回程：英文态按回程键（默认空格/回车）切回中文，键本身照常透传宿主。
+        if !self.is_chinese_mode()
+            && self
+                .commit_en_return_pending
+                .load(std::sync::atomic::Ordering::Relaxed)
+            && data.modifiers & (MOD_SHORTCUT | MOD_SHIFT) == 0
+            && self
+                .rt()
+                .config
+                .keys
+                .commit_and_english_return_vks()
+                .contains(&data.key_code)
+        {
+            self.handle_switch_mode_cased(Some(true), false);
+            return KeyAction::ClearCompositionThenPassThrough;
         }
 
         // 〔K8 候选期快捷键组（守卫不成立返回 None）〕
@@ -2249,7 +2266,7 @@ impl MessageHandler for Coordinator {
                     // 这是进模式的第二条通路（顶字 + 进模式），与空缓冲的 `try_activate_mode` 并列。
                     // 两条必须接同一个裁决，否则方案里写的 `none` 只挡得住一条。
                     // 本臂的模式触发判定不要求缓冲非空，故空码同样走到这里。
-                    match self.bound_key_decision(data.key_code) {
+                    match self.bound_key_decision(&state, data) {
                         crate::handle_lifecycle::BoundKeyDecision::Act(action) => {
                             if let Some(act) = self.commit_and_enter_bound_action(
                                 &mut state,
@@ -4376,6 +4393,14 @@ impl Coordinator {
         }
         let commit_text = self.take_input_on_mode_switch_cased(&mut state, chinese, upper);
         drop(state);
+        // 切回中文（含手动 Shift 切回）时同步清掉回程等待态，避免下次手动英文误吃空格/回车。
+        if chinese
+            && self
+                .commit_en_return_pending
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.push_commit_en_return_vks(0, &[]);
+        }
         self.record_app_mode(chinese);
         self.record_last_state();
         self.punct.lock().unwrap_or_else(|e| e.into_inner()).reset();

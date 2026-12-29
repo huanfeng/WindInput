@@ -810,6 +810,17 @@ STDAPI CKeyEventSink::OnTestKeyDown(ITfContext* pContext, WPARAM wParam, LPARAM 
         return S_OK;
     }
 
+    // commit_and_english 回程键：放在 `hasInputSession || isChineseMode` 块之外，与 OnKeyDown 转发同条件。
+    if (_IsCommitEnReturnKey(wParam, modifiers))
+    {
+        *pfEaten = TRUE;
+        _LogKeyDecision(L"test_down", _pTextService->GetFocusSessionId(), wParam, modifiers,
+                        CHotkeyManager::ClassifyInputKey(wParam, modifiers),
+                        isChineseMode, hasComposition, _hasCandidates, hasInputSession, TRUE,
+                        L"commit_en_return");
+        return S_OK;
+    }
+
     if (hasInputSession || isChineseMode)
     {
         // 会话中的 Ctrl/Alt 组合：吃下让 OnKeyDown 送服务端清理状态，再交给宿主（免得 Ctrl+S 等
@@ -1448,6 +1459,10 @@ STDAPI CKeyEventSink::OnKeyDown(ITfContext* pContext, WPARAM wParam, LPARAM lPar
     {
         isInputKey = TRUE;
     }
+
+    // 回程键无条件转发：不能被上面的 `isInputKey = hasInputSession` 覆盖回 FALSE（英文空闲时恒 FALSE）。
+    if (_IsCommitEnReturnKey(wParam, modifiers))
+        isInputKey = TRUE;
 
     if (!isKeyDownHotkey && !isInputKey)
     {
@@ -2849,6 +2864,15 @@ void CKeyEventSink::_SyncStateFromResponse(uint32_t statusFlags)
 // Config sync handler
 // ============================================================================
 
+// commit_and_english 切出的英文态下 core 要求吃下并转发的回程键（切回中文后 core 推空集）。
+// 集合为空时零开销返回 FALSE —— 没用这个动作的会话完全不受本机制影响。
+bool CKeyEventSink::_IsCommitEnReturnKey(WPARAM vk, uint32_t modifiers) const
+{
+    return !_pTextService->IsChineseMode() && !_commitEnReturnVks.empty()
+        && !(modifiers & (KEYMOD_CTRL | KEYMOD_ALT | KEYMOD_SHIFT | KEYMOD_WIN))
+        && _commitEnReturnVks.count((UINT)vk) > 0;
+}
+
 // 该键是否配了「英文半角」列的自定义标点映射（core 推送的字符集合）。
 // 空集合时零开销返回 FALSE —— 未启用自定义映射的用户完全不受本机制影响。
 BOOL CKeyEventSink::_IsCustomEnglishPunctKey(WPARAM vk, uint32_t modifiers) const
@@ -2912,6 +2936,20 @@ BOOL CKeyEventSink::_IsPassthroughPunctKey(WPARAM vk, uint32_t modifiers) const
     return ch != 0 && chars.count(ch) > 0;
 }
 
+// 解析 `encode_jump_out_keys_value` 布局里的键列表：right_symbol(u8) + count(u8) + [vk:u16(LE)]...
+static void ParseJumpOutKeyList(const std::vector<uint8_t>& value, std::set<UINT>& out)
+{
+    out.clear();
+    if (value.size() < 2)
+        return;
+    uint8_t count = value[1];
+    for (size_t i = 0; i < count && (4 + i * 2) <= value.size(); i++)
+    {
+        uint16_t vk = *reinterpret_cast<const uint16_t*>(value.data() + 2 + i * 2);
+        out.insert((UINT)vk);
+    }
+}
+
 void CKeyEventSink::OnSyncConfig(const std::string& key, const std::vector<uint8_t>& value)
 {
     if (key == CONFIG_KEY_ENGLISH_PAIRS)
@@ -2936,18 +2974,15 @@ void CKeyEventSink::OnSyncConfig(const std::string& key, const std::vector<uint8
     else if (key == CONFIG_KEY_JUMP_OUT_KEYS)
     {
         // 格式：right_symbol(u8) + count(u8) + [vk:u16(LE)]...（对齐 Rust encode_jump_out_keys_value）
-        _jumpOutKeys.clear();
-        _jumpOutOnRightSymbol = false;
-        if (value.size() < 2) return;
-        _jumpOutOnRightSymbol = value[0] != 0;
-        uint8_t count = value[1];
-        for (size_t i = 0; i < count && (2 + i * 2 + 2) <= value.size(); i++)
-        {
-            uint16_t vk = *reinterpret_cast<const uint16_t*>(value.data() + 2 + i * 2);
-            _jumpOutKeys.insert((UINT)vk);
-        }
+        _jumpOutOnRightSymbol = value.size() >= 2 && value[0] != 0;
+        ParseJumpOutKeyList(value, _jumpOutKeys);
         WIND_LOG_INFO_FMT(L"Jump-out keys config updated: count=%d, right_symbol=%d\n",
                           (int)_jumpOutKeys.size(), (int)_jumpOutOnRightSymbol);
+    }
+    else if (key == CONFIG_KEY_COMMIT_EN_RETURN)
+    {
+        // 与 jump-out 同一编码器（right_symbol 恒 0），只需键列表
+        ParseJumpOutKeyList(value, _commitEnReturnVks);
     }
     else if (key == CONFIG_KEY_CUSTOM_EN_PUNCT)
     {
@@ -3357,6 +3392,9 @@ void CKeyEventSink::_ReplayKeyToHost(WORD vk)
         return;
     }
     WIND_LOG_DEBUG_FMT(L"Replay: replayed vk=0x%02X to host\n", (uint32_t)vk);
+    // 重放的是用户真按的键、已交给宿主，出口守卫覆盖不到（eaten），在这里补一次输入序列记账：
+    // 回车切回中文后 seqChar 不能停留在上一个字母，否则新行行首会被当成「框里有内容」。
+    _NoteInputSequenceAtExit((WPARAM)vk, FALSE, FALSE);
 }
 
 bool CKeyEventSink::_AreModifiersHeld()

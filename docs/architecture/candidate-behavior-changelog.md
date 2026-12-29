@@ -27,6 +27,14 @@
 
 ---
 
+## 2026-12-28 · 新增按键动作 commit_and_english：上屏字符并切英文（未发版）
+- 合入：待填；范围：`keys.commit_and_english` 列表（如 `["/", "@", "#"]`）或 `[keys.key_actions]` 里绑为 `commit_and_english` 的键
+- 变化：中文态空输入框按 `/` 前：走中文标点链出 `、`（或进 `temp_english` 攒字）→ 后：直接上屏半角 `/` 并切到真正的英文模式，后续字母直达宿主（供 Agent CLI 的 `/help` 等命令提示/补全）
+- 触发条件：需显式配置 `keys.commit_and_english = ["/", "@", "#"]`（或旧写法 `key_actions`），默认不开启。**只在空输入框触发**：宿主报光标前有已上屏文字或透传字符时不切，`/` 照常走中文标点链（导航键、焦点刚切、行首算空框）。默认空格/回车切回中文并透传该键（`keys.commit_and_english_return_keys`）
+- 回退旧行为：把 `commit_and_english` 置 `[]`（或删掉该 `key_actions` 条目）
+- 钉住的测试：`tests/it/commit_and_english.rs::slash_commits_and_switches_to_english`、`tests/it/commit_and_english.rs::configured_list_commits_slash_at_and_hash`、`handle_lifecycle_commit_en_tests.rs::box_content_decides_switch`、`handle_lifecycle_commit_en_tests.rs::trigger_list_commits_each_configured_symbol`、`hotkey_tests.rs::commit_and_english_char_list_expands_to_configured_bindings`
+- 来源：GH#535
+
 ## 2026-12-26 · 移动端展开页：纠错的词可按读法分开看（0.137）
 
 - 变化：候选里有触点纠错（或双拼键对纠错）得来的词时，展开页左栏首条从默认读法换成「全部」，

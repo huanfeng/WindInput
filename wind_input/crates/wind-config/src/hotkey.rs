@@ -63,7 +63,8 @@ fn hotkey_policy_for(action: &crate::config::BoundAction) -> Option<u32> {
         | BA::ToggleSchema(_)
         | BA::SwitchSchema(_)
         | BA::Action(_)
-        | BA::Command(_) => false,
+        | BA::Command(_)
+        | BA::CommitAndEnglish => false,
     };
     if needs_global {
         policy |= HOTKEY_POLICY_GLOBAL;
@@ -488,10 +489,11 @@ impl Compiler {
         // `switch_schema:<id>`。别在这里加回来：独立段会抢先注册而让 key_actions 同键静默失效，
         // 且不问键形态，单字符键进表会被 TSF 吞掉。
 
-        // ── KeyDown：按键功能表（keys.key_actions）──
+        // ── KeyDown：按键功能表（keys.key_actions + keys.commit_and_english）──
         // 策略位逐动词取自 `hotkey_action_entry`，本段不自定。BTreeMap 遍历有序，撞键时的胜者在
         // 任何进程里都一致。
-        for (key, action) in &h.key_actions {
+        let effective_actions = h.effective_key_actions();
+        for (key, action) in &effective_actions {
             let action = action.trim();
             if key.is_empty() || action.is_empty() {
                 continue;
@@ -757,6 +759,76 @@ fn compile_number_hotkey(template: &str) -> Vec<HotkeyEntry> {
         .collect()
 }
 
+/// 美式键盘标点 / 数字键的 `(VK, 无 Shift 字符, Shift 字符)`。
+/// [`punct_char`] 与 [`punct_stroke`] 共用这一张表，两方向不会分叉。
+const PUNCT_CHARS: &[(u32, char, char)] = &[
+    (0x30, '0', ')'),
+    (0x31, '1', '!'),
+    (0x32, '2', '@'),
+    (0x33, '3', '#'),
+    (0x34, '4', '$'),
+    (0x35, '5', '%'),
+    (0x36, '6', '^'),
+    (0x37, '7', '&'),
+    (0x38, '8', '*'),
+    (0x39, '9', '('),
+    (VK_OEM_1, ';', ':'),
+    (VK_OEM_PLUS, '=', '+'),
+    (VK_OEM_COMMA, ',', '<'),
+    (VK_OEM_MINUS, '-', '_'),
+    (VK_OEM_PERIOD, '.', '>'),
+    (VK_OEM_2, '/', '?'),
+    (VK_OEM_3, '`', '~'),
+    (VK_OEM_4, '[', '{'),
+    (VK_OEM_5, '\\', '|'),
+    (VK_OEM_6, ']', '}'),
+    (VK_OEM_7, '\'', '"'),
+];
+
+/// VK + Shift → 该键产生的 ASCII 标点 / 数字字符（字母键返回 `None`）。
+///
+/// 与协调器的标点上屏同一口径，不受中文全角标点影响。
+pub fn punct_char(key_code: u32, shift: bool) -> Option<char> {
+    PUNCT_CHARS.iter().find_map(|&(vk, base, shifted)| {
+        (vk == key_code).then_some(if shift { shifted } else { base })
+    })
+}
+
+/// 单个可打印 ASCII 标点 / 数字字符 → 美式键盘按键 `(VK, 是否需 Shift)`。
+fn punct_stroke(ch: char) -> Option<(u32, bool)> {
+    PUNCT_CHARS.iter().find_map(|&(vk, base, shifted)| {
+        if ch == base {
+            Some((vk, false))
+        } else if ch == shifted {
+            Some((vk, true))
+        } else {
+            None
+        }
+    })
+}
+
+/// 把 `keys.commit_and_english` 的一项触发配置折算成热键串。
+///
+/// 单个标点 / 数字字符按美式键盘反查：`/` → `/`（单键），`@` → `shift+2`、
+/// `#` → `shift+3`（组合键）；多字符按热键 / 键名原文校验。无法解析返回 `None`。
+pub fn trigger_key_spec(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut chars = s.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        let (vk, shift) = punct_stroke(ch)?;
+        return Some(if shift {
+            let base = punct_char(vk, false)?;
+            format!("shift+{base}")
+        } else {
+            ch.to_string()
+        });
+    }
+    parse_hotkey(s).map(|_| s.to_string())
+}
+
 /// 计算 key_hash（与 wind-ipc::protocol::calc_key_hash 对齐）
 fn calc_key_hash(modifiers: u32, key_code: u32) -> u32 {
     (modifiers << 16) | (key_code & 0xFFFF)
@@ -798,8 +870,8 @@ pub fn parse_hotkey(s: &str) -> Option<u32> {
     key_code.map(|kc| calc_key_hash(modifiers, kc))
 }
 
-/// 将键名解析为 Windows 虚拟键码
-fn parse_key_name(name: &str) -> Option<u32> {
+/// 将键名解析为 Windows 虚拟键码。入参须已 `trim` 并转小写（见 `parse_hotkey`）。
+pub(crate) fn parse_key_name(name: &str) -> Option<u32> {
     match name {
         // 修饰键本身（当作为主键时，如 "lshift"）
         "lshift" => Some(0xA0),

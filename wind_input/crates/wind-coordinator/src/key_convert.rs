@@ -31,33 +31,10 @@ pub(crate) fn wind_mods_to_win32(mods: u32) -> u32 {
 }
 
 /// VK + shift → 该键产生的 ASCII 标点/符号字符（字母键返回 None，由拼音/码表处理）。
+///
+/// 与配置层的热键字符折算共用 `wind_config::hotkey` 的一张表。
 pub(crate) fn punct_char(key_code: u32, shift: bool) -> Option<char> {
-    use keymap::*;
-    let (base, shifted) = match key_code {
-        0x30 => ('0', ')'),
-        0x31 => ('1', '!'),
-        0x32 => ('2', '@'),
-        0x33 => ('3', '#'),
-        0x34 => ('4', '$'),
-        0x35 => ('5', '%'),
-        0x36 => ('6', '^'),
-        0x37 => ('7', '&'),
-        0x38 => ('8', '*'),
-        0x39 => ('9', '('),
-        VK_SEMICOLON => (';', ':'),
-        VK_EQUAL => ('=', '+'),
-        VK_COMMA => (',', '<'),
-        VK_MINUS => ('-', '_'),
-        VK_PERIOD => ('.', '>'),
-        VK_SLASH => ('/', '?'),
-        VK_BACKTICK => ('`', '~'),
-        VK_LBRACKET => ('[', '{'),
-        VK_BACKSLASH => ('\\', '|'),
-        VK_RBRACKET => (']', '}'),
-        VK_QUOTE => ('\'', '"'),
-        _ => return None,
-    };
-    Some(if shift { shifted } else { base })
+    wind_config::hotkey::punct_char(key_code, shift)
 }
 
 /// 键面字符 → 按法：`(字符, VK, 是否按住 Shift)`。软键盘宿主启动时取一次。
