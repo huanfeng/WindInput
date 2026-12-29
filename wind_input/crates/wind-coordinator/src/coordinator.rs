@@ -6336,7 +6336,12 @@ impl Coordinator {
                 self.notify_ui_hide();
                 return KeyAction::ClearComposition;
             }
-            InputOutcome::Normal => {}
+            InputOutcome::Normal => {
+                // 盲打：满码且只剩一条候选就直接上屏，与按空格同路（词频 / 联想 / 造词副作用一致）。
+                if let Some(action) = self.blind_commit_sole_at_full(state) {
+                    return action;
+                }
+            }
         }
         let display = state.preedit.clone();
         let caret_pos = self.composition_caret(state);
@@ -7289,6 +7294,13 @@ impl Coordinator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
         {
+            self.clear_hover();
+            self.emit_hide();
+            self.reset_first_show();
+            return;
+        }
+        // 盲打：编码未满码时窗口与编码都不显示（满码那一下照常走下面的显示路）。见 `blind_typing`。
+        if self.blind_partial(state) {
             self.clear_hover();
             self.emit_hide();
             self.reset_first_show();

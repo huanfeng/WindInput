@@ -87,6 +87,10 @@ impl Coordinator {
         if state.candidates.is_empty() || state.menu_open || state.add_word_active {
             return None;
         }
+        // 盲打藏编码时：组合串要留空，嵌什么候选都会把「看不见」破掉，见 `blind_typing`。
+        if self.blind_code_hidden(state) {
+            return None;
+        }
         let assoc = state.assoc_active();
         if assoc && !association {
             return None;

@@ -640,6 +640,9 @@ static REGISTRY: &[ConfigField] = &[
     ),
     f("ui.candidate.syllable_separator", Str),
     f("ui.candidate.hide_window", Bool),
+    // 五笔盲打：编码未满时候选窗与编码都不显示（只对纯码表且满码 4 的方案生效）。
+    // 默认值在 `data/config.toml` 的 L2 打开，结构体零值保持关（理由同 `top_code_commit`）。
+    f("ui.candidate.hide_window_wubi", Bool),
     f("ui.candidate.inline_highlight.enabled", Bool),
     f(
         "ui.candidate.inline_highlight.content",
