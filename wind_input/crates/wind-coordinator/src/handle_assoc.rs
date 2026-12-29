@@ -211,6 +211,40 @@ struct BigramWords<'a> {
 /// 光标前文留几个字。「下一词」表只看 4 个字，多留一些给以后整句的上文用（语法模型）。
 pub(crate) const PRECEDING_KEEP_CHARS: usize = 32;
 
+/// 判「光标在词中间」时看逐字接续表的前几名（表里每行最多 12 个，即看整行），
+/// 见 [`wind_assoc::cursor::cursor_mid_word`]。取值依据见 `docs/design/association.md` §3.5。
+pub const CURSOR_MID_WORD_TOP: usize = 12;
+
+/// 光标联想的三条规则（见 [`Coordinator::cursor_assoc_hits_with`]）；生产恒用 [`Self::ALL`]。
+#[derive(Debug, Clone, Copy)]
+pub struct CursorAssocRules {
+    /// 光标前按词库切出整词当上文；关 = 只拿最后一个字（按逐字上屏处理）。
+    pub split_word: bool,
+    /// 光标落在词中间不出：按逐字接续表的前几名判（`0` = 不判）。
+    pub mid_word_top: usize,
+    /// 按光标后的正文去掉重复与冲突的标点。
+    pub after_filter: bool,
+}
+
+impl CursorAssocRules {
+    pub const ALL: Self = Self {
+        split_word: true,
+        mid_word_top: CURSOR_MID_WORD_TOP,
+        after_filter: true,
+    };
+}
+
+/// 两段光标前文的末尾 [`PRECEDING_KEEP_CHARS`] 个字是否相同（核心只留这么长，宿主可能给得更长）。
+fn same_tail(a: &str, b: &str) -> bool {
+    let tail = |s: &str| {
+        let n = s.chars().count();
+        s.char_indices()
+            .nth(n.saturating_sub(PRECEDING_KEEP_CHARS))
+            .map_or(s.len(), |(i, _)| i)
+    };
+    a[tail(a)..] == b[tail(b)..]
+}
+
 fn pop_chars(s: &mut String, count: usize) {
     for _ in 0..count {
         if s.pop().is_none() {
@@ -304,7 +338,9 @@ impl AssocProvider for HistoryWords<'_> {
                 let commit = match word.strip_prefix(ctx.text) {
                     Some("") => return None,
                     Some(rest) => Some(rest.to_string()),
-                    None if self.next_words => None,
+                    // 下一词行是每次整词上屏自动记的：只出现过一次不算习惯（多半是那一句话里碰巧
+                    // 挨着），至少两次才出。前缀延伸行是从联想里主动选的，一次就算。
+                    None if self.next_words && rec.count >= MIN_NEXT_WORD_COUNT => None,
                     None => return None,
                 };
                 Some(AssocHit {
@@ -318,6 +354,9 @@ impl AssocProvider for HistoryWords<'_> {
             .collect()
     }
 }
+
+/// 自动学到的下一词至少出现几次才出（见 [`HistoryWords`]）。
+const MIN_NEXT_WORD_COUNT: u32 = 2;
 
 /// 滤掉被屏蔽文字的联想源包装（拼音「屏蔽这个词」）。
 struct SkipBlocked<'a> {
@@ -517,9 +556,12 @@ impl Coordinator {
         }
         let Some(path) = self.assoc_bigram_path.clone() else {
             let _ = self.assoc_bigram.set(None);
+            let _ = self.assoc_nn.set(None);
             return;
         };
         let slot = std::sync::Arc::clone(&self.assoc_bigram);
+        let nn_slot = std::sync::Arc::clone(&self.assoc_nn);
+        let nn_path = self.assoc_nn_path.clone();
         let spawned = std::thread::Builder::new()
             .name("assoc-bigram-load".into())
             .spawn(move || {
@@ -529,10 +571,19 @@ impl Coordinator {
                         None
                     })
                 });
+                // 小模型在下一词表之后读：它可有可无，别让它拖慢下一词表就绪
+                nn_slot.get_or_init(|| {
+                    let p = nn_path?;
+                    std::panic::catch_unwind(|| load_assoc_nn(&p)).unwrap_or_else(|_| {
+                        tracing::warn!("联想小模型解析崩溃，本次运行不重排");
+                        None
+                    })
+                });
             });
         if let Err(e) = spawned {
             tracing::warn!("联想下一词表后台加载线程起不来，本次运行不出: {e}");
             let _ = self.assoc_bigram.set(None);
+            let _ = self.assoc_nn.set(None);
         }
     }
 
@@ -624,7 +675,38 @@ impl Coordinator {
                 .map(|((src, _), f)| (*src, f as &dyn AssocProvider))
                 .collect();
         }
-        wind_assoc::associate(&ctx, cfg, &providers)
+        let hits = wind_assoc::associate(&ctx, cfg, &providers);
+        self.assoc_nn_rerank(cfg, &format!("{preceding}{text}"), hits, blocked.as_deref())
+    }
+
+    /// 已就绪的联想小模型（还在后台读、没有文件或读失败都是 None）。按键路径上调，不读盘。
+    pub(crate) fn assoc_nn(&self) -> Option<std::sync::Arc<wind_assoc::nn::NnModel>> {
+        self.assoc_nn.get().cloned().flatten()
+    }
+
+    /// 智能联想且开着小模型重排时，按光标前文 `context` 重排 `hits`（见 [`wind_assoc::nn::rerank`]）。
+    /// 补进来的词同样要过标点开关与屏蔽词。
+    fn assoc_nn_rerank(
+        &self,
+        cfg: &AssocConfig,
+        context: &str,
+        hits: Vec<AssocHit>,
+        blocked: Option<&std::collections::HashSet<String>>,
+    ) -> Vec<AssocHit> {
+        if cfg.kind != AssocKind::Smart || !cfg.model || hits.is_empty() {
+            return hits;
+        }
+        let Some(nn) = self.assoc_nn() else {
+            return hits;
+        };
+        let next = nn.next_texts(context, wind_assoc::nn::NN_TOPK);
+        let next: Vec<(&str, f32)> = next.iter().map(|(t, p)| (t.as_str(), *p)).collect();
+        let punct = cfg.source_enabled(AssocSource::Punct);
+        // 空格选首个联想时标点不占头名，免得空格打出逗号（读端同一条规则，见 `is_punct_successor`）
+        wind_assoc::nn::rerank(hits, &next, cfg.max_count, !cfg.space_commits, |t| {
+            (punct || t.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)))
+                && blocked.is_none_or(|b| !b.contains(t))
+        })
     }
 
     /// 用户是不是逐字上屏的：拼音以外的方案（五笔等形码、混输）算是。单字上屏后「下一词」
@@ -647,6 +729,12 @@ impl Coordinator {
         let preceding = self.preceding_text();
         let preceding = preceding.strip_suffix(on_screen).unwrap_or(&preceding);
         let hits = self.assoc_hits(&cfg, preceding, text, self.assoc_char_wise());
+        self.enter_assoc_with(state, hits, &cfg)
+    }
+
+    /// 拿算好的联想候选进入联想态；`hits` 为空则什么都不做、返回 false。
+    /// 上屏后的联想与光标联想共用，调用契约同 [`Self::maybe_enter_assoc`]。
+    fn enter_assoc_with(&self, state: &mut State, hits: Vec<AssocHit>, cfg: &AssocConfig) -> bool {
         if hits.is_empty() {
             return false;
         }
@@ -684,6 +772,86 @@ impl Coordinator {
         self.unpin_composition_anchor_if_shown();
         self.arm_assoc_hide(cfg.hide_after_ms);
         true
+    }
+
+    /// 光标前后的正文 → 联想候选（不改状态）。光标前切不出上文、或光标落在词中间 → 空。
+    /// `cursor_moved` 与评测 / 诊断共用这一份。见 `docs/design/association.md` §3.5。
+    pub(crate) fn cursor_assoc_hits(
+        &self,
+        cfg: &AssocConfig,
+        before: &str,
+        after: &str,
+    ) -> Vec<AssocHit> {
+        self.cursor_assoc_hits_with(cfg, before, after, CursorAssocRules::ALL)
+    }
+
+    /// [`Self::cursor_assoc_hits`] 可拆开规则的版本，只给评测比较各条规则的作用。
+    pub(crate) fn cursor_assoc_hits_with(
+        &self,
+        cfg: &AssocConfig,
+        before: &str,
+        after: &str,
+        rules: CursorAssocRules,
+    ) -> Vec<AssocHit> {
+        use wind_assoc::cursor::{cursor_mid_word, retain_for_after, split_cursor_word};
+        let schema = self.engine_mgr.assoc_word_schema();
+        let known = |w: &str| self.engine_mgr.word_known(&schema, w);
+        let cw = if rules.split_word {
+            split_cursor_word(before, known)
+        } else {
+            split_cursor_word(before, |_| Some(false))
+        };
+        let Some(cw) = cw else {
+            return Vec::new();
+        };
+        let (preceding, word) = before.split_at(cw.at);
+        if rules.mid_word_top > 0 {
+            let table = self.assoc_bigram();
+            let row = table.as_deref().and_then(|t| t.char_wise_row(word));
+            let ranked = row
+                .as_deref()
+                .map(|r| &r[..r.len().min(rules.mid_word_top)]);
+            if cursor_mid_word(word, after, known, ranked) {
+                return Vec::new();
+            }
+        }
+        // 切不准（词库没就绪）时按逐字上屏处理：下一词源会向前文借字把词凑回来。
+        let mut hits = self.assoc_hits(cfg, preceding, word, cw.unsure || !rules.split_word);
+        if rules.after_filter {
+            retain_for_after(&mut hits, after);
+        }
+        hits
+    }
+
+    /// 宿主报来光标落点：`before` / `after` 是光标前后的正文（不含组合区，各取几十个字即可），
+    /// `selection` = 有选区（此时 `before` 是选区起点之前）。返回是否进了联想态（候选已推给界面）。
+    ///
+    /// 光标前文与核心自己跟踪的一致 = 我们自己上屏 / 删字的回声（宿主的回报是异步的），什么都不做。
+    /// 不一致 = 用户挪了光标或别人改了正文：更新前文、断开下一词学习、收掉旧位置的联想；
+    /// 开着光标联想（`cursor`）、没在打字、无选区时按新位置出联想。
+    pub fn cursor_moved(&self, before: &str, after: &str, selection: bool) -> bool {
+        if !selection && same_tail(&self.preceding_text(), before) {
+            return false;
+        }
+        self.set_preceding_text(before);
+        self.note_host_wrote_text("cursor_moved");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.input_buffer.is_empty() {
+            return false;
+        }
+        let exited = self.exit_assoc(&mut state, AssocExit::CaretMoved);
+        let cfg = self.assoc_config();
+        let entered = !selection
+            && cfg.kind != AssocKind::Off
+            && self.assoc_flag(|a| a.cursor, |m| m.cursor)
+            && {
+                let hits = self.cursor_assoc_hits(&cfg, before, after);
+                self.enter_assoc_with(&mut state, hits, &cfg)
+            };
+        if entered || exited {
+            self.notify_ui_update(&state);
+        }
+        entered
     }
 
     /// 起自动隐藏计时。`ms == 0` = 不自动隐藏（仍会 bump generation 作废旧计时）。
@@ -976,6 +1144,25 @@ fn load_assoc_bigram(
         }
         Err(e) => {
             tracing::warn!(path = %path.display(), "联想下一词表读不了，本次运行不出: {e}");
+            None
+        }
+    }
+}
+
+/// 读入并解析联想小模型（后台线程上调，见 `Coordinator::ensure_assoc_bigram_async`）。
+pub(crate) fn load_assoc_nn(
+    path: &std::path::Path,
+) -> Option<std::sync::Arc<wind_assoc::nn::NnModel>> {
+    let loaded = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| wind_assoc::nn::NnModel::parse(&b));
+    match loaded {
+        Ok(m) => {
+            tracing::info!(path = %path.display(), "联想小模型已加载");
+            Some(std::sync::Arc::new(m))
+        }
+        Err(e) => {
+            tracing::warn!(path = %path.display(), "联想小模型读不了，本次运行不重排: {e}");
             None
         }
     }

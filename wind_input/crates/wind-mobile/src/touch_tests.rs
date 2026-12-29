@@ -1216,3 +1216,378 @@ fn binding_is_ignored_when_not_composing() {
             .any(|o| matches!(o, EditOp::Commit(t) if t.chars().any(|c| c.is_alphabetic())))
     );
 }
+
+// ---------------------------------------------------------------- 触点（邻键纠错）
+
+const KEY_W: f32 = 108.0;
+const KEY_H: f32 = 160.0;
+
+/// 触屏 26 键的像素几何：三行，第二行右移半键，第三行右移一个半键。
+fn qwerty_px() -> Vec<TouchKey> {
+    let mut keys = Vec::new();
+    for (row, (offset, chars)) in [(0.0, "qwertyuiop"), (0.5, "asdfghjkl"), (1.5, "zxcvbnm")]
+        .into_iter()
+        .enumerate()
+    {
+        for (i, c) in chars.chars().enumerate() {
+            keys.push(TouchKey {
+                ch: c,
+                cx: (offset + i as f32 + 0.5) * KEY_W,
+                cy: (row as f32 + 0.5) * KEY_H,
+                w: KEY_W,
+                h: KEY_H,
+            });
+        }
+    }
+    keys
+}
+
+/// 按在 `c` 键上，触点相对键中心偏 `dx` 个键宽。
+fn tap(m: &MobileCore, keys: &[TouchKey], c: char, dx: f32) -> KeyOutcome {
+    let k = keys.iter().find(|k| k.ch == c).unwrap();
+    m.press_at(ch(c), KeySource::Touch, k.cx + dx * KEY_W, k.cy)
+}
+
+/// 想打 hao、h 按到 g 键靠右的边上：候选里有「好」，选它上屏的是「好」。
+#[test]
+fn touch_off_center_recalls_neighbor_word() {
+    let Some((m, _rx)) = core("touch_recall", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    let win = m.candidates(0, 7);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "好")
+        .unwrap_or_else(|| panic!("首页应有「好」：{:?}", win.items));
+    assert!(win.items.iter().any(|t| t == "高"), "{:?}", win.items);
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("好")), "{out:?}");
+}
+
+/// 每个键都按在中心：候选与不报触点时逐条相同。
+#[test]
+fn touch_centered_matches_plain_press() {
+    let Some((a, _rx)) = core("touch_center_a", "pinyin", no_assoc) else {
+        return;
+    };
+    let Some((b, _rx2)) = core("touch_center_b", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    a.set_key_geometry(keys.clone());
+    for c in "gaoxing".chars() {
+        tap(&a, &keys, c, 0.0);
+    }
+    type_str(&b, "gaoxing");
+    assert_eq!(a.candidates(0, 7).items, b.candidates(0, 7).items);
+}
+
+/// 没报过几何时带触点的按键与普通按键相同；清除几何后同样。
+#[test]
+fn touch_without_geometry_is_plain() {
+    let Some((m, _rx)) = core("touch_nogeo", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    for c in "gao".chars() {
+        tap(&m, &keys, c, 0.45);
+    }
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+    m.press(PressKey::Backspace, KeySource::Touch);
+    m.press(PressKey::Backspace, KeySource::Touch);
+    m.press(PressKey::Backspace, KeySource::Touch);
+    m.set_key_geometry(keys.clone());
+    m.set_key_geometry(Vec::new());
+    for c in "gao".chars() {
+        tap(&m, &keys, c, 0.45);
+    }
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+}
+
+/// 退格重打：被删的那一键的触点作废，按重打的算。
+#[test]
+fn touch_backspace_retype_uses_new_touch() {
+    let Some((m, _rx)) = core("touch_retype", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'g', 0.45);
+    m.press(PressKey::Backspace, KeySource::Touch);
+    tap(&m, &keys, 'g', 0.0);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+}
+
+/// 移动端关掉邻键纠错后触点不起作用。
+#[test]
+fn touch_respects_mobile_switch() {
+    let Some((m, _rx)) = core("touch_off", "pinyin", |c| {
+        no_assoc(c);
+        c.mobile.correction.proximity = false;
+    }) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    assert!(m.candidates(0, 7).items.iter().all(|t| t != "好"));
+}
+
+/// 关联想并打开码表空码纠错（默认关）。
+fn ct_on(c: &mut Config) {
+    no_assoc(c);
+    c.input.correction.proximity.codetable = true;
+}
+
+/// 五笔：想打 wqvb（你好），w 按到 e 键靠左的边上成了空码 eqvb——候选里有「你好」，选它上屏。
+/// 全按在正中时空码仍是空码。
+#[test]
+fn codetable_empty_code_recalls_by_touch() {
+    let Some((m, _rx)) = core("ct_recall", "wubi86", ct_on) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    for c in "eqvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(m.candidates(0, 7).items.is_empty());
+    for _ in 0..4 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+
+    tap(&m, &keys, 'e', -0.45);
+    for c in "qvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    let win = m.candidates(0, 7);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "你好")
+        .unwrap_or_else(|| panic!("应纠出「你好」：{:?}", win.items));
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("你好")), "{out:?}");
+
+    // 选过之后不把「你好」记到打错的码上：再按正中打这串，仍是空码
+    for c in "eqvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(
+        m.candidates(0, 7).items.is_empty(),
+        "{:?}",
+        m.candidates(0, 7).items
+    );
+}
+
+/// 纠出来的候选不被第五码顶上屏：接着打下一个键，「你好」不上屏。
+#[test]
+fn codetable_recalled_candidate_is_not_pushed_by_next_key() {
+    let Some((m, _rx)) = core("ct_no_push", "wubi86", ct_on) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'e', -0.45);
+    for c in "qvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(m.candidates(0, 7).items.iter().any(|t| t == "你好"));
+    let out = tap(&m, &keys, 'g', 0.0);
+    assert!(!out.ops.contains(&commit("你好")), "{out:?}");
+}
+
+/// 单独的开关默认关：不开就不纠。
+#[test]
+fn codetable_recall_has_its_own_switch() {
+    let Some((m, _rx)) = core("ct_switch", "wubi86", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'e', -0.45);
+    for c in "qvb".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    assert!(m.candidates(0, 7).items.is_empty());
+}
+
+/// 双拼（小鹤）：想打 nihc（你好），h 按到 g 键靠右的边上成了 nigc——候选里有「你好」，选它上屏。
+#[test]
+fn shuangpin_touch_off_center_recalls_neighbor_word() {
+    let Some((m, _rx)) = core("sp_recall", "shuangpin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    tap(&m, &keys, 'n', 0.0);
+    tap(&m, &keys, 'i', 0.0);
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'c', 0.0);
+    let win = m.candidates(0, 7);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "你好")
+        .unwrap_or_else(|| panic!("首页应有「你好」：{:?}", win.items));
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("你好")), "{out:?}");
+}
+
+/// 九宫格数字键的像素几何：三行三列（1 2 3 / 4 5 6 / 7 8 9），只报打拼音的 2–9。
+fn keypad_px() -> Vec<TouchKey> {
+    ('2'..='9')
+        .map(|c| {
+            let i = c as usize - '1' as usize;
+            TouchKey {
+                ch: c,
+                cx: (i % 3) as f32 * 300.0 + 150.0,
+                cy: (i / 3) as f32 * 160.0 + 80.0,
+                w: 300.0,
+                h: 160.0,
+            }
+        })
+        .collect()
+}
+
+/// 按在九宫格的 `k` 键上，触点相对键中心横偏 `dx` 个键宽。
+fn kp_tap(m: &MobileCore, keys: &[TouchKey], k: char, dx: f32) -> KeyOutcome {
+    let b = keys.iter().find(|t| t.ch == k).unwrap();
+    m.press_at(
+        PressKey::Keypad { key: k },
+        KeySource::Touch,
+        b.cx + dx * b.w,
+        b.cy,
+    )
+}
+
+/// 九宫格触点纠错（开关开）：想打 426（好），4 按到了 5 键靠左的边上成了 526——候选里有「好」。
+/// 按在 5 键正中则没有。
+#[test]
+fn keypad_touch_off_center_recalls_neighbor_key_word() {
+    let Some((m, _rx)) = core("kp_recall", "pinyin", |c| {
+        no_assoc(c);
+        c.input.correction.proximity.keypad = true;
+    }) else {
+        return;
+    };
+    let _ = m.set_keypad(true);
+    let keys = keypad_px();
+    m.set_key_geometry(keys.clone());
+    for k in "526".chars() {
+        kp_tap(&m, &keys, k, 0.0);
+    }
+    assert!(
+        !m.candidates(0, 30).items.iter().any(|t| t == "好"),
+        "按在正中不该纠"
+    );
+    for _ in 0..3 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+    kp_tap(&m, &keys, '5', -0.45);
+    kp_tap(&m, &keys, '2', 0.0);
+    kp_tap(&m, &keys, '6', 0.0);
+    let win = m.candidates(0, 30);
+    let at = win
+        .items
+        .iter()
+        .position(|t| t == "好")
+        .unwrap_or_else(|| panic!("应纠出「好」：{:?}", win.items));
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("好")), "{out:?}");
+}
+
+/// 九宫格触点纠错默认关：同样按偏也不纠。报九宫格的键位不影响字母键盘的错拼表。
+#[test]
+fn keypad_touch_recall_is_off_by_default() {
+    let Some((m, _rx)) = core("kp_recall_off", "pinyin", no_assoc) else {
+        return;
+    };
+    let _ = m.set_keypad(true);
+    let keys = keypad_px();
+    m.set_key_geometry(keys.clone());
+    kp_tap(&m, &keys, '5', -0.45);
+    kp_tap(&m, &keys, '2', 0.0);
+    kp_tap(&m, &keys, '6', 0.0);
+    assert!(!m.candidates(0, 30).items.iter().any(|t| t == "好"));
+    for _ in 0..3 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+    // 回到 26 键：邻键错拼仍按字母键盘的邻键关系（nihso 的 s 挨着 a）
+    let _ = m.set_keypad(false);
+    type_str(&m, "nihso");
+    assert!(
+        m.candidates(0, 7).items.iter().any(|t| t == "你好"),
+        "{:?}",
+        m.candidates(0, 7).items
+    );
+}
+
+/// 纠错读法分开看：g 按偏后打 gao，展开页左栏是「全部 / gao / hao / …」。点 gao 只剩没纠错的
+/// （有「高」没「好」），点 hao 只剩纠出来的（有「好」没「高」），点「全部」回到混着看。
+/// 没有纠错候选时左栏照旧，不出「全部」。
+#[test]
+fn leading_readings_split_typed_and_corrected() {
+    let Some((m, _rx)) = core("touch_split", "pinyin", no_assoc) else {
+        return;
+    };
+    let keys = qwerty_px();
+    m.set_key_geometry(keys.clone());
+    for c in "gao".chars() {
+        tap(&m, &keys, c, 0.0);
+    }
+    let plain: Vec<String> = m.leading_readings().into_iter().map(|r| r.label).collect();
+    assert!(
+        !plain.iter().any(|l| l == "全部" || l == "hao"),
+        "{plain:?}"
+    );
+    for _ in 0..3 {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+
+    tap(&m, &keys, 'g', 0.45);
+    tap(&m, &keys, 'a', 0.0);
+    tap(&m, &keys, 'o', 0.0);
+    let list = m.leading_readings();
+    let labels: Vec<&str> = list.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(&labels[..3], ["全部", "gao", "hao"], "{labels:?}");
+    assert!(list[0].selected && !list[1].selected);
+    // 默认读法 gao 已由「全部」顶替，后面接着的是其余读法，不重复列
+    assert_eq!(labels.iter().filter(|l| **l == "gao").count(), 1);
+    let has = |t: &str| m.candidates(0, 60).items.iter().any(|x| x == t);
+    assert!(has("好") && has("高"));
+
+    let pick = |i: usize| {
+        let r = &m.leading_readings()[i];
+        m.set_leading_reading(&r.head, r.orig_len)
+            .expect("读法应仍有效");
+    };
+    pick(1);
+    assert!(has("高") && !has("好"), "{:?}", m.candidates(0, 60).items);
+    assert!(m.leading_readings()[1].selected);
+    pick(2);
+    assert!(has("好") && !has("高"), "{:?}", m.candidates(0, 60).items);
+    assert!(m.leading_readings()[2].selected);
+    // 只看 hao 时选「好」，上屏的就是它
+    let at = m
+        .candidates(0, 60)
+        .items
+        .iter()
+        .position(|t| t == "好")
+        .unwrap();
+    pick(0);
+    assert!(has("好") && has("高"));
+    pick(2);
+    let out = m.select_candidate(at);
+    assert!(out.ops.contains(&commit("好")), "{out:?}");
+}

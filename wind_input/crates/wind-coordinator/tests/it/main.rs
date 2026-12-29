@@ -16,6 +16,7 @@
 mod a2_39_temp_english_hotword_rank;
 mod alt_commit;
 mod arrow_key_select;
+mod assoc_cursor;
 mod assoc_end_to_end;
 mod assoc_eval;
 mod assoc_next_word;

@@ -266,11 +266,13 @@ impl Coordinator {
     /// 通配键不适用于它们（同 `wildcard_enters` 的 overlay 门）；读侧调频
     /// （`apply_freq_rerank`）按通配串查，查无记录 ⇒ 通配结果不参与调频，是有意的。
     ///
+    /// 码表的空码纠错候选同理：缓冲是打错的那串码，候选带的是纠正后的码，按后者记。
+    ///
     /// 先判来源与码再问通配：非码表候选（拼音 / 短语…）不碰引擎管理器。
     pub(crate) fn main_freq_code(&self, buf: &str, cand: &Candidate) -> String {
         if cand.source == CandidateSource::CodeTable
             && !cand.code.is_empty()
-            && self.wildcard_pattern(buf).is_some()
+            && (cand.is_corrected || self.wildcard_pattern(buf).is_some())
         {
             return cand.code.clone();
         }

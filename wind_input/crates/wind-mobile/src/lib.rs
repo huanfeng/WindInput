@@ -53,11 +53,12 @@ mod touch_bindings;
 
 pub use schema_settings::{SchemaSetting, SchemaSettingGroup, SchemaSettingKind, SchemaSettings};
 pub use scheme_form::SchemeForm;
-pub use touch::{KeySource, PressKey};
+pub use touch::{KeySource, PressKey, TouchKey};
 
 use wind_bridge::handler::KeyAction as BridgeKeyAction;
 use wind_bridge::handler::{FocusData, KeyEventData, MessageHandler};
 use wind_config::Config;
+pub use wind_coordinator::NoticeKind;
 use wind_coordinator::{CompositionView, Coordinator, InputProfile, SessionEvent, SessionStatus};
 use wind_host::{KeyProbe, Modifiers};
 use wind_ipc::protocol::{EVENT_KEY_DOWN, FocusLostReason, caret_source};
@@ -199,6 +200,35 @@ pub struct Phrase {
     /// 打这个编码时候选上显示的样子（日期按此刻展开、符号组显示组名）；求值落空为空串。
     /// 列表里只给模板原文（`$Y年$M月$D日`），普通用户看不懂这条是干什么的
     pub preview: String,
+    /// 所属系统短语组的 id（[`PhraseGroup::id`]）；用户短语为空串
+    pub group: String,
+}
+
+/// 一个系统短语组（`phrases/<id>.phrases.toml`）：随包的，或用户装进来、同步过来的。只读，可整组开关。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhraseGroup {
+    pub id: String,
+    pub label: String,
+    /// 随包自带；否则在用户层
+    pub builtin: bool,
+    pub enabled: bool,
+    /// 本平台能用的条数
+    pub entries: u32,
+    /// 不生效的方案 id（电脑上设置，移动端只展示）
+    pub off_schemas: Vec<String>,
+    /// 文件读不了或解析失败
+    pub broken: bool,
+}
+
+/// 一个用户短语分库（`phrases/<名>.phrases.dict.yaml`）。「默认」库（主用户短语）的 `name` 是空串。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhraseLib {
+    pub name: String,
+    pub enabled: bool,
+    pub entries: u32,
+    pub off_schemas: Vec<String>,
+    /// 文件读不了或解析失败
+    pub broken: bool,
 }
 
 /// 一条短语打出来在候选上的样子：只放这一条建层、查它的编码，前几个候选用「 · 」连起来
@@ -419,8 +449,14 @@ pub trait MobileEventSink: Send + Sync {
     fn on_hide_candidates(&self);
     /// 模式真值变化（中英/标点/全半角/简繁/方案短称）
     fn on_status(&self, status: InputStatus);
-    /// 一次性提示（方案切换/模式切换/词库就绪/错误）
-    fn on_toast(&self, text: String);
+    /// 一次性提示。`kind` 说明是状态、结果还是错误，宿主据此决定要不要显示、怎么显示。
+    /// 默认转给 [`Self::on_toast`]：不分类别的宿主只实现那一个即可。
+    fn on_notice(&self, kind: NoticeKind, text: String) {
+        let _ = kind;
+        self.on_toast(text);
+    }
+    /// 不分类别的提示。实现了 [`Self::on_notice`] 的宿主不会收到它。
+    fn on_toast(&self, _text: String) {}
 }
 
 /// 输入法核心会话：一个实例对应宿主一个输入法服务的生命周期。
@@ -517,6 +553,8 @@ impl MobileCore {
         coord.prepare();
         // 拼音类方案：各声母第一次查询的一次性开销提前在后台付掉（见该函数说明）
         coord.prewarm_single_initials();
+        // 个性化落点：本机状态，不随同步走
+        coord.set_touch_model_path(Config::state_dir().map(|d| d.join("touch_model.txt")));
 
         let core = Arc::new(Self {
             coord,
@@ -571,6 +609,19 @@ impl MobileCore {
             self.auto_spaced.store(false, Ordering::Relaxed);
         }
         self.coord.set_preceding_text(&text);
+    }
+
+    /// 光标被挪动或正文被改过之后报（Android `onUpdateSelection`，没有组合区时）：光标前后的
+    /// 正文各几十个字，`selection` = 有选区（`before` 取选区起点之前）。
+    ///
+    /// 核心自己判断这是不是自己上屏的回声；用户挪了光标就收掉旧位置的联想，开着光标联想
+    /// （`[mobile.association] cursor`）时按新位置出联想，候选经界面回调推给宿主。返回是否出了联想。
+    /// 有它就不必再报 [`Self::set_preceding_text`]。
+    pub fn cursor_moved(&self, before: String, after: String, selection: bool) -> bool {
+        if !before.ends_with(' ') {
+            self.auto_spaced.store(false, Ordering::Relaxed);
+        }
+        self.coord.cursor_moved(&before, &after, selection)
     }
 
     /// 焦点获得（对应 Android `onStartInput`）。
@@ -1221,6 +1272,7 @@ impl MobileCore {
                         text: p.text,
                         enabled: p.enabled,
                         is_system: p.is_system,
+                        group: p.group,
                     })
                     .collect()
             }
@@ -1277,11 +1329,162 @@ impl MobileCore {
         Ok(())
     }
 
-    /// 系统短语恢复默认：开关回到默认值（默认关着的仍关着），返回改动条数。用户短语不动。
+    /// 系统短语恢复默认：每条与随包组的开关回到默认值（默认关着的仍关着），返回系统短语条数。
+    /// 用户短语、用户层的组、各组不生效的方案不动。
     pub fn phrases_restore_defaults(&self) -> Result<u64, String> {
         use wind_coordinator::web_host::WebDataHost;
         self.ensure_writable()?;
+        let store = self.coord.user_store().ok_or("无持久化存储")?;
+        let mut changed = false;
+        for g in store.phrase_groups() {
+            let builtin = g.layer == wind_store::phrase_groups::GroupLayer::Builtin;
+            if builtin && g.enabled != g.default_enabled {
+                store
+                    .set_phrase_group_enabled(&g.id, g.default_enabled)
+                    .map_err(|e| e.to_string())?;
+                changed = true;
+            }
+        }
+        if changed {
+            self.phrase_groups_written();
+        }
         Ok(self.coord.restore_system_phrases() as u64)
+    }
+
+    /// 系统短语组（随包在前、用户层在后）。随包组在本平台一条都没有的不列。
+    pub fn phrase_groups(&self) -> Vec<PhraseGroup> {
+        use wind_coordinator::web_host::WebDataHost;
+        use wind_store::phrase_groups::GroupLayer;
+        let Some(store) = self.coord.user_store() else {
+            return Vec::new();
+        };
+        store
+            .phrase_groups()
+            .into_iter()
+            .filter(|g| g.layer != GroupLayer::Builtin || g.broken || !g.entries.is_empty())
+            .map(|g| PhraseGroup {
+                builtin: g.layer == GroupLayer::Builtin,
+                id: g.id,
+                label: g.label,
+                enabled: g.enabled,
+                entries: g.entries.len() as u32,
+                off_schemas: g.off_schemas,
+                broken: g.broken,
+            })
+            .collect()
+    }
+
+    /// 整组开 / 关一个系统短语组，立即生效。
+    pub fn phrase_group_set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        use wind_coordinator::web_host::WebDataHost;
+        self.ensure_writable()?;
+        let store = self.coord.user_store().ok_or("无持久化存储")?;
+        store
+            .set_phrase_group_enabled(id, enabled)
+            .map_err(|e| e.to_string())?;
+        self.phrase_groups_written();
+        Ok(())
+    }
+
+    /// 用户短语的各个分库：「默认」库（`name` 为空串）在最前，其余按名升序。
+    pub fn phrase_libs(&self) -> Vec<PhraseLib> {
+        use wind_coordinator::web_host::WebDataHost;
+        let Some(store) = self.coord.user_store() else {
+            return Vec::new();
+        };
+        let (enabled, off_schemas) = store.phrase_default_scope();
+        let mine = store
+            .list_phrases()
+            .map(|v| v.iter().filter(|p| !p.is_system).count())
+            .unwrap_or(0);
+        let default = PhraseLib {
+            name: String::new(),
+            enabled,
+            entries: mine as u32,
+            off_schemas,
+            broken: false,
+        };
+        std::iter::once(default)
+            .chain(store.list_phrase_libs().into_iter().map(|l| PhraseLib {
+                name: l.name,
+                enabled: l.enabled,
+                entries: l.entries as u32,
+                off_schemas: l.off_schemas,
+                broken: l.broken,
+            }))
+            .collect()
+    }
+
+    /// 整库开 / 关一个分库（`name` 空串 = 默认库），立即生效。
+    pub fn phrase_lib_set_enabled(&self, name: &str, enabled: bool) -> Result<(), String> {
+        self.edit_phrase_libs(|s| s.set_phrase_lib_enabled(name, enabled))
+    }
+
+    /// 一个分库的全部条目。默认库的条目在 [`Self::phrases`] 里，这里不收空名。
+    pub fn phrase_lib_entries(&self, name: &str) -> Result<Vec<Phrase>, String> {
+        use wind_coordinator::web_host::WebDataHost;
+        let store = self.coord.user_store().ok_or("无持久化存储")?;
+        let now = chrono::Local::now();
+        Ok(store
+            .phrase_lib_entries(name)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|p| Phrase {
+                preview: phrase_preview(&p.code, &p.text, now),
+                code: p.code,
+                text: p.text,
+                enabled: p.enabled,
+                is_system: false,
+                group: String::new(),
+            })
+            .collect())
+    }
+
+    /// 往分库加一条；权重同 [`Self::phrase_add`]。
+    pub fn phrase_lib_add(&self, name: &str, code: &str, text: &str) -> Result<(), String> {
+        let (code, text) = (code.trim(), text.trim());
+        if code.is_empty() || text.is_empty() {
+            return Err("编码和内容都不能为空".into());
+        }
+        let weight = wind_store::phrases::DEFAULT_USER_PHRASE_WEIGHT;
+        self.edit_phrase_libs(|s| s.add_phrase_lib_entry(name, code, text, 0, weight))
+    }
+
+    /// 从分库删一条。
+    pub fn phrase_lib_remove(&self, name: &str, code: &str, text: &str) -> Result<(), String> {
+        let key = [(code.to_string(), text.to_string())];
+        self.edit_phrase_libs(|s| s.remove_phrase_lib_entries(name, &key))
+    }
+
+    /// 开 / 关分库里的一条。
+    pub fn phrase_lib_entry_set_enabled(
+        &self,
+        name: &str,
+        code: &str,
+        text: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let key = [(code.to_string(), text.to_string())];
+        self.edit_phrase_libs(|s| s.set_phrase_lib_entries_enabled(name, &key, enabled))
+    }
+
+    fn edit_phrase_libs<E: std::fmt::Display>(
+        &self,
+        f: impl FnOnce(&wind_store::Store) -> Result<(), E>,
+    ) -> Result<(), String> {
+        use wind_coordinator::web_host::WebDataHost;
+        self.ensure_writable()?;
+        let store = self.coord.user_store().ok_or("无持久化存储")?;
+        f(store).map_err(|e| e.to_string())?;
+        self.phrase_groups_written();
+        Ok(())
+    }
+
+    /// 组或分库写过之后让协调器重新加载，与桌面 `phraseGroups.*` / `phraseLibs.*` 同一条路。
+    fn phrase_groups_written(&self) {
+        use wind_coordinator::web_host::WebDataHost;
+        self.coord
+            .apply_user_text_changes(&[wind_store::user_words::PHRASE_GROUPS_CHANGED.to_string()]);
     }
 
     /// 清空该方案（折叠后的数据方案）的全部用户词，返回删除条数。
@@ -1609,7 +1812,7 @@ fn spawn_session_pump(
                         s2t_shown,
                     }),
                     // 桌面的 toast 与状态气泡在核心里已合为一条 Notice
-                    SessionEvent::Notice(text) => sink.on_toast(text),
+                    SessionEvent::Notice { kind, text } => sink.on_notice(kind, text),
                 }
             }
         })

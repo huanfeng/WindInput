@@ -2825,6 +2825,8 @@ pub struct CorrectionConfig {
     pub custom: Vec<String>,
     /// 正确拼音提示。
     pub hint: PinyinHintConfig,
+    /// 邻键纠错。
+    pub proximity: ProximityConfig,
 }
 
 impl Default for CorrectionConfig {
@@ -2835,8 +2837,64 @@ impl Default for CorrectionConfig {
             rules: CorrectionRuleToggles::default(),
             custom: Vec::new(),
             hint: PinyinHintConfig::default(),
+            proximity: ProximityConfig::default(),
         }
     }
+}
+
+/// 邻键纠错（`[input.correction.proximity]`）：按偏到相邻键的拼写按纠正后的出候选。
+/// 设计见 docs/design/key-proximity-correction.md。受纠错总开关（`input.correction.enabled`）管。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ProximityConfig {
+    /// 开关。桌面默认关，移动端取 `[mobile.correction] proximity`。
+    pub enabled: bool,
+    /// 强度档。
+    #[serde(deserialize_with = "crate::tolerant_de::tolerant")]
+    pub strength: ProximityStrength,
+    /// 码表空码纠错：码表方案打出空码时，把其中一键换成邻键再查，查到的作为纠错候选给出。
+    /// 只在邻键纠错开着时有效。默认关：码表用户的习惯是不被干扰，要的人自己开。
+    pub codetable: bool,
+    /// 漏键与多键：全拼下某个音节少按或多按了一个键、打出来不是合法拼写时也纠
+    /// （`zhog` → `zhong`、`guuo` → `guo`）；双拼下纠一对键按反了先后、拼不出音节的情况。
+    /// 只在邻键纠错开着时有效。
+    pub slips: bool,
+    /// 个性化落点：按用户在每个键上实际的落点偏移修正触点判断（只对报触点的宿主有效）。
+    /// 只在本机存每个键的平均偏移，不含输入内容。只在邻键纠错开着时有效。
+    pub adaptive: bool,
+    /// 九宫格也按触点纠（按偏到旁边那个数字键）。默认关：九宫格的键大、一键多字母本就有歧义，
+    /// 再加邻键候选容易乱。只在邻键纠错开着时有效。
+    pub keypad: bool,
+}
+
+impl Default for ProximityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strength: ProximityStrength::default(),
+            codetable: false,
+            slips: true,
+            adaptive: true,
+            keypad: false,
+        }
+    }
+}
+
+/// 邻键纠错的强度档：越高认的邻键越多、可纠的拼写越多，误纠也越多。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProximityStrength {
+    /// 只认同一行的左右邻键，只纠四个字母以上的音节。
+    Conservative,
+    /// 含斜上、斜下的邻键，纠三个字母以上的音节。
+    #[default]
+    Standard,
+    /// 再放宽到两个字母的音节，并收能读成纯声母串的拼写。
+    Aggressive,
+}
+
+impl ProximityStrength {
+    pub const VALUES: &'static [&'static str] = &["conservative", "standard", "aggressive"];
 }
 
 /// 内置纠错规则开关（`[input.correction.rules]`）。
@@ -3343,6 +3401,10 @@ pub struct AssociationConfig {
     /// 词→后继表（离线从 n-gram 模型蒸馏）。
     #[serde(default = "default_true")]
     pub bigram: bool,
+    /// 联想小模型重排（数据是 `assoc/assoc_nn.bin`，没有这个文件时不起作用）：按光标前文给各候选打分，
+    /// 与原有名次相加重排，并补进模型看好的几个词。只作用于智能联想。见 `docs/design/association.md` §4.4。
+    #[serde(default = "default_true")]
+    pub model: bool,
     /// 码表词的文本前缀延伸（「北京」→「大学」）。
     #[serde(default = "default_true")]
     pub prefix: bool,
@@ -3352,6 +3414,12 @@ pub struct AssociationConfig {
     /// 打完一个字就弹一串标点干扰远大于收益；软键盘上打标点要切层，从候选里点更省事。
     #[serde(default)]
     pub punct: bool,
+    /// 光标联想：用户把光标挪到正文里某处（无选区、没在打字）时，按光标前后的正文出联想。
+    ///
+    /// 要宿主报光标前后的正文才有用。桌面默认关：只在记事本类纯文本编辑器里试用，
+    /// 移动端在 [`MobileAssociationConfig::cursor`] 里开。见 `docs/design/association.md` §3.5。
+    #[serde(default)]
+    pub cursor: bool,
 }
 
 impl Default for AssociationConfig {
@@ -3368,8 +3436,10 @@ impl Default for AssociationConfig {
             hint: default_assoc_hint(),
             history: true,
             bigram: true,
+            model: true,
             prefix: true,
             punct: false,
+            cursor: false,
         }
     }
 }
@@ -3405,6 +3475,23 @@ pub struct MobileConfig {
     pub association: MobileAssociationConfig,
     #[serde(default)]
     pub grammar: MobileGrammarConfig,
+    #[serde(default)]
+    pub correction: MobileCorrectionConfig,
+}
+
+/// `[mobile.correction]`：纠错的移动端取值。软键盘按偏邻键远比实体键盘常见，邻键纠错在
+/// 移动端默认开、桌面基线默认关。由引擎按平台挑（[`Config::correction_effective`]）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MobileCorrectionConfig {
+    /// 邻键纠错开关，语义见 [`ProximityConfig::enabled`]。
+    #[serde(default = "default_true")]
+    pub proximity: bool,
+}
+
+impl Default for MobileCorrectionConfig {
+    fn default() -> Self {
+        Self { proximity: true }
+    }
 }
 
 /// `[mobile.grammar]`：拼音整句语法模型的移动端取值。字段语义见 [`PinyinGrammar`]。
@@ -3472,6 +3559,9 @@ pub struct MobileAssociationConfig {
     /// （[`AssociationConfig::backspace_cancels_only`]）；手机上退格就是要删字，吃掉一次成了「删不掉」。
     #[serde(default)]
     pub backspace_cancels_only: bool,
+    /// 移动端开：改字时点到哪，联想就按那里的上下文给。桌面默认关（[`AssociationConfig::cursor`]）。
+    #[serde(default = "default_true")]
+    pub cursor: bool,
 }
 
 impl Default for MobileAssociationConfig {
@@ -3484,6 +3574,7 @@ impl Default for MobileAssociationConfig {
             select_keys_commit: false,
             enter_cancels_only: false,
             backspace_cancels_only: false,
+            cursor: true,
         }
     }
 }
@@ -4527,6 +4618,16 @@ impl Config {
             };
         }
         p
+    }
+
+    /// 纠错配置的生效取值：`Mobile` 时邻键纠错开关换成 `[mobile.correction] proximity`，其余照基线。
+    /// 不进 `Config::load` 的理由同 [`Self::pinyin_effective`]。
+    pub fn correction_effective(&self, overlay: ConfigOverlay) -> CorrectionConfig {
+        let mut c = self.input.correction.clone();
+        if overlay == ConfigOverlay::Mobile {
+            c.proximity.enabled = self.mobile.correction.proximity;
+        }
+        c
     }
 
     /// 全部 emoji 附加模块：内置在前（注册表序），其后是 `emoji/` 目录里用户放置的

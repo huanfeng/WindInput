@@ -20,6 +20,8 @@
 use std::collections::HashSet;
 
 pub mod bigram;
+pub mod cursor;
+pub mod nn;
 pub mod punct;
 
 /// 联想的上文。
@@ -47,6 +49,10 @@ pub const SMART_PREFIX_CAP: usize = 4;
 /// 智能联想里「下一词」最多占几个名额：留几个位置给前缀词与标点（表里每个上文有十来个后继，
 /// 不设限会把名额全占掉）。
 pub const SMART_BIGRAM_CAP: usize = 6;
+
+/// 智能联想里个人学习数据（[`AssocSource::History`]）最多占几个名额。自动学到的下一词跨场景出现，
+/// 不设限时常用上文（「好」「的」）后面一页全是自己以前打过的，别的场景想要的词挤不进来。
+pub const SMART_HISTORY_CAP: usize = 3;
 
 /// 智能联想里前缀词补出部分的最大字数，见 [`AssocKind::keeps`]。
 pub const SMART_PREFIX_TAIL_MAX: usize = 2;
@@ -172,12 +178,13 @@ impl AssocKind {
 
     /// 本档下某个源最多占几个名额（`remaining` 是此刻还剩的总名额）。
     ///
-    /// 智能联想里前缀词与下一词各设上限（[`SMART_PREFIX_CAP`] / [`SMART_BIGRAM_CAP`]），否则大词库下
-    /// 它们占满名额、同栏标点出不来。词语联想整栏就是前缀词，不设限。
+    /// 智能联想里个人历史、前缀词与下一词各设上限（[`SMART_HISTORY_CAP`] / [`SMART_PREFIX_CAP`] /
+    /// [`SMART_BIGRAM_CAP`]），否则它们占满名额、同栏别的源出不来。词语联想整栏就是前缀词，不设限。
     pub fn source_cap(self, src: AssocSource, remaining: usize) -> usize {
         match (self, src) {
             (AssocKind::Smart, AssocSource::Prefix) => remaining.min(SMART_PREFIX_CAP),
             (AssocKind::Smart, AssocSource::Bigram) => remaining.min(SMART_BIGRAM_CAP),
+            (AssocKind::Smart, AssocSource::History) => remaining.min(SMART_HISTORY_CAP),
             _ => remaining,
         }
     }
@@ -237,6 +244,8 @@ pub struct AssocConfig {
     pub hide_after_ms: u64,
     pub history: bool,
     pub bigram: bool,
+    /// 宿主侧消费：用联想小模型重排智能联想（见 [`nn::rerank`]）。
+    pub model: bool,
     pub prefix: bool,
     pub punct: bool,
 }
@@ -253,6 +262,7 @@ impl Default for AssocConfig {
             hide_after_ms: 5000,
             history: true,
             bigram: true,
+            model: true,
             prefix: true,
             // 桌面关：实体键盘上标点一键可达，打完一个字就弹一串标点干扰大于收益。
             punct: false,
@@ -287,6 +297,7 @@ impl AssocConfig {
             hide_after_ms: cfg.hide_after_ms,
             history: cfg.history,
             bigram: cfg.bigram,
+            model: cfg.model,
             prefix: cfg.prefix,
             punct,
         }

@@ -18,6 +18,7 @@
   rustPlatform,
   curl,
   cacert,
+  fetchurl,
   python3,
   version,
 }:

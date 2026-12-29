@@ -52,13 +52,16 @@ struct Dict<'a> {
 fn split_dict(s: &str) -> Dict<'_> {
     let trailing_nl = s.ends_with('\n');
     let lines: Vec<&str> = s.strip_suffix('\n').unwrap_or(s).split('\n').collect();
-    let first = lines
-        .first()
-        .map(|l| l.trim_start_matches('\u{feff}').trim_end());
-    if first == Some("---")
-        && let Some(i) = lines.iter().skip(1).position(|l| l.trim_end() == "...")
+    // `---` 之前允许有说明行（程序写的文件都带一行）和空行，它们算头部的一部分
+    let start = lines.iter().position(|l| {
+        let l = l.trim_start_matches('\u{feff}').trim();
+        !l.is_empty() && !l.starts_with('#')
+    });
+    if let Some(s) = start
+        && lines[s].trim_start_matches('\u{feff}').trim_end() == "---"
+        && let Some(i) = lines[s + 1..].iter().position(|l| l.trim_end() == "...")
     {
-        let cut = i + 2;
+        let cut = s + i + 2;
         return Dict {
             header: lines[..cut].to_vec(),
             body: lines[cut..].to_vec(),
@@ -72,29 +75,31 @@ fn split_dict(s: &str) -> Dict<'_> {
     }
 }
 
-/// 头部 `columns: [code, text, weight]` 里权重列的位置，默认 2。
-fn weight_col(header: &[&str]) -> usize {
+/// 头部 `columns: [code, text, weight]` 里某列的位置；没写 `columns` 或没有该列返回 None。
+fn col_of(header: &[&str], name: &str) -> Option<usize> {
     header
         .iter()
-        .find_map(|l| l.trim().strip_prefix("columns:"))
-        .and_then(|v| {
-            v.trim()
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .split(',')
-                .position(|c| c.trim() == "weight")
-        })
-        .unwrap_or(2)
+        .find_map(|l| l.trim().strip_prefix("columns:"))?
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .position(|c| c.trim() == name)
 }
 
 /// 行的匹配键：「编码（去空白）+ 词」，与 `wind-userdata` 的 `text::format::normalize_key`
 /// 同源但简化（不按方案小写：大小写不同的行保守地视为不同键）。注释/空行以整行为键。
-fn row_key(line: &str) -> String {
+/// `text_first`：首列是词（通用词库），键为「词 + 拼音」，词内空格有意义，拼音可以不写。
+fn row_key(line: &str, text_first: bool) -> String {
     let core = line.trim_end_matches('\r');
     if core.trim().is_empty() || core.trim_start().starts_with('#') {
         return format!("\u{0}raw:{core}");
     }
     let mut f = core.split('\t');
+    if text_first {
+        let (text, py) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+        return format!("{}\t{}", text.trim(), py.trim());
+    }
     match (f.next(), f.next()) {
         (Some(code), Some(text)) => {
             let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
@@ -106,10 +111,11 @@ fn row_key(line: &str) -> String {
 
 type Rows = (Vec<String>, BTreeMap<String, Vec<String>>);
 
-fn rows(body: &[&str]) -> Rows {
+fn rows(d: &Dict) -> Rows {
+    let text_first = col_of(&d.header, "text") == Some(0);
     let (mut order, mut map) = (Vec::new(), BTreeMap::<String, Vec<String>>::new());
-    for l in body {
-        let k = row_key(l);
+    for l in &d.body {
+        let k = row_key(l, text_first);
         if !map.contains_key(&k) {
             order.push(k.clone());
         }
@@ -129,11 +135,11 @@ fn weight_of(lines: &[String], col: usize) -> i64 {
 fn merge_dict(base: Option<&str>, local: &str, remote: &str) -> Merged {
     let (l, r) = (split_dict(local), split_dict(remote));
     let b = base.map(split_dict);
-    let col = weight_col(&l.header);
+    let col = col_of(&l.header, "weight").unwrap_or(2);
     let empty: Rows = (vec![], BTreeMap::new());
-    let (lo, lm) = rows(&l.body);
-    let (ro, rm) = rows(&r.body);
-    let bm = b.as_ref().map(|d| rows(&d.body)).unwrap_or(empty);
+    let (lo, lm) = rows(&l);
+    let (ro, rm) = rows(&r);
+    let bm = b.as_ref().map(rows).unwrap_or(empty);
     let bm = &bm.1;
 
     let mut conflicts = Vec::new();
@@ -249,6 +255,10 @@ fn merge_table(
                     )))
                 }
                 (Some(a), Some(c)) => {
+                    if let Some(v) = merge_by_id(bv, a, c, &path, conflicts) {
+                        out.insert(k.clone(), v);
+                        continue;
+                    }
                     conflicts.push(Conflict {
                         key: path,
                         kept: show(a),
@@ -264,6 +274,54 @@ fn merge_table(
         }
     }
     out
+}
+
+/// 数组的每一项都是带唯一字符串 `id` 的表 ⇒ 按序给出 `(id, 表)`；否则 None。
+fn id_items(v: &toml::Value) -> Option<Vec<(&str, &toml::Table)>> {
+    let mut seen = std::collections::BTreeSet::new();
+    v.as_array()?
+        .iter()
+        .map(|e| {
+            let t = e.as_table()?;
+            let id = t.get("id")?.as_str()?;
+            seen.insert(id).then_some((id, t))
+        })
+        .collect()
+}
+
+/// 登记类数组（`[[dict]]` / `[[group]]` / `[[lib]]` 等）按 `id` 逐项三方合并；
+/// 任一方不是这种形状时返回 None，由调用方按整值处理。
+fn merge_by_id(
+    b: Option<&toml::Value>,
+    l: &toml::Value,
+    r: &toml::Value,
+    path: &str,
+    conflicts: &mut Vec<Conflict>,
+) -> Option<toml::Value> {
+    let (li, ri) = (id_items(l)?, id_items(r)?);
+    let bi = match b {
+        Some(v) => id_items(v)?,
+        None => vec![],
+    };
+    let ids = |v: &[(&str, &toml::Table)]| v.iter().map(|x| x.0.to_string()).collect::<Vec<_>>();
+    let table = |v: &[(&str, &toml::Table)]| -> toml::Table {
+        v.iter()
+            .map(|(id, t)| (id.to_string(), toml::Value::Table((*t).clone())))
+            .collect()
+    };
+    let mut merged = merge_table(&table(&bi), &table(&li), &table(&ri), path, conflicts);
+    // 顺序随改过顺序的一方，都改过随本地；另一方独有的项接在后面
+    let (first, second) = if ids(&li) == ids(&bi) {
+        (&ri, &li)
+    } else {
+        (&li, &ri)
+    };
+    let items = first
+        .iter()
+        .chain(second)
+        .filter_map(|(id, _)| merged.remove(*id))
+        .collect();
+    Some(toml::Value::Array(items))
 }
 
 // ───────────────────────── 冲突副本命名 ─────────────────────────
@@ -455,6 +513,139 @@ mod tests {
         let r = "x = 1\n";
         let o = merge("c.toml", Some(b.as_bytes()), l.as_bytes(), r.as_bytes()).unwrap();
         assert_eq!(o.content, l.as_bytes());
+    }
+
+    /// 带说明行的文件（程序写出的都是这样）。
+    const BANNER: &str = "# 清风输入法 · 测试\n\n";
+
+    #[test]
+    fn dict_header_behind_banner_is_still_a_header() {
+        let b = format!("{BANNER}{}", dict(&["a\t啊\t1"]));
+        let l = b.replace("name: u", "name: local");
+        let r = b.replace("name: u", "name: remote") + "b\t吧\t1\n";
+        let out = merge(
+            "x.dict.yaml",
+            Some(b.as_bytes()),
+            l.as_bytes(),
+            r.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out.content).unwrap(),
+            l.clone() + "b\t吧\t1\n",
+            "远端的头部行不能混进正文"
+        );
+        assert_eq!(out.conflicts.len(), 1);
+        // 只有一方改头部：随改的一方
+        let only_rows = b.clone() + "b\t吧\t1\n";
+        let l2 = b.replace("name: u", "name: v");
+        assert_eq!(m(Some(&b), &only_rows, &l2), l2.clone() + "b\t吧\t1\n");
+    }
+
+    #[test]
+    fn dict_leading_comments_without_header_stay_in_body() {
+        let b = "# 说明\na\t啊\t1\n";
+        let l = "# 说明\na\t啊\t1\nb\t吧\t1\n";
+        let r = "# 说明\na\t啊\t3\n";
+        assert_eq!(m(Some(b), l, r), "# 说明\na\t啊\t3\nb\t吧\t1\n");
+    }
+
+    #[test]
+    fn dict_text_first_rows_match_by_text_and_pinyin() {
+        let h = format!("{BANNER}---\nname: u\ncolumns: [text, pinyin, weight]\n...\n");
+        let d = |rows: &[&str]| format!("{h}{}\n", rows.join("\n"));
+        let b = d(&["训练集", "new york"]);
+        let l = d(&["训练集\t\t500", "new york"]);
+        let r = d(&["训练集\t\t800", "new york", "newyork", "行长\thang zhang"]);
+        assert_eq!(
+            m(Some(&b), &l, &r),
+            d(&["训练集\t\t800", "new york", "newyork", "行长\thang zhang"])
+        );
+    }
+
+    fn mt(b: Option<&str>, l: &str, r: &str) -> (toml::Table, Vec<Conflict>) {
+        let o = merge(
+            "index.toml",
+            b.map(str::as_bytes),
+            l.as_bytes(),
+            r.as_bytes(),
+        )
+        .unwrap();
+        let t = std::str::from_utf8(&o.content).unwrap().parse().unwrap();
+        (t, o.conflicts)
+    }
+    fn ids(t: &toml::Table, key: &str) -> Vec<String> {
+        let items = t[key].as_array().unwrap();
+        items
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn toml_registrations_added_on_both_sides_are_all_kept() {
+        for key in ["dict", "group", "lib"] {
+            let e = |id: &str| format!("[[{key}]]\nid = \"{id}\"\nenabled = true\n");
+            let b = e("a");
+            let (l, r) = (b.clone() + &e("b"), b.clone() + &e("c"));
+            let (t, c) = mt(Some(&b), &l, &r);
+            assert_eq!(ids(&t, key), ["a", "b", "c"]);
+            assert!(c.is_empty());
+            // 首次同步没有祖先
+            let (t, c) = mt(None, &l, &r);
+            assert_eq!(ids(&t, key), ["a", "b", "c"]);
+            assert!(c.is_empty());
+        }
+    }
+
+    #[test]
+    fn toml_registrations_merge_field_by_field() {
+        let b = "[[lib]]\nid = \"a\"\nenabled = true\n[[lib]]\nid = \"b\"\n[[lib]]\nid = \"c\"\n";
+        // 本地：a 停用，删 b、c；远端：a 停用某方案，改 c
+        let l = "[[lib]]\nid = \"a\"\nenabled = false\n";
+        let r = "[[lib]]\nid = \"a\"\nenabled = true\noff_schemas = [\"pinyin\"]\n[[lib]]\nid = \"b\"\n[[lib]]\nid = \"c\"\nenabled = false\n";
+        let (t, c) = mt(Some(b), l, r);
+        assert_eq!(ids(&t, "lib"), ["a", "c"], "删除生效，一删一改保留改");
+        assert_eq!(t["lib"][0]["enabled"].as_bool(), Some(false));
+        assert_eq!(t["lib"][0]["off_schemas"][0].as_str(), Some("pinyin"));
+        assert!(c.is_empty());
+
+        // 同一项同一字段两边改得不同：本地胜，只报告这个字段
+        let l = b.replace("enabled = true", "enabled = 1");
+        let r = b.replace("enabled = true", "enabled = 2");
+        let (t, c) = mt(Some(b), &l, &r);
+        assert_eq!(t["lib"][0]["enabled"].as_integer(), Some(1));
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].key, "lib.a.enabled");
+    }
+
+    #[test]
+    fn toml_registration_order_follows_the_side_that_reordered() {
+        let e = |id: &str, n: i32| format!("[[d]]\nid = \"{id}\"\nn = {n}\n");
+        let b = e("a", 0) + &e("b", 0);
+        let l = e("a", 1) + &e("b", 0);
+        let r = e("b", 0) + &e("a", 0);
+        for (x, y) in [(&l, &r), (&r, &l)] {
+            let (t, c) = mt(Some(&b), x, y);
+            assert_eq!(ids(&t, "d"), ["b", "a"]);
+            assert_eq!(t["d"][1]["n"].as_integer(), Some(1));
+            assert!(c.is_empty());
+        }
+    }
+
+    #[test]
+    fn toml_arrays_without_unique_ids_stay_whole() {
+        let b = "[[apps]]\nprocess = \"a\"\n";
+        let l = "[[apps]]\nprocess = \"b\"\n";
+        let r = "[[apps]]\nprocess = \"c\"\n";
+        let (t, c) = mt(Some(b), l, r);
+        assert_eq!(t["apps"][0]["process"].as_str(), Some("b"));
+        assert_eq!((c.len(), c[0].key.as_str()), (1, "apps"));
+        // id 重复时逐项合并会丢行
+        let dup = "[[d]]\nid = \"a\"\n[[d]]\nid = \"a\"\nx = 1\n";
+        let (t, c) = mt(None, dup, "[[d]]\nid = \"b\"\n");
+        assert_eq!(ids(&t, "d"), ["a", "a"]);
+        assert_eq!(c.len(), 1);
     }
 
     #[test]

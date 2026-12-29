@@ -9,6 +9,13 @@
 //! 查完立刻还原缓冲，候选的 `consumed_length` 换算回原始缓冲，选词、续打、词频记账全走现成的分步上屏。
 //! 缓冲没有被改写过，编码栏显示的始终是用户打的那串。
 //!
+//! # 纠错读法
+//! 邻键纠错会把「按偏的键换成邻键再解一遍」得到的词并进候选（打 `gao`、g 按在靠 h 一侧 → 候选里
+//! 既有「高」也有「好」），两种读法的词混在一起。候选里有这种纠错候选时，左栏改成：
+//! 「全部」（混着看，默认）→ 所打的那串（只看没纠错的）→ 各个纠正后的读法（只看那一种）→
+//! 其余的首单元读法。前三类是**整串**的读法，筛的是候选、不改查询；用 `orig_len == 0` 与首单元
+//! 读法区分，[`LeadingReading::head`] 里放筛选键（宿主原样传回即可）。九宫格不做。
+//!
 //! 光标默认不参与引擎查询；`input.caret_scoped_candidates` 打开时按光标截断，与本模块的读法改写无关。
 
 use wind_bridge::handler::KeyAction;
@@ -31,7 +38,78 @@ pub struct Applied {
     pub segs: usize,
 }
 
+/// 筛选项的 `head`：只看没纠错的候选。纠错读法的 `head` 是 [`FILTER_PREFIX`] + 改写后的串。
+pub(crate) const FILTER_TYPED: &str = "=";
+pub(crate) const FILTER_PREFIX: &str = "=";
+/// 左栏「混着看」那一条的文字
+const LABEL_ALL: &str = "全部";
+/// 至多列几种纠正后的读法（其余的仍在「全部」里）
+const MAX_CORRECTION_GROUPS: usize = 3;
+
+/// 一次不带筛选的候选里纠错候选的分组（纯数据，随缓冲失效）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorrectionGroups {
+    pub buffer: String,
+    /// 有没有没纠错的候选（没有就不列「所打的那串」）
+    pub has_typed: bool,
+    /// `(显示的读法, 改写后的串)`，按候选里首次出现的先后
+    pub groups: Vec<(String, String)>,
+}
+
+/// 候选属于哪种纠正后的读法：改写重解得来的按改写后的串分；不是纠错候选 → `None`。
+fn correction_key(c: &wind_candidate::Candidate) -> Option<&str> {
+    if !c.is_corrected {
+        return None;
+    }
+    c.meta.corrected_input.as_deref()
+}
+
+/// 从候选里收纠错读法（纯函数）。`pinyin_label`：双拼下改写后的串是击键，显示要用候选的全拼码。
+pub(crate) fn correction_groups_of(
+    buffer: &str,
+    candidates: &[wind_candidate::Candidate],
+    pinyin_label: bool,
+) -> Option<CorrectionGroups> {
+    let mut groups: Vec<(String, String)> = Vec::new();
+    for c in candidates {
+        let Some(key) = correction_key(c) else {
+            continue;
+        };
+        if groups.iter().any(|(_, k)| k == key) {
+            continue;
+        }
+        if groups.len() == MAX_CORRECTION_GROUPS {
+            break;
+        }
+        let label = if pinyin_label && !c.code.is_empty() {
+            c.code.clone()
+        } else {
+            key.to_string()
+        };
+        groups.push((label, key.to_string()));
+    }
+    (!groups.is_empty()).then(|| CorrectionGroups {
+        buffer: buffer.to_string(),
+        has_typed: candidates.iter().any(|c| !c.is_corrected),
+        groups,
+    })
+}
+
 impl Applied {
+    /// 是不是「纠错读法」的筛选（整串的读法，不改查询）
+    pub(crate) fn is_filter(&self) -> bool {
+        self.orig_len == 0 && self.head.starts_with(FILTER_PREFIX)
+    }
+
+    /// 筛选下这条候选留不留
+    fn keeps(&self, c: &wind_candidate::Candidate) -> bool {
+        match self.head.strip_prefix(FILTER_PREFIX) {
+            Some("") => !c.is_corrected,
+            Some(key) => correction_key(c) == Some(key),
+            None => true,
+        }
+    }
+
     /// 这份选择对缓冲 `buffer` 还有没有效。
     ///
     /// 全键盘：缓冲一变就失效。九宫格：锁定的那一段（前 `orig_len` 字节）没变就仍有效——锁定后
@@ -39,6 +117,9 @@ impl Applied {
     pub(crate) fn covers(&self, buffer: &str, segs: usize, keypad: bool) -> bool {
         if !keypad {
             return self.buffer == buffer;
+        }
+        if self.is_filter() {
+            return false;
         }
         self.segs == segs
             && self.orig_len > 0
@@ -383,7 +464,7 @@ impl Coordinator {
 
     /// 首单元的读法列表（展开页左栏画它）；没得选 / 不是拼音 → 空
     pub fn leading_readings(&self) -> Vec<LeadingReading> {
-        let (buffer, applied, segs) = {
+        let (buffer, applied, segs, groups) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.active.is_some() {
                 return Vec::new();
@@ -392,14 +473,27 @@ impl Coordinator {
                 st.input_buffer.clone(),
                 st.leading.clone(),
                 st.committed_segs.len(),
+                st.correction_groups.clone(),
             )
         };
         // 九宫格列的是下一段（还没选），没有「当前生效」的那条
         let keypad = self.keypad_active();
         let applied = applied.filter(|a| a.covers(&buffer, segs, keypad));
         let current = applied.as_ref().map(|a| (a.head.clone(), a.orig_len));
-        self.leading_all(&buffer, applied.as_ref())
-            .into_iter()
+        let mut all = self.leading_all(&buffer, applied.as_ref().filter(|a| !a.is_filter()));
+        if !keypad && let Some(g) = groups.filter(|g| g.buffer == buffer) {
+            // 首条默认读法与「全部」是同一回事，换成「全部」；其后插所打的串与各纠正读法
+            let rest = all.split_off(all.len().min(1));
+            all = vec![(LABEL_ALL.to_string(), String::new(), 0)];
+            if g.has_typed {
+                all.push((self.typed_label(&buffer), FILTER_TYPED.to_string(), 0));
+            }
+            for (label, key) in g.groups {
+                all.push((label, format!("{FILTER_PREFIX}{key}"), 0));
+            }
+            all.extend(rest);
+        }
+        all.into_iter()
             .enumerate()
             .map(|(i, (label, head, orig_len))| LeadingReading {
                 selected: !keypad
@@ -437,6 +531,52 @@ impl Coordinator {
             caret_pos,
             text,
         }))
+    }
+
+    /// 所打的那串在左栏怎么写：全拼就是缓冲本身，双拼写成各击键对的拼音。
+    fn typed_label(&self, buffer: &str) -> String {
+        if !self.engine_mgr.is_shuangpin() {
+            return buffer.to_string();
+        }
+        let units = self.engine_mgr.shuangpin_units(buffer);
+        if units.is_empty() {
+            return buffer.to_string();
+        }
+        units.into_iter().map(|(py, _, _)| py).collect()
+    }
+
+    /// 记下这一轮（不带筛选的）候选里的纠错读法，供左栏列出。
+    pub(crate) fn note_correction_groups(&self, state: &mut State) {
+        // 绝大多数按键没有改写纠错候选：先看候选，别为此每键去问方案（那会读方案文件）
+        let any = state.candidates.iter().any(|c| correction_key(c).is_some());
+        state.correction_groups = if any && !self.keypad_active() {
+            correction_groups_of(
+                &state.input_buffer,
+                &state.candidates,
+                self.engine_mgr.is_shuangpin(),
+            )
+        } else {
+            None
+        };
+    }
+
+    /// [`Self::build_candidates`] 的「纠错读法」版本：照常查，再只留选中的那一类。
+    /// 筛完一条不剩（纠错候选这一轮没出现）就不筛，并撤掉这个选择。
+    pub(crate) fn build_candidates_filtered(
+        &self,
+        state: &mut State,
+        limit: usize,
+        applied: &Applied,
+    ) -> (usize, InputOutcome) {
+        let result = self.build_candidates(state, limit);
+        self.note_correction_groups(state);
+        if state.candidates.iter().any(|c| applied.keeps(c)) {
+            state.candidates.retain(|c| applied.keeps(c));
+            state.sentence_pool.retain(|c| applied.keeps(c));
+        } else {
+            state.leading = None;
+        }
+        result
     }
 
     /// [`Self::build_candidates`] 的「首单元读法」版本：按改写后的查询串问引擎，还原缓冲，

@@ -37,6 +37,43 @@ inline bool ShouldInjectTrigger(std::size_t pendingBefore, std::uint64_t msSince
 {
     return pendingBefore == 0 || msSinceLastTrigger >= kTriggerStaleMs;
 }
+
+// 修饰键按住时光标移动发不出去（会变成 Shift+方向键选中文字），先记下、松开后补发。
+enum class CaretMove
+{
+    Left,  // 配对上屏后退回两段之间
+    Right, // 跳出一层：越过右段
+    Other, // 删除等，不参与抵消
+};
+
+struct DeferredPairMove
+{
+    std::uint16_t vk = 0;
+    int count = 0; // 可以为 0：移动已抵消，但仍要吃掉那次修饰键松开，免得误切中英文
+    bool active = false;
+    int unmovedLayers = 0; // 本次按住期间上屏、光标还停在右段之外的配对层数
+};
+
+// 记一次待补发的移动。
+//
+// - Left 整条覆盖：只有最后一次配对的定位有意义，count 是这一次要走的格数，保留旧值会让
+//   多字符右段（`-->`）停错位置。
+// - Right 先抵消：要跳出的那层若还没退回去，光标本就在右段之外，再右移会越过后面的正文。
+//   没有可抵消的层时与已有的 Right 累加（按住 Shift 连跳两层要走两层的格数）。
+inline void DeferPairMove(DeferredPairMove& p, CaretMove move, std::uint16_t vk, int count)
+{
+    if (move == CaretMove::Right && p.unmovedLayers > 0)
+    {
+        p.unmovedLayers--;
+        p.count = 0;
+        return;
+    }
+    const bool accumulate = move == CaretMove::Right && p.active && p.vk == vk;
+    p.count = accumulate ? p.count + count : count;
+    p.vk = vk;
+    p.active = true;
+    p.unmovedLayers = move == CaretMove::Left ? p.unmovedLayers + 1 : 0;
+}
 } // namespace wind::paircommit
 
 #endif // WIND_PAIR_COMMIT_POLICY_H

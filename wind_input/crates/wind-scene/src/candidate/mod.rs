@@ -1082,7 +1082,14 @@ impl CandidateScene {
         // 翻页栏并入独立编码栏行（右对齐，swap 时随编码区沉底）：需开关开启 + 有独立编码栏 +
         // 翻页栏可见。这是两条落点之一，内联编码那条是下方的 `pager_in_inline_row`（判据含
         // `list_vertical`，没法在此合并）；都不满足才回退候选行尾 / 竖排底部独立行。
+        // 皮肤给翻页栏单独留了槽位时按皮肤摆，两条落点都不走。
+        let pager_in_slot = self
+            .skin_geom
+            .as_ref()
+            .and_then(|g| g.slots())
+            .is_some_and(|s| s.footer.is_some());
         let pager_will_inline = inp.opts.pager_in_preedit
+            && !pager_in_slot
             && !inp.preedit.is_empty()
             && !inp.preedit_embedded
             && inp.pager_visible();
@@ -1695,6 +1702,7 @@ impl CandidateScene {
         // 翻页栏本就在该行末尾）；排除旋转态：内联编码在旋转包裹层内部，翻页栏跟进去会一起
         // 转 90°，那一档维持底部独立行。
         let pager_in_inline_row = inp.opts.pager_in_preedit
+            && !pager_in_slot
             && !inp.preedit.is_empty()
             && inp.preedit_embedded
             && list_vertical

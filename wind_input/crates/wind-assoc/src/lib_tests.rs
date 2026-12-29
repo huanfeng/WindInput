@@ -522,7 +522,7 @@ fn smart_dedups_by_continuation() {
     );
 }
 
-/// 移动端段只该动 kind / mode / punct / space_commits，其余五项一律走基线——它们当前没有平台差异。
+/// 移动端段只该动 kind / mode / punct / space_commits，其余各项一律走基线——它们当前没有平台差异。
 ///
 /// 守两个方向：键加进 `[mobile.association]` 却忘了在 `from_config` 放行（手机上改了没反应）；
 /// 误把不该分平台的字段接上移动端段。
@@ -533,6 +533,7 @@ fn mobile_section_does_not_touch_other_fields() {
         hide_after_ms: 1234,
         history: false,
         bigram: false,
+        model: false,
         prefix: false,
         ..Default::default()
     };
@@ -542,6 +543,7 @@ fn mobile_section_does_not_touch_other_fields() {
     assert_eq!(got.hide_after_ms, 1234);
     assert!(!got.history);
     assert!(!got.bigram);
+    assert!(!got.model);
     assert!(!got.prefix);
 }
 
@@ -603,6 +605,7 @@ fn config_defaults_agree_with_runtime_defaults() {
     assert_eq!(from_cfg.hide_after_ms, rt.hide_after_ms);
     assert_eq!(from_cfg.history, rt.history);
     assert_eq!(from_cfg.bigram, rt.bigram);
+    assert_eq!(from_cfg.model, rt.model);
     assert_eq!(from_cfg.prefix, rt.prefix);
     assert_eq!(from_cfg.punct, rt.punct);
 }

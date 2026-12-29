@@ -623,12 +623,7 @@ private:
     void _DropPendingAsyncCommits();
 
     // Pending auto-pair action (deferred until modifiers released)
-    struct PendingPairAction {
-        WORD vk = 0;
-        int count = 0;
-        bool active = false;
-    };
-    PendingPairAction _pendingPairAction;
+    wind::paircommit::DeferredPairMove _pendingPairAction;
 
     // English auto-pair engine (handles pairing in English mode)
     PairEngine _englishPairEngine;

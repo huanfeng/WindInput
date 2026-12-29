@@ -275,28 +275,19 @@ cargo_build_universal() {
     return 0
 }
 
-# 互传任意文件（feature any-file）：dev 变体与测试版（版本号带预发布后缀）开，正式版不开。
-# 服务、同步进程与设置程序须同开同关；规则同 scripts/dev.sh 的 any_file_on。
-# 结果放进 ANY_FILE_ARGS；展开时用 ${x[@]+...} 写法，bash 3.2 的 set -u 下空数组会报错。
-ANY_FILE_ARGS=()
-set_any_file_args() {
-    ANY_FILE_ARGS=()
-    if [[ "$VARIANT" == dev || "$(repo_version)" == *-* ]]; then
-        ANY_FILE_ARGS=(--features any-file)
-    fi
-}
+# 互传任意文件（feature any-file）：服务、同步进程与设置程序须同开同关。
+ANY_FILE_ARGS=(--features any-file)
 
 build_service() {
-    set_any_file_args
     if [[ $UNIVERSAL -eq 1 ]]; then
         bold "==> 编译 Rust service ($VARIANT, universal)"
         cargo_build_universal "$RUST_DIR" "$PROFILE_SUBDIR" wind_input \
-            "${CARGO_BUILD_ARGS[@]}" ${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"} -p wind_service || return 1
+            "${CARGO_BUILD_ARGS[@]}" "${ANY_FILE_ARGS[@]}" -p wind_service || return 1
         cargo_build_universal "$RUST_DIR" "$PROFILE_SUBDIR" wind_input_sync \
-            "${CARGO_BUILD_ARGS[@]}" ${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"} -p wind_sync_host || return 1
+            "${CARGO_BUILD_ARGS[@]}" "${ANY_FILE_ARGS[@]}" -p wind_sync_host || return 1
     else
         bold "==> 编译 Rust service ($VARIANT)"
-        ( cd "$RUST_DIR" && cargo build "${CARGO_BUILD_ARGS[@]}" ${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"} -p wind_service -p wind_sync_host ) || return 1
+        ( cd "$RUST_DIR" && cargo build "${CARGO_BUILD_ARGS[@]}" "${ANY_FILE_ARGS[@]}" -p wind_service -p wind_sync_host ) || return 1
     fi
     return 0
 }
@@ -579,8 +570,7 @@ build_setting() {
         disp="清风输入法设置"; exe_name="wind_setting"
         bid="com.wails.wind_setting"; cargo_sub="release"; cargo_flags=(--release)
     fi
-    set_any_file_args
-    cargo_flags+=(${ANY_FILE_ARGS[@]+"${ANY_FILE_ARGS[@]}"})
+    cargo_flags+=("${ANY_FILE_ARGS[@]}")
     local APP_BUNDLE="$MACOS_DIR/build/$disp.app"
 
     # 1. cargo build (wind_setting package → target/[universal/]<sub>/wind_setting)。
@@ -895,8 +885,10 @@ FROST_CELLS="exthot idiom place history name name2 sport geography animal comput
 FROST_OTHERS_EXCLUDE="著名表演艺术家"
 
 # 按分组标题过滤 rime-frost 的 OpenCC 杂项表：$1 源，$2 目标。同 scripts/dev.sh 的同名函数。
+# LC_ALL=C 不能省：macOS 自带 awk 的 `==` 按语言环境排序规则比较，en_US.UTF-8 下纯中文串一律相等，
+# 会把几乎所有分组都当成要剔除的那组。
 strip_frost_sections() {
-    awk -v excl="$FROST_OTHERS_EXCLUDE" '
+    LC_ALL=C awk -v excl="$FROST_OTHERS_EXCLUDE" '
         BEGIN { n = split(excl, ex, " ") }
         /^----------[^\t]*\t-+[ \t]*$/ {
             name = $0; sub(/^-+/, "", name); sub(/\t.*$/, "", name)
@@ -905,6 +897,7 @@ strip_frost_sections() {
         }
         !skip { print }
     ' "$1" > "$2"
+    grep -q '^----------偏旁部首' "$2" || { err "$2 的分组被误删"; return 1; }
 }
 
 # 把 rime 主表 import_tables 里**没随包**的子表、以及全部 cn_dicts_cell/ 细胞词库注释掉（就地改写）。

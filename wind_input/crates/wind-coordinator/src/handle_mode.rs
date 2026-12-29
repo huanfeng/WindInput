@@ -8,6 +8,7 @@ use crate::coordinator::{
 };
 use crate::pipeline::{ModeKind, RewindOrigin};
 use crate::preedit_cursor;
+use crate::session_output::NoticeKind;
 use crate::theme_style::ThemeStyle;
 use tracing::{debug, info, warn};
 use wind_bridge::handler::KeyAction;
@@ -1202,10 +1203,10 @@ impl Coordinator {
             self.push_switch_commit(&commit);
         } else {
             let name = self.engine_mgr.schema_name(&id);
-            self.show_tip(&format!(
-                "{}加载失败",
-                if name.is_empty() { &id } else { &name }
-            ));
+            self.show_tip_kind(
+                NoticeKind::Error,
+                &format!("{}加载失败", if name.is_empty() { &id } else { &name }),
+            );
         }
     }
 
@@ -1219,6 +1220,46 @@ impl Coordinator {
     pub fn set_keypad(&self, on: bool) {
         self.engine_mgr
             .set_keypad(on.then(|| std::sync::Arc::new(wind_engine::pinyin::t9::KeypadMap::t9())));
+    }
+
+    /// 设置宿主触屏键盘的几何，供邻键纠错算触点备选键：每项 `(字符, 中心 x, 中心 y, 宽, 高)`，
+    /// 空表 = 清除。换布局时调用。
+    pub fn set_key_geometry(&self, keys: &[(char, f32, f32, f32, f32)]) {
+        use wind_engine::proximity::{KeyBox, KeyGeometry};
+        let geometry = (!keys.is_empty()).then(|| {
+            KeyGeometry::new(
+                keys.iter()
+                    .map(|&(ch, cx, cy, w, h)| KeyBox {
+                        chars: ch.to_string(),
+                        cx,
+                        cy,
+                        w,
+                        h,
+                    })
+                    .collect(),
+            )
+        });
+        self.engine_mgr.set_key_geometry(geometry);
+    }
+
+    /// 个性化落点模型的存盘文件（见 `EngineManager::set_touch_model_path`）。
+    pub fn set_touch_model_path(&self, path: Option<std::path::PathBuf>) {
+        self.engine_mgr.set_touch_model_path(path);
+    }
+
+    /// 个性化落点已学的样本数（见 `EngineManager::touch_model_samples`）。
+    pub fn touch_model_samples(&self) -> usize {
+        self.engine_mgr.touch_model_samples()
+    }
+
+    /// 清空个性化落点（见 `EngineManager::clear_touch_model`）。
+    pub fn clear_touch_model(&self) -> std::io::Result<usize> {
+        self.engine_mgr.clear_touch_model()
+    }
+
+    /// 报一次触摸按键的触点（见 `EngineManager::note_touch`）；须在该键进按键链之前调用。
+    pub fn note_touch(&self, ch: char, x: f32, y: f32) {
+        self.engine_mgr.note_touch(ch, x, y);
     }
 
     /// 指定方案能否用九宫格输入（见 `EngineManager::keypad_supported_of`）。
@@ -1729,10 +1770,13 @@ impl Coordinator {
         // 先问可加载性再动编码：加载失败时用户还留在原方案，那串码必须原封不动。
         if !self.engine_mgr.ensure_schema(schema_id) {
             let name = self.engine_mgr.schema_name(schema_id);
-            self.show_tip(&format!(
-                "{}加载失败",
-                if name.is_empty() { schema_id } else { &name }
-            ));
+            self.show_tip_kind(
+                NoticeKind::Error,
+                &format!(
+                    "{}加载失败",
+                    if name.is_empty() { schema_id } else { &name }
+                ),
+            );
             return SwitchCommit::default();
         }
         // 取值必须早于 `switch_schema`：上屏记账取的是当前活跃方案（见 `take_input_on_schema_switch`）。

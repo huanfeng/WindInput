@@ -3469,7 +3469,7 @@ impl MessageHandler for Coordinator {
             );
             // 先放锁再显示：show_tip 内部要重新取 state 锁读坐标，持锁调用会自死锁。
             drop(state);
-            self.show_tip(&self.status_indicator_text());
+            self.show_status_tip();
             state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         }
         // 无占位的联想（`assoc_placeholder = "none"`）：宿主里没有组合，WPS 等会在上屏后

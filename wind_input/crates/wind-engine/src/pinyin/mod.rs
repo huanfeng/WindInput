@@ -471,6 +471,13 @@ fn abbrev_index_limit(key: &str) -> usize {
 /// `pinyin_eval` D 类受控对比与 `tests/grammar_axis_shift.rs`。
 const MIXED_SENTENCE_MIN_LOGP_PER_CHAR: f64 = -8.0;
 
+/// 混合简拼整句从中间拆开了一个纠错拼写（`womenbuyognqu` 的 `yogn` 读成 哟 + g|n「给你」）时，
+/// 与纠错整句比较要让的分（对数域）。开着这条规则，这几个键连打多半是错拼。
+///
+/// 只改两条整句的先后，不动词图，故开纠错仍不会减少候选。取值依据见
+/// docs/architecture/candidate-sorting-rules.md「拼音常量的取值依据」。
+const CORRECTION_SPLIT_PENALTY: f64 = 10.0;
+
 /// 混合整句解码（step 2b）的最短击键串。
 ///
 /// 至少要容得下「一个简拼段（2 字母）+ 一个全拼音节（2 字母）」，再短就不存在混合形态，
@@ -817,6 +824,16 @@ pub struct PinyinEngine {
 
 /// 整句恰为被屏蔽的文字时，N-best 在原有条数上多取几条找替补。
 const BLOCKED_SENTENCE_EXTRA: usize = 3;
+
+/// `boundary`（混合整句的音节起始位）是否落在 `syls` 某个纠错拼写的内部。
+fn splits_correction(trie: &SyllableTrie, syls: &[String], boundary: u64) -> bool {
+    let mut at = 0;
+    syls.iter().any(|s| {
+        let inside = at + 1..(at + s.len()).min(64);
+        at += s.len();
+        trie.is_correction_spelling(s) && inside.into_iter().any(|i| boundary >> i & 1 == 1)
+    })
+}
 
 /// 整句文字是否被屏蔽（解码失败的空路径不算）。
 fn sentence_blocked(blocked: &HashSet<String>, words: &[String]) -> bool {
@@ -3513,6 +3530,8 @@ impl PinyinEngine {
         //     ③ 追加 `add_abbrev_nodes`，跨度独立枚举（音节图给不出简拼段的终点）。
         //
         //     双拼跳过：`input` 是转换后的全拼、与击键不同域，简拼判据会全部失配。
+        // 混合简拼整句的 (文字, 路径分, 边界)，供纠错整句比较先后。
+        let mut mixed_sentence: Option<(String, f64, u64)> = None;
         if self.config.use_smart_compose
             && self.config.enable_abbrev
             && sp_result.is_none()
@@ -3585,6 +3604,7 @@ impl PinyinEngine {
                     && logp_per_char >= MIXED_SENTENCE_MIN_LOGP_PER_CHAR
                     && !candidates.iter().any(|c| c.text == sentence)
                 {
+                    mixed_sentence = Some((sentence.clone(), result.log_prob, result.boundary));
                     candidates.insert(
                         0,
                         Candidate {
@@ -4566,6 +4586,13 @@ impl PinyinEngine {
                                 .max();
                             let w = sentence_weight(r.log_prob, r.words.len());
                             let weight = rival.map_or(w, |m| w.min(m.saturating_sub(1)).max(1));
+                            if let Some((mixed, log_prob, boundary)) = &mixed_sentence
+                                && log_prob - CORRECTION_SPLIT_PENALTY < r.log_prob
+                                && splits_correction(trie, &corr_syls, *boundary)
+                                && let Some(m) = candidates.iter_mut().find(|c| c.text == *mixed)
+                            {
+                                m.weight = m.weight.min(weight.saturating_sub(1)).max(1);
+                            }
                             correction_added.insert(text.clone());
                             tail_corrected.insert(text.clone());
                             candidates.push(Candidate {
@@ -5349,6 +5376,10 @@ impl Engine for PinyinEngine {
 
     fn shuangpin_full_syllable_count(&self, keys: &str) -> Option<usize> {
         self.shuangpin.as_ref()?.full_syllable_count(keys)
+    }
+
+    fn is_shuangpin(&self) -> bool {
+        self.shuangpin.is_some()
     }
 
     fn keypad_supported(&self) -> bool {

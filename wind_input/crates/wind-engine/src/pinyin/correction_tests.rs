@@ -166,3 +166,164 @@ fn custom_rule_invalid_is_rejected() {
     assert!(parse_custom("ogn").is_err());
     assert!(parse_custom("=ong").is_err());
 }
+
+use crate::proximity::{KeyGeometry, ProximityParams, Strength};
+
+fn proximity(geometry: &KeyGeometry, strength: Strength) -> CorrectionRules {
+    let params = ProximityParams::preset(strength);
+    let mut r = CorrectionRules::default();
+    r.add_proximity(&geometry.neighbors(&params), &params);
+    r
+}
+
+const STRENGTHS: [Strength; 3] = [
+    Strength::Conservative,
+    Strength::Standard,
+    Strength::Aggressive,
+];
+
+// 邻键错拼纠回原音节：a 按成 s、n 按成 m。
+#[test]
+fn proximity_corrects_adjacent_key() {
+    let r = proximity(&KeyGeometry::qwerty_touch(), Strength::Standard);
+    assert!(r.corrections_of("hso").iter().any(|s| s == "hao"));
+    assert!(r.corrections_of("komg").iter().any(|s| s == "kong"));
+    // 隔一个键的不是邻键。
+    assert!(r.corrections_of("hdo").is_empty());
+    // 一个错拼可以对应几个音节：g 的邻键有 t、y，i 的邻键有 o。
+    assert_eq!(r.corrections_of("ging"), ["gong", "ting", "ying"]);
+}
+
+// 换成辅音后整串都是声母的（`zhpng`）当作简拼，各档都不收；
+// 能读成「声母 + 音节」的（`sga` = s + ga）只有积极档收。
+#[test]
+fn proximity_rejects_abbreviation_lookalikes() {
+    let g = KeyGeometry::qwerty_touch();
+    for st in STRENGTHS {
+        assert!(proximity(&g, st).corrections_of("zhpng").is_empty());
+    }
+    assert!(
+        proximity(&g, Strength::Standard)
+            .corrections_of("sga")
+            .is_empty()
+    );
+    assert!(
+        proximity(&g, Strength::Aggressive)
+            .corrections_of("sga")
+            .iter()
+            .any(|s| s == "sha")
+    );
+}
+
+// 四条约束逐条钉住：收了任何一类，打对的输入就会多出纠错候选。
+#[test]
+fn proximity_spellings_never_collide_with_valid_input() {
+    for g in [KeyGeometry::qwerty_touch(), KeyGeometry::qwerty_physical()] {
+        for st in STRENGTHS {
+            let r = proximity(&g, st);
+            let filter = ProximityParams::preset(st).conflict;
+            for w in r.spellings() {
+                assert!(!VALID_SYLLABLES.contains(w), "{w} 是合法音节");
+                assert!(!w.starts_with(['a', 'e', 'i', 'o', 'u', 'v']), "{w}");
+                assert!(!is_syllable_prefix(w), "{w} 是合法音节的开头");
+                assert!(!conflicts(w, ConflictFilter::PureInitials), "{w} 是简拼");
+                assert!(!conflicts(w, filter), "{w} 可切开");
+            }
+        }
+    }
+}
+
+// 冲突判据本身：音节加声母、纯声母串、切不开的串。
+#[test]
+fn proximity_conflict_filter() {
+    assert!(conflicts("sga", ConflictFilter::AnySplit));
+    assert!(!conflicts("sga", ConflictFilter::PureInitials));
+    assert!(conflicts("zhpng", ConflictFilter::AnySplit));
+    assert!(conflicts("zhpng", ConflictFilter::PureInitials));
+    assert!(!conflicts("hso", ConflictFilter::AnySplit));
+    assert!(is_syllable_prefix("qio") && !is_syllable_prefix("hso"));
+}
+
+// 音节长度下限：保守档不碰三个字母的音节，标准档不碰两个字母的。
+#[test]
+fn proximity_respects_min_syllable_len() {
+    let g = KeyGeometry::qwerty_touch();
+    for st in STRENGTHS {
+        let min = ProximityParams::preset(st).min_syllable_len;
+        let r = proximity(&g, st);
+        assert!(r.spellings().all(|w| w.len() >= min));
+    }
+    // `gso`（gao）三个字母：标准档收，保守档不收。
+    assert!(
+        proximity(&g, Strength::Conservative)
+            .corrections_of("gso")
+            .is_empty()
+    );
+    assert_eq!(
+        proximity(&g, Strength::Standard).corrections_of("gso"),
+        ["gao"]
+    );
+}
+
+// 档位越高可纠的拼写越多，且包含低一档的全部。数量级钉个范围：突增说明过滤失效。
+#[test]
+fn proximity_strength_widens_spelling_set() {
+    let g = KeyGeometry::qwerty_touch();
+    let sets: Vec<Vec<String>> = STRENGTHS
+        .iter()
+        .map(|&st| proximity(&g, st).spellings().map(str::to_string).collect())
+        .collect();
+    for w in sets.windows(2) {
+        assert!(w[0].len() < w[1].len());
+        assert!(w[0].iter().all(|s| w[1].contains(s)));
+    }
+    let n: Vec<usize> = sets.iter().map(Vec::len).collect();
+    assert!((100..400).contains(&n[0]), "{n:?}");
+    assert!((500..1200).contains(&n[1]), "{n:?}");
+    assert!(n[2] < 6000, "{n:?}");
+}
+
+// 自定义布局：邻键错拼跟着几何走，同一个错拼在两种布局下结论相反。
+#[test]
+fn proximity_follows_custom_geometry() {
+    let g = KeyGeometry::from_rows(&[(0.0, "pyfgcrl"), (0.0, "aoeuidhtns"), (0.0, "qjkxbmwvz")]);
+    let r = proximity(&g, Strength::Standard);
+    // 中排 t 与 n 相邻，m 在下排、离 n 三个键。
+    assert!(r.corrections_of("chotg").iter().any(|s| s == "chong"));
+    assert!(r.corrections_of("chomg").is_empty());
+    let qwerty = proximity(&KeyGeometry::qwerty_touch(), Strength::Standard);
+    assert!(qwerty.corrections_of("chomg").iter().any(|s| s == "chong"));
+    assert!(qwerty.corrections_of("chotg").is_empty());
+}
+
+// 与换位规则并存：两边的拼写都在，已有的不被邻键覆盖。
+#[test]
+fn proximity_merges_with_transposition_rules() {
+    let mut r = CorrectionRules::from_config(&wind_config::CorrectionConfig::default());
+    let before: Vec<String> = r.spellings().map(str::to_string).collect();
+    let params = ProximityParams::preset(Strength::Standard);
+    let added = r.add_proximity(&KeyGeometry::qwerty_touch().neighbors(&params), &params);
+    assert!(added > 0);
+    assert_eq!(r.spellings().count(), before.len() + added);
+    assert!(before.iter().all(|w| !r.corrections_of(w).is_empty()));
+}
+
+// 漏键 / 多键的错拼：收非法的（`zhog`、`guuo`），不收能读成合法输入的（`haao` = ha + ao）、合法输入打到一半的样子
+// （`zhbe` = zh + ben 的开头，`je` = j + e），也不收音节的开头（`zhon` 是 zhong 漏了末尾）。
+#[test]
+fn slips_accept_only_spellings_no_legal_input_passes_through() {
+    let g = crate::proximity::KeyGeometry::qwerty_touch();
+    let p = crate::proximity::ProximityParams::preset(crate::proximity::Strength::Standard);
+    let mut r = CorrectionRules::default();
+    let added = r.add_slips(&g.neighbors(&p), &p);
+    assert!(added > 0);
+    assert!(r.corrections_of("zhog").contains(&"zhong".to_string()));
+    assert!(r.corrections_of("guuo").contains(&"guo".to_string()));
+    for legal in ["haao", "zhbe", "je", "jnia", "zhon", "hao", "zhben"] {
+        assert!(r.corrections_of(legal).is_empty(), "{legal}");
+    }
+    // 每条错拼都不是合法音节、不以元音开头
+    for w in r.spellings() {
+        assert!(!w.starts_with(['a', 'e', 'i', 'o', 'u', 'v']), "{w}");
+    }
+}

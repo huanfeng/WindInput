@@ -9,7 +9,9 @@ use std::sync::mpsc::Receiver;
 
 use wind_bridge::handler::{FocusData, KeyEventData, MessageHandler};
 use wind_config::Config;
-use wind_coordinator::{CompositionView, Coordinator, InputProfile, SessionEvent, SessionStatus};
+use wind_coordinator::{
+    CompositionView, Coordinator, InputProfile, NoticeKind, SessionEvent, SessionStatus,
+};
 use wind_ipc::protocol::{EVENT_KEY_DOWN, caret_source};
 use wind_keys::keymap::{VK_A, VK_BACK, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_SPACE};
 use wind_ui_types::{MenuCmd, MenuKind, UiEvent};
@@ -319,7 +321,13 @@ fn toast_becomes_notice() {
     let (c, rx) = session_quiet(config(true));
     c.debug_show_toast("提示一");
     let evs = drain(&rx);
-    assert_eq!(evs, vec![SessionEvent::Notice("提示一".into())]);
+    assert_eq!(
+        evs,
+        vec![SessionEvent::Notice {
+            kind: NoticeKind::Info,
+            text: "提示一".into()
+        }]
+    );
 }
 
 #[test]
@@ -331,7 +339,28 @@ fn status_tip_becomes_notice() {
     c.debug_show_tip("提示二");
     let evs = drain(&rx);
     assert!(
-        evs.contains(&SessionEvent::Notice("提示二".into())),
+        evs.contains(&SessionEvent::Notice {
+            kind: NoticeKind::Info,
+            text: "提示二".into()
+        }),
         "{evs:?}"
     );
+}
+
+/// 切方案弹的是「当前状态」：移动端靠这个类别决定不显示。
+#[test]
+fn schema_switch_notice_is_status_kind() {
+    if !has_data() {
+        return;
+    }
+    let (c, rx) = session_quiet(config(true));
+    menu(&c, MenuCmd::SchemaEnglish);
+    let kinds: Vec<_> = drain(&rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            SessionEvent::Notice { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, vec![NoticeKind::Status]);
 }
