@@ -217,6 +217,27 @@ impl Delta {
         v
     }
 
+    /// 有条目的简拼分组里，长度与 `admits` 相同且逐位落在其中的分组键。
+    pub fn groups_matching(&self, target: Target, schema: &str, admits: &[Vec<u8>]) -> Vec<String> {
+        let hit = |g: &str| {
+            g.len() == admits.len() && g.bytes().zip(admits).all(|(b, set)| set.contains(&b))
+        };
+        let mut v: Vec<String> = self
+            .groups
+            .keys()
+            .filter(|(t, s, g)| *t == target && s == schema && hit(g))
+            .map(|(_, _, g)| g.clone())
+            .collect();
+        v.extend(
+            self.tail
+                .iter()
+                .filter(|e| e.target == target && e.schema == schema)
+                .map(|e| group_of(&e.code, e.boundary))
+                .filter(|g| hit(g)),
+        );
+        v
+    }
+
     /// 摘除某目标下 `seq ≤ upto_seq` 的条目（折回后调用）；别的目标不动。
     pub fn drop_folded(&self, target: Target, upto_seq: u64) -> Delta {
         let all: Vec<Entry> = self

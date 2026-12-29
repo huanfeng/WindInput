@@ -327,3 +327,48 @@ fn user_layer_marks_user_dict_and_uses_line_order() {
     );
     assert!(l.search_prefix("n", 0).iter().all(|c| c.is_prefix));
 }
+
+/// 九宫格按「每键几个字母」查：快照与增量都要召回，删掉的不出，无边界词走首字符兜底组。
+#[test]
+fn abbrev_matching_covers_snapshot_delta_and_deletes() {
+    let d = std::env::temp_dir().join(format!("wind_layer_am-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let ud = Arc::new(
+        UserData::open(Dirs {
+            state_dir: d,
+            dir_id: "x".into(),
+        })
+        .unwrap(),
+    );
+    let put = |code: &str, text: &str, w: i32, b: u64| {
+        let p = Payload::Weight(w);
+        ud.apply(Target::User, "py", OpKind::Upsert, code, text, p, b)
+            .unwrap();
+    };
+    put("nihao", "你好", 30, 0b101);
+    put("mihao", "米好", 20, 0b101);
+    put("nihaoma", "你好吗", 90, 0b100101);
+    put("nita", "你他", 90, 0b101);
+    put("nige", "尼格", 10, 0);
+    ud.fold(Target::User, "py").unwrap();
+    put("nigou", "你够", 40, 0b101);
+    ud.apply(
+        Target::User,
+        "py",
+        OpKind::Delete,
+        "mihao",
+        "米好",
+        Payload::None,
+        0b101,
+    )
+    .unwrap();
+    let layer = UserDataUserLayer::new(ud, "py");
+    // 键 6 = mno、键 4 = ghi
+    let keys = [b"mno".to_vec(), b"ghi".to_vec()];
+    assert_eq!(
+        names(layer.search_abbrev_matching(&keys, 0)),
+        ["你够", "你好", "尼格"]
+    );
+    assert_eq!(names(layer.search_abbrev_matching(&keys, 1)), ["你够"]);
+    assert!(layer.search_abbrev_matching(&[], 0).is_empty());
+}

@@ -95,6 +95,10 @@ impl DictLayer for StoreUserLayer {
         self.floor(self.inner.search_abbrev_exact(abbrev, limit))
     }
 
+    fn search_abbrev_matching(&self, admits: &[Vec<u8>], limit: usize) -> Vec<Candidate> {
+        self.floor(self.inner.search_abbrev_matching(admits, limit))
+    }
+
     fn search_pattern(
         &self,
         pattern: &str,
@@ -168,6 +172,10 @@ impl DictLayer for StoreTempLayer {
 
     fn search_abbrev_exact(&self, abbrev: &str, limit: usize) -> Vec<Candidate> {
         self.inner.search_abbrev_exact(abbrev, limit)
+    }
+
+    fn search_abbrev_matching(&self, admits: &[Vec<u8>], limit: usize) -> Vec<Candidate> {
+        self.inner.search_abbrev_matching(admits, limit)
     }
 
     fn search_pattern(

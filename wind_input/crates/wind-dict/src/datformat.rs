@@ -1596,6 +1596,36 @@ impl WdatReader {
         out
     }
 
+    /// 简拼区里长度恰为 `admits.len()`、第 i 个字母落在 `admits[i]` 里的全部键，按 `admits` 给的字母序。
+    /// 逐位沿 trie 剪枝，不存在的组合不展开。
+    pub fn abbrev_keys_matching(&self, admits: &[Vec<u8>]) -> Vec<String> {
+        let Some(v) = self.abbrev.as_ref().filter(|v| v.dat_size > 0) else {
+            return Vec::new();
+        };
+        let mut states: Vec<(i32, String)> = vec![(0, String::new())];
+        for letters in admits {
+            let mut next = Vec::new();
+            for (s, key) in &states {
+                for &b in letters.iter().filter(|b| b.is_ascii()) {
+                    let c = v.char_map[b as usize];
+                    if c < 0 {
+                        continue;
+                    }
+                    let t = self.base(v, *s) + c;
+                    if Self::in_range(v, t) && self.check(v, t) == *s {
+                        next.push((t, format!("{key}{}", b as char)));
+                    }
+                }
+            }
+            states = next;
+        }
+        states
+            .into_iter()
+            .filter(|(s, _)| self.terminal_leaf(v, *s).is_some())
+            .map(|(_, key)| key)
+            .collect()
+    }
+
     pub fn has_abbrev(&self) -> bool {
         self.abbrev.is_some()
     }

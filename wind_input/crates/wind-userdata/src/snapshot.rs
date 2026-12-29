@@ -388,6 +388,14 @@ impl Snapshot {
         out
     }
 
+    /// 简拼区里逐位落在 `admits` 里的键，见 [`WdatReader::abbrev_keys_matching`]。
+    pub fn abbrev_keys_matching(&self, admits: &[Vec<u8>]) -> Vec<String> {
+        self.reader
+            .as_deref()
+            .map(|r| r.abbrev_keys_matching(admits))
+            .unwrap_or_default()
+    }
+
     /// 按 (code, 叶内序) 顺序遍历 code 以 `prefix` 开头的条目；`f` 返回 false 即停。
     pub fn for_each_prefix(&self, prefix: &str, f: &mut dyn FnMut(SnapshotEntry) -> bool) {
         let Some(r) = self.reader.as_deref() else {

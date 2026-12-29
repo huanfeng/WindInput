@@ -69,6 +69,11 @@ impl DictManager {
         self.composite.search_abbrev_exact(abbrev, limit)
     }
 
+    /// 见 [`crate::layer::DictLayer::search_abbrev_matching`]。
+    pub fn search_abbrev_matching(&self, admits: &[Vec<u8>], limit: usize) -> Vec<Candidate> {
+        self.composite.search_abbrev_matching(admits, limit)
+    }
+
     /// 是否存在严格长于 `prefix` 的编码（跨层，见 `DictLayer::has_longer_code`）。
     pub fn has_longer_code(&self, prefix: &str) -> bool {
         self.composite.has_longer_code(prefix)

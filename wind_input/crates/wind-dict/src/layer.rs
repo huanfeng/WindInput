@@ -80,6 +80,13 @@ pub trait DictLayer: Send + Sync {
         Vec::new()
     }
 
+    /// 声母串长度恰为 `admits.len()`、第 i 个声母落在 `admits[i]` 里的词条（九宫格一键多字母）。
+    /// 与 [`Self::search_abbrev`] 同样连无边界词的首字符兜底组一起给，是超集，判据留在引擎侧。
+    /// `limit = 0` 不设上限。默认返回空，理由同 [`Self::search_abbrev`]。
+    fn search_abbrev_matching(&self, _admits: &[Vec<u8>], _limit: usize) -> Vec<Candidate> {
+        Vec::new()
+    }
+
     /// 该层是否存在严格长于 `prefix` 的编码，供上屏安全阀（自动上屏 / 满码清空 / 顶码）使用：
     /// 还能接着打就别急着替用户上屏。
     ///

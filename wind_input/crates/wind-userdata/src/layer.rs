@@ -208,6 +208,21 @@ impl DictLayer for WordLayer {
             .collect()
     }
 
+    fn search_abbrev_matching(&self, admits: &[Vec<u8>], limit: usize) -> Vec<Candidate> {
+        let Some(first) = admits.first() else {
+            return Vec::new();
+        };
+        let v = self.ud.view();
+        let mut groups = v.delta.groups_matching(self.target, &self.schema, admits);
+        if let Some(s) = v.snapshots.get(&(self.target, self.schema.clone())) {
+            groups.extend(s.abbrev_keys_matching(admits));
+        }
+        groups.extend(first.iter().map(|&b| group_of(&(b as char).to_string(), 0)));
+        groups.sort();
+        groups.dedup();
+        self.abbrev_groups(&groups, limit)
+    }
+
     /// 本层不覆盖 `for_each_entry`，对派生索引的贡献恒为「无」，给稳定摘要（同 `StoreTempLayer`）。
     fn entries_digest(&self) -> Option<String> {
         Some(format!("{}|enumerates-nothing", self.name))
@@ -274,6 +289,9 @@ macro_rules! forward_word_layer {
             }
             fn search_abbrev_exact(&self, abbrev: &str, limit: usize) -> Vec<Candidate> {
                 self.0.search_abbrev_exact(abbrev, limit)
+            }
+            fn search_abbrev_matching(&self, admits: &[Vec<u8>], limit: usize) -> Vec<Candidate> {
+                self.0.search_abbrev_matching(admits, limit)
             }
             fn search_pattern(
                 &self,

@@ -15,7 +15,7 @@ pub struct CompositeDict {
 
 /// `merge_search` 的查询种类：决定问各层哪个方法，其余合并逻辑三者共用。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Query {
+enum Query<'a> {
     /// 精确码
     Exact,
     /// 前缀补全
@@ -29,6 +29,8 @@ enum Query {
     Abbrev,
     /// 声母串恰为本组、不含无边界词（整句词图用，见 `DictLayer::search_abbrev_exact`）
     AbbrevExact,
+    /// 声母串逐位落在给定字母集里（九宫格，见 `DictLayer::search_abbrev_matching`）
+    AbbrevMatching(&'a [Vec<u8>]),
     /// 通配（见 `DictLayer::search_pattern`）：按 `(text, code)` 去重、等长档优先。
     Pattern { wildcard: char, with_prefix: bool },
 }
@@ -115,6 +117,11 @@ impl CompositeDict {
         self.merge_search(abbrev, limit, Query::AbbrevExact)
     }
 
+    /// 见 [`crate::layer::DictLayer::search_abbrev_matching`]。
+    pub fn search_abbrev_matching(&self, admits: &[Vec<u8>], limit: usize) -> Vec<Candidate> {
+        self.merge_search("", limit, Query::AbbrevMatching(admits))
+    }
+
     /// 通配查询：跨层合并。与其它查询的两处不同——去重键是 `(text, code)`（同字不同码各留
     /// 一条，学码要看到每个码位；同码才合并取更高权重），排序等长档优先（`cmp_pattern`）。
     pub fn search_pattern(
@@ -174,7 +181,7 @@ impl CompositeDict {
     ///   - 前缀查询时，同 text 多码取最短码(离输入最近)及其更小 natural_order；
     ///   - 每层写入该层 `base_order()`（[[dictionaries]].base_order），
     ///     使等权/`base_sort=natural` 时按设计者指定的层间基序排列。
-    fn merge_search(&self, query: &str, limit: usize, kind: Query) -> Vec<Candidate> {
+    fn merge_search(&self, query: &str, limit: usize, kind: Query<'_>) -> Vec<Candidate> {
         let layers = self.layers.read().unwrap();
         let mut results: Vec<Candidate> = Vec::new();
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -197,6 +204,7 @@ impl CompositeDict {
                 } => layer.search_prefix_capped(query, limit, max_syllables, completed_len),
                 Query::Abbrev => layer.search_abbrev(query, limit),
                 Query::AbbrevExact => layer.search_abbrev_exact(query, limit),
+                Query::AbbrevMatching(admits) => layer.search_abbrev_matching(admits, limit),
                 Query::Pattern {
                     wildcard,
                     with_prefix,

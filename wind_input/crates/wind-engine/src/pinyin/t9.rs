@@ -888,8 +888,7 @@ impl PinyinEngine {
 
     /// 用户词 / 临时词的简拼整串召回：每个音节的首字母都落在对应的键上、音节数等于键数。
     ///
-    /// 用户层的简拼索引只能按完整声母串精确查，8 个键的声母组合有几万种，逐个查不现实；
-    /// 改按首键的几个字母各做一次前缀查询，再逐条核对。用户词库规模有限，开销可控。
+    /// 走用户层的简拼索引逐键剪枝，不按首字母枚举词条：用户可能把几十万条的词库导进用户词。
     /// 系统词的简拼另走 [`Self::add_keypad_abbrevs`]（有独立索引，且限 4 键）。
     fn add_keypad_user_abbrevs(
         &self,
@@ -911,49 +910,46 @@ impl PinyinEngine {
         }
         let mut seen: HashSet<String> = cands.iter().map(|c| c.text.clone()).collect();
         let mut found: Vec<Candidate> = Vec::new();
-        for first in map.letters(keys.clean[0]) {
-            let prefix = (first as char).to_string();
-            // 不限条数（0）：临时词权重低，截断会先截掉它们。
-            let all = store.search_prefix(&prefix, 0);
-            for c in all {
-                if !is_sentence_store_word(&c) || c.text.chars().count() != n {
-                    continue;
-                }
-                let eb = super::effective_boundary(&c.code, c.boundary, &self.trie);
-                let initials: Vec<u8> = c
-                    .code
-                    .bytes()
-                    .enumerate()
-                    .filter(|(i, _)| *i < 64 && (eb >> i) & 1 == 1)
-                    .map(|(_, b)| b)
-                    .collect();
-                if initials.len() != n
-                    || initials
-                        .iter()
-                        .zip(&keys.clean)
-                        .any(|(&l, &k)| !map.admits(k, l))
-                    || !seen.insert(c.text.clone())
-                {
-                    continue;
-                }
-                found.push(Candidate {
-                    pinyin: split_pinyin(&c.code, eb),
-                    text: c.text,
-                    code: keys.digit_code(n, map),
-                    weight: c.weight,
-                    source: CandidateSource::Pinyin,
-                    is_abbrev: true,
-                    boundary: keys.raw_mask(0, (1u64 << n) - 1),
-                    consumed_length: keys.raw.len(),
-                    meta: CandidateMeta {
-                        is_user_dict: c.meta.is_user_dict,
-                        is_temp_dict: c.meta.is_temp_dict,
-                        learn_code: Some((c.code, eb)),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
+        let admits: Vec<Vec<u8>> = keys.clean.iter().map(|&k| map.letters(k)).collect();
+        // 不限条数（0）：临时词权重低，截断会先截掉它们。
+        for c in store.search_abbrev_matching(&admits, 0) {
+            if !is_sentence_store_word(&c) || c.text.chars().count() != n {
+                continue;
             }
+            let eb = super::effective_boundary(&c.code, c.boundary, &self.trie);
+            let initials: Vec<u8> = c
+                .code
+                .bytes()
+                .enumerate()
+                .filter(|(i, _)| *i < 64 && (eb >> i) & 1 == 1)
+                .map(|(_, b)| b)
+                .collect();
+            if initials.len() != n
+                || initials
+                    .iter()
+                    .zip(&keys.clean)
+                    .any(|(&l, &k)| !map.admits(k, l))
+                || !seen.insert(c.text.clone())
+            {
+                continue;
+            }
+            found.push(Candidate {
+                pinyin: split_pinyin(&c.code, eb),
+                text: c.text,
+                code: keys.digit_code(n, map),
+                weight: c.weight,
+                source: CandidateSource::Pinyin,
+                is_abbrev: true,
+                boundary: keys.raw_mask(0, (1u64 << n) - 1),
+                consumed_length: keys.raw.len(),
+                meta: CandidateMeta {
+                    is_user_dict: c.meta.is_user_dict,
+                    is_temp_dict: c.meta.is_temp_dict,
+                    learn_code: Some((c.code, eb)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
         }
         found.sort_by(|a, b| b.weight.cmp(&a.weight).then(a.text.cmp(&b.text)));
         found.truncate(max_candidates);
