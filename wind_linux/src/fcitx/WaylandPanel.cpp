@@ -427,7 +427,8 @@ struct WaylandListeners {
     {
         auto* self = static_cast<WaylandCandidatePanel*>(data);
         if (self->catcher_.layer) {
-            zwlr_layer_surface_v1_destroy(self->catcher_.layer);
+            // closed 后合成器已收回资源，再发 destroy 请求会撞死对象被断连，只本地丢弃代理
+            wl_proxy_destroy(reinterpret_cast<wl_proxy*>(self->catcher_.layer));
             self->catcher_.layer = nullptr;
         }
         self->catcher_.configured = self->catcher_.waiting = self->catcher_.mapped = false;
@@ -2078,6 +2079,13 @@ void WaylandCandidatePanel::mapLayer(LayerSurf& ls)
         wl_surface_set_user_data(ls.surface, ls.fakeUserData);
     }
     if (!ls.layer) {
+        if (ls.surface) {
+            // 上一个角色被合成器收回（输出移除发 closed）时，buffer 还留在 surface 上。
+            // 直接在旧 surface 上建新角色、第一次提交仍带着旧 buffer，会被合成器判
+            // “configure 前就贴了 buffer”断连（EPROTO）。先摘 buffer 再建新角色。
+            wl_surface_attach(ls.surface, nullptr, 0, 0);
+            wl_surface_commit(ls.surface);
+        }
         // 气泡 / Toast 的输出传空：由合成器挑（通常是当前焦点所在的输出）。OVERLAY 层在任务栏
         // （TOP 层）之上。工具栏 / 软键盘按自己的坐标定了输出，放 TOP 层：全屏应用能盖住它们
         // （Wayland 拿不到前台全屏状态，全屏隐藏靠这个近似），也不压过锁屏和通知。
@@ -2253,7 +2261,8 @@ void WaylandCandidatePanel::layerClosed(LayerSurf& ls)
         hideLayer(dragPreview_);
     }
     if (ls.layer) {
-        zwlr_layer_surface_v1_destroy(ls.layer);
+        // closed 后合成器已收回资源，再发 destroy 请求会撞死对象被断连，只本地丢弃代理
+        wl_proxy_destroy(reinterpret_cast<wl_proxy*>(ls.layer));
         ls.layer = nullptr;
     }
     ls.configured = ls.waiting = ls.mapped = false;
@@ -2452,7 +2461,10 @@ void WaylandCandidatePanel::destroyWorkProbe(Output& o, bool alive)
 {
     if (alive) {
         if (o.probe) {
-            zwlr_layer_surface_v1_destroy(o.probe);
+            // 层对象归合成器管：输出移除时它先收回（closed），资源已不存在，
+            // 发 destroy 请求会触发协议错误（EPROTO 71）被断连，只本地丢弃代理。
+            // probeSurface 是自己的 wl_surface，照常发销毁。
+            wl_proxy_destroy(reinterpret_cast<wl_proxy*>(o.probe));
         }
         if (o.probeSurface) {
             wl_surface_destroy(o.probeSurface);
@@ -2502,7 +2514,8 @@ void WaylandCandidatePanel::onGlobalRemove(uint32_t name)
     }
     destroyWorkProbe(*o, true);
     if (o->xdg) {
-        zxdg_output_v1_destroy(o->xdg);
+        // 输出已移除：合成器已销毁 xdg_output，再发 destroy 请求会撞死对象被断连，只本地丢弃代理
+        wl_proxy_destroy(reinterpret_cast<wl_proxy*>(o->xdg));
     }
     if (o->version >= 3) {
         wl_output_release(o->wl);
@@ -2942,6 +2955,11 @@ void WaylandCandidatePanel::showCatcher()
         wl_surface_set_user_data(catcher_.surface, catcher_.fakeUserData);
     }
     if (!catcher_.layer) {
+        if (catcher_.surface) {
+            // 同 mapLayer：上一个角色被收回时 buffer 可能还留在 surface 上，先摘掉
+            wl_surface_attach(catcher_.surface, nullptr, 0, 0);
+            wl_surface_commit(catcher_.surface);
+        }
         const Output* out = outputByName(catcherOutput_);
         catcher_.layer = zwlr_layer_shell_v1_get_layer_surface(
             layerShell_, catcher_.surface, out ? out->wl : nullptr, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
