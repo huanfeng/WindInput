@@ -1604,3 +1604,77 @@ fn chaizi_font_follows_scheme() {
         "{p}"
     );
 }
+
+/// 九宫格下用户短语按键位命中：排在首选之后、不抢拼音首选；左栏锁定读法后与 26 键一样排首位。
+/// 短语自身的码要带在候选上，禁用它时按 `ge` 而不是 `43` 定位。
+#[test]
+fn keypad_finds_user_phrase_by_keys() {
+    use wind_coordinator::web_host::WebDataHost;
+    let Some((m, _rx)) = core("kp_phrase", "pinyin", no_assoc) else {
+        return;
+    };
+    let top_without = {
+        let _ = m.set_keypad(true);
+        keypad(&m, "43");
+        let top = m.candidates(0, 1).items;
+        m.press(PressKey::Backspace, KeySource::Touch);
+        m.press(PressKey::Backspace, KeySource::Touch);
+        top
+    };
+    let store = m.coord.user_store().expect("有用户库").clone();
+    store.add_phrase("ge", "test@example.com", 0, 1000).unwrap();
+    // 「个」本就有拼音候选：同文时拼音词留在原位，短语不把它挪走
+    store.add_phrase("ge", "个", 0, 1000).unwrap();
+    store
+        .add_phrase("gf", r#"$SS("常用", "甲方", "乙方")"#, 0, 900)
+        .unwrap();
+    m.coord.rebuild_phrases();
+
+    keypad(&m, "43");
+    let items = m.candidates(0, 50).items;
+    assert_eq!(items[..1], top_without[..], "首选不变：{items:?}");
+    assert_eq!(items[1], "test@example.com", "{items:?}");
+    assert_eq!(items[2], "常用", "组折成一条：{items:?}");
+    assert_eq!(items.iter().filter(|t| *t == "个").count(), 1);
+
+    // 选组 → 展开成员
+    m.select_candidate(2);
+    let items = m.candidates(0, 10).items;
+    assert!(items.iter().any(|t| t == "甲方"), "{items:?}");
+    while m.coord.is_composing() {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+
+    // 左栏点「ge」→ 精确码，排首位
+    keypad(&m, "43");
+    m.set_leading_reading("ge", 2).expect("能锁定 ge");
+    assert_eq!(m.candidates(0, 1).items[0], "test@example.com");
+    while m.coord.is_composing() {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+
+    keypad(&m, "43");
+    let out = m.select_candidate(1);
+    assert!(out.ops.contains(&commit("test@example.com")), "{out:?}");
+
+    // 键数不等长不命中（前缀不列举）
+    keypad(&m, "4");
+    let items = m.candidates(0, 200).items;
+    assert!(!items.iter().any(|t| t == "test@example.com"), "{items:?}");
+    while m.coord.is_composing() {
+        m.press(PressKey::Backspace, KeySource::Touch);
+    }
+
+    // 系统短语（`zzxx` 等）不按键位猜
+    keypad(&m, "9999");
+    let names = m.candidates(0, 50).items;
+    let _ = m.set_keypad(false);
+    for c in "zzxx".chars() {
+        m.press(ch(c), KeySource::Touch);
+    }
+    let sys = m.candidates(0, 1).items;
+    assert!(
+        !sys.is_empty() && !names.contains(&sys[0]),
+        "{sys:?} {names:?}"
+    );
+}

@@ -219,6 +219,21 @@ pub(crate) fn place_sentence_block(candidates: &mut Vec<Candidate>, show: usize)
     *candidates = block;
 }
 
+/// 九宫格下按键位猜中的用户短语插到首选之后，按权重降序。
+///
+/// 一串数字对应许多拼音，短语只是其中一种读法，不该抢首选（`43` 多半是「个」「和」）；但它是
+/// 用户自己加的，沉在几十个同键单字之后等于没有。与已有候选同文的不再出（命令除外）。
+pub(crate) fn place_keypad_phrases(candidates: &mut Vec<Candidate>, mut phrases: Vec<Candidate>) {
+    phrases.sort_by_key(|c| std::cmp::Reverse(c.weight));
+    let mut at = candidates.len().min(1);
+    for p in phrases {
+        if p.is_command || !candidates.iter().any(|c| c.text == p.text) {
+            candidates.insert(at, p);
+            at += 1;
+        }
+    }
+}
+
 /// 整句切换键：把显示窗口在整句池里向后滚一格并回卷，换掉候选里露出的整句。
 ///
 /// 返回换完后窗口第一条的下标（供调用方落高亮）；池子不足两条、或候选里没有露出的整句时
@@ -1519,6 +1534,8 @@ impl Coordinator {
         // 本轮是否真出了精确码短语候选（下方合成候选让位的判据）。不能用 `phrase_has_exact_code`：
         // 求值为空或出错的条目被 `lookup` 整条丢弃，照那个判据会把切分候选也删掉，候选窗全空。
         let mut exact_phrase_shown = false;
+        // 九宫格按键位猜中的用户短语，见下方 `codes_matching` 处。
+        let mut keypad_phrases: Vec<Candidate> = Vec::new();
         if wildcard_pattern.is_none() && !phrases.is_empty() && !phrase_scope.is_closed() {
             let recent = self.recent_shown_snapshot();
             // 精确码命令 display 含 {clip()} 时按需读取；非 Windows 返回空。走 _cached：这里每次按键
@@ -1585,6 +1602,54 @@ impl Coordinator {
                     },
                     ..Default::default()
                 });
+            }
+            // 九宫格：缓冲里是数字键，按键位还原出等长的短语码再查。左栏锁定读法后缓冲就是字母，
+            // 走上面的精确分支。这里只是「可能是这个码」，不进 `candidates` 参加排序去重（会压过
+            // 简拼候选），由 `place_keypad_phrases` 在重排之后插到首选后面。
+            // 只收用户短语：系统短语的码（`zzxx`、`cost`）是按 26 键不撞拼音挑的，换成数字键就撞
+            // （`9999`、`2678`）。
+            if let Some(map) = self.engine_mgr.active_keypad() {
+                let admits = |key: u8, letter: u8| map.admits(key, letter);
+                for code in phrases.codes_matching(&state.input_buffer, admits, &phrase_scope) {
+                    let mut seen_groups: Vec<String> = Vec::new();
+                    for hit in phrases.lookup(code, &recent, &host, &phrase_scope) {
+                        if hit.is_system {
+                            continue;
+                        }
+                        // `$SS`/`$AA` 组折成一条组名：选中后缓冲补成字母码，再展开成员。
+                        let is_group = hit.group.is_some();
+                        if is_group {
+                            if seen_groups.contains(&hit.source_text) {
+                                continue;
+                            }
+                            seen_groups.push(hit.source_text.clone());
+                        }
+                        let group_name = hit.group.unwrap_or_default();
+                        let is_command = !is_group && hit.command_src.is_some();
+                        keypad_phrases.push(Candidate {
+                            text: if is_group {
+                                group_name.clone()
+                            } else {
+                                hit.text
+                            },
+                            weight: hit.weight,
+                            is_phrase: true,
+                            is_command,
+                            is_group,
+                            is_prefix: true,
+                            // 短语自身的码：禁用短语、命令执行上下文、组补全都按它定位，缓冲里的数字不行。
+                            group_code: code.to_string(),
+                            group_name,
+                            phrase_template: match hit.command_src {
+                                Some(src) if is_command => src,
+                                _ => hit.source_text.clone(),
+                            },
+                            id: Self::phrase_cand_id(code, &hit.source_text),
+                            source: CandidateSource::Phrase,
+                            ..Default::default()
+                        });
+                    }
+                }
             }
             // 前缀导航：敲前缀（长度 ≥ min_prefix_length）列出该前缀的 marker 短语。$CC 命令 →
             // is_command（选中直接执行，group_code 作执行上下文）；$SS/$AA 组 → is_group（二级选择）。
@@ -1792,6 +1857,7 @@ impl Coordinator {
                 self.active_sentence_count()
             },
         );
+        place_keypad_phrases(&mut candidates, keypad_phrases);
         // 纠错候选不占首选（D6）：放在全部重排之后、shadow 之前——用户置顶仍有最终话语权。
         wind_candidate::protect_top_from_corrected(&mut candidates, input_str.len());
         // 直接辅助码（双拼，末 1～2 位自动当辅码）：命中项并入主候选。钉在全部重排之后、shadow 之前

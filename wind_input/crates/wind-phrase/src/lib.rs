@@ -577,6 +577,34 @@ impl PhraseLayer {
             .is_some_and(|v| v.iter().any(|e| self.admits(scope, e)))
     }
 
+    /// 与 `input` 等长、且每一位都被 `admits(击键, 字母)` 认可的短语码（升序，不含 `input` 自身）。
+    ///
+    /// 供歧义键盘（九宫格）用：一键代表几个字母，缓冲 `43` 不是任何短语的码，要先还原出 `ge`，
+    /// 再拿它走 [`Self::lookup`]。只认等长：前缀枚举在这里会列出几倍于 26 键的无关短语。
+    pub fn codes_matching(
+        &self,
+        input: &str,
+        admits: impl Fn(u8, u8) -> bool,
+        scope: &PhraseScope<'_>,
+    ) -> Vec<&str> {
+        if input.is_empty() || scope.is_closed() {
+            return Vec::new();
+        }
+        let mut out: Vec<&str> = self
+            .map
+            .iter()
+            .filter(|(code, _)| {
+                code.len() == input.len()
+                    && code.as_str() != input
+                    && input.bytes().zip(code.bytes()).all(|(k, l)| admits(k, l))
+            })
+            .filter(|(_, v)| v.iter().any(|e| self.admits(scope, e)))
+            .map(|(code, _)| code.as_str())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     /// 前缀导航：敲 `code`（长度 ≥ `min_len`）时，列出所有码以 `code` 开头但更长的
     /// marker 短语（`$CC`/`$SS`/`$AA`，未显式 `{prefix: false}`），每条出一个导航候选——
     /// `text` 为组名/命令显示名，`comment` 为码后缀。选中后由 coordinator 补全到完整码再展开。
