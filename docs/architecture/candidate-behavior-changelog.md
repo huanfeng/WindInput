@@ -27,6 +27,18 @@
 
 ---
 
+
+## 2026-12-26 · 候选窗新增「五笔盲打」档：不满满码不弹窗不显示编码，满码唯一直接上屏 （0.137）
+- 合入：待合并；范围：纯码表且满码长为 4 的方案（wubi86 等）。拼音 / 双拼 / 混输 / 笔画（满码 64）/ 临时与快符等覆盖层不涉及
+- 变化：`wqvb` 前：第 1～3 码就弹候选窗，编码进应用组合区 → 后：第 1～3 码不弹窗、应用里也不显示编码（占位符顶替），
+  第 4 码有重码才弹窗；四码唯一（编码只有一个候选）直接上屏，不弹窗。不满四码按空格仍照常上屏简码。
+  四码空码（无候选）照旧显示编码行。方案开了整句（`sentence_input`）时不做满码代选，四码唯一也继续组句；
+  整段组句期间只藏编码（候选窗仍从满码起照常弹，用户靠它看候选）。
+- 触发条件：`[ui.candidate] hide_window_wubi = true`（已有 `hide_window` 的增强档，按码长逐键判断）；成品 `data/config.toml` 预置为开，代码默认值（`Config::default()`）为关。与方案级 `sentence_input` 同开时满码代选让位给整句（与引擎侧满码上屏同口径）
+- 回退旧行为：`hide_window_wubi = false`（全关），或改用 `hide_window = true`（整段输入都不显示）
+- 钉住的测试：`wind-coordinator` 的 `blind_typing_tests.rs::{partial_codes_show_neither_window_nor_code, full_code_with_recodes_shows_window, full_code_with_sole_candidate_commits_it, sentence_input_hides_code_but_keeps_window, space_still_commits_short_code, switch_off_keeps_normal_display, non_four_code_scheme_is_not_affected}`
+- 来源：GH#527
+
 ## 2026-12-26 · 移动端展开页：纠错的词可按读法分开看（0.137）
 
 - 变化：候选里有触点纠错（或双拼键对纠错）得来的词时，展开页左栏首条从默认读法换成「全部」，

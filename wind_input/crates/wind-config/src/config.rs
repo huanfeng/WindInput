@@ -6180,6 +6180,15 @@ pub struct UiCandidateConfig {
     /// 用于 Unreal Engine 等不接受 `'` 的程序。只作用于主路拼音；临时英文等模式里的 `'` 是正文。
     #[serde(default = "default_syllable_separator")]
     pub syllable_separator: String,
+    /// 五笔盲打：编码未满（未到满码长）时候选窗与编码都不显示；满码唯一直接上屏。
+    ///
+    /// 与 `hide_window`（整段输入都藏）不同，只在**纯码表且满码长恰为 4** 的方案里按码长判断：
+    /// 拼音 / 双拼没有「满码」，混输的拼音没有定长，笔画方案满码长 64（藏到第 63 码等于废掉它），
+    /// 临时 / 快符等覆盖层各有自己的显示路径。满码有重码时照常显示，不满码时按空格仍可上屏简码。
+    /// 默认值由 `data/config.toml` 打开；结构体零值保持关（理由同 `top_code_commit`：大量测试以
+    /// `Config::default()` 构造，拨成 true 会整批改行为）。
+    #[serde(default)]
+    pub hide_window_wubi: bool,
     #[serde(default)]
     pub hide_window: bool,
     /// 嵌入高亮候选在光标处（`[ui.candidate.inline_highlight]`），见 [`InlineHighlightConfig`]。
@@ -6566,6 +6575,7 @@ impl Default for UiCandidateConfig {
             layout: "horizontal".to_string(),
             preedit_display: default_preedit_display(),
             syllable_separator: default_syllable_separator(),
+            hide_window_wubi: false,
             hide_window: false,
             inline_highlight: InlineHighlightConfig::default(),
             font_size: 0.0,

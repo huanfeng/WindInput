@@ -3747,6 +3747,35 @@ fn single_char_l1_and_l2_agree() {
     );
 }
 
+/// 五笔盲打的 L2 预置必须是「开」，且与 L1 的关**故意**不一致：成品开箱即盲打，而大量集成测试
+/// 以 `Config::default()` 构造，L1 拨成 true 会整批改行为（理由同 `top_code_commit`）。
+/// 谁把键从 `data/config.toml` 删掉或改成 false，成品就静默回到短码弹窗。
+#[test]
+fn hide_window_wubi_l2_presets_on_while_l1_stays_off() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../data")
+        .join("config.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        eprintln!(
+            "跳过 hide_window_wubi_l2_presets_on_while_l1_stays_off：{} 不存在",
+            path.display()
+        );
+        return;
+    };
+    let v: toml::Value = text.parse().expect("data/config.toml 应能解析");
+    let mut merged = toml::Value::try_from(Config::default()).unwrap();
+    merge_value(&mut merged, v);
+    let cfg: Config = merged.try_into().expect("L1 ⊕ L2 应能反序列化");
+    assert!(
+        !Config::default().ui.candidate.hide_window_wubi,
+        "L1 必须保持关：集成测试都以 Config::default() 构造"
+    );
+    assert!(
+        cfg.ui.candidate.hide_window_wubi,
+        "成品由 L2 预置开启五笔盲打，别删掉或改成 false"
+    );
+}
+
 /// 取值守门：空码时按标点默认即丢弃废码，而同族的回车/空格仍是 `commit`。
 ///
 /// 这组不一致是产品决策（见 `default_punct_on_empty_behavior`）。三值一起断言是为了拦

@@ -590,6 +590,10 @@ Viterbi 的节点分是 `ln(weight / TOTAL)`。`ln(9999) − ln(851) ≈ 2.46`�
   `should_auto_commit` / `recheck_auto_commit` 与清空资格都读这份 opts，一处覆盖；
   协调器的清空裁决（`clear_blocked_by_candidates`）只在引擎给了 `should_clear` 时才走。
 - 协调器的**短语满码上屏**（`phrase_auto_commit`）读的是配置、绕过引擎，另判一次。
+- 协调器的**盲打满码代选**（`blind_typing.rs::blind_sole_at_full`，`ui.candidate.hide_window_wubi`）
+  是同一条「唯一全码上屏」的第二条通路，同样读 `sentence_input_enabled()` 让位。整句会跨多个
+  编码单元，故显示层按「只藏编码」处理：编码整段用占位符（`blind_code_hidden`），候选窗仍
+  从满码起照常弹（`blind_partial`）——否则四码唯一处会把整句逐个截断、编码也会在单元中途露着。
 - `decide_auto_commit` 还排除 `is_sentence` 候选：整句的 `code` 是整串，超码长时常是唯一
   一条 `code == input`，曾在第 5 码把自己上屏（`trntw` →「我人」）。上面让位后这条已不可达，
   留作纵深。

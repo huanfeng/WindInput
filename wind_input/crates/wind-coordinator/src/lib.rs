@@ -4,6 +4,7 @@
 
 pub(crate) mod auto_spacing;
 pub(crate) mod aux_code_source;
+pub(crate) mod blind_typing;
 pub(crate) mod candidate_grid;
 pub(crate) mod candidate_nav;
 pub mod candidate_preview;

@@ -336,7 +336,7 @@ pub(crate) const LEADING_REPEAT_ORDER: i32 = -1;
 ///
 /// 抽成纯函数是为了单测：这条唯一性判据最容易被 emoji 扩展悄悄破坏（插入一条 emoji 即恒假）。
 /// 只有唯一性类判据需要排除 emoji；显隐、翻页与选中索引照常把 emoji 计入。
-fn sole_non_emoji(candidates: &[Candidate]) -> Option<&Candidate> {
+pub(crate) fn sole_non_emoji(candidates: &[Candidate]) -> Option<&Candidate> {
     // 低置信候选（换位纠错、误读召回）同样不计：满码唯一的短语不该被它们拦下。
     let mut it = candidates
         .iter()
@@ -2202,6 +2202,19 @@ impl Coordinator {
             .has_exact_code(code, &scope)
     }
 
+    /// 这串码还能续打成更长的短语编码吗（[`wind_phrase::PhraseLayer::has_longer_code`] 直通）。
+    ///
+    /// 与 [`Self::phrase_owns_code`] 只差「精确命中」那一半：盲打满码唯一上屏要的是这一半——
+    /// 唯一候选恰是这条短语时照样该上屏，只有还能接着打更长短语时才让路。
+    pub(crate) fn phrase_has_longer_code(&self, state: &State, code: &str) -> bool {
+        let spec = self.phrase_spec_of(state);
+        let scope = crate::schema_scope::phrase_scope(&spec);
+        self.phrases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_longer_code(code, &scope)
+    }
+
     /// 短语自动上屏的最短码长门槛，当前跟随主码表的 `schema.codetable.auto_commit_min_len`，
     /// 否则同一个 `auto_commit_at_full` 开关下短语与码表行为分叉。日后要给短语独立门槛只需改这里。
     fn phrase_auto_commit_min_len(&self, ct: &wind_config::CodetableGlobal) -> usize {
@@ -2216,7 +2229,7 @@ impl Coordinator {
     ///
     /// 判据是「列表里有追加候选」而不追溯宿主：走到自动上屏时列表通常只剩上屏目标这一条
     /// 词库候选，追加候选也就挂在它身上。
-    fn emoji_vetoes_auto_commit(&self, candidates: &[Candidate]) -> bool {
+    pub(crate) fn emoji_vetoes_auto_commit(&self, candidates: &[Candidate]) -> bool {
         self.rt().config.input.emoji.block_auto_commit
             && candidates.iter().any(|c| c.is_emoji_suggestion)
     }
