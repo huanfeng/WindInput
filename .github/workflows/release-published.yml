@@ -880,6 +880,8 @@ jobs:
             ./komac "${COMMON[@]}" --dry-run --output manifest-out
             YAML="$(find manifest-out -name '*.installer.yaml' | head -1)"
             [ -n "$YAML" ] || { echo "ERROR: komac 没有产出 installer 清单" >&2; exit 1; }
+            # komac 产出的清单是 CRLF,不去掉 \r 下面的行尾锚 $ 永远匹配不上,会误报缺条目。
+            sed -i 's/\r$//' "$YAML"
             cat "$YAML"
             for A in x64 arm64; do
               grep -Eq "^- Architecture: $A$|^  Architecture: $A$" "$YAML" \
