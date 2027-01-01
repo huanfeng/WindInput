@@ -1423,6 +1423,7 @@ impl Default for PinyinGlobalConfig {
 /// - `"toggle_schema:<id>"`：切到指定方案，再按回来
 /// - `"switch_schema:<id>"`：切到指定方案，单向（见该变体说明）
 /// - `"command:<cmdbar 表达式>"`：执行一段命令（同工具栏自定义按钮），见 [`BoundAction::Command`]
+/// - `"commit_and_english"`：把该键的字符直接上屏并切到真正的英文模式，见 [`BoundAction::CommitAndEnglish`]
 ///
 /// 未知值一律解析成 [`BoundAction::None`]（不静默变成别的功能）；指向不存在的 id 由消费端
 /// 门卫拦下（`mix_members` / `ensure_schema`），并在加载期 `warn`。
@@ -1484,6 +1485,14 @@ pub enum BoundAction {
     /// [`Self::None`]。与中英态无关、不限修饰键。目标函数经独立线程执行（`run_command_candidate`
     /// 要求未持 `State` 锁）。
     Command(String),
+    /// 把触发键字符直接上屏到宿主，并切到真正的英文模式（非临时英文 overlay）。
+    ///
+    /// 面向 Agent CLI（Claude Code / Codex 等）里 `/help`、`/clear` 这类斜杠命令：按 `/` 时
+    /// `/` 立即进输入框、输入法同步切英文，后续字母全部透传宿主，由 CLI 自己的命令提示接管。
+    /// 与 `temp_english` 的区别是不在输入法内攒字、不留组合区；回中文靠
+    /// `keys.commit_and_english_return_keys`（默认空格/回车）或原有切换键。
+    /// 只在中文态、且输入框为空时生效（判据见 `Coordinator::bound_key_decision`）。
+    CommitAndEnglish,
 }
 
 /// `command:<表达式>` 的前缀。两张表（[`BoundAction`] / [`SessionAction`]）共用。
@@ -1563,6 +1572,9 @@ impl BoundAction {
             Self::SingleChar(_) => true,
             // 注释态是持久设置，与中英态无关。
             Self::CommentState(_) => false,
+            // 上屏绑定键字符并切英文：英文态再按该出原字符（字母键就在英文态透传），
+            // 无需再动作。与 B 类同只在中文态有意义，但不建 overlay（见 run_lock_free_bound_action）。
+            Self::CommitAndEnglish => true,
             // 命令不改输入状态，英文态下照样该按得动。
             Self::None
             | Self::SoftKeyboard(_)
@@ -1654,6 +1666,7 @@ impl BoundAction {
             "aux_code" => Self::AuxCode,
             "rare_char" => Self::RareChar,
             "reverse" => Self::Reverse,
+            "commit_and_english" => Self::CommitAndEnglish,
             "softkeyboard" => Self::SoftKeyboard(None),
             a if Self::DISPATCH_ACTIONS.contains(&a) => Self::Action(a.to_string()),
             _ => Self::None,
@@ -5129,6 +5142,16 @@ pub struct KeysConfig {
     pub softkeyboard: String,
     #[serde(default)]
     pub global_hotkeys: Vec<String>,
+    /// `commit_and_english` 触发键列表：写字符（如 `["/", "@", "#"]`），空 = 关闭。
+    ///
+    /// 单个字符按美式键盘折算成按键（`/` 走引导键链；`@` = Shift+2、`#` = Shift+3 进组合键
+    /// 热键表），上屏字符由触发键与 Shift 计算；也接受键名 / 热键写法（如 `"shift+2"`）。
+    #[serde(default)]
+    pub commit_and_english: Vec<String>,
+    /// `commit_and_english` 切到英文后，按下哪些键切回中文（键本身照常透传给宿主）。
+    /// 键名同热键语法，默认 `["space", "enter"]`，设 `[]` 关闭。
+    #[serde(default = "default_commit_and_english_return_keys")]
+    pub commit_and_english_return_keys: Vec<String>,
     /// 已废弃且不再生效：方案直达热键已并入 [`Self::key_actions`]（`switch_schema:<方案id>`）。
     /// 不做自动迁移，只在加载期告警一次（[`Config::warn_legacy_schema_hotkeys`]）。
     ///
@@ -5184,6 +5207,26 @@ pub struct KeysConfig {
 }
 
 impl KeysConfig {
+    /// 全局按键功能表：把 [`Self::commit_and_english`] 的触发项折算成绑定，再叠显式
+    /// [`Self::key_actions`]（同键显式写法优先）。解析失败项告警后忽略。
+    pub fn effective_key_actions(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for raw in &self.commit_and_english {
+            match crate::hotkey::trigger_key_spec(raw) {
+                Some(spec) => {
+                    out.insert(spec, "commit_and_english".to_string());
+                }
+                None => tracing::warn!(
+                    "keys.commit_and_english: 触发项 {raw:?} 不是可打印的美式键盘字符或合法热键，忽略"
+                ),
+            }
+        }
+        for (key, action) in &self.key_actions {
+            out.insert(key.clone(), action.clone());
+        }
+        out
+    }
+
     /// Ctrl+空格 中英切换实际是否生效。两个入口任一说「关」就关：
     /// 1. [`Self::ctrl_space_toggle`] 开关；
     /// 2. [`Self::key_actions`] 里把 Ctrl+空格 绑成 `none`（「全局自定义按键 → 不启用」）。
@@ -5401,6 +5444,25 @@ impl KeysConfig {
         }
         out
     }
+
+    /// `commit_and_english_return_keys` 折算出的 VK 列表（去重）。
+    /// 键名走热键语法的同一张表（`space`、`enter`/`return`、`tab` ……）；解析不出的键忽略。
+    pub fn commit_and_english_return_vks(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        for name in &self.commit_and_english_return_keys {
+            let Some(vk) = crate::hotkey::parse_key_name(&name.trim().to_ascii_lowercase()) else {
+                continue;
+            };
+            if !out.contains(&vk) {
+                out.push(vk);
+            }
+        }
+        out
+    }
+}
+
+fn default_commit_and_english_return_keys() -> Vec<String> {
+    ["space", "enter"].into_iter().map(String::from).collect()
 }
 
 impl Default for KeysConfig {
@@ -5426,6 +5488,8 @@ impl Default for KeysConfig {
             take_screenshot: default_take_screenshot(),
             softkeyboard: default_softkeyboard(),
             global_hotkeys: Vec::new(),
+            commit_and_english: Vec::new(),
+            commit_and_english_return_keys: default_commit_and_english_return_keys(),
             legacy_schema_hotkeys: HashMap::new(),
             key_actions: BTreeMap::new(),
             // 0 = 未物化：新装机器由 `materialize_key_actions` 在服务启动时置位。

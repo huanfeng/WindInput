@@ -90,6 +90,16 @@ impl Coordinator {
         self.push_pair_state_ttl_config(client_token); // 配对状态时效（DLL 侧闸门据此判陈旧）
         self.push_pair_via_comp_config(client_token); // 配对插入提交方式（组合语义 vs 直写）
         self.push_ctrl_space_toggle_config(client_token); // Ctrl+空格 切换开关：DLL 重连从「开」起步
+        // commit_and_english 回程键：DLL 重连从「未武装」起步，处于回程等待态时补推当前键表。
+        let commit_en_vks = if self
+            .commit_en_return_pending
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.rt().config.keys.commit_and_english_return_vks()
+        } else {
+            Vec::new()
+        };
+        self.push_commit_en_return_vks(client_token, &commit_en_vks);
         // 诊断采集开关：不推则 HUD 开着也收不到新连接宿主（如常重连的 SearchHost）的快照。
         self.push_diag_snapshot_config(client_token);
         self.push_langbar_tooltip(client_token); // 握手强推：新连接手里没有任何文本
@@ -571,6 +581,22 @@ impl Coordinator {
         let value = wind_ipc::codec::encode_jump_out_keys_value(rt.jump_out_on_right_symbol, &vks);
         let msg = wind_ipc::codec::encode_sync_config(
             wind_ipc::protocol::CONFIG_KEY_JUMP_OUT_KEYS,
+            &value,
+        );
+        if client_token != 0 {
+            self.push_server.push_to_token(client_token, &msg);
+        } else {
+            self.push_server.push_to_active(&msg);
+        }
+    }
+
+    /// 推送 `commit_and_english` 临时英文的回程键集合（空集 = 关闭 DLL 侧吃键）。
+    /// `client_token` 为 0 时广播给全部 TSF 实例（同一进程可能有多条 push 连接，只推 active_token
+    /// 会漏掉实际发键的实例），非 0 时只发给该连接（接入补推用）。
+    pub(crate) fn push_commit_en_return_vks(&self, client_token: u64, vks: &[u32]) {
+        let value = wind_ipc::codec::encode_jump_out_keys_value(false, vks);
+        let msg = wind_ipc::codec::encode_sync_config(
+            wind_ipc::protocol::CONFIG_KEY_COMMIT_EN_RETURN,
             &value,
         );
         if client_token != 0 {

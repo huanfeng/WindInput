@@ -44,6 +44,7 @@
 | **C 方案切换** | `toggle_schema:<id>` | 持久，带回程 | 高，但**有锁死风险**，见 §5 |
 | **D 禁用** | `none` | — | 屏蔽全局绑定的第三态 |
 | **E 命令直通** | `command:<cmdbar 表达式>` | 瞬时 | 同 A 类（后加，见 §7 七期） |
+| **F 上屏并切英文** | `commit_and_english` | 瞬时 | 上屏键字符 + 切真正英文模式，供 `/` 等触发 Agent CLI 命令提示（见 §7 八期） |
 
 > `switch_schema:<id>`（单向，无回程）**不进方案级表**，只保留在全局热键（已拍板）。
 > 全局层已经提供了单向切换的完整能力，方案级表的定位是「在此基础上提供更多选择」，
@@ -745,6 +746,27 @@ special → switch_schema → toggle_schema → softkeyboard 的追加顺序）�
 - **C++ 侧零改动**：三条通路的登记（key_down 策略位 / key_up `schema_bound` / 引导键不登记）
   都是按键的形态决定的，与动词无关；Rust 侧三条路命中即恒吞键，「C++ 吃键集 ⊆ Rust 出字集」
   不受影响。
+
+### ✅ 八期：上屏字符并直切英文 `commit_and_english`（2026-12-28）
+
+面向 Agent CLI（Claude Code / Codex）的 `/help` 等斜杠命令：`temp_english` 把字母攒在组合区里，
+CLI 的 slash 补全拿不到逐键输入；`toggle_mode` 又只能绑修饰键。
+
+- **语义**：中文态、空输入框时按绑定的键（单键或组合键，如 `"shift+2"` / `"@"` 出 `@`）→ 上屏
+  该键的半角原字符（`/`、`@`、`#`…）并切真正英文模式（`InsertText { mode_changed: true }`，
+  后续字母走 K13 `PassThrough` 直达宿主）；默认空格/回车切回中文并透传该键
+  （`keys.commit_and_english_return_keys`，`[]` 关闭）。
+- **配置**：`keys.commit_and_english = ["/", "@", "#"]`（空 = 关闭，数组整体覆盖，清空即禁用）。
+  单字符按美式键盘反查成按键（`/` 走引导键链；`@` = `shift+2`、`#` = `shift+3` 进热键表），
+  也接受键名/热键原文；`key_actions` 的同键显式条目优先。`wind_config::hotkey` 一张表同时供
+  `punct_char`（VK→字符）与 `punct_stroke`（字符→VK+Shift）使用，两方向不分叉。
+- **只在空输入框触发**：会话残留（缓冲 / 候选 / 预编辑 / 已转换前缀）或客户端报已知 `seq_char`
+  即非空，`0` 与 `SEQ_CHAR_UNKNOWN`（导航键、焦点刚切、回车换行后）算空框；判据
+  `commit_and_english_box_has_content` 挂在仲裁层 `bound_key_decision_for_keydown`（降级成
+  `Yield`），四条通路（`try_activate_mode` / K17 / 顶字后 D0 / K7 热键）共用。
+- **实现要点**：`only_in_chinese_mode`、锁外执行（K17）、字符取 `punct_char(vk, shift)` 不受全角
+  影响、组合键绑定在 K7 热键通路带真实键与 Shift 进动作、绑定键自动排除出 DLL 标点透传集；
+  回程键重放后补 `_NoteInputSequenceAtExit`，否则回车后 `seq_char` 还停在命令里的字母上。
 
 
 ## 8. 相关文档

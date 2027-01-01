@@ -60,6 +60,7 @@ fn chinese_only_matches_action_family() {
         "mix:quick_mix",
         "special:fuhao",
         "single_char",
+        "commit_and_english",
     ] {
         assert!(
             BoundAction::parse(verb).only_in_chinese_mode(),

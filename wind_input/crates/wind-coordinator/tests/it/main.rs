@@ -51,6 +51,7 @@ mod combo_key_actions;
 mod command_key_binding;
 mod comment_state;
 mod comment_switch;
+mod commit_and_english;
 mod commit_code_key;
 mod commit_highlighted_key;
 mod common_chars_override;

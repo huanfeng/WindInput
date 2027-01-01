@@ -189,6 +189,9 @@ public:
         _hotkeyModeSession = FALSE;
     }
 
+    /// 切回中文时清掉 `commit_and_english` 的回程键集合，英文态不再吃空格/回车。
+    void ClearCommitEnReturnKeys() { _commitEnReturnVks.clear(); }
+
     /// 服务端接管了会话（加词等热键会话在 WM_HOTKEY 上乐观置位）：无占位联想的归属标记交还，
     /// 之后 `ResetComposingState` 不会再把这一位清掉（那是加词会话的位，只能由服务端推送清）。
     void ReleaseAssocBareOwnership()
@@ -279,6 +282,9 @@ private:
     ULONGLONG _pairLastActivityTick = 0;
     ULONGLONG _pairStateTtlMs = 0;
     bool _IsJumpOutKey(UINT vk) const { return _jumpOutKeys.count(vk) > 0; }
+    // commit_and_english 切出的英文态下，Space/Enter 等回程键的 VK 集合（切中文自清）
+    std::set<UINT> _commitEnReturnVks;
+    bool _IsCommitEnReturnKey(WPARAM vk, uint32_t modifiers) const;
 
     // 软键盘布局之外的键：小键盘（docs/design/soft-keyboard.md §4.1，透传）。
     //

@@ -8,7 +8,7 @@ use crate::pipeline::ModeKind;
 use tracing::{debug, info, warn};
 use wind_bridge::handler::{KeyAction, KeyEventData};
 use wind_config::BoundAction;
-use wind_ipc::protocol::{MOD_SHIFT, MOD_SHORTCUT};
+use wind_ipc::protocol::{MOD_SHIFT, MOD_SHORTCUT, SEQ_CHAR_UNKNOWN};
 use wind_keys::keymap;
 use wind_ui_types::UiCommand;
 
@@ -263,7 +263,7 @@ impl Coordinator {
                 );
                 return None;
             }
-            match self.bound_key_decision(data.key_code) {
+            match self.bound_key_decision(state, data) {
                 BoundKeyDecision::Act(action) => {
                     if let Some(act) = self.enter_bound_action(state, &action, data.key_code) {
                         state.rewind = None; // 首键进入非夺取式，作废任何旧回退登记
@@ -291,13 +291,40 @@ impl Coordinator {
         BoundAction::parse(&self.engine_mgr.codetable_settings().z_key_action)
     }
 
-    /// 方案级按键功能表对某个键的最终裁决，供所有「按引导键进模式」的通路共用。
+    /// 方案级按键功能表对某个键的 keydown 最终裁决（含 `commit_and_english` 空框降级），供所有「按引导键进模式」的通路共用。
     ///
     /// 必须单点：进模式有两条通路，空缓冲的 `try_activate_mode` 与有缓冲/候选时「顶字 +
     /// 进模式」的 `decideBufferedTrigger` 链（`coordinator.rs` 的 `_ =>` 臂，空码按键也会走到）。
     /// 只接一条，方案写了 `semicolon = "none"` 空码按 `;` 仍会进快捷输入。
-    pub(crate) fn bound_key_decision(&self, key_code: u32) -> BoundKeyDecision {
-        self.bound_key_decision_layered(key_code, true)
+    /// `commit_and_english` 的触发键是普通字符键，框里已有内容时它只是普通标点 ⇒ 降级成
+    /// [`BoundKeyDecision::Yield`] 走原有标点链。触发键同时进了全局热键表时由
+    /// `dispatch_bound_action_hotkey` 复用同一判据。
+    pub(crate) fn bound_key_decision(
+        &self,
+        state: &State,
+        data: &KeyEventData,
+    ) -> BoundKeyDecision {
+        match self.bound_key_decision_layered(data.key_code, true) {
+            BoundKeyDecision::Act(BoundAction::CommitAndEnglish)
+                if Self::commit_and_english_box_has_content(state, data) =>
+            {
+                BoundKeyDecision::Yield
+            }
+            other => other,
+        }
+    }
+
+    /// 「输入框里已有内容」判据：`commit_and_english` 只在空输入框生效。
+    ///
+    /// 任一成立即非空：本次会话残留（编码缓冲 / 候选 / 预编辑 / 已转换前缀），或客户端报出已知
+    /// `seq_char`（光标前是已上屏的文字、透传的字母数字空格、刚打出的 `/`）。`0`（旧客户端不报）
+    /// 与 [`SEQ_CHAR_UNKNOWN`]（导航键、焦点刚切过来、回车换行后的行首）都当空框。
+    pub(crate) fn commit_and_english_box_has_content(state: &State, data: &KeyEventData) -> bool {
+        !state.input_buffer.is_empty()
+            || !state.candidates.is_empty()
+            || !state.preedit.is_empty()
+            || !state.committed_text.is_empty()
+            || !matches!(data.seq_char, 0 | SEQ_CHAR_UNKNOWN)
     }
 
     /// 同上，可跳过方案级层。语义与适用范围见
@@ -679,8 +706,10 @@ impl Coordinator {
             }
             // A 类同样不在这里执行：`dispatch_hotkey` 自加锁。keydown 走
             // `bound_lock_free_action_for_keydown`（判定后 drop 锁），keyup 走
-            // `handle_bound_modifier_key_up`，两条都在锁外。命令同一分流口。
-            BoundAction::Action(_) | BoundAction::Command(_) => None,
+            // `handle_bound_modifier_key_up`，两条都在锁外。命令与 commit_and_english 同一分流口。
+            BoundAction::Action(_) | BoundAction::Command(_) | BoundAction::CommitAndEnglish => {
+                None
+            }
         }
     }
 
@@ -769,7 +798,8 @@ impl Coordinator {
             BoundAction::ToggleSchema(_)
             | BoundAction::SwitchSchema(_)
             | BoundAction::Action(_)
-            | BoundAction::Command(_) => true,
+            | BoundAction::Command(_)
+            | BoundAction::CommitAndEnglish => true,
             // 建 overlay，要 `&mut State` ⇒ 调用方持锁。
             //
             // `SoftKeyboard` 在这里是 `false` 但也要锁外执行（`softkeyboard_hotkey` 自己取锁）：
@@ -804,8 +834,45 @@ impl Coordinator {
                 self.run_bound_command(expr);
                 Some(KeyAction::Consumed)
             }
+            BoundAction::CommitAndEnglish => self.run_commit_and_english_action(trigger_vk, false),
             _ => None,
         }
+    }
+
+    /// 执行 `commit_and_english`：切到英文模式，并把触发键的半角字符一并上屏给宿主。
+    ///
+    /// 必须在锁外调用（`handle_switch_mode_cased` 自取锁）。返回
+    /// `InsertText { mode_changed: true, .. }`：C++ `CommitText` 原子提交文本并
+    /// `SetInputMode` 同步 compartment 与语言栏图标，后续字母直接透传宿主。字符取
+    /// `punct_char(vk, shift)` 的半角原字符（`/` 不会变成 `、`，`Shift+2` 出 `@`）。
+    fn run_commit_and_english_action(&self, trigger_vk: u32, shift: bool) -> Option<KeyAction> {
+        if !self.is_chinese_mode() {
+            return None;
+        }
+        let ch = crate::key_convert::punct_char(trigger_vk, shift);
+        let (_status, mut text) = self.handle_switch_mode_cased(Some(false), false);
+        text.extend(ch);
+        // 刚切完复核一次：CapsLock 取消锁定等路径可能把模式归位中文，那时不该武装回程键。
+        let chinese_mode = self.is_chinese_mode();
+        if !chinese_mode {
+            let vks = self.rt().config.keys.commit_and_english_return_vks();
+            if !vks.is_empty() {
+                self.commit_en_return_pending
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                self.push_commit_en_return_vks(0, &vks);
+            }
+        }
+        debug!("key_actions: commit_and_english -> chinese_mode={chinese_mode}");
+        if text.is_empty() {
+            return Some(KeyAction::StatusUpdate(self.build_status()));
+        }
+        Some(KeyAction::InsertText {
+            text,
+            new_composition: None,
+            mode_changed: true,
+            chinese_mode,
+            has_new_composition: false,
+        })
     }
 
     /// 执行按键绑定的命令（`command:<表达式>`，`key_actions` 与 `session_actions` 两张表共用）。
@@ -827,23 +894,47 @@ impl Coordinator {
     ///    `CHINESE_ONLY` 位同一个方法；别的路径转发进来的同一个键会在英文态凭空建组合区。
     ///    只覆盖 B 类，A 类在它之前分流走（理由见 `only_in_chinese_mode`）。
     /// 3. 幂等：已在目标模式时安静吃掉，不重开。
-    /// 4. 门卫没过也吃键：与引导键通路刻意相反，见函数末尾。
+    /// 4. `commit_and_english` 只在空输入框触发（判据见 [`Self::commit_and_english_box_has_content`]）：
+    ///    框里有内容时返回 `None` 不吞键，触发键落回原有标点链。
+    /// 5. 门卫没过也吃键：与引导键通路刻意相反，见函数末尾。
     ///
-    /// 两个动词走独立分支：`SoftKeyboard`（`softkeyboard_hotkey` 自己取锁，只能锁外调，
-    /// 也不受 `chinese_mode` 守卫）；`add_word` / `open_add_word_dialog` 不在 `BoundAction`
-    /// 值域内（要返回占位 composition 让 C++ 转发全部按键），调用方在本函数之前特判。
-    pub(crate) fn dispatch_bound_action_hotkey(&self, action: &str) -> Option<KeyAction> {
+    /// `SoftKeyboard` 走独立分支（`softkeyboard_hotkey` 自己取锁，只能锁外调，也不受
+    /// `chinese_mode` 守卫）；`add_word` / `open_add_word_dialog` 不在 `BoundAction` 值域内
+    /// （要返回占位 composition 让 C++ 转发全部按键），调用方在本函数之前特判。
+    pub(crate) fn dispatch_bound_action_hotkey(
+        &self,
+        action: &str,
+        data: &KeyEventData,
+    ) -> Option<KeyAction> {
         let parsed = BoundAction::parse(action);
         if !parsed.is_enabled() {
             debug!("Unhandled hotkey action: {action}");
             return None;
         }
+        // `commit_and_english` 只在中文态、空输入框触发；框里有内容时触发键只是普通字符，
+        // 不接也不吞键（判据同 `bound_key_decision`）。组合键通路要带真实键与 Shift 才上屏
+        // 得出被绑定的符号（如 `shift+2` → `@`）。
+        if matches!(parsed, BoundAction::CommitAndEnglish) {
+            let allowed = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.chinese_mode && !Self::commit_and_english_box_has_content(&state, data)
+            };
+            if !allowed {
+                return None;
+            }
+            let shift = data.modifiers & MOD_SHIFT != 0;
+            return Some(
+                self.run_commit_and_english_action(data.key_code, shift)
+                    .unwrap_or(KeyAction::Consumed),
+            );
+        }
         // 软键盘：锁外，且不判中英态。
         if let BoundAction::SoftKeyboard(page) = &parsed {
             return Some(self.softkeyboard_hotkey(page.as_deref()));
         }
-        // A/C 类：不建 overlay，目标函数自加锁，必须在锁外。trigger_vk 传 0：组合键在所有
-        // 方案里都命中，不需要回程键临时授权（见 `schema_toggle_key_authorized`）。
+        // A/C 类：不建 overlay，目标函数自加锁，必须在锁外。
+        // trigger_vk 传 0：组合键在所有方案里都命中，不需要回程键临时授权
+        // （见 `schema_toggle_key_authorized`）。
         if self.is_lock_free_bound(&parsed) {
             return Some(
                 self.run_lock_free_bound_action(&parsed, 0)
@@ -895,7 +986,8 @@ impl Coordinator {
             | BoundAction::ToggleSchema(_)
             | BoundAction::SwitchSchema(_)
             | BoundAction::Action(_)
-            | BoundAction::Command(_) => return None,
+            | BoundAction::Command(_)
+            | BoundAction::CommitAndEnglish => return None,
         })
     }
 
@@ -919,7 +1011,7 @@ impl Coordinator {
         if self.wildcard_takes_lead_key(data.key_code) {
             return None;
         }
-        let BoundKeyDecision::Act(action) = self.bound_key_decision(data.key_code) else {
+        let BoundKeyDecision::Act(action) = self.bound_key_decision(state, data) else {
             return None;
         };
         if action.requires_modifier_key() {
@@ -930,7 +1022,11 @@ impl Coordinator {
             );
             return None;
         }
-        matches!(action, BoundAction::Action(_) | BoundAction::Command(_)).then_some(action)
+        matches!(
+            action,
+            BoundAction::Action(_) | BoundAction::Command(_) | BoundAction::CommitAndEnglish
+        )
+        .then_some(action)
     }
 
     /// 纯修饰键 keyup 上的方案级绑定分派（`rshift = "toggle_schema:english"` 这类）。
@@ -1053,3 +1149,7 @@ impl Coordinator {
 #[cfg(test)]
 #[path = "handle_lifecycle_restart_tests.rs"]
 mod restart_tests;
+
+#[cfg(test)]
+#[path = "handle_lifecycle_commit_en_tests.rs"]
+mod commit_en_tests;

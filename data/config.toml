@@ -1242,6 +1242,9 @@ global_hotkeys = []
 #                           command:proc.run("charmap.exe")、command:open("https://…")、
 #                           command:key.tap("Ctrl+Shift+P")。组合键与修饰键轻敲在中英文状态下
 #                           都能按；单个有字符的键只在中文态、未打字时生效
+#   commit_and_english      把该键的半角字符直接上屏并切到英文模式（非临时英文，不攒字）：如 slash →
+#                           空输入框按 / 立即打出 / 并切英文，后续字母直给宿主（Agent CLI 的 /help 等命令）；
+#                           也可改用下方 commit_and_english 列表一次配多个字符/热键
 #   none                    禁用这个键
 # 切方案类动词在方案文件的 [key_actions] 里也能写，只在该方案活跃时生效；单向切过去后，
 # 那个键在目标方案里不再做事（不会改而去执行全局同名绑定），回程请另配一个键或改用 toggle_schema。
@@ -1251,6 +1254,11 @@ global_hotkeys = []
 # 已废弃的 schema_hotkeys 段改写为 switch_schema:<方案id>，不做自动迁移，
 # 残留的旧段只在启动日志里告警一次，需按提示手改。
 key_actions = {}
+# commit_and_english 触发字符列表（如 ["/", "@", "#"]）：空 = 关闭，清空即禁用；单个字符按美式
+# 键盘折算成按键（/ 走单键，@ = Shift+2、# = Shift+3 进组合键热键表），也可直接写键名或热键
+commit_and_english = []
+# commit_and_english 切英文后按哪些键切回中文（键名同热键语法，键本身仍照常发给宿主），[] 关闭
+commit_and_english_return_keys = ["space", "enter"]
 # 会话态按键功能表：key 是键名，value 是动词，管的是正在打字（有编码或候选）时这个键干什么。
 # 上面的 key_actions 不以正在打字为前提；两张表可以给同一个键各配一份，各在各的条件下生效
 # （如 Tab 打字时翻页，没在打字时仍是宿主的制表符）。

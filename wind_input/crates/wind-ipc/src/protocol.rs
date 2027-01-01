@@ -597,6 +597,9 @@ pub const COMPOSITION_PLACEHOLDER_BLANK: u8 = 2;
 /// 按事件源 pid 算，广播会让无关宿主的 Band 反复重建），而 tooltip 必须广播。即使格式允许也别迁回去。
 /// 服务端只在文本真的变了时才推。
 pub const CONFIG_KEY_LANGBAR_TOOLTIP: &str = "langbar_tooltip";
+/// `commit_and_english` 临时英文期间需要 TSF 吃下并转发给 core 的回程键（如 Space/Enter）。
+/// 值复用 `encode_jump_out_keys_value(false, &vks)`；只在临时英文期间非空，切中文时 DLL 也会自清。
+pub const CONFIG_KEY_COMMIT_EN_RETURN: &str = "commit_en_return";
 
 // 消费确认
 pub const CMD_CONSUMED: u16 = 0x0401;

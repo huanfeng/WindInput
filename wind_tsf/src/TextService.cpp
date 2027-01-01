@@ -2024,6 +2024,8 @@ void CTextService::_UnregisterCandidateHotkeys()
 void CTextService::_SetChineseMode(BOOL v)
 {
     _bChineseMode = v;
+    if (v && _pKeyEventSink != nullptr)
+        _pKeyEventSink->ClearCommitEnReturnKeys();
     _ReevaluateAddWordHotkey();
 }
 
