@@ -455,3 +455,65 @@ fn rule_display_mode_beats_global() {
     c.show_persistent_status_if_always();
     assert_eq!(durations(&rx), [0]);
 }
+
+/// 只给 `PROC` 配了常驻：切到别的应用时，新宿主的 focus_gained 往往先到，旧宿主迟到的
+/// focus_lost 会按陈旧事件丢弃，收起常驻气泡只能由获焦这一侧来做。
+#[test]
+fn persistent_tip_hidden_when_next_app_is_temp() {
+    use wind_bridge::handler::FocusLostReason::Thread;
+    use wind_config::app_compat::StatusDisplayMode as M;
+    const OTHER_PID: u32 = 5353;
+    let token = |pid: u32| ((pid as u64) << 32) | 1;
+    let focus = |pid: u32| FocusData {
+        x: 1,
+        y: 1,
+        height: 20,
+        composition_start_x: 0,
+        composition_start_y: 0,
+        client_token: token(pid),
+        input_scope_mask: 0,
+        disabled: false,
+        reason: 2,
+        caret_source: 0,
+        bundle_id: String::new(),
+        window_class: String::new(),
+        window_title: String::new(),
+    };
+    let (c, rx) = coord("fixed", "last");
+    c.refresh_config_in_memory(|cfg| cfg.ui.status.show_on_focus = false);
+    focus_with_rule(
+        &c,
+        Some(AppCompatRule {
+            process: PROC.to_string(),
+            status_display_mode: Some(M::Always),
+            ..Default::default()
+        }),
+    );
+    c.pid_names
+        .lock()
+        .unwrap()
+        .insert(OTHER_PID, "other.exe".to_string());
+    // 气泡最后是显示（Some(时长)）还是已收起（None）。
+    let last = |rx: &std::sync::mpsc::Receiver<UiCommand>| {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                UiCommand::ShowStatusTip { duration_ms, .. } => Some(Some(duration_ms)),
+                UiCommand::HideStatusTip => Some(None),
+                _ => None,
+            })
+            .last()
+    };
+
+    c.handle_focus_gained(&focus(PID));
+    assert_eq!(last(&rx), Some(Some(0)), "常驻应用获焦即显示");
+    c.handle_focus_gained(&focus(PID));
+    assert_eq!(last(&rx), Some(Some(0)), "同应用内换焦点不收起");
+
+    c.handle_focus_gained(&focus(OTHER_PID));
+    c.handle_focus_lost(token(PID), Thread);
+    assert_eq!(last(&rx), Some(None), "切到临时显示的应用要收起常驻气泡");
+
+    // 已收起后不再重复下发；普通应用之间切换不受影响。
+    c.handle_focus_gained(&focus(OTHER_PID));
+    assert_eq!(last(&rx), None);
+}

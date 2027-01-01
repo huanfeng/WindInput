@@ -2968,7 +2968,9 @@ impl MessageHandler for Coordinator {
             let docmgr_noise = matches!(
                 reason,
                 FocusLostReason::DocChanged | FocusLostReason::NoEditCtx
-            ) && !self.status_always_on();
+            ) && !self
+                .persistent_tip_shown
+                .load(std::sync::atomic::Ordering::Relaxed);
             if !docmgr_noise {
                 self.hide_tip();
             }

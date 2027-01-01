@@ -1730,6 +1730,9 @@ pub struct Coordinator {
     /// 关掉某个内容段后（如全半角），切换该状态不再改变气泡文本，此时整个不弹。在 `show_status`
     /// 比对文本，而不是让十余个调用点传「变的是哪个字段」。
     pub(crate) last_status_text: Mutex<String>,
+    /// 屏幕上的状态气泡是常驻的（时长 0，不会自己消失）。显示模式可按应用配，收起时不能拿
+    /// 「当前应用是否常驻」推断：切走后当前应用已经是别人了。
+    pub(crate) persistent_tip_shown: std::sync::atomic::AtomicBool,
     /// 上一次推给 UI 的工具栏指令，用于去重。`None` = 本次会话还没推过。
     /// 宿主焦点抖动会把同一份状态连推数次，挤占 UI 线程，让语言栏图标更新变迟钝。
     pub(crate) last_toolbar_push: Mutex<Option<ToolbarPush>>,
@@ -2882,6 +2885,7 @@ impl Coordinator {
             theme_layers,
             theme_name: Mutex::new(initial_theme),
             last_status_text: Mutex::new(String::new()),
+            persistent_tip_shown: std::sync::atomic::AtomicBool::new(false),
             last_toolbar_push: Mutex::new(None),
             schema_toggle_origin: Mutex::new(None),
             schema_switch_arrival: Mutex::new(None),
@@ -8602,6 +8606,8 @@ impl Coordinator {
             duration_ms,
             placement,
         );
+        self.persistent_tip_shown
+            .store(duration_ms == 0, std::sync::atomic::Ordering::Relaxed);
         // 记录实际显示出去的文本，供 show_status 去重。临时提示也记在这里：它们覆盖了旧状态文本，
         // 随后的同名状态气泡才不会被误判成「内容没变」。
         *self
@@ -8628,6 +8634,8 @@ impl Coordinator {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = 0;
         }
+        self.persistent_tip_shown
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = self.ui_tx.send(UiCommand::HideStatusTip);
         // 清空去重缓存：否则重新获焦时"常驻显示"会因文本与隐藏前相同而不弹。
         self.last_status_text
@@ -8636,11 +8644,18 @@ impl Coordinator {
             .clear();
     }
 
-    /// 常驻(always)模式且启用时,显示当前合成状态(激活/获焦时调用)。temp 模式不在此显示。
+    /// 常驻(always)模式且启用时,显示当前合成状态(激活/获焦时调用)。temp 模式不在此显示，
+    /// 但要收掉上一个应用留下的常驻气泡：新宿主的获焦常先于旧宿主的失焦到达，后者会按陈旧
+    /// 事件丢弃（`is_stale_focus_event`），这里不收就没人收了。
     pub(crate) fn show_persistent_status_if_always(&self) {
         let si = &self.rt().config.ui.status;
         if si.enabled && self.status_always_on() {
             self.show_status_tip();
+        } else if self
+            .persistent_tip_shown
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.hide_tip();
         }
     }
 
