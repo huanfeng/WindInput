@@ -128,6 +128,9 @@ public:
     /// 屏幕点所在输出的 RandR 名字与工作区（输出矩形 ∩ `_NET_WORKAREA`）。没有 RandR、连接不可用、
     /// 点不在任何已点亮的输出上时返回空（调用方回落到 `screenWorkArea`、不报输出名）。
     std::optional<HostOutput> outputAt(int32_t x, int32_t y);
+    /// 活动窗口（`_NET_ACTIVE_WINDOW`）在根窗口坐标系里的几何，含边框。窗口未知 / 连接不可用
+    /// 时返回空。XIM 坐标换算（Dota2 `ximCaretScale`）与全屏兜底用；只读不改任何状态。
+    std::optional<Rect> activeWindowGeometry();
 
 private:
     /// 一个 override-redirect 窗口及其位图。候选窗与三层浮层各一个，共用一条 X 连接。
