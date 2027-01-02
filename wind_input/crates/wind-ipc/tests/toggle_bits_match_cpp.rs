@@ -44,6 +44,7 @@ fn toggle_bits_agree_with_cpp_header() {
     };
     let cases: &[(&str, u8)] = &[
         ("TOGGLE_CAPSLOCK", wind_ipc::protocol::TOGGLE_CAPSLOCK),
+        ("TOGGLE_NUMLOCK", wind_ipc::protocol::TOGGLE_NUMLOCK),
         (
             "TOGGLE_PASSTHROUGH_KEY",
             wind_ipc::protocol::TOGGLE_PASSTHROUGH_KEY,

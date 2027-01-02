@@ -1640,6 +1640,9 @@ pub const MOD_SHORTCUT: u32 = MOD_CTRL | MOD_ALT | MOD_WIN;
 /// `KeyEventData::toggles` 的位（对齐 C++ `BinaryProtocol.h` 的 `TOGGLE_*`）。
 /// CapsLock/NumLock/ScrollLock 是真正的锁定态快照，每键实时采集。
 pub const TOGGLE_CAPSLOCK: u8 = 0x01;
+/// NumLock 锁定态。NumLock 关闭时小键盘数字在系统层变成导航 VK，靠这一位判定原始意图；
+/// 旧 DLL 不置位（`toggles=0`）按关闭处理。
+pub const TOGGLE_NUMLOCK: u8 = 0x02;
 
 /// 自上一个 keydown 事件送达以来，有键进了宿主。
 ///

@@ -592,6 +592,10 @@ numpad_behavior = "direct"
 # 小键盘恒半角：开启后小键盘的 0-9 与 . + - * / 在全角态下仍输出半角，且不走中文标点与自定义标点映射。
 # 与 numpad_behavior 正交，仅覆盖单键直接上屏的路径，临时英文、网址、快捷输入等先入缓冲的模式不受影响。
 numpad_half_width = false
+# 小键盘直入临时英文：中文组词时按小键盘数字或 + - * / . 不选词也不顶屏，而是保留当前编码进入
+# 临时英文缓冲，后续按键逐个追加；空格 / 回车 / Shift 松开上屏后回到中文空闲，退格删空回到原编码组词态，Esc 回到中文空闲。
+# 仅 NumLock 开启且无修饰键时生效，始终半角，macOS 不触发；与 numpad_behavior 两档兼容（follow_main 下网址等前缀夺取优先），与 temp_english 段无关。
+numpad_temp_english = false
 
 # 顶码上屏时已确认文字如何落到宿主，内部项，设置页不暴露。取值：direct_commit | pre_confirm
 #   direct_commit  顶码时真提交，余码的新组合延到触发键 keyup 才开；无下划线歧义，WPS 智能标点顶屏不清空

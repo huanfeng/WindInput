@@ -58,5 +58,7 @@ __pycache__/
 /result-*
 .direnv/
 
+.mimosa/
+
 # 联想小模型是下载物（scripts/lib/models.env），不入库；桌面包也不带
 /data/assoc/assoc_nn.bin

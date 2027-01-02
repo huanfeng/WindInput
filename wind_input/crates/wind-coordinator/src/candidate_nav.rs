@@ -221,7 +221,8 @@ impl Coordinator {
                 | ModeKind::Special(_)
                 | ModeKind::RareChar
                 | ModeKind::Mix(_)
-                | ModeKind::AuxCode,
+                | ModeKind::AuxCode
+                | ModeKind::NumpadTempEnglish,
             ) => s.input_buffer.is_empty(),
         };
         if ended {

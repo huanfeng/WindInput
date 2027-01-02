@@ -142,7 +142,7 @@ impl Coordinator {
             Some(ModeKind::Reverse) => Some(&state.special_buffer),
             // special 只有 z 夺取进来时才武装 rewind，首键进入的 special `can_rewind` 恒假。
             Some(ModeKind::Special(_)) => Some(&state.special_buffer),
-            None | Some(ModeKind::AuxCode) => None,
+            None | Some(ModeKind::AuxCode | ModeKind::NumpadTempEnglish) => None,
         }
     }
 
@@ -180,7 +180,9 @@ impl Coordinator {
             Some(ModeKind::RareChar) => self.exit_special_mode(state),
             Some(ModeKind::Reverse) => self.exit_special_mode(state),
             Some(ModeKind::Special(_)) => self.exit_special_mode(state),
-            None | Some(ModeKind::AuxCode) => self.reset_exclusive_modes(state),
+            None | Some(ModeKind::AuxCode | ModeKind::NumpadTempEnglish) => {
+                self.reset_exclusive_modes(state)
+            }
         }
         // 回放目标由来源决定，不是恒定的 `input_buffer`（见 `RewindOrigin`）。
         match origin {
